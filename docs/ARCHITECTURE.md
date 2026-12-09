@@ -120,13 +120,52 @@ GPU:
 | 0x9c0 .. 0x9e8 | `struct ng_pad` (`common/ng_pad.h`): the controller read's blob, for Anti-Lag | loader, blob, core |
 | 0xa00 .. 0xb90 | `struct ng_hitch` (`common/ng_hitch.h`): the hitch ring, 48 entries | core; the loader reads it |
 | 0xc00 .. 0xc80 | `struct ng_text` (`common/ng_text.h`): the text layer's block | core and loader |
+| 0xc80 .. 0xcd8 | `struct ng_live` (`common/ng_live.h`): the live render's mode and what the size blob saw | loader; size blob |
 | 0xd00 .. 0xdd0 | `struct ng_ui` (`common/ng_ui.h`): the game's UI layer for the UI masks | loader names it, core reads |
-| 0xe00 .. 0xee8 | `struct ng_apply` (`common/ng_apply.h`): the upscaler hook's words | apply stub, core |
+| 0xe00 .. 0xef8 | `struct ng_apply` (`common/ng_apply.h`): the upscaler hook's words, the LOD bias's | apply stub, core, loader |
 | 0xf00 .. 0xf90 | two game patches' own words (`NG_SPARE_PATCH_LO/HI`): nothing of NG's | the patched game |
 
 Each header asserts at build time that its block ends before the next one. When the core leaves, the loader clears
 its blocks (all but the launch block, which stays for the game's life: a later run of the loader finds NG's launch
-there and attaches to it).
+there and attaches to it). The live render's block and the upscaler's piece also stay when the game's size entry
+still points into that piece (below).
+
+### Live render size (ps5-mvfg's Upscaling page)
+
+On the game's TAA (base PS5, or a Pro with `upscaler=4` or `as_base=1`), settings `live_taa`, `live_render`,
+`live_output`, `lod_bias` and `live_keep` change the render and output size while the game runs, as ps5-mvfg's
+`upscale_live.inc` and `lod_bias.inc` do. The upscaler's piece in the padding holds a second blob, `core/sizestub.c`, after the apply
+blob. `loader/live.c` (each tick of the resident loop) puts it into entry 10 of the TAA upscaler's table, the size
+function, with the game held. The blob calls the game's function, then stores the wanted render and post scales
+(never above the start's). A new mode is taken only inside the game's device reset, which the loader asks for by the
+game's own request byte, under ps5-mvfg's conditions and retry rule (3 at once, then 12 every 5 s). Going back to 0
+returns to the start's size through a reset, then takes the entry out. If no reset takes it, the entry stays ("stuck"),
+and at the stop the piece and the block stay for the game's life. The core makes new frame sets when the image size
+changes (`core/motion.c`).
+
+`lod_bias=1` is the AUTO texture detail: the apply blob writes the sampler mode 1 before the game's apply while the
+render is narrower than the output, and puts the game's own mode back after. Every game address is in the profile's
+`live` places, each checked against the game's code (`proof`) before anything is written. At each game start, without
+`live_keep`, the three size settings go back to 0 in `settings.txt`. All of it is off by default, and nothing turns it
+on but a tester's lines in `settings.txt`: ps5-mvfg's base PS5 PERFORMANCE preset (the TAA from 1080p, kept) and his
+Pro started on the game's TAA (`live_taa=1` at 720p) are left out until a console run proves the reset path.
+`live_output=1` is post-chain scale 1.0, the display's size (3840 x 2160 on a 4K TV, 1920 x 1080 on a 1080p TV),
+with the GPU memory budget lowered as ps5-mvfg lowers it; try it last.
+
+The heat haze fix (ps5-mvfg #194, `haze_fix`, off by default): once after each change of the haze's distortion input,
+and only after a reset that went through NG's size blob, the loader clears that image with the game held. It differs
+from his: he clears on the render thread in the same frame, after a check that the image lies in one CPU-writable
+mapping, and also after the game's own resets on PSSR. NG clears at its next tick, only where the live render is
+usable, and writes the image by the system's debugger call only (`loader/inject.c` live_wr_sys), never by the
+page-table way, which ignores page protection. Where that call cannot write (firmware 11.60), nothing is cleared and
+`status.txt` says so. Each hold (a mode change, a clear) stops the whole game for a moment: a short hitch.
+
+The size entry stuck at the stop: the upscaler's piece stays in the padding for the game's life. A later attach of
+the loader to the same game then usually finds no room for a second piece (the padding has few free stretches that
+large) and stops with NO_ROOM, saying so; frame generation comes back at the next game start.
+
+Not ported: ps5-mvfg's L3+R3 effect fixes (its descriptor and memory re-point), so that effect may show tiles at a
+lower render.
 
 ### Settings
 

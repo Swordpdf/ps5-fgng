@@ -26,13 +26,29 @@
  *     over six bits of a colour channel, so it varies with the picture. Three answers in a row must agree before
  *     the path changes (a black or a white screen says nothing).
  * Stricter than his where NG can afford it: only the 0x81 registration lets the test decide (he also let it decide
- * with nothing registered; NG's buffers ride on a registration, so there always is one), and the game's buffer is
- * read only then. Until the test has agreed three times, and in every case it is unsure, NG does what it does with
- * 8-bit buffers. Not ported: his pause when the test says 10-bit on an 8-bit registration (the game switched HDR
- * without registering again), and his copy mode for a format the passes cannot read; NG then shows what it shows
- * today.
+ * with nothing registered; NG's buffers ride on a registration, so there always is one). Until the test has agreed
+ * three times, and in every case it is unsure, NG does what it does with 8-bit buffers. His copy mode for a format the
+ * passes cannot read is NG's stage refusing such a registration: the game's own frames are shown (core/show.c
+ * display_fits).
  *
- * The test reads 256 pixels a frame of the game (16 frames for one answer of 4096), on the game's flip thread.
+ * His pause (mvfg.inc mvfg_check_reg_format, fg_wanted in his loop): while either of these holds, the stage pauses as
+ * with `enabled` 0 (core/show.c), the game's own frames are shown, and it comes back by itself once neither does:
+ *   - the veto: registered 8-bit, and the buffer test says 10-bit three answers in a row (the game switched HDR
+ *     without registering again, or the test misreads the picture: paused, not guessed). One 8-bit answer ends it;
+ *   - the change: the answer the path settled on after the game's last registration (no change of the path pending,
+ *     the registration at least 2 s old) is how NG's buffers were registered; a later answer that differs (HDR
+ *     switched in the game without registering again) would show NG's frames in the other format. Back to the settled
+ *     answer, or a new registration, ends it.
+ * Not while the setting `hdr` forces the path (his forced switches clear the veto). NG's setting is live, and a change
+ * of it is no change of the game's: what the path settles on is learnt anew after it, from the buffer test. While paused this way core/show.c keeps polling (hdr_watch): only then, so a pause
+ * by `enabled` 0 reads nothing of the game's.
+ *
+ * MOTION's and FSR3's use of the game's UI layer runs with 10-bit buffers too (core/ui.c), and FSR3 itself: his
+ * hardware path, the same shaders with the 2_10_10_10 descriptors (core/fsr3.c). While a change of the path is
+ * pending (hdr_pending), FSR3 shows the game's frames as they are, as his did.
+ *
+ * The test reads 256 pixels a frame of the game (16 frames for one answer of 4096), on the game's flip thread: with a
+ * 0x81 registration for the path, with a 0x80 one for the veto.
  */
 #include "core.h"
 
@@ -43,11 +59,20 @@ extern const uint8_t ng_motion_resolve_hdr[], ng_motion_resolve_hdr_end[], ng_po
 enum { V_RESOLVE, V_SHARPEN, V_OVERLAY, V_COUNT };
 #define SAMPLES   4096u /* pixels in one answer of the buffer test (ps5-mvfg's) */
 #define PER_FRAME 256u
-#define VOTES     3u    /* answers in a row that must agree before the path changes */
+#define VOTES     3u    /* answers in a row that must agree before the path changes (and before the veto pauses) */
+#define SETTLE_S  2u    /* seconds after a registration before the answer counts as how NG's buffers were registered */
 
 static uint32_t state; /* 0 = not looked at, 1 = the variants are usable, 2 = not usable here */
 static uint32_t code_off[V_COUNT];
 static uint32_t on, votes, sampled, high, full; /* high: top bytes >= 0xc0; full: top bytes 0xff */
+static uint32_t found;                          /* the test's path before usable(): what the game's frames are */
+static uint32_t voted;                          /* the path has had a definite answer (or the setting forced it) */
+static uint32_t veto_votes;                     /* 10-bit answers in a row on an 8-bit registration */
+static int32_t reg_on = -1;                     /* the settled answer for the last registration; -1 = not yet */
+static uint32_t reg_calls, reg_seen;            /* the registration (launch->expand_calls) reg_on belongs to */
+static uint64_t reg_change_at;                  /* when it changed after the first one seen (0 = not since) */
+static uint32_t pause;                          /* 0, NG_HDR_VETO or NG_HDR_CHANGED */
+static int32_t want_before;                     /* the setting hdr at the last poll */
 
 static void tables_write(void);
 
@@ -130,44 +155,100 @@ static int buffer_test(void)
     return -1;
 }
 
-/* once a frame of the game, before anything of NG's for that frame is written: the path for this frame */
-void hdr_poll(void)
+/* the path, and his pause, for this frame. showing: the stage shows NG's frames (else it is paused for HDR) */
+static void poll(int showing)
 {
     const uint64_t format = launch->attribute[4];
     const uint32_t kind = (uint32_t)(format >> 56);
     const int32_t want = NG_SW(&cfg, hdr);
     uint32_t why;
     g->hdr_format = format;
+    if (launch->expand_calls != reg_calls) { /* registered anew: how NG's buffers are registered is learnt again */
+        if (reg_seen)
+            reg_change_at = ticks() | 1;
+        reg_seen = 1, reg_calls = launch->expand_calls, reg_on = -1;
+    }
+    if (want != want_before) { /* the setting changed: what the path settles on from now is learnt anew, from the test */
+        want_before = want;
+        reg_on = -1, voted = 0;
+    }
+    int tested = 0;
     if (want == 1 || want == 2) {
         on = want == 1;
         why = on ? NG_HDR_FORCED_ON : NG_HDR_FORCED_OFF;
-        votes = 0;
+        votes = 0, veto_votes = 0, voted = 1, reg_on = -1;
     } else if (kind == 0x81u) {
+        tested = 1, veto_votes = 0;
         const int d = buffer_test();
         if (d != -2) {
             g->hdr_test = d < 0 ? NG_HDR_TEST_UNSURE : (uint32_t)d;
+            voted |= d >= 0;
             if (d < 0 || (uint32_t)d == on)
                 votes = 0;
             else if (++votes >= VOTES)
                 on = (uint32_t)d, votes = 0;
         }
         why = on ? NG_HDR_TESTED : NG_HDR_UNDECIDED;
+    } else if (kind == 0x80u) {
+        /* never 10-bit; the test only for the veto (his: 8-bit registered, the detector asked all the same) */
+        tested = 1, on = 0, votes = 0, voted = 1;
+        const int d = buffer_test();
+        if (d != -2) {
+            g->hdr_test = d < 0 ? NG_HDR_TEST_UNSURE : (uint32_t)d;
+            veto_votes = d == 0 ? 0 : d == 1 && veto_votes < VOTES ? veto_votes + 1 : veto_votes;
+        }
+        why = NG_HDR_REGISTERED_8;
     } else {
-        on = 0, votes = 0;
-        why = kind == 0x80u ? NG_HDR_REGISTERED_8 : format ? NG_HDR_UNREADABLE : NG_HDR_NONE;
+        on = 0, votes = 0, veto_votes = 0;
+        why = format ? NG_HDR_UNREADABLE : NG_HDR_NONE;
     }
-    if (kind != 0x81u || want) {
+    if (!tested) {
         sampled = high = full = 0; /* a test starts afresh when it is asked again */
         g->hdr_test = NG_HDR_TEST_NONE;
     }
+    found = on;
+    /* his mvfg_check_reg_format: learnt from a settled answer only, a new registration at least SETTLE_S old */
+    if (!want && reg_on < 0 && voted && !votes &&
+        (!reg_change_at || (g->tsc_hz && ticks() - reg_change_at > SETTLE_S * g->tsc_hz)))
+        reg_on = (int32_t)found;
+    pause = want ? 0 : veto_votes >= VOTES ? NG_HDR_VETO : reg_on >= 0 && (uint32_t)reg_on != found ? NG_HDR_CHANGED : 0;
     if (on && !usable()) {
         on = 0;
         why = NG_HDR_NO_VARIANTS;
     }
     g->hdr_votes = votes;
-    g->hdr_why = why;
+    g->hdr_why = pause ? pause : why;
     g->hdr_on = on;
-    g->hdr_frames += on;
+    g->hdr_frames += showing && on;
+    g->hdr_pauses += pause && !g->hdr_paused;
+    g->hdr_paused = pause != 0;
+}
+
+/* once a frame of the game the stage shows, before anything of NG's for that frame is written: the path for it */
+void hdr_poll(void)
+{
+    poll(1);
+}
+
+/* core/show.c, each frame of the game while the stage is paused: only while it is paused for HDR (hdr_paused), so
+ * that the pause can end */
+void hdr_watch(void)
+{
+    if (pause)
+        poll(0);
+}
+
+/* his pause: the stage must not show NG's frames now */
+int hdr_paused(void)
+{
+    return pause != 0;
+}
+
+/* the path may change within the next answers of the buffer test (his g_fg_hdr_votes; not while the setting forces
+ * it): FSR3 shows the game's frames as they are until it has decided */
+int hdr_pending(void)
+{
+    return !NG_SW(&cfg, hdr) && votes > 0;
 }
 
 uint32_t hdr_format(void)

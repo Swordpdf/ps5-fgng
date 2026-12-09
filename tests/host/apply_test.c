@@ -4,6 +4,8 @@
  *
  *   apply_test <applystub.bin>
  *
+ * Also the texture LOD bias's mode it writes before the game's function (ps5-mvfg's Texture detail AUTO): only into the
+ * object the loader named, only below the output, the game's own mode back after, never over a mode it does not know.
  * The blob's bytes run from a page that can be executed but not read, as in the game.
  */
 #define _GNU_SOURCE
@@ -31,6 +33,7 @@ static uint8_t upscaler[0x100] __attribute__((aligned(16)));
 static uint8_t other[0x100] __attribute__((aligned(16)));
 static uint64_t got[6];
 static int game_calls;
+static uint32_t mode_seen; /* the LOD bias mode in the upscaler when the game's function ran */
 
 static uint32_t float_bits(float f)
 {
@@ -44,6 +47,7 @@ static uint64_t game_apply(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint6
 {
     got[0] = a, got[1] = b, got[2] = c, got[3] = d, got[4] = e, got[5] = f;
     game_calls++;
+    memcpy(&mode_seen, upscaler + 0xa8, 4);
     if (b == (uint64_t)(uintptr_t)upscaler && c)
         memcpy(upscaler + 0xa0, (const uint8_t *)(uintptr_t)c + 0x48, 4);
     return 0x1234567890abcdefull + (uint64_t)game_calls;
@@ -58,7 +62,7 @@ int main(int argc, char **argv)
     FILE *f = fopen(argv[1], "rb");
     if (!f)
         return 2;
-    uint8_t bin[0x200];
+    uint8_t bin[0x400];
     const size_t n = fread(bin, 1, sizeof bin, f);
     fclose(f);
 
@@ -125,6 +129,50 @@ int main(int argc, char **argv)
     const uint32_t c0 = p.cuts;
     blob(1, (uint64_t)(uintptr_t)upscaler, 0, 4, 5, 6);
     EXPECT(p.cuts == c0 && got[2] == 0);
+
+    /* the texture LOD bias: the mode at 0xa8, the render width at 0x44 and the output width at 0x4c */
+    p.fov_object = (uint64_t)(uintptr_t)upscaler;
+    p.lod_mode = 0xa8, p.lod_sizes = 0x44;
+    const uint64_t up = (uint64_t)(uintptr_t)upscaler, input_at = (uint64_t)(uintptr_t)input;
+#define SET32(o, v) memcpy(upscaler + (o), &(uint32_t){ (v) }, 4)
+#define GET32(o) (*(const uint32_t *)(upscaler + (o)))
+    SET32(0x44, 1920), SET32(0x4c, 2560), SET32(0xa8, 0);
+    blob(1, up, input_at, 4, 5, 6); /* not asked for: nothing written */
+    EXPECT(mode_seen == 0 && GET32(0xa8) == 0 && p.lod_active == 0 && p.lod_writes == 0);
+    p.lod_want = 1;
+    blob(1, up, input_at, 4, 5, 6); /* written before the game's function read it */
+    EXPECT(mode_seen == 1 && p.lod_active == 1 && p.lod_saved == 0 && p.lod_writes == 1 && p.lod_refused == 0);
+    blob(1, up, input_at, 4, 5, 6); /* already in: no write */
+    EXPECT(mode_seen == 1 && p.lod_writes == 1);
+    SET32(0xa8, 0); /* the game's reset put its own back */
+    blob(1, up, input_at, 4, 5, 6);
+    EXPECT(mode_seen == 1 && p.lod_writes == 2 && p.lod_saved == 0);
+    blob(1, (uint64_t)(uintptr_t)other, input_at, 4, 5, 6); /* another upscaler: not touched */
+    EXPECT(*(const uint32_t *)(other + 0xa8) == 0 && p.lod_writes == 2);
+    SET32(0x44, 2560); /* the render at the output: the game's own mode back */
+    blob(1, up, input_at, 4, 5, 6);
+    EXPECT(mode_seen == 0 && GET32(0xa8) == 0 && p.lod_active == 0 && p.lod_writes == 3);
+    SET32(0x44, 1280), SET32(0xa8, 2); /* the game's own value: kept, written back */
+    blob(1, up, input_at, 4, 5, 6);
+    EXPECT(mode_seen == 1 && p.lod_saved == 2 && p.lod_active == 1);
+    p.lod_want = 0;
+    blob(1, up, input_at, 4, 5, 6);
+    EXPECT(mode_seen == 2 && GET32(0xa8) == 2 && p.lod_active == 0);
+    SET32(0x44, 0); /* no render width yet: nothing */
+    p.lod_want = 1;
+    blob(1, up, input_at, 4, 5, 6);
+    EXPECT(mode_seen == 2 && p.lod_active == 0);
+    SET32(0x44, 1920), SET32(0xa8, 3); /* a mode it does not know: never written, for the game's life */
+    const uint32_t writes = p.lod_writes;
+    blob(1, up, input_at, 4, 5, 6);
+    EXPECT(mode_seen == 3 && p.lod_refused == 4 && p.lod_active == 0 && p.lod_writes == writes);
+    SET32(0xa8, 0);
+    blob(1, up, input_at, 4, 5, 6);
+    EXPECT(mode_seen == 0 && p.lod_writes == writes);
+    p.lod_refused = 0, p.lod_mode = 0; /* no place known: nothing, whatever is asked */
+    blob(1, up, input_at, 4, 5, 6);
+    EXPECT(mode_seen == 0 && p.lod_active == 0);
+    EXPECT(game_calls > 0 && got[1] == up);
 
     printf("%s apply_test\n", fails ? "FAILED" : "ok");
     return fails != 0;

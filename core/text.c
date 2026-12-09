@@ -196,9 +196,9 @@ static uint32_t reasons(int running, const struct ng_apply *a)
     const uint32_t fmt = (uint32_t)(launch->attribute[4] >> 56);
     const int ten = g->hdr_on || fmt == 0x81u;
     uint32_t w = running ? 1u << NG_BANNER_START : 0;
-    if (generator == 1 && ten)
-        w |= 1u << NG_BANNER_FSR3_HDR; /* show.c asks FSR3 nothing with 10-bit frames */
-    else if (generator == 1 && g->fsr3_state == 4)
+    if (g->hdr_paused)
+        w |= 1u << NG_BANNER_HDR_PAUSED; /* core/hdr.c: the game's buffers and NG's registration disagree */
+    if (generator == 1 && g->fsr3_state == 4)
         w |= 1u << NG_BANNER_FSR3_MEMORY;
     else if (generator == 1 && g->fsr3_state == 5)
         w |= 1u << (g->fsr3_why == 1 ? NG_BANNER_FSR3_4K : NG_BANNER_FSR3_UNUSABLE);

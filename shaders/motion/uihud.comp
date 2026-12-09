@@ -13,7 +13,9 @@
 //      rectangles in fast pans
 //   2  the self-check of B's mask, one group: at the grid points where the opaque mask has UI, is the newer game
 //      frame marked UI (alpha 255) there, and do the layer's and the frame's brightness rise and fall together?
-//      core/ui.c reads the counts and sums and turns the masks on and off
+//      core/ui.c reads the counts and sums and turns the masks on and off. With 10-bit buffers (UI_HDR) there is no
+//      mark (core/ui.c judges by the brightness alone), and the layer's luma is raised to 0.45 for the frame's PQ
+//      curve (ps5-mvfg: offline 0.995+ for the right layer, 0.80 at most for a shifted one)
 // All places are in UI layer pixels (3840 x 2160) and scaled to the shown size.
 #extension GL_GOOGLE_include_directive : require
 #define UI_BLOCK_BINDING 0
@@ -144,6 +146,7 @@ void main()
     if (gl_WorkGroupID.x != 0u || gl_WorkGroupID.y != 0u || li >= 32u)
         return;
     uint nset = 0u, ngood = 0u;
+    const float gam = (ui.flags & UI_HDR) != 0u ? 0.45 : 1.0;
     float sx = 0.0, sy = 0.0, sxx = 0.0, syy = 0.0, sxy = 0.0;
     for (uint k = 0u; k < 128u; k++) {
         const uint i = k * 32u + li;
@@ -153,7 +156,7 @@ void main()
             const vec4 d = fetch(newer, q);
             ngood += d.a >= 250.0 ? 1u : 0u;
             const vec4 s = unpackUnorm4x8(uibuf.w[ui.sampB + i]);
-            const float x = 255.0 * clamp(dot(s.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+            const float x = 255.0 * pow(clamp(dot(s.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0), gam);
             const float y = dot(d.rgb, vec3(0.2126, 0.7152, 0.0722));
             sx += x;
             sy += y;

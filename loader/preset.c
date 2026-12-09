@@ -8,10 +8,16 @@
  * the loader learns the screen only while the game starts, so that part is not in this table: a 120 Hz mode on a
  * screen without 120 Hz runs as 30 to 60, whoever set it (loader/screen.c, common/ng_launch.h ng_mode_run).
  * Sharpening: his AUTO and BALANCED have LOW (40) on a Pro; NG has 0 (owner's decision 2026-12-09).
+ * The HUD: DETECT (0), and ALWAYS (1) while the output is HDR (his mp_builtin: "in HDR the HUD is harder to see:
+ * always from the real frame"; every one of his presets starts from AUTO's and keeps it). As his, the presets follow
+ * the output: the loader tells this file what the core decided (ng_preset_output_hdr, loader/extras.c), and the next
+ * read of the settings applies it.
  * What NG does not take from him:
- *   - the HUD: his AUTO picks ALWAYS in HDR. The settings are read before the game says HDR, so NG keeps DETECT (0);
- *   - his base PS5 upscaling (BALANCED: no upscaling; PERFORMANCE: the game's TAA from 1080p, kept): NG has no such
- *     setting on a base PS5. His Guard (NG: debug only), LSFG flow, anti-lag and timing: not NG settings.
+ *   - his Guard (NG: debug only), LSFG flow, anti-lag and timing: not NG settings;
+ *   - his base PS5 upscaling (his Upscaling page; NG: live_taa, live_render, live_output, live_keep, loader/live.c):
+ *     BALANCED the game's own 1440p, PERFORMANCE the game's TAA from 1080p, kept after a restart. Left out until a
+ *     console run proves NG's live render (its reset taken, the size back, a restart with live_keep): until then a
+ *     preset turns it on nowhere. A tester sets those lines in settings.txt.
  *   - QUALITY is a Pro's only in his menu; on a base PS5 (or when the model is not known) NG gives AUTO's values.
  * His sharpness LOW / MED / HIGH is NG's sharpen 40 / 68 / 92; PSSR NATIVE is upscaler 1 (as the game ships it);
  * his Graphics PS5 / PS5 PRO is graphics 1 / 2.
@@ -61,8 +67,10 @@ static const char *const names[NG_PRESET_COUNT] = { "none", "AUTO", "QUALITY", "
 
 #define UNSET ((int32_t)0x80808080) /* no setting's value: every minimum is 0 or more */
 
+static int output_hdr; /* the core's last answer: the game's frames are 10-bit (struct ng_shared hdr_on) */
+
 static struct {
-    int preset, model;
+    int preset, model, hdr;
     uint32_t set, own; /* rows the preset set; rows settings.txt sets itself */
     int taken;         /* lines put behind a # when this preset was chosen; -1 = that rewrite failed */
 } last;
@@ -80,19 +88,30 @@ static void given(struct ng_cfg *g, const char *text, unsigned len)
         ng_cfg_parse(g, text, len);
 }
 
+void ng_preset_output_hdr(int on)
+{
+    output_hdr = on != 0;
+}
+
+/* a row's value for a preset: the table's, the HUD ALWAYS with HDR output */
+static int16_t value_of(unsigned i, int preset, int model, int hdr)
+{
+    const int16_t value = (model == NG_MODEL_PRO ? rows[i].pro : rows[i].base)[preset - 1];
+    return hdr && value >= 0 && rows[i].offset == offsetof(struct ng_cfg, hud) ? 1 : value;
+}
+
 int ng_preset_apply(struct ng_cfg *cfg, const char *text, unsigned len, int model)
 {
     if (cfg->preset != last.preset)
         last.taken = 0;
-    last.preset = cfg->preset, last.model = model, last.set = last.own = 0;
+    last.preset = cfg->preset, last.model = model, last.hdr = output_hdr, last.set = last.own = 0;
     if (cfg->preset <= NG_PRESET_NONE || cfg->preset >= NG_PRESET_COUNT)
         return 0;
     struct ng_cfg g;
     given(&g, text, len);
     int count = 0;
     for (unsigned i = 0; i < ROWS; i++) {
-        const int16_t *v = model == NG_MODEL_PRO ? rows[i].pro : rows[i].base;
-        const int16_t value = v[cfg->preset - 1];
+        const int16_t value = value_of(i, cfg->preset, model, last.hdr);
         if (value < 0)
             continue;
         if (*at(&g, &rows[i]) != UNSET) {
@@ -126,8 +145,9 @@ int ng_preset_status(char *out, size_t cap)
                      !pro && last.preset == NG_PRESET_QUALITY ? " (QUALITY is a PS5 Pro's: AUTO's values here)" : "");
         for (unsigned i = 0; i < ROWS && n > 0 && (size_t)n < cap; i++)
             if (last.set >> i & 1)
-                n += snprintf(out + n, cap - (size_t)n, " %s=%d", rows[i].name,
-                              (pro ? rows[i].pro : rows[i].base)[last.preset - 1]);
+                n += snprintf(out + n, cap - (size_t)n, " %s=%d", rows[i].name, value_of(i, last.preset, last.model, last.hdr));
+        if (last.hdr && n > 0 && (size_t)n < cap)
+            n += snprintf(out + n, cap - (size_t)n, " (HDR output: the HUD always)");
         if (last.own && n > 0 && (size_t)n < cap) {
             n += snprintf(out + n, cap - (size_t)n, "; settings.txt sets itself:");
             for (unsigned i = 0; i < ROWS && n > 0 && (size_t)n < cap; i++)

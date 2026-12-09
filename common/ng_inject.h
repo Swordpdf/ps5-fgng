@@ -182,6 +182,8 @@ struct ng_shared {
     volatile uint32_t hdr_test;    /* the buffer test's last answer: 0 = 8-bit, 1 = 10-bit, 2 = cannot tell, 3 = not run */
     volatile uint32_t hdr_votes;   /* answers in a row that disagree with the path in use */
     volatile uint32_t hdr_frames;  /* frames of the game shown on the 10-bit path */
+    volatile uint32_t hdr_paused;  /* 1 = paused: the game's buffers and NG's registration disagree (hdr_why says how) */
+    volatile uint32_t hdr_pauses;  /* such pauses begun */
     /* FSR3 (C, core/fsr3.c); its work memory is the motion_* fields above: one generator runs */
     volatile uint32_t fsr3_state;      /* 0 not looked at, 1 not chosen, 2 waiting, 3 running, 4 memory refused, 5 not usable */
     volatile int32_t fsr3_why;         /* 4: 9 nothing free, 10 refused, 11 not mapped; 5: 1 not 4K, 2 GPU block, 100.. shaders */
@@ -245,6 +247,8 @@ enum ng_hdr_why {
     NG_HDR_FORCED_OFF,   /* 8-bit: the setting hdr = 2 */
     NG_HDR_UNREADABLE,   /* 8-bit: a format NG's passes cannot read (16-bit float?) */
     NG_HDR_NO_VARIANTS,  /* 8-bit: 10-bit wanted, but its shaders do not fit this GPU block */
+    NG_HDR_VETO,         /* paused: registered 8-bit, the buffer test said 10-bit three times */
+    NG_HDR_CHANGED,      /* paused: the game's buffers changed depth since NG's were registered */
 };
 #define NG_HDR_TEST_UNSURE 2u
 #define NG_HDR_TEST_NONE   3u

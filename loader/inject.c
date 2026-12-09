@@ -36,6 +36,7 @@
 #include "access.h"
 #include "blackbox.h"
 #include "life.h"
+#include "live.h"
 #include "lsfg.h"
 #include "patch.h"
 #include "screen.h"
@@ -56,15 +57,21 @@ int sceKernelGetAppInfo(pid_t pid, app_info_t *info);
 int64_t sceKernelGetDirectMemorySize(void);
 uint64_t sceKernelGetTscFrequency(void);
 
-extern const unsigned char ng_stub_bin[], ng_regstub_bin[], ng_applystub_bin[], ng_padstub_bin[], ng_core_img[];
-extern const unsigned ng_stub_bin_len, ng_regstub_bin_len, ng_applystub_bin_len, ng_padstub_bin_len, ng_core_img_len;
+extern const unsigned char ng_stub_bin[], ng_regstub_bin[], ng_applystub_bin[], ng_sizestub_bin[], ng_padstub_bin[], ng_core_img[];
+extern const unsigned ng_stub_bin_len, ng_regstub_bin_len, ng_applystub_bin_len, ng_sizestub_bin_len, ng_padstub_bin_len, ng_core_img_len;
 
-/* the upscaler's blob and the controller's (core/padstub.c) share one place in the code padding, the controller's on
- * the next aligned byte: the rows of the game's menu keep clear of both with the search they already make for the
- * upscaler's (loader/gametab.c) */
+/* the upscaler's piece of code: its blob, then the size blob of the live render (common/ng_live.h) */
+static unsigned apply_piece_len(void)
+{
+    return ng_live_stub_offset(ng_applystub_bin_len) + ng_sizestub_bin_len;
+}
+
+/* the upscaler's piece and the controller's blob (core/padstub.c) share one place in the code padding, the
+ * controller's on the next aligned byte after the piece: the rows of the game's menu keep clear of all of it with the
+ * search they already make for the upscaler's (loader/gametab.c) */
 static uint32_t pad_blob_at(void)
 {
-    return (ng_applystub_bin_len + NG_PLACE_ALIGN - 1) / NG_PLACE_ALIGN * NG_PLACE_ALIGN;
+    return (apply_piece_len() + NG_PLACE_ALIGN - 1) / NG_PLACE_ALIGN * NG_PLACE_ALIGN;
 }
 
 static uint32_t apply_room(void)
@@ -129,6 +136,36 @@ static int ui_rd(pid_t pid, uint64_t at, void *buf, size_t n)
     return ng_access_rd(&ui_acc, pid, at, buf, n) == 0 ? 0 : -1;
 }
 
+/* rd for the live render (loader/live.c): the same rules, its own counts, no black box line. Its pointers (the heat
+ * haze's image three pointers away) may lead nowhere for a moment while the game re-makes its images */
+static struct ng_access live_acc = { .os = &access_os };
+
+static int live_rd(pid_t pid, uint64_t at, void *buf, size_t n)
+{
+    if (pid == gone_pid)
+        return -1;
+    return ng_access_rd(&live_acc, pid, at, buf, n) == 0 ? 0 : -1;
+}
+
+/* the heat haze's image is written by the system's debugger call only: its access never takes the page-table way
+ * (a stop it does not count as held, no write into a running game), which would ignore the page protection that
+ * ps5-mvfg checks there (loader/live.c). The fence is asked for each call, as for every write */
+static int never_held(pid_t pid)
+{
+    (void)pid;
+    return 0;
+}
+static const struct ng_access_os sys_only_os = { mdbg_copyout, mdbg_copyin, kernel_proc_copyout, kernel_proc_copyin,
+                                                 never_held, gone, proc_ok };
+static struct ng_access sys_acc = { .os = &sys_only_os };
+
+static int live_wr_sys(pid_t pid, uint64_t at, const void *buf, size_t n)
+{
+    if (pid == gone_pid || !ng_fence_ok(&acc.fence, pid, live_rd, gone))
+        return -1;
+    return ng_access_wr(&sys_acc, live_rd, pid, at, buf, n) == 0 ? 0 : -1;
+}
+
 /* the game ended: gone or on its way out, or the fence's word was read and is not NG's any more (a word that could not
  * be read is no proof: loader/fence.h). From then on nothing goes into it */
 static int game_ended(pid_t pid)
@@ -145,7 +182,11 @@ int ng_inject_access_status(char *out, size_t cap)
     const size_t room = cap - (size_t)a - (size_t)b;
     const int c = room ? snprintf(out + a + b, room, "game_access_ui=reads %u, read failures %u (the UI layer's and the frame "
                                   "step count's pointer probes: some fail by design)\n", ui_acc.reads, ui_acc.read_fails) : 0;
-    return a + b + (c > 0 && (size_t)c < room ? c : 0);
+    const size_t at = (size_t)a + (size_t)b + (c > 0 && (size_t)c < room ? (size_t)c : 0), left = cap - at;
+    const int d = left ? snprintf(out + at, left, "game_access_live=reads %u, read failures %u; the heat haze's writes by the "
+                                  "system's call %u pieces, failed %u (the page-table way not used)\n", live_acc.reads,
+                                  live_acc.read_fails, sys_acc.writes_system, sys_acc.write_fails) : 0;
+    return (int)at + (d > 0 && (size_t)d < left ? d : 0);
 }
 
 /* a write never crosses a page border in one piece, and is read back. Into a fenced game (one whose core may run:
@@ -987,6 +1028,25 @@ look:
     return NG_INJ_OK;
 }
 
+/* the live render's ways into the game (loader/live.c): its writes go in with the game held, as the probe's own */
+static pid_t live_pid;
+static long long live_pid_start;
+
+static int live_hold(void)
+{
+    return hold(live_pid, live_pid_start);
+}
+
+static void live_resume(void)
+{
+    resume(live_pid);
+}
+
+static void live_note(const char *line)
+{
+    ng_bb("%s", line);
+}
+
 int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct ng_cfg *cfg,
                     int (*tick)(struct ng_inject_result *r, struct ng_cfg *cfg))
 {
@@ -1007,6 +1067,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         STOP(NG_INJ_INTERNAL, NG_STALE_WHY);
     if (!base)
         STOP(NG_INJ_NO_GAME, "the game's base address is not known to the system");
+    live_pid = pid, live_pid_start = pid_start;
+    const struct ng_live_io live = { pid, base, live_rd, wr, live_wr_sys, live_hold, live_resume, sleep_ms, live_note };
 
     /* 2 */
     uint8_t jump[6];
@@ -1066,8 +1128,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     if (place) {
         memset(pad + (place - game->pad_lo), 0xcc, ng_stub_bin_len); /* taken, for the second search */
         apply_place = ng_place(game, pad, apply_room());
-        if (!apply_place) { /* the upscaler's blob alone: frame generation keeps its place, Anti-Lag goes */
-            apply_place = ng_place(game, pad, ng_applystub_bin_len);
+        if (!apply_place) { /* the upscaler's piece alone: frame generation keeps its place, Anti-Lag goes */
+            apply_place = ng_place(game, pad, apply_piece_len());
             if (apply_place && pad_slot) {
                 pad_slot = 0;
                 snprintf(r->pad_why, sizeof r->pad_why, "no room for its blob in the game's code padding");
@@ -1075,9 +1137,15 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         }
     }
     free(pad);
+    /* an earlier run's live render block stays while the game's size entry points into that run's piece, which stays
+     * in the padding for the game's life (loader/live.c): there may be no room for a second piece then */
+    uint64_t live_magic = 0;
+    const int live_kept = rd(pid, shared_at + NG_LIVE_OFFSET, &live_magic, 8) == 0 && live_magic == NG_LIVE_MAGIC;
     if (!place || !apply_place)
-        STOP(NG_INJ_NO_ROOM, "no free place of %u bytes in the game's code padding (other mods use it)",
-             place ? ng_applystub_bin_len : ng_stub_bin_len);
+        STOP(NG_INJ_NO_ROOM, "no free place of %u bytes in the game's code padding (%s)",
+             place ? apply_piece_len() : ng_stub_bin_len,
+             live_kept ? "an earlier run's live render piece stays there for the game's life: start the game again"
+                       : "other mods use it");
     const uint64_t stub_at = base + place, apply_stub_at = base + apply_place, apply_at = shared_at + NG_APPLY_OFFSET;
     const uint64_t pad_stub_at = apply_stub_at + pad_blob_at(), pad_at = shared_at + NG_PAD_OFFSET;
 
@@ -1216,15 +1284,25 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     ok = ok && wr(pid, slot, &stub_at, 8) == 0;
     /* the upscaler's entry, when it is one the profile knows: its blob only notes what the game passes */
     uint64_t apply_slot = 0, apply_original = 0;
-    if (ok && r->upscaler_which >= 0 && ng_applystub_bin_len <= 0x200) {
-        uint8_t blob[0x200];
-        const uint64_t mark = NG_APPLYSTUB_PLACEHOLDER;
-        int marks = 0;
+    if (ok && r->upscaler_which >= 0 && apply_piece_len() <= 0x400) {
+        /* the piece: the upscaler's blob, then the live render's size blob (it goes in now, its entry only with the
+         * setting live_taa: loader/live.c) */
+        uint8_t blob[0x400];
+        const uint64_t mark = NG_APPLYSTUB_PLACEHOLDER, size_mark = NG_SIZESTUB_PLACEHOLDER, live_at = shared_at + NG_LIVE_OFFSET;
+        const unsigned size_off = ng_live_stub_offset(ng_applystub_bin_len);
+        int marks = 0, size_marks = 0;
+        memset(blob, 0, sizeof blob);
         memcpy(blob, ng_applystub_bin, ng_applystub_bin_len);
+        memcpy(blob + size_off, ng_sizestub_bin, ng_sizestub_bin_len);
         for (unsigned i = 0; i + 8 <= ng_applystub_bin_len; i++)
             if (!memcmp(blob + i, &mark, 8)) {
                 memcpy(blob + i, &apply_at, 8);
                 marks++;
+            }
+        for (unsigned i = size_off; i + 8 <= apply_piece_len(); i++)
+            if (!memcmp(blob + i, &size_mark, 8)) {
+                memcpy(blob + i, &live_at, 8);
+                size_marks++;
             }
         apply_slot = base + r->upscaler_table + 8ull * game->upscaler_slot;
         apply_original = base + r->upscaler_apply;
@@ -1235,9 +1313,14 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         for (int i = 0; i < 2 && !a.fov_object; i++) /* camera cuts by the field of view: core/scene.c */
             if (game->upscaler[i].fov_last)
                 a.fov_object = base + game->upscaler[i].object, a.fov_last = game->upscaler[i].fov_last;
-        ng_bb_nosync("probe: about to hook the upscaler's entry at %#llx", (unsigned long long)apply_slot);
-        if (marks == 1 && rd(pid, apply_slot, &now, 8) == 0 && now == apply_original && wr(pid, apply_at, &a, sizeof a) == 0 &&
-            wr(pid, apply_stub_at, blob, ng_applystub_bin_len) == 0 && wr(pid, apply_slot, &apply_stub_at, 8) == 0)
+        /* the live render's block, and in `a` the LOD bias's places, when the game's code is as NG knows it */
+        if (marks == 1 && size_marks == 1)
+            r->live = ng_live_begin(game, &live, r->upscaler_which, live_at, apply_stub_at + size_off, &a);
+        ng_bb_nosync("probe: about to hook the upscaler's entry at %#llx (live render %s)", (unsigned long long)apply_slot,
+                     r->live ? "usable" : "not used");
+        if (marks == 1 && size_marks == 1 && rd(pid, apply_slot, &now, 8) == 0 && now == apply_original &&
+            wr(pid, apply_at, &a, sizeof a) == 0 && wr(pid, apply_stub_at, blob, apply_piece_len()) == 0 &&
+            wr(pid, apply_slot, &apply_stub_at, 8) == 0)
             r->apply_hooked = 1;
         /* the game's UI layer: the core notes where the render thread's words go on, this loader looks there */
         if (r->apply_hooked)
@@ -1410,6 +1493,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 rd(pid, apply_at, &r->apply, sizeof r->apply);
             if (r->pad_hooked)
                 rd(pid, pad_at, &r->pad, sizeof r->pad);
+            if (r->apply_hooked)
+                ng_live_tick(game, &live, cfg, apply_at, &r->apply); /* the live render, LOD bias, heat haze */
             if (r->ui_on)
                 ng_ui_poll(game, pid, shared_at + NG_UI_OFFSET, ui_rd, wr, NG_UI_REMEMBER_PATH, &r->ui);
             rd(pid, shared_at + NG_HITCH_OFFSET, &r->hitch, sizeof r->hitch); /* loader/hitch.c */
@@ -1516,13 +1601,21 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         }
     }
 
+    /* the live render back to the size the game started with, while the game still runs (loader/live.c) */
+    if (r->apply_hooked)
+        ng_live_end(game, &live, apply_at);
+
     /* take the hook out: the slot gets its old value. A thread of the game may be inside the stub at that
      * moment, so its bytes stay for a while: a flip takes milliseconds. Then the stub's place and the shared
-     * block are cleared, so the game's padding and spare data are as they were. */
+     * block are cleared, so the game's padding and spare data are as they were. The upscaler's piece and the live
+     * render's block stay when the size entry still points into the piece (the game's images are at another size than
+     * the one it started with): for the game's life */
+    int live_free = 0;
     ng_bb("probe: about to stop pid %d to take the hook out (stopped clean %d)", (int)pid, r->stopped_clean);
     if (hold(pid, pid_start) == 0) { /* any other answer: hold() resumed the game, or sent it no signal */
         uint64_t cur = 0;
         if (!gone(pid)) {
+            live_free = ng_live_unhook(game, &live, apply_at);
             if (rd(pid, slot, &cur, 8) == 0 && cur == stub_at && wr(pid, slot, &original, 8) == 0)
                 r->hooked = 0;
             if (r->apply_hooked && rd(pid, apply_slot, &cur, 8) == 0 && cur == apply_stub_at &&
@@ -1541,7 +1634,13 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         ng_bb("probe: about to stop pid %d to clear NG's pieces", (int)pid);
         if (hold(pid, pid_start) == 0) {
             wr(pid, stub_at, zero, ng_stub_bin_len);
-            wr(pid, apply_stub_at, zero, ng_applystub_bin_len);
+            if (live_free & NG_LIVE_FREE_PIECE)
+                wr(pid, apply_stub_at, zero, apply_piece_len());
+            if (live_free & NG_LIVE_FREE_BLOCK)
+                wr(pid, shared_at + NG_LIVE_OFFSET, zero, sizeof(struct ng_live));
+            if (live_free != (NG_LIVE_FREE_PIECE | NG_LIVE_FREE_BLOCK))
+                ng_bb_nosync("probe: the game's size entry points at a blob of NG's (the live render): its piece %s, its "
+                             "block stays", live_free & NG_LIVE_FREE_PIECE ? "is an earlier run's" : "stays");
             wr(pid, apply_at, zero, sizeof(struct ng_apply));
             if (pad_slot)
                 wr(pid, pad_stub_at, zero, ng_padstub_bin_len);

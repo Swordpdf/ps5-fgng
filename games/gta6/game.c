@@ -37,6 +37,36 @@ const struct ng_game ng_game_gta6 = {
     .budget_value = 0x185c00000ull,
     .budget_lowered = 0x145c00000ull,
 
+    /* The live render and output: ps5-mvfg's places (Sword: m3b3/upscale_live.inc, lod_bias.inc, mvview.inc), each
+     * checked in a dump of this version (2026-12-09). The fallback upscaler (the game's TAA): table 0xa34c4e0, entry 10
+     * = 0x62eadc0 (vbroadcastss of the float 2/3 at 0x9c7b9ec, then 8 bytes stored at +0x90: render and post-chain
+     * scale). The reset 0x852fa50 runs on the game's render thread: 0xe3bdd41 = 1 (0x852faad), the reset table's
+     * listeners while 0xe3bdd40 is 1 (0x852fd70..0x852fda5), then both bytes 0 (0x852fdb0, 0x852fddb). The game's own
+     * request stores 1 into 0xe3bdd40 only while 0xe38418c is 1 (0x3f712d5..0x3f712e4). The kind in use is compared
+     * with the one wanted and stored at 0x64b09ef / 0x64b0a47 (6: the fallback). The apply reads the LOD mode at +0xa8
+     * (0x62ebac5), with mode 1 makes the bias from the render and output widths at +0x44 and +0x4c (0x62ecda5) and
+     * stores it at 0xe392a48 (0x62ecde5). The heat haze's three 1/8-size targets 0xbf0dc78 / 80 / 88 are freed together
+     * and set to 0 (0x3865230, 0x64b32eb); the second one's memory is left as the freed images held it (ps5-mvfg #194).
+     * The proofs: the bytes of those reads and writes */
+    .live = {
+        .upscaler = 1, .size_slot = 10, .size_fn = 0x062eadc0,
+        .kind = 0x0b3d2158, .kind_this = 6,
+        .reset_pending = 0x0e3bdd40, .in_reset = 0x0e3bdd41, .renderer_up = 0x0e38418c,
+        .lod_now = 0x0e392a48, .haze = 0x0bf0dc80,
+        .scales = 0x90, .sizes = 0x44, .lod_mode = 0xa8,
+        .proof = {
+            { 0x0852f9a0, 8, { 0xc6, 0x05, 0x99, 0xe3, 0xe8, 0x05, 0x01, 0xc3 } }, /* movb [0xe3bdd40], 1; ret */
+            { 0x0852faad, 7, { 0xc6, 0x05, 0x8d, 0xe2, 0xe8, 0x05, 0x01 } },       /* movb [0xe3bdd41], 1 */
+            { 0x0852fd70, 7, { 0x80, 0x3d, 0xc9, 0xdf, 0xe8, 0x05, 0x01 } },       /* cmpb [0xe3bdd40], 1 */
+            { 0x03f712d5, 7, { 0x80, 0x3d, 0xb0, 0x2e, 0x41, 0x0a, 0x01 } },       /* cmpb [0xe38418c], 1 */
+            { 0x064b0a47, 6, { 0x89, 0x05, 0x0b, 0x17, 0xf2, 0x04 } },             /* mov [0xb3d2158], eax */
+            { 0x062ebac5, 7, { 0x41, 0x8b, 0x86, 0xa8, 0x00, 0x00, 0x00 } },       /* mov eax, [r14 + 0xa8] */
+            { 0x062ecda5, 8, { 0xc4, 0xc1, 0x7a, 0x2a, 0x46, 0x44, 0xc4, 0xc1 } }, /* vcvtsi2ss [r14 + 0x44]; [r14 + 0x4c] */
+            { 0x062ecde5, 8, { 0xc5, 0xfa, 0x11, 0x05, 0x5b, 0x5c, 0x0a, 0x08 } }, /* vmovss [0xe392a48], xmm0 */
+            { 0x03865234, 7, { 0x48, 0x8b, 0x3d, 0x45, 0x8a, 0x6a, 0x08 } },       /* mov rdi, [0xbf0dc80] */
+        },
+    },
+
     /* "60 FPS" by Criminal, as ps5-mvfg ships it (its patches/PPSA38500.xml, less its 0x400000 base): the game's
      * two writes of its frame step are taken out, and the step (1/30 s) is made tiny. What then holds the frame
      * rate is the display: the game's own flip rate, or NG's pacing while it shows added frames */

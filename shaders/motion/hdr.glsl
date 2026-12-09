@@ -3,8 +3,10 @@
 //
 // A 10-bit pixel has two bits of alpha, and the game leaves 3 everywhere: there is no UI mark (ui.glsl). ps5-mvfg
 // then tells its HUD by place: the minimap's panel and the blips on its rim, with the HUD taken as always up (his
-// AUTO preset sets "HUD ALWAYS" with HDR output; NG has no HUD check yet). Its boxes for the money, the bars and
-// the pop-ups need that check (mvfg.comp pass 7): not here yet. The numbers are his (mvfg.comp, the minimap rules
+// AUTO preset sets "HUD ALWAYS" with HDR output, as NG's: loader/preset.c; NG's HUD check reads the 8-bit mark, so it
+// does not run with 10-bit buffers, and his 10-bit one, the rim tests, is not ported). Its boxes for the money, the
+// bars and the pop-ups need that check (mvfg.comp pass 7): not here yet. Not with the exact UI masks on, nor with the
+// setting hud 2 (resolve.comp: hudRules). The numbers are his (mvfg.comp, the minimap rules
 // with map_up), in positions of a 3840 x 2160 picture scaled by k.
 // Needs: older / newer, on_minimap() (hold.glsl), mx3(), ad3().
 

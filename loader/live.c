@@ -1,0 +1,644 @@
+/* live.c - the render size and the output changed while the game runs, the texture LOD bias below the output, and the
+ * heat haze's input cleared after a reset: ps5-mvfg's Upscaling page (Sword: m3b3/upscale_live.inc, lod_bias.inc).
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * His method, his order. The game's own TAA upscaler sets its render and post-chain scales in one entry of its table
+ * (the profile's live.size_slot). With live_taa the loader points that entry at the size blob (core/sizestub.c), which
+ * puts the wanted scales over the game's own, and takes a new mode only inside the game's device reset. The loader
+ * asks for that reset as the game's own setter does (one byte, 1), only while the renderer is up, no reset is asked
+ * for or running and the TAA upscaler is the one in use; the game's render thread does the rest at a point of its
+ * own. A reset that did not take the mode (no call of the entry inside it) is asked again: 3 one after another, then
+ * one every 5 s, 15 in all. live_taa 0: first back to the size the game started with (the same way), then the game's
+ * own entry back; when the resets do not take it, the blob stays in, passing the size the images were made with, until
+ * a later reset of the game's own takes it. The game's images re-made at another size are a new set for the core
+ * (core/motion.c: the words of its images change), so no frame is made across a reset.
+ *
+ * His render rows: 1440p (as the game started), 1080p (1/2 of the 3840-wide display), 720p (1/3), only when the game
+ * started at 1440p or 1080p, never above the size it started with. His output rows: 1440p, or the display's size (post
+ * chain 1.0: 4K on a 4K TV, 1080p on a 1080p TV) only when the game started at its own 2/3 and 2/3; at the display's
+ * size the render is 1/2 of it at most.
+ *
+ * The texture LOD bias (lod_bias) is the upscaler's blob's (core/applystub.c): this file only says it is wanted.
+ *
+ * The heat haze (his #194): a reset frees the haze's 1/8-size targets and makes them again without clearing their
+ * memory; the second one is the distortion input and nothing writes it, so after some resets far detail turned to
+ * "wavy glass". Once after each change of that image (its object, its memory, or a reset of NG's), when it is a
+ * single-level 2D image without compression of at most 8 MiB, it is cleared. What NG does otherwise than he does:
+ *   - only with haze_fix=1 (off by default until a console run proves this way; his is on unless nohazefix), and only
+ *     after a reset that went through NG's blob in this run (reset_calls not 0). A game's start gets zeroed pages, so
+ *     at the game's own size there is nothing to gain. His also runs after the game's own resets (an HDR change) on
+ *     PSSR; NG's only where the live render is usable (the TAA upscaler);
+ *   - he clears it on the render thread right after the game's apply, in the same frame. Here the loader does it at
+ *     its next tick (half a second at most later; a GPU pass may already read the image then), with the game held
+ *     (SIGSTOP: a short hitch, longer for a large image: every 4 KiB piece is written and read back), after checking
+ *     again that no reset is asked for or running, that no reset went through the blob since the tick began, and
+ *     that the image is still the same one. A hold that lands inside the game's free of the image, between the free
+ *     and its pointer set to 0, still passes that check (the window is a few instructions long);
+ *   - his range check (sceKernelQueryMemoryProtection: the whole image inside one CPU read-write mapping) is a call of
+ *     the game's own process; the loader cannot make it. Instead the image is written by the system's debugger call
+ *     only, never by the page-table way (loader/access.h), which ignores page protection: that call refuses a page
+ *     that is not mapped, not one of a neighbour's mapping. Where it cannot write (firmware 11.60 is seen so),
+ *     nothing is cleared and status.txt says so.
+ *
+ * Writes into the game (the size entry, the reset byte, the haze's image) are made with the game held. Every place is
+ * the profile's, used only when the profile's proofs hold (games/gta6/game.c).
+ */
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "live.h"
+#include "preset.h"
+
+#define TRIES_FAST 3   /* resets asked for one mode, one after another */
+#define TRIES_SLOW 12  /* then one every SLOW_TICKS, before giving up */
+#define SLOW_TICKS 10u /* 5 s of ticks */
+#define HAZE_MAX   (8u << 20)
+#define END_WAIT_MS 6000u
+
+static struct {
+    int usable;               /* the proofs held, the size entry was the game's, struct ng_live went in */
+    char why[160];            /* why not */
+    uint64_t block_at, stub_at, slot_at, original, object;
+    unsigned tick;
+    /* the game as it started (read once, with the entry the game's) */
+    int ready;
+    uint32_t top, top_h, post0;
+    int out_ok, render_ok;
+    char ready_said[300];
+    /* the entry and the mode */
+    int hooked, removing, stuck;
+    uint64_t mode;            /* the wanted mode, as written into struct ng_live */
+    int tries;
+    unsigned next_try;
+    int req_open;
+    uint64_t req_calls;       /* reset_calls when the reset was asked for */
+    unsigned asked, ran, untaken;
+    struct ng_live seen;      /* the block as last read */
+    uint32_t sizes[4], scales[2];
+    /* the heat haze */
+    uint64_t hz_gen;
+    unsigned hz_n;
+    uint32_t hz_why, hz_w, hz_h, hz_fmt, hz_sw;
+    uint64_t hz_bytes, hz_nonzero, hz_base;
+    /* the LOD bias */
+    int lod_places;
+    uint8_t lod_sent;
+    struct ng_apply lod;      /* the apply block's last copy */
+    uint32_t lod_now;
+    /* the start */
+    char start_said[200];
+} L;
+
+static void note(const struct ng_live_io *io, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void note(const struct ng_live_io *io, const char *fmt, ...)
+{
+    if (!io->note)
+        return;
+    char line[300];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    io->note(line);
+}
+
+static int rd_at(const struct ng_live_io *io, uint64_t at, void *buf, size_t n)
+{
+    return io->rd(io->pid, at, buf, n);
+}
+
+static int wr_at(const struct ng_live_io *io, uint64_t at, const void *buf, size_t n)
+{
+    return io->wr(io->pid, at, buf, n);
+}
+
+static const char *mode_name(uint64_t m)
+{
+    const uint32_t r = (uint32_t)m, post = (uint32_t)(m >> 32);
+    if (post)
+        return r == NG_LIVE_THIRD ? "the display's size out, 1/3 in" : "the display's size out, 1/2 in";
+    return r == NG_LIVE_HALF ? "1080p" : r == NG_LIVE_THIRD ? "720p" : "as the game started";
+}
+
+int ng_live_begin(const struct ng_game *g, const struct ng_live_io *io, int which, uint64_t block_at, uint64_t stub_at,
+                  struct ng_apply *a)
+{
+    /* kept: the heat haze's last image (the same game may be probed again) and what the game's start did */
+    const uint64_t keep_hz = L.hz_gen;
+    char said[sizeof L.start_said];
+    memcpy(said, L.start_said, sizeof said);
+    memset(&L, 0, sizeof L);
+    L.hz_gen = keep_hz;
+    memcpy(L.start_said, said, sizeof said);
+    const struct ng_live_places *v = &g->live;
+    if (!v->size_slot) {
+        snprintf(L.why, sizeof L.why, "not known for this game");
+        return 0;
+    }
+    if (which != (int)v->upscaler) {
+        snprintf(L.why, sizeof L.why, "the game's TAA upscaler is not the one in use (%s): a PS5 Pro on PSSR keeps its size",
+                 which >= 0 ? g->upscaler[which].name : "not known");
+        return 0;
+    }
+    for (unsigned i = 0; i < sizeof v->proof / sizeof v->proof[0] && v->proof[i].bytes; i++) {
+        uint8_t now[8];
+        if (rd_at(io, io->base + v->proof[i].at, now, v->proof[i].bytes) != 0 ||
+            memcmp(now, v->proof[i].was, v->proof[i].bytes)) {
+            snprintf(L.why, sizeof L.why, "the game's code at %#x is not as NG knows it: nothing of the live render is used",
+                     v->proof[i].at);
+            return 0;
+        }
+    }
+    /* the texture LOD bias's places: proven above, whatever the size entry holds. The apply blob writes the mode into
+     * the object it compares the field of view with (fov_object): only when that is this upscaler's */
+    const struct ng_upscaler *u = &g->upscaler[v->upscaler];
+    if (a->fov_object == io->base + u->object) {
+        a->lod_mode = v->lod_mode, a->lod_sizes = v->sizes;
+        L.lod_places = 1;
+    } else {
+        note(io, "live: the apply block's field of view object is not the TAA upscaler's: lod_bias is not used");
+    }
+    L.slot_at = io->base + u->table + 8ull * v->size_slot;
+    L.original = io->base + v->size_fn;
+    L.object = io->base + u->object;
+    uint64_t now = 0;
+    if (rd_at(io, L.slot_at, &now, 8) != 0 || now != L.original) {
+        /* an earlier run's blob may still be in, with its block: neither is touched */
+        snprintf(L.why, sizeof L.why, "the size entry holds %#llx, not the game's function %#llx: left as it is",
+                 (unsigned long long)now, (unsigned long long)L.original);
+        return 0;
+    }
+    struct ng_live b;
+    memset(&b, 0, sizeof b);
+    b.magic = NG_LIVE_MAGIC;
+    b.fn_original = L.original;
+    b.object = L.object;
+    b.in_reset = io->base + v->in_reset;
+    b.scales = v->scales;
+    if (wr_at(io, block_at, &b, sizeof b) != 0) {
+        snprintf(L.why, sizeof L.why, "its block could not be written");
+        return 0;
+    }
+    L.block_at = block_at, L.stub_at = stub_at;
+    L.usable = 1;
+    return 1;
+}
+
+/* the game's state as the reset request needs it */
+struct game_now {
+    uint8_t up, pending, in_reset;
+    uint32_t kind;
+    uint64_t active, slot;
+};
+
+static int game_now(const struct ng_game *g, const struct ng_live_io *io, struct game_now *n)
+{
+    const struct ng_live_places *v = &g->live;
+    memset(n, 0, sizeof *n);
+    return rd_at(io, io->base + v->renderer_up, &n->up, 1) == 0 && rd_at(io, io->base + v->reset_pending, &n->pending, 1) == 0 &&
+                   rd_at(io, io->base + v->in_reset, &n->in_reset, 1) == 0 && rd_at(io, io->base + v->kind, &n->kind, 4) == 0 &&
+                   rd_at(io, io->base + g->upscaler_active, &n->active, 8) == 0 && rd_at(io, L.slot_at, &n->slot, 8) == 0
+               ? 0
+               : -1;
+}
+
+/* the reset can be asked for now: ps5-mvfg's ul_request_reset */
+static int reset_allowed(const struct ng_game *g, const struct game_now *n)
+{
+    return n->up == 1 && !n->pending && !n->in_reset && n->kind == g->live.kind_this && n->active == L.object;
+}
+
+/* the game's own reset asked for, as its setter does: with the game held, the conditions read again first */
+static int ask_reset(const struct ng_game *g, const struct ng_live_io *io, const char *why)
+{
+    if (io->hold() != 0)
+        return 0;
+    struct game_now n;
+    const uint8_t one = 1;
+    const int ok = game_now(g, io, &n) == 0 && reset_allowed(g, &n) &&
+                   wr_at(io, io->base + g->live.reset_pending, &one, 1) == 0;
+    io->resume();
+    if (!ok)
+        return 0;
+    L.req_open = 1;
+    L.req_calls = L.seen.reset_calls;
+    L.asked++;
+    note(io, "live: the game's reset asked for (%s): wanted %s, images made with %s", why, mode_name(L.mode),
+         mode_name(L.seen.applied));
+    return 1;
+}
+
+/* the wanted mode into struct ng_live, with the game held: a thread inside a reset of the game's own never reads half
+ * of it */
+static int put_mode(const struct ng_live_io *io, uint64_t m)
+{
+    if (io->hold() != 0)
+        return 0;
+    const int ok = wr_at(io, L.block_at + offsetof(struct ng_live, want), &m, 8) == 0;
+    io->resume();
+    return ok;
+}
+
+/* the size entry from `from` to `to`, with the game held */
+static int set_entry(const struct ng_live_io *io, uint64_t from, uint64_t to)
+{
+    if (io->hold() != 0)
+        return 0;
+    uint64_t now = 0;
+    const int ok = rd_at(io, L.slot_at, &now, 8) == 0 && now == from && wr_at(io, L.slot_at, &to, 8) == 0;
+    io->resume();
+    return ok;
+}
+
+/* the game as it started: read once, with the entry still the game's (ps5-mvfg's ul_install) */
+static void read_start(const struct ng_game *g, const struct ng_live_io *io, const struct game_now *n)
+{
+    if (!reset_allowed(g, n) || n->slot != L.original)
+        return;
+    const uint32_t s = L.scales[0], h = L.sizes[1];
+    if (s < 0x3e000000u || s > NG_LIVE_ONE || h < 360u || h > 2160u) { /* 0.125 to 1.0, a height that makes sense */
+        snprintf(L.ready_said, sizeof L.ready_said, "the game's render scale %#x and height %u look wrong: not used", s, h);
+        return;
+    }
+    L.top = s, L.top_h = h, L.post0 = L.scales[1];
+    L.out_ok = s == NG_LIVE_TWO_THIRDS && L.post0 == NG_LIVE_TWO_THIRDS;
+    L.render_ok = h == 1440u || h == 1080u;
+    if (wr_at(io, L.block_at + offsetof(struct ng_live, top), &L.top, 4) != 0)
+        return;
+    L.ready = 1;
+    snprintf(L.ready_said, sizeof L.ready_said, "the game started at render %ux%u, output %ux%u (scales %#x / %#x)%s%s",
+             L.sizes[0], L.sizes[1], L.sizes[2], L.sizes[3], s, L.post0,
+             L.render_ok ? "" : "; live_render: not at this start (not started at 1440p or 1080p)",
+             L.out_ok ? "" : "; live_output: not at this start (not started at the game's own 1440p)");
+    note(io, "live: ready: %s", L.ready_said);
+}
+
+/* the mode the settings ask for: ps5-mvfg's ul_switch_mode */
+static uint64_t mode_wanted(const struct ng_cfg *cfg)
+{
+    const int out4k = L.out_ok && NG_SW(cfg, live_output) == 1;
+    int r = L.render_ok ? NG_SW(cfg, live_render) : 0;
+    if (r == 1 && L.top_h == 1080u)
+        r = 0; /* the size it started with */
+    if (out4k && r == 0)
+        r = 1; /* 4K: 1080p in at most, one mode for the same images */
+    uint32_t bits = r == 1 ? NG_LIVE_HALF : r == 2 ? NG_LIVE_THIRD : 0;
+    if (bits > L.top)
+        bits = 0;
+    return bits | (uint64_t)(out4k ? NG_LIVE_ONE : 0u) << 32;
+}
+
+/* the heat haze's input: ps5-mvfg's ul_haze_after_reset */
+static uint32_t hz_bpp(uint32_t f)
+{
+    return f == 0u ? 0u : f <= 6u ? 1u : f <= 19u ? 2u : f <= 61u ? 4u : f <= 71u ? 8u : (f >= 75u && f <= 77u) ? 16u : 0u;
+}
+
+/* level 0 in whole swizzle blocks (256 B / 4 KiB / 64 KiB; a 2D block is 2^ceil(n/2) x 2^floor(n/2) texels,
+ * n = log2(block bytes / texel bytes)); 0: linear or a mode not handled */
+static uint64_t hz_size(uint32_t w, uint32_t h, uint32_t bpp, uint32_t sw)
+{
+    uint32_t lb = 0;
+    if (sw >= 1u && sw <= 3u)
+        lb = 8;
+    else if ((sw >= 4u && sw <= 7u) || (sw >= 20u && sw <= 23u))
+        lb = 12;
+    else if ((sw >= 8u && sw <= 11u) || (sw >= 16u && sw <= 19u) || (sw >= 24u && sw <= 27u))
+        lb = 16;
+    const uint32_t eb = bpp == 1u ? 0u : bpp == 2u ? 1u : bpp == 4u ? 2u : bpp == 8u ? 3u : bpp == 16u ? 4u : 99u;
+    if (!lb || eb > lb)
+        return 0;
+    const uint32_t n = lb - eb, bw = 1u << ((n + 1u) / 2u), bh = 1u << (n / 2u);
+    return (uint64_t)((w + bw - 1u) / bw * bw) * (uint64_t)((h + bh - 1u) / bh * bh) * bpp;
+}
+
+/* an image object's 8 descriptor words, three pointers away (object +8, +0x28, +0x18), as the game reads them */
+static int image_words(const struct ng_live_io *io, uint64_t obj, uint64_t *desc, uint32_t t[8])
+{
+    uint64_t p = obj;
+    static const uint32_t step[3] = { 8, 0x28, 0x18 };
+    for (int i = 0; i < 3; i++)
+        if (!p || rd_at(io, p + step[i], &p, 8) != 0)
+            return -1;
+    *desc = p;
+    return p && rd_at(io, p, t, 32) == 0 ? 0 : -1;
+}
+
+static const char *const hz_said[] = { "cleared", "not a single-level 2D image", "format or layout not handled",
+                                       "compressed", "larger than 8 MiB", "a read of it failed",
+                                       ("not written: the system's debugger call did not take it (the page-table way "
+                                        "is not used for it)") };
+enum { HZ_SAID = sizeof hz_said / sizeof hz_said[0] };
+
+static void haze(const struct ng_game *g, const struct ng_live_io *io, const struct ng_cfg *cfg, const struct game_now *n)
+{
+    /* off, or no reset through NG's blob yet: nothing (an image that changed meanwhile is looked at once it is on) */
+    if (NG_SW(cfg, haze_fix) != 1 || !L.seen.reset_calls || n->pending || n->in_reset)
+        return;
+    uint64_t obj = 0, desc = 0;
+    uint32_t t[8];
+    if (rd_at(io, io->base + g->live.haze, &obj, 8) != 0 || !obj || image_words(io, obj, &desc, t) != 0)
+        return;
+    const uint64_t gen = obj ^ (((uint64_t)t[1] << 32 | t[0]) << 3) ^ (L.seen.reset_calls << 47);
+    if (gen == L.hz_gen)
+        return;
+    const uint64_t base = ((uint64_t)(t[1] & 0xffu) << 32 | t[0]) << 8;
+    const uint64_t meta = ((uint64_t)t[7] << 8 | (t[6] >> 24)) << 8;
+    const uint32_t w = ((t[1] >> 30) | ((t[2] & 0xfffu) << 2)) + 1u, h = ((t[2] >> 14) & 0x3fffu) + 1u;
+    const uint32_t fmt = (t[1] >> 20) & 0x1ffu, sw = (t[3] >> 20) & 0x1fu;
+    const uint64_t bytes = hz_size(w, h, hz_bpp(fmt), sw);
+    uint32_t why = 0;
+    uint64_t nonzero = 0;
+    if ((t[3] >> 28) != 9u || ((t[3] >> 12) & 0xffu) != 0u || !base || w > 4096u || h > 4096u)
+        why = 1; /* not 2D, or base / last level not 0 */
+    else if (!bytes)
+        why = 2;
+    else if (meta || ((t[6] >> 21) & 1u))
+        why = 3;
+    else if (bytes > HAZE_MAX)
+        why = 4;
+    else {
+        if (io->hold() != 0)
+            return; /* asked again at the next tick */
+        struct game_now again;
+        uint64_t obj2 = 0, desc2 = 0, calls = 0;
+        uint32_t t2[8];
+        if (game_now(g, io, &again) != 0 || again.pending || again.in_reset ||
+            rd_at(io, L.block_at + offsetof(struct ng_live, reset_calls), &calls, 8) != 0 || calls != L.seen.reset_calls ||
+            rd_at(io, io->base + g->live.haze, &obj2, 8) != 0 || obj2 != obj || image_words(io, obj2, &desc2, t2) != 0 ||
+            desc2 != desc || memcmp(t2, t, sizeof t)) {
+            io->resume();
+            return; /* a reset came in between: looked at again */
+        }
+        static uint64_t chunk[8192]; /* 64 KiB */
+        static const uint64_t zero[8192];
+        for (uint64_t o = 0; o < bytes && !why; o += sizeof chunk) {
+            const size_t part = bytes - o < sizeof chunk ? (size_t)(bytes - o) : sizeof chunk;
+            if (rd_at(io, base + o, chunk, part) != 0) {
+                why = 5;
+                break;
+            }
+            for (size_t i = 0; i < part / 8; i++)
+                nonzero += chunk[i] != 0;
+            if (io->wr_sys(io->pid, base + o, zero, part) != 0)
+                why = 6; /* the pieces before it are cleared */
+        }
+        io->resume();
+    }
+    L.hz_gen = gen;
+    L.hz_n++;
+    L.hz_why = why, L.hz_w = w, L.hz_h = h, L.hz_fmt = fmt, L.hz_sw = sw, L.hz_bytes = bytes, L.hz_nonzero = nonzero;
+    L.hz_base = base;
+    note(io, "live: the heat haze's input %ux%u (format %u, layout %u, %llu bytes): %s; %llu of %llu words were not 0", w,
+         h, fmt, sw, (unsigned long long)bytes, hz_said[why], (unsigned long long)nonzero, (unsigned long long)(bytes / 8));
+}
+
+/* the block, the object's sizes and scales */
+static int read_block(const struct ng_game *g, const struct ng_live_io *io)
+{
+    return rd_at(io, L.block_at, &L.seen, sizeof L.seen) == 0 && L.seen.magic == NG_LIVE_MAGIC &&
+                   rd_at(io, L.object + g->live.sizes, L.sizes, sizeof L.sizes) == 0 &&
+                   rd_at(io, L.object + g->live.scales, L.scales, sizeof L.scales) == 0
+               ? 0
+               : -1;
+}
+
+static void lod_tick(const struct ng_game *g, const struct ng_live_io *io, const struct ng_cfg *cfg, uint64_t apply_at,
+                     const struct ng_apply *a)
+{
+    if (!L.lod_places)
+        return;
+    if (a)
+        L.lod = *a;
+    const uint8_t want = (uint8_t)(NG_SW(cfg, lod_bias) == 1);
+    if (want != L.lod_sent && wr_at(io, apply_at + offsetof(struct ng_apply, lod_want), &want, 1) == 0) {
+        L.lod_sent = want;
+        note(io, "live: texture detail %s", want ? "AUTO (below the output)" : "the game's own");
+    }
+    rd_at(io, io->base + g->live.lod_now, &L.lod_now, 4);
+}
+
+void ng_live_tick(const struct ng_game *g, const struct ng_live_io *io, const struct ng_cfg *cfg, uint64_t apply_at,
+                  const struct ng_apply *a)
+{
+    L.tick++;
+    lod_tick(g, io, cfg, apply_at, a);
+    if (!L.usable)
+        return;
+    struct game_now n;
+    if (game_now(g, io, &n) != 0 || read_block(g, io) != 0)
+        return;
+    haze(g, io, cfg, &n);
+    if (!L.ready)
+        read_start(g, io, &n);
+    if (!L.ready)
+        return;
+    L.hooked = n.slot == L.stub_at;
+    /* the Upscaler setting */
+    const int taa = NG_SW(cfg, live_taa) == 1;
+    if (taa && !L.hooked) {
+        if (n.slot == L.original && set_entry(io, L.original, L.stub_at)) {
+            L.hooked = 1;
+            L.tries = 0;
+            note(io, "live: the game's TAA (live_taa=1): the size entry points at NG's blob");
+        }
+    } else if (taa && (L.removing || L.stuck)) {
+        L.removing = L.stuck = 0;
+        L.tries = 0;
+        note(io, "live: live_taa=1 again: NG's blob stays in");
+    } else if (!taa && L.hooked && !L.removing && !L.stuck) {
+        L.removing = 1;
+        L.tries = 0;
+        note(io, "live: live_taa=0: %s", L.seen.applied ? "back to the size the game started with first, then the entry"
+                                                         : "the game's entry back");
+    }
+    if (!L.hooked)
+        return;
+    const uint64_t m = L.removing || L.stuck ? 0 : mode_wanted(cfg);
+    if (m != L.mode && put_mode(io, m)) {
+        note(io, "live: %s -> %s (images made with %s)", mode_name(L.mode), mode_name(m), mode_name(L.seen.applied));
+        L.mode = m;
+        L.tries = 0;
+    }
+    /* the reset ran: the game put both bytes back to 0 */
+    if (L.req_open && !n.pending && !n.in_reset) {
+        L.req_open = 0;
+        L.ran++;
+        const int taken = L.seen.reset_calls != L.req_calls;
+        L.untaken += !taken;
+        note(io, "live: the game's reset ran: images made with %s, calls of the entry inside resets %llu%s",
+             mode_name(L.seen.applied), (unsigned long long)L.seen.reset_calls,
+             taken ? "" : " - none inside this one: the mode was not taken");
+    }
+    /* the wanted mode is not the one the images were made with: the game's reset */
+    if (!L.req_open && L.mode != L.seen.applied) {
+        if (L.tries < TRIES_FAST || (L.tries < TRIES_FAST + TRIES_SLOW && L.tick >= L.next_try)) {
+            if (ask_reset(g, io, L.tries ? "the last reset did not take the mode" : "the mode changed")) {
+                L.tries++;
+                L.next_try = L.tick + SLOW_TICKS;
+            }
+        } else if (L.tries == TRIES_FAST + TRIES_SLOW) {
+            L.tries++;
+            note(io, "live: %d resets did not take %s: no more asked until it is changed again (a reset of the game's "
+                     "own still takes it)", TRIES_FAST + TRIES_SLOW, mode_name(L.mode));
+            if (L.removing) {
+                L.removing = 0;
+                L.stuck = 1;
+                note(io, "live: live_taa=0: the size the game started with did not come back; NG's blob stays in, "
+                         "passing %s, until a reset of the game's own takes it", mode_name(L.seen.applied));
+            }
+        }
+    }
+    /* stuck, and a reset of the game's own took the size it started with after all */
+    if (L.stuck && !taa && !L.seen.applied) {
+        L.stuck = 0;
+        L.removing = 1;
+    }
+    /* live_taa 0, the images at the size the game started with, no reset asked for or running: the game's entry back */
+    if (L.removing && !L.req_open && !L.mode && !L.seen.applied && !n.pending && !n.in_reset &&
+        set_entry(io, L.stub_at, L.original)) {
+        L.hooked = L.removing = 0;
+        note(io, "live: the game's size entry is back (%llu calls through NG's blob, %llu inside resets)",
+             (unsigned long long)L.seen.calls, (unsigned long long)L.seen.reset_calls);
+    }
+}
+
+int ng_live_end(const struct ng_game *g, const struct ng_live_io *io, uint64_t apply_at)
+{
+    const uint8_t off = 0;
+    if (L.lod_places && L.lod_sent && wr_at(io, apply_at + offsetof(struct ng_apply, lod_want), &off, 1) == 0)
+        L.lod_sent = 0; /* the next call of the game's apply puts its own mode back; the stop does it if none comes */
+    if (!L.usable || !L.ready)
+        return 1;
+    struct game_now n;
+    if (game_now(g, io, &n) != 0 || n.slot != L.stub_at)
+        return 1;
+    if (L.mode && put_mode(io, 0))
+        L.mode = 0;
+    int asked = 0;
+    for (unsigned t = 0; t < END_WAIT_MS; t += 100) {
+        if (game_now(g, io, &n) != 0 || read_block(g, io) != 0)
+            break;
+        if (L.req_open && !n.pending && !n.in_reset)
+            L.req_open = 0;
+        if (!L.seen.applied && !L.mode)
+            break;
+        if (!L.req_open && asked < TRIES_FAST && ask_reset(g, io, "NG leaves"))
+            asked++;
+        io->wait_ms(100);
+    }
+    note(io, "live: NG leaves: images made with %s", mode_name(L.seen.applied));
+    return !L.seen.applied && !L.mode;
+}
+
+int ng_live_unhook(const struct ng_game *g, const struct ng_live_io *io, uint64_t apply_at)
+{
+    /* the game's own LOD bias mode back, when the blob's is in (the game's apply was not called since lod_want 0) */
+    struct ng_apply a;
+    if (rd_at(io, apply_at, &a, sizeof a) == 0 && a.magic == NG_APPLY_MAGIC && a.lod_active && a.fov_object && a.lod_mode) {
+        uint32_t mode = 0;
+        if (rd_at(io, a.fov_object + a.lod_mode, &mode, 4) == 0 && mode == 1u &&
+            wr_at(io, a.fov_object + a.lod_mode, (const void *)&a.lod_saved, 4) == 0) {
+            const uint8_t zero = 0;
+            wr_at(io, apply_at + offsetof(struct ng_apply, lod_active), &zero, 1);
+        }
+    }
+    /* what the game's size entry holds now decides, not what this run knows: an earlier run's blob may be in it */
+    const struct ng_live_places *v = &g->live;
+    if (!v->size_slot)
+        return NG_LIVE_FREE_PIECE | NG_LIVE_FREE_BLOCK;
+    const uint64_t slot_at = io->base + g->upscaler[v->upscaler].table + 8ull * v->size_slot, original = io->base + v->size_fn;
+    uint64_t now = 0;
+    if (rd_at(io, slot_at, &now, 8) != 0)
+        return 0; /* not known: everything stays */
+    if (now == original)
+        return NG_LIVE_FREE_PIECE | NG_LIVE_FREE_BLOCK;
+    if (!L.usable || now != L.stub_at)
+        return NG_LIVE_FREE_PIECE; /* another blob than this run's: it reads struct ng_live, which stays */
+    struct ng_live b;
+    if (rd_at(io, L.block_at, &b, sizeof b) != 0 || b.applied != 0 || b.want != 0)
+        return 0;
+    uint8_t pending = 1, in_reset = 1;
+    if (rd_at(io, io->base + v->reset_pending, &pending, 1) != 0 || rd_at(io, io->base + v->in_reset, &in_reset, 1) != 0 ||
+        pending || in_reset || wr_at(io, slot_at, &original, 8) != 0)
+        return 0;
+    L.hooked = 0;
+    return NG_LIVE_FREE_PIECE | NG_LIVE_FREE_BLOCK;
+}
+
+int ng_live_start(const struct ng_cfg *cfg, const char *settings_path)
+{
+    memset(&L, 0, sizeof L); /* a new game: nothing of the last one's is said */
+    int lines = 0, failed = 0;
+    const int keep = NG_SW(cfg, live_keep) == 1;
+    if (!keep) {
+        static const char *const names[] = { "live_taa", "live_render", "live_output" };
+        const int32_t now[] = { NG_SW(cfg, live_taa), NG_SW(cfg, live_render), NG_SW(cfg, live_output) };
+        for (int i = 0; i < 3; i++)
+            if (now[i]) {
+                if (ng_settings_set(settings_path, names[i], 0) == 0)
+                    lines++;
+                else
+                    failed = 1;
+            }
+    }
+    snprintf(L.start_said, sizeof L.start_said, "%s%s",
+             keep ? "live_keep=1: live_taa, live_render and live_output as they were"
+                  : "each start begins at the game's own size (live_keep=0)",
+             failed ? "; settings.txt could NOT be changed" : "");
+    return failed ? -1 : lines;
+}
+
+static int add(int n, int part, size_t cap)
+{
+    return part <= 0 ? n : (size_t)n + (size_t)part < cap ? n + part : (int)cap - 1;
+}
+
+int ng_live_status(char *out, size_t cap)
+{
+    int n = 0;
+    if (!cap)
+        return 0;
+    out[0] = 0;
+    if (L.start_said[0])
+        n = add(n, snprintf(out + n, cap - (size_t)n, "live_start=%s\n", L.start_said), cap);
+    if (!L.usable && !L.lod_places) {
+        if (L.why[0])
+            n = add(n, snprintf(out + n, cap - (size_t)n, "live=off: %s\n", L.why), cap);
+        return n;
+    }
+    if (!L.usable)
+        n = add(n, snprintf(out + n, cap - (size_t)n, "live=off: %s\n", L.why), cap);
+    else if (!L.ready)
+        n = add(n, snprintf(out + n, cap - (size_t)n, "live=waiting for the game to draw with its TAA upscaler%s%s\n",
+                            L.ready_said[0] ? "; " : "", L.ready_said), cap);
+    else
+        n = add(n, snprintf(out + n, cap - (size_t)n,
+                            "live=%s: images made with %s, wanted %s; render %ux%u, output %ux%u; resets asked %u, ran %u, "
+                            "%u of them did not take the mode%s; %s\n",
+                            L.stuck ? "stuck (live_taa=0, NG's blob stays in until a reset of the game's own)"
+                            : L.hooked ? (L.removing ? "on, going back to the size the game started with" : "on")
+                                       : "ready, off (the game's own size entry)",
+                            mode_name(L.seen.applied), mode_name(L.mode), L.sizes[0], L.sizes[1], L.sizes[2], L.sizes[3],
+                            L.asked, L.ran, L.untaken,
+                            L.tries > TRIES_FAST + TRIES_SLOW ? "; given up for this mode" : "", L.ready_said), cap);
+    if (L.lod_places) {
+        float bias;
+        memcpy(&bias, &L.lod_now, 4);
+        if (L.lod.lod_refused)
+            n = add(n, snprintf(out + n, cap - (size_t)n, "lod_bias=refused: the game's mode was %u, not 0 to 2: nothing written\n",
+                                L.lod.lod_refused - 1u), cap);
+        else
+            n = add(n, snprintf(out + n, cap - (size_t)n, "lod_bias=%s; the samplers made with %.3f; mode writes %u\n",
+                                !L.lod_sent ? "the game's own" : L.lod.lod_active ? "AUTO, in (the render is below the output)"
+                                                                                 : "AUTO, not needed (the render is the output's size)",
+                                (double)bias, (unsigned)L.lod.lod_writes), cap);
+    }
+    if (L.hz_n) {
+        n = add(n, snprintf(out + n, cap - (size_t)n, "heat_haze=%s: %ux%u, %llu bytes, %llu of %llu words were not 0 (%u times)\n",
+                            hz_said[L.hz_why < HZ_SAID ? L.hz_why : 0], L.hz_w, L.hz_h, (unsigned long long)L.hz_bytes,
+                            (unsigned long long)L.hz_nonzero, (unsigned long long)(L.hz_bytes / 8), L.hz_n), cap);
+    }
+    return n;
+}

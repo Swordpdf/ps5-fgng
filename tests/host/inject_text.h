@@ -416,6 +416,41 @@ static void text_refused_session(struct session *t, const char *stub, const char
     EXPECT(tx->hold == 0 || t->s->state == NG_ST_STOPPED);
 }
 
+/* the game's frames look 10-bit on an 8-bit registration (core/hdr.c, ps5-mvfg's veto): paused, the game's frames
+ * shown with the reason on them; 8-bit frames again: on again by itself */
+static void text_hdr_pause_session(struct session *t, const char *stub, const char *core)
+{
+    struct scene_run r;
+    text_launch(0x8000000022000000ull);
+    text_start(t, stub, core, &r, 1, 1, 0);
+    struct ng_text *tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
+    for (int i = 0; i < 3000 && t->s->copy != NG_COPY_SHOWING; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    scene_fill = 0xc5; /* top bytes >= 0xc0, not 0xff: 10-bit to the buffer test */
+    int n = 0;
+    for (; n < 200 && t->s->copy != NG_COPY_PAUSED; n++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    int drawn = 0, shown = 0;
+    for (int i = 0; i < 30; i++) {
+        text_n = 0;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        drawn += t->s->copy == NG_COPY_PAUSED && text_n == 1 && text_into[0] == text_l.game_buffer[(r.frame - 1) & 1];
+        shown += tx->banner == NG_BANNER_HDR_PAUSED; /* before the start's banner: it pauses the stage (core/textinfo.c) */
+    }
+    EXPECT(n > 48 && n < 100 && t->s->copy == NG_COPY_PAUSED && t->s->hdr_why == NG_HDR_VETO && t->s->hdr_paused == 1);
+    EXPECT(drawn == 30 && shown > 20 && tx->banner == NG_BANNER_HDR_PAUSED && text_grid_has("THE GAME'S HDR CHANGED: FRAME GEN PAUSED"));
+    if (fails)
+        printf("  HDR pause: after %d frames copy %u why %u drawn %d banner %u (%d frames)\n", n, t->s->copy, t->s->hdr_why, drawn,
+               tx->banner, shown);
+    scene_fill = -1;
+    const uint32_t warps0 = t->s->warp_frames + t->s->mix_frames;
+    for (int i = 0; i < 100; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    EXPECT(t->s->copy == NG_COPY_SHOWING && t->s->hdr_paused == 0 && t->s->hdr_pauses == 1 &&
+           t->s->warp_frames + t->s->mix_frames > warps0 + 50);
+    text_stop(t, core);
+}
+
 /* 10-bit output, forced: the 10-bit variant with 10-bit descriptors, nothing 8-bit */
 static void text_hdr_session(struct session *t, const char *stub, const char *core)
 {
@@ -634,6 +669,7 @@ static void text_tests(struct session *t, const char *stub, const char *core)
     text_stats_session(t, stub, core, 2);
     text_refused_session(t, stub, core);
     text_hdr_session(t, stub, core);
+    text_hdr_pause_session(t, stub, core);
     text_unlocked_session(t, stub, core);
     for (int i = 0; i < 8; i++)
         munmap(text_mem[i], text_l.block_bytes), text_mem[i] = 0;

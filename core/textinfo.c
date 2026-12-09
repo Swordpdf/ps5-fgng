@@ -90,7 +90,7 @@ const char *ti_banner_text(uint32_t banner)
     case NG_BANNER_FSR3_MEMORY: return "FSR3 GOT TOO LITTLE MEMORY: MOTION IS USED";
     case NG_BANNER_FSR3_4K: return "FSR3 NEEDS A 4K OUTPUT: MOTION IS USED";
     case NG_BANNER_FSR3_UNUSABLE: return "FSR3 CANNOT RUN HERE: MOTION IS USED";
-    case NG_BANNER_FSR3_HDR: return "FSR3 HAS NO HDR PATH YET: MOTION IS USED";
+    case NG_BANNER_HDR_PAUSED: return "THE GAME'S HDR CHANGED: FRAME GEN PAUSED";
     case NG_BANNER_LSFG: return "LSFG CANNOT RUN HERE: MOTION IS USED";
     case NG_BANNER_NO_MOTION: return "THE GAME'S MOTION IS NOT REACHABLE: FRAMES ARE ONLY MIXED";
     case NG_BANNER_NO_120HZ: return "THE OUTPUT IS NOT 120 HZ: IT RUNS AS 30 TO 60 FPS";
@@ -400,9 +400,9 @@ uint32_t ti_intro_step(struct ti_intro *s, uint32_t ms, int can_draw, uint32_t c
     return 0;
 }
 
-static int ends_stage(uint32_t r)
+static int ends_stage(uint32_t r) /* and the pause for HDR (core/hdr.c): frame gen is off until it ends */
 {
-    return r == NG_BANNER_REFUSED || r == NG_BANNER_RATE;
+    return r == NG_BANNER_REFUSED || r == NG_BANNER_RATE || r == NG_BANNER_HDR_PAUSED;
 }
 
 uint32_t ti_banner_step(struct ti_banner *b, uint32_t ms, uint32_t want, int intro, uint32_t *alpha)

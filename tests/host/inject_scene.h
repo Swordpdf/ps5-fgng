@@ -29,6 +29,8 @@ static uint32_t scene_bits(float f)
     return u;
 }
 
+static int scene_fill = -1; /* >= 0: every frame of the game this byte (the HDR pause's test, inject_text.h) */
+
 static uint8_t scene_value(uint32_t frame)
 {
     return (uint8_t)(frame * 37u + 11u);
@@ -44,7 +46,7 @@ static void scene_step(struct scene_run *r, int calls, int cut, float fov, int e
     struct ng_apply *a = r->apply;
     const uint64_t index = r->frame & 1u;
     uint8_t *const newer = (uint8_t *)(uintptr_t)r->l->game_buffer[index];
-    memset(newer, scene_value(r->frame), r->l->block_bytes);
+    memset(newer, scene_fill >= 0 ? scene_fill : scene_value(r->frame), r->l->block_bytes);
     const uint8_t va = scene_value(r->frame - 1), vb = scene_value(r->frame);
     if (calls) { /* as core/applystub.c notes it */
         a->seq++;

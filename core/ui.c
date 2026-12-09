@@ -7,8 +7,7 @@
  *   - the layer: the loader names it (common/ng_ui.h) once it has read the whole image from outside the game. Its
  *     words are used while the game keeps its images; when the game makes them anew (motion.c sees it), registers its
  *     display buffers anew (show.c), stops calling its upscaler (a menu: a remake there cannot be seen), when MOTION
- *     rests or skips frames, when the self-check stays unsure, or when the setting or 10-bit buffers turn it off,
- *     they are dropped at once, and only words the loader names (and proves readable) after that are read again. The
+ *     rests or skips frames, when the self-check stays unsure, or when the setting turns it off, they are dropped at once, and only words the loader names (and proves readable) after that are read again. The
  *     mask pass reads it only in a frame in which the game called its upscaler;
  *   - the buffer of the masks and UI motion: its own memory, taken when the loader first names a layer (MOTION's
  *     memory is what it was without this file). When the game has no room for it, MOTION runs on without masks;
@@ -17,9 +16,15 @@
  *   - the self-check: its counts come back through NG's own GPU memory three frames later. Two that agree in a row
  *     turn the masks on, three that disagree turn them off. Always in this session: a layer the loader remembers
  *     from an earlier one is checked like any other (the console cannot be restarted when a guess is wrong).
- * Without a layer, with the setting ui_masks 0, or with 10-bit buffers, no pass reads the game's layer; the resolves
- * get a block saying so, and with hud 0 their HUD rules are what they were without this file. With 10-bit buffers
- * no UI pass runs at all (the resolve's 10-bit variant has no UI bindings: shaders/motion/resolve.comp).
+ * Without a layer, or with the setting ui_masks 0, no pass reads the game's layer; the resolves get a block saying so,
+ * and with hud 0 their HUD rules are what they were without this file.
+ *
+ * With 10-bit display buffers (core/hdr.c) as ps5-mvfg: the layer is RGBA8 either way, so the mask pass and UI motion
+ * are the same; the game's frames are read with the 2_10_10_10 descriptors. The self-check then has no UI mark to
+ * count (a 2-bit alpha): it agrees by the brightness alone, the layer's raised to 0.45 for the frame's PQ curve
+ * (UI_HDR, shaders/motion/uihud.comp). A change between 8 and 10 bits turns the masks off until the check agrees in
+ * the new one. The HUD check does not run with 10-bit buffers: it reads the game's 8-bit mark (his 10-bit HUD check,
+ * the rim tests, is not ported; the 10-bit resolve keeps the minimap by its place, shaders/motion/hdr.glsl).
  *
  * The passes run where ps5-mvfg runs them: the mask pass and its check first in the frame (its early timing), the
  * HUD check and UI motion after the field and before the resolves, the Guard after them.
@@ -64,6 +69,7 @@ _Static_assert(OFF_UI_END <= GPU_BYTES_WANT, "the UI region is outside NG's GPU 
 #define UI_HUD    16u
 #define UI_ALWAYS 32u
 #define UI_MARKS_ONLY 128u /* hud 0 with no layer in use: the HUD rules by the game's mark alone, as before this file */
+#define UI_HDR    256u /* 10-bit buffers: the self-check by brightness alone (uihud.comp) */
 #define AGREE_ON  2u  /* checks in a row that agree: the masks on */
 #define GAP_DROP  8u  /* game frames MOTION did not plan (FSR3, a pause, its memory taken anew): the layer is dropped */
 #define DISAGREE_OFF 3u
@@ -99,7 +105,8 @@ static uint32_t idle_run;            /* flips in a row without a call of the gam
 
 /* this frame, from ui_frame to the last ui_bind */
 static uint32_t now, flags, count, cur, render_w, render_h, slot_b, slot_a, check_slot;
-static int real, sdr;                /* sdr: 8-bit display buffers (core/hdr.c); the UI passes have no 10-bit path */
+static int real, ten;                /* ten: 10-bit display buffers (core/hdr.c) */
+static int ten_before;               /* ten at the frame before: a change turns the masks off */
 static int called;                   /* the game called its upscaler since the last flip: only then the mask pass */
 static uint64_t older_at, newer_at, snap_at, snap_len;
 
@@ -159,7 +166,7 @@ static void put_frame(uint8_t *table, const struct ngs_header *s, uint32_t bindi
 {
     uint32_t entry[12];
     struct ng_image image;
-    ng_image_tiled(&image, NG_FMT_RGBA8, shown_w, shown_h);
+    ng_image_tiled(&image, hdr_format(), shown_w, shown_h); /* the game's frames: 8 or 10 bits a channel */
     image.address = address;
     ng_desc_sampled_image(entry, &image, NG_NEAREST);
     put_entry(table, s, binding, entry, 48);
@@ -357,7 +364,7 @@ static float root(float x)
 }
 
 /* a self-check's answer (ps5-mvfg's mvfg_after_chain): too little UI to judge, agreeing, or disagreeing */
-static void check_read(struct ng_ui *u, const uint32_t *res)
+static void check_read(struct ng_ui *u, const uint32_t *res, int hdr)
 {
     uint32_t nset = 0, ngood = 0;
     float s[5] = { 0, 0, 0, 0, 0 };
@@ -379,7 +386,7 @@ static void check_read(struct ng_ui *u, const uint32_t *res)
     u->last_r = (int32_t)(r * 1000.0f);
     if (nset < 8 || vx < 100.0f) { /* under 8 points, or UI of one brightness */
         u->few++;
-    } else if (r >= 0.90f && (uint64_t)ngood * 5 >= (uint64_t)nset * 4) {
+    } else if (r >= 0.90f && (hdr || (uint64_t)ngood * 5 >= (uint64_t)nset * 4)) { /* 10-bit: no mark to count */
         u->agree++;
         disagree_run = 0, fail_run = 0;
         u->confirmed++;
@@ -412,16 +419,23 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
     real = is_real, called = is_called, count = added, cur = snap_cur, render_w = rw, render_h = rh;
     older_at = older, newer_at = newer, snap_at = (uint64_t)(uintptr_t)snap, snap_len = snap_bytes;
     /* The mask pass reads the game's image by the game's own words, so the layer is used only while every one of these
-     * holds: the setting ui_masks (a user setting: 0 plans no pass that reads the layer, in every build), 8-bit
-     * buffers (no 10-bit path here: with 10-bit buffers MOTION is what it was before this file), and MOTION seeing
-     * every remake of the game's images: it looks every frame (a gap: they may have been made anew unseen), and the
-     * game calls its upscaler (without calls, in a menu, its images' words are not seen: IDLE_DROP) */
-    sdr = hdr_format() == NG_FMT_RGBA8;
+     * holds: the setting ui_masks (a user setting: 0 plans no pass that reads the layer, in every build), and MOTION
+     * seeing every remake of the game's images: it looks every frame (a gap: they may have been made anew unseen), and
+     * the game calls its upscaler (without calls, in a menu, its images' words are not seen: IDLE_DROP) */
+    ten = hdr_format() == NG_FMT_RGB10A2;
+    if (ten != ten_before) {
+        /* 8 to 10 bits or back (ps5-mvfg: "the output changed"): the masks off until the check agrees in the new one;
+         * the checks still out were made in the other */
+        ten_before = ten;
+        u->on = 0;
+        check_of[0] = check_of[1] = check_of[2] = check_of[3] = 0;
+        agree_run = disagree_run = fail_run = 0;
+    }
     const int gap = last_frame && now - last_frame > GAP_DROP;
     last_frame = now;
     idle_run = called ? 0 : idle_run < IDLE_DROP ? idle_run + 1 : idle_run;
     const int idle = idle_run >= IDLE_DROP;
-    const int wanted = fit && sdr && u->magic == NG_UI_MAGIC && NG_SW(&cfg, ui_masks);
+    const int wanted = fit && u->magic == NG_UI_MAGIC && NG_SW(&cfg, ui_masks);
     if ((have && (remade || !wanted || idle)) || gap)
         forget(u); /* named anew, and proven readable anew, before it is read again (a remake: ui_remade did it) */
     const uint32_t gen = u->gen;
@@ -457,7 +471,7 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
         const uint32_t *res = state_words() + ST_WORDS + r * RES_WORDS;
         flush(res, RES_WORDS * 4); /* the GPU wrote them: the CPU's copy of those lines goes */
         if (res[RES_STAMP] == check_of[r])
-            check_read(u, res);
+            check_read(u, res, ten);
         else if (now - check_of[r] < 8)
             continue;
         check_of[r] = 0;
@@ -498,6 +512,8 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
      * still runs (its answer is in the status), it decides nothing then */
     if (NG_SW(&cfg, hud) == 0 && !have)
         flags |= UI_MARKS_ONLY;
+    if (ten)
+        flags |= UI_HDR;
 #ifdef NG_DEBUG_BUILD
     if (NG_SW(&cfg, ui_masks) == 2)
         flags |= UI_TINT;
@@ -551,8 +567,8 @@ uint32_t ui_passes(uint32_t stage, uint32_t place, uint32_t j, struct ui_pass ou
     uint32_t n = 0;
     if (stage == UI_FIRST)
         write_block(place, j);
-    if (!fit || j != 0 || !sdr)
-        return 0; /* 10-bit buffers: no UI pass at all (they read the game's frames as 8-bit) */
+    if (!fit || j != 0)
+        return 0;
     /* the only pass that reads the game's UI layer: with a layer in use, in a frame in which the game called its
      * upscaler, and the setting asked again here so that ui_masks 0 plans it in no case */
     if (stage == UI_FIRST && have && called && buf && NG_SW(&cfg, ui_masks)) {
@@ -560,7 +576,7 @@ uint32_t ui_passes(uint32_t stage, uint32_t place, uint32_t j, struct ui_pass ou
         out[n++] = (struct ui_pass){ UI_CHECK, 8, 8 };
     }
     if (stage == UI_BEFORE_RESOLVE && !real) {
-        if (flags & UI_HUD) /* the setting hud 0 and 1 (1: it only writes "up") */
+        if ((flags & UI_HUD) && !ten) /* the setting hud 0 and 1 (1: it only writes "up"); by the 8-bit mark */
             out[n++] = (struct ui_pass){ UI_HUD0, 1, 1 };
         /* half 1, the element boxes: only where the game's mark cannot do their job (ps5-mvfg: HDR). Not in NG yet */
         if (flags & UI_MOTION) {
@@ -604,7 +620,7 @@ int ui_fsr3_start(void)
 /* this frame's masks for a resolve that is not MOTION's (FSR3, after ui_frame): 0 = none in use (nothing is filled in) */
 int ui_masks_now(struct ui_masks *m)
 {
-    if (!(flags & UI_MASKS) || !buf || !sdr)
+    if (!(flags & UI_MASKS) || !buf)
         return 0;
     m->mask_b = slot_b * 2 * MN, m->mask_a = slot_a * 2 * MN;
     m->flags = flags & (UI_MASKS | UI_EXACT | UI_TINT);

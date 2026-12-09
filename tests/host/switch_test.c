@@ -93,15 +93,20 @@ int main(void)
     EXPECT(cfg.hdr == 0 && ng_cfg_set(&cfg, "hdr", 3, "2", 1) == 0 && cfg.hdr == 2 && ng_cfg_set(&cfg, "hdr", 3, "3", 1) == -3);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 43); /* with hud, ui_masks, menu_page, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost,
+    EXPECT(ng_switch_count == 49); /* with hud, ui_masks, menu_page, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost,
                                     * fsr3_bits_off, preset, report, auto_launch, debugger_wait, menu_graphics, limit_back,
-                                    * render and pair_drop */
+                                    * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep and
+                                    * haze_fix */
     /* menu_page: where FGNG's rows go in the game's Settings menu, debug build only */
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 35); /* with hud, ui_masks, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost, preset,
-                                    * report, auto_launch, debugger_wait, menu_graphics, limit_back, render and pair_drop */
+    EXPECT(ng_switch_count == 41); /* with hud, ui_masks, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost, preset,
+                                    * report, auto_launch, debugger_wait, menu_graphics, limit_back, render, pair_drop,
+                                    * live_taa, live_render, live_output, lod_bias, live_keep and haze_fix */
+    /* the live render's settings: settings.txt only, all off by default (ps5-mvfg's Upscaling page starts OFF) */
+    EXPECT(NG_DEF_live_taa == 0 && NG_DEF_live_render == 0 && NG_DEF_live_output == 0 && NG_DEF_lod_bias == 0 &&
+           NG_DEF_live_keep == 0 && NG_DEF_haze_fix == 0 && ng_cfg_set(&cfg, "live_render", 11, "3", 1) == -3);
     EXPECT(ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == -1 && NG_SW(&cfg, menu_page) == 0); /* debug build only */
 #endif
     /* menu_graphics: the second tab FGNG Graphics, a trial set in settings.txt in every build, off by default */

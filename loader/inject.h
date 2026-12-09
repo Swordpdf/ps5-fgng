@@ -44,6 +44,7 @@ struct ng_inject_result {
     uint64_t upscaler_object, upscaler_table, upscaler_apply;
     int upscaler_which;
     int apply_hooked;           /* 1 = the upscaler's table entry points at NG's blob (0 again after the end) */
+    int live;                   /* 1 = the live render can be used in this run (loader/live.c) */
     struct ng_apply apply;      /* the last copy read from the game */
     int pad_hooked;             /* 1 = the game's controller read points at NG's blob, for Anti-Lag (0 again after the end) */
     char pad_why[64];           /* why it does not ("" = it does) */

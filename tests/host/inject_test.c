@@ -50,6 +50,10 @@ static uint64_t blend_dst; /* where the last mix went */
 static int ui_masks_run, ui_checks_run, ui_huds_run, ui_motions_run; /* core/ui.c's passes */
 static uint32_t ui_layer_words[8]; /* the UI layer the stand-in game names */
 static int ui_check_bad;           /* 1: the stand-in GPU's self-check answers "the layer and the frame disagree" */
+/* with 10-bit buffers: self-checks asked with UI_HDR (core/ui.c), and checks whose frame was not read in the format of
+ * their buffers; MOTION's 10-bit resolves with the exact masks on (their UI block), and where their buffer was */
+static int ui_checks_hdr, ui_check_fmt_bad, resolve_hdr_exact;
+static uint64_t resolve_hdr_ui_at;
 /* 10-bit buffers (core/hdr.c): the variants' runs, and POST's */
 static int blends_hdr, warps_hdr, overlays_hdr, sharpens, sharpens_hdr, post_copies;
 static uint32_t motion_words[8];
@@ -424,7 +428,8 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                 continue;
             }
             if ((code & 0x1fffff) == 0x102000) { /* shaders/motion/resolve_hdr (core/hdr.c): the resolve's table, 10-bit */
-                const struct { uint32_t ubo[4], a[12], b[12], snap[4], keys[4], field[4], dst[8]; } *t = (void *)(uintptr_t)(0x200000000ull | user[2]);
+                const struct { uint32_t ubo[4], a[12], b[12], snap[4], keys[4], field[4], dst[8], ui_buf[4], ui[4], ui_state[4]; } *t =
+                    (void *)(uintptr_t)(0x200000000ull | user[2]);
                 const uint64_t a_at = (uint64_t)t->a[0] << 8 | (uint64_t)(t->a[1] & 0xff) << 40;
                 const uint64_t b_at = (uint64_t)t->b[0] << 8 | (uint64_t)(t->b[1] & 0xff) << 40;
                 const uint64_t to = (uint64_t)t->dst[0] << 8 | (uint64_t)(t->dst[1] & 0xff) << 40;
@@ -437,6 +442,12 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                 if (groups[0] * threads[0] < 256 || groups[1] * threads[1] < 8)
                     return -37;
                 text_in_inputs += text_seen(a_at) + text_seen(b_at);
+                /* the UI bindings (core/ui.c ui_bind), as the 8-bit resolve's: the block's flags, UI_EXACT 2 */
+                const uint32_t *ub = (const uint32_t *)(uintptr_t)(t->ui[0] | (uint64_t)(t->ui[1] & 0xffff) << 32);
+                if (!t->ui_buf[0] || !ub || !t->ui_state[0])
+                    return -38;
+                if (ub[0] & 2u)
+                    resolve_hdr_exact++, resolve_hdr_ui_at = t->ui_buf[0] | (uint64_t)(t->ui_buf[1] & 0xffff) << 32;
                 for (size_t i = 0; i < 65536 / 2; i++)
                     ((uint32_t *)(uintptr_t)to)[i] = mean1010102(((const uint32_t *)(uintptr_t)a_at)[i], ((const uint32_t *)(uintptr_t)b_at)[i]);
                 if (resolve_hdr_n < 4)
@@ -498,10 +509,17 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                     if (!(block[0] & 2u)) /* UI motion only with the masks on */
                         return -44;
                 } else if (t[22] == 0x1080) {
+                    /* the newer frame (entry 1, the only one it reads) in the format of the buffers: UI_HDR 256 */
+                    const int hdr = (block[0] & 256u) != 0;
+                    ui_checks_hdr += hdr;
+                    ui_check_fmt_bad += format_of(t + 4) != (hdr ? 50u : 56u);
                     uint32_t *res = (uint32_t *)(uintptr_t)(t[20] | (uint64_t)(t[21] & 0xffff) << 32) + block[15];
                     for (int i = 0; i < 32; i++) {
-                        const float sums[5] = { 350, 350, 52500, 52500, 52500 };
-                        res[1 + i] = 4u << 16 | (ui_check_bad ? 0u : 4u);
+                        /* agreeing: the brightness rises and falls together (r = 1), and with 8-bit buffers every point
+                         * marked. 10-bit ones carry no mark (none counted). Disagreeing: no point marked, and no
+                         * correlation (r = 0) */
+                        const float sums[5] = { 350, 350, 52500, 52500, ui_check_bad ? 30625 : 52500 };
+                        res[1 + i] = 4u << 16 | (ui_check_bad || hdr ? 0u : 4u);
                         memcpy(&res[33 + i * 5], sums, sizeof sums);
                     }
                     res[0] = block[1];
@@ -839,7 +857,11 @@ static void chain_to(uint32_t *w, const uint32_t *to, uint32_t words)
 
 /* 9. 10-bit display buffers (core/hdr.c). One session of 3000 frames of the game: the registration says `format`,
  * the game's frames hold 10-bit words (or 8-bit pixels with alpha 0xff: `ten` 0), the setting hdr is `hdr` and
- * becomes 2 (always 8-bit) at frame 2200. The upscaler's blob reports from frame 600 on, so MOTION runs from then. */
+ * becomes 2 (always 8-bit) at frame 2200. The upscaler's blob reports from frame 600 on, so MOTION runs from then.
+ * The game switching its HDR without registering again: `ten` HDR_TEN_DIP, 10-bit frames but 8-bit ones in frames
+ * 1200..1699; HDR_TEN_OFF, 8-bit ones from 1200 on, and from 1500 on registered 8-bit */
+enum { HDR_TEN_DIP = 2, HDR_TEN_OFF = 3 };
+static int hdr_unforce_at; /* > 0: the setting hdr becomes 0 at this frame */
 struct hdr_result {
     int first_on;                     /* the frame at which the 10-bit path came on, -1 = never */
     uint32_t on, why, test, frames;   /* the core's report at frame 2199 */
@@ -848,6 +870,9 @@ struct hdr_result {
     int mixes_high;                   /* 10-bit mixes checked into NG buffers 2 and 3 (blocks 4 and 5) */
     int warps_after, warps_hdr_after, passes_after, warp_frames_after; /* frames 2300..2999 */
     int ui, ui_after;                 /* core/ui.c's passes (no UI layer here: the HUD check), frames 600..2199 and 2300.. */
+    uint32_t copy, pauses;            /* the stage and the pauses for HDR (hdr_pauses) at frame 2199 */
+    int paused_frames, first_paused;  /* frames 600..2199 the stage was paused; the first frame it was (-1 = none) */
+    int warps_dip;                    /* resolves in frames 1200..1699 */
 };
 
 static void hdr_session(struct session *t, const char *stub_path, const char *core_path, uint64_t format, int ten, int hdr,
@@ -899,11 +924,22 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
         motion_words[i] = 0x11110000u + (uint32_t)i;
     motion_words[1] = 0xc1d00000u, motion_words[2] = 23u | 63u << 14;
     uint32_t warp0 = 0, real0 = 0;
+    out->first_paused = -1;
+    int warps_dip0 = 0;
     for (int i = 0; i < 3000; i++) {
         const uint64_t index = (uint64_t)(i & 1);
         uint32_t *px = (uint32_t *)game[index];
+        const int ten_now = ten == HDR_TEN_DIP ? i < 1200 || i >= 1700 : ten == HDR_TEN_OFF ? i < 1200 : ten;
+        if (ten == HDR_TEN_OFF && i == 1500) /* the game registers its buffers anew, 8-bit */
+            l.attribute[4] = 0x8000000022000000ull, l.expand_calls++;
+        if (i == 1200)
+            warps_dip0 = warps + warps_hdr;
+        if (hdr_unforce_at && i == hdr_unforce_at)
+            t->s->cfg.hdr = 0;
+        if (i == 1700)
+            out->warps_dip = warps + warps_hdr - warps_dip0;
         for (uint32_t j = 0; j < BLOCK / 4; j++) /* opaque 10-bit words, or 8-bit pixels with alpha 0xff */
-            px[j] = ten ? 3u << 30 | ((j * 7 + (uint32_t)i) & 1023) << 20 | ((j * 3) & 1023) << 10 | (((uint32_t)i * 5) & 1023)
+            px[j] = ten_now ? 3u << 30 | ((j * 7 + (uint32_t)i) & 1023) << 20 | ((j * 3) & 1023) << 10 | (((uint32_t)i * 5) & 1023)
                         : 0xff000000u | (j * 2654435761u + (uint32_t)i) >> 8;
         if (i == 600) {
             apply->magic = NG_APPLY_MAGIC;
@@ -923,6 +959,7 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
             out->sharpens_hdr = sharpens_hdr, out->post_copies = post_copies, out->passes = motion_passes;
             out->warp_frames = (int)(t->s->warp_frames - warp0), out->real_frames = (int)(t->s->real_frames - real0);
             out->ui = ui_masks_run + ui_checks_run + ui_huds_run + ui_motions_run;
+            out->copy = t->s->copy, out->pauses = t->s->hdr_pauses;
             t->s->cfg.hdr = 2; /* always 8-bit from here */
         }
         if (i == 2300) {
@@ -951,8 +988,12 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
             fails++;
         if (out->first_on < 0 && t->s->hdr_on)
             out->first_on = i;
-        if (i >= 600 && i < 2200)
+        if (i >= 600 && i < 2200) {
             out->doubles += flip_n == 2;
+            out->paused_frames += t->s->copy == NG_COPY_PAUSED;
+        }
+        if (out->first_paused < 0 && t->s->copy == NG_COPY_PAUSED)
+            out->first_paused = i;
         if (flip_n == 2 && blends_hdr != mixed_hdr) { /* the 10-bit mix: each channel the mean of the two frames' */
             for (uint32_t j = 0; j < BLOCK / 4; j++)
                 ((uint32_t *)want)[j] = mean1010102(((const uint32_t *)game[0])[j], ((const uint32_t *)game[1])[j]);
@@ -976,9 +1017,10 @@ static void hdr_print(const char *what, const struct hdr_result *r)
 {
     printf("  %s: first on %d, on %u why %u test %u frames %u; resolves %d / 10-bit %d, mix %d / %d, counter %d / %d, "
            "sharpen %d / %d of %d copies, passes %d for %d (+%d real), doubles %d, wrong mix %d of %d; after hdr=2: resolves %d / %d, "
-           "passes %d for %d; ui passes %d, after %d\n", what, r->first_on, r->on, r->why, r->test, r->frames, r->warps, r->warps_hdr, r->blends,
+           "passes %d for %d; ui passes %d, after %d; copy %u pauses %u paused %d from %d, resolves in the dip %d\n", what, r->first_on, r->on, r->why, r->test, r->frames, r->warps, r->warps_hdr, r->blends,
            r->blends_hdr, r->overlays, r->overlays_hdr, r->sharpens, r->sharpens_hdr, r->post_copies, r->passes, r->warp_frames,
-           r->real_frames, r->doubles, r->wrong_mix, r->mixes_checked, r->warps_after, r->warps_hdr_after, r->passes_after, r->warp_frames_after, r->ui, r->ui_after);
+           r->real_frames, r->doubles, r->wrong_mix, r->mixes_checked, r->warps_after, r->warps_hdr_after, r->passes_after, r->warp_frames_after, r->ui, r->ui_after,
+           r->copy, r->pauses, r->paused_frames, r->first_paused, r->warps_dip);
 }
 
 #include "fsr3_test.h"
@@ -1504,7 +1546,10 @@ int main(int argc, char **argv)
         refuse_extra = 0;
         free(want);
 
-        /* the core stays: no end after 1200 frames; the setting `enabled` pauses and resumes; stop ends it */
+        /* the core stays: no end after 1200 frames; the setting `enabled` pauses and resumes; stop ends it. The game's
+         * frames from here on: black (the rounds above left a byte >= 0xc0 in every pixel, which the buffer test takes
+         * for 10-bit: on an 8-bit registration that pauses, core/hdr.c's veto, tested in hdr_pause_tests) */
+        memset(game[0], 0, BLOCK), memset(game[1], 0, BLOCK);
         start(&t, argv[1], argv[2]);
         t.s->launch_at = (uint64_t)(uintptr_t)&l;
         t.s->stay = 1;
@@ -1625,6 +1670,7 @@ int main(int argc, char **argv)
 
         scene_tests(&t, argv[1], argv[2], &l);
         fix_tests(&t, argv[1], argv[2], &l);
+        memset(game[0], 0, BLOCK), memset(game[1], 0, BLOCK); /* black again: 8-bit to the buffer test (see above) */
 
         /* The game names its UI layer (core/ui.c, loader/uiscan.c): the render thread's words after the upscaler set user
          * data pointing at a table of descriptors, one of them the layer's. The loader's walk finds it and checks the
@@ -1927,6 +1973,43 @@ int main(int argc, char **argv)
                            ui_masks_run - masks0, ui_checks_run - checks0, ui_motions_run - motions0, ui_huds_run - huds0,
                            u->want, u->used_gen, u->on, on_at);
             }
+            /* 10-bit buffers (core/hdr.c; here by the setting hdr=1). The layer is RGBA8 either way, so it stays named.
+             * The change turns the masks off at once; the self-check, asked with UI_HDR and reading the frame as
+             * 10-bit, agrees by the brightness alone (the stand-in counts no point marked, as there is no mark), and the
+             * 10-bit resolve holds the UI by the masks of the masks' buffer. No HUD check (it reads the 8-bit mark); UI
+             * motion as with 8-bit buffers. Back to 8-bit: off at once again, and on after this mode's checks agree */
+            {
+                const int masks0 = ui_masks_run, huds0 = ui_huds_run, motions0 = ui_motions_run;
+                const uint32_t agree0 = u->agree, used0 = u->used_gen;
+                ui_checks_hdr = ui_check_fmt_bad = resolve_hdr_exact = 0, resolve_hdr_ui_at = 0;
+                EXPECT(u->on == 1);
+                t.s->cfg.hdr = 1;
+                ui_game_frame(&ug, 0, 1, 0);
+                const uint32_t on_at_ten = u->on;
+                int on_after = -1;
+                for (int i = 0; i < 200; i++) {
+                    ui_game_frame(&ug, i, 1, 1);
+                    if (on_after < 0 && u->on)
+                        on_after = i;
+                }
+                EXPECT(t.s->hdr_on == 1 && on_at_ten == 0 && on_after >= 2 && u->on == 1 && u->used_gen == used0);
+                EXPECT(ui_masks_run > masks0 + 150 && ui_checks_hdr > 150 && ui_check_fmt_bad == 0 && u->agree > agree0 + 150);
+                EXPECT(ui_huds_run == huds0 && ui_motions_run > motions0 + 150);
+                EXPECT(resolve_hdr_exact > 150 && resolve_hdr_ui_at == t.s->uimask_base);
+                if (fails)
+                    printf("  ui, 10-bit: on %u (at the change %u, again after %d) masks %d checks %d (format wrong %d) agree %u "
+                           "huds %d motions %d exact resolves %d\n", u->on, on_at_ten, on_after, ui_masks_run - masks0,
+                           ui_checks_hdr, ui_check_fmt_bad, u->agree - agree0, ui_huds_run - huds0, ui_motions_run - motions0,
+                           resolve_hdr_exact);
+                const int checks_hdr = ui_checks_hdr;
+                t.s->cfg.hdr = 0;
+                ui_game_frame(&ug, 0, 1, 0);
+                const uint32_t on_at_eight = u->on;
+                for (int i = 0; i < 100; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                EXPECT(t.s->hdr_on == 0 && on_at_eight == 0 && u->on == 1 && ui_checks_hdr == checks_hdr && ui_huds_run > huds0 + 50);
+                EXPECT(ui_check_fmt_bad == 0);
+            }
             /* words being written (gen marked busy) are not read: the layer in use stays, the passes keep its words
              * (the stand-in GPU refuses a mask pass with other words); then the same gen again: nothing changes */
             {
@@ -2009,9 +2092,10 @@ int main(int argc, char **argv)
         /* hdr=2: back to the 8-bit passes at once, the Guard with them (its five passes again) */
         EXPECT(r.warps_hdr_after == 0 && r.warps_after == r.warp_frames_after && r.warp_frames_after > 600);
         EXPECT(r.passes_after > 26 * r.warp_frames_after && r.passes_after <= 27 * r.warp_frames_after);
-        /* the game's UI layer (core/ui.c) has no 10-bit path: with 10-bit buffers not one UI pass (not even the HUD
-         * check, which reads the frames as 8-bit); with 8-bit ones again the HUD check each frame */
+        /* no UI layer is named here (core/ui.c): with 10-bit buffers no UI pass at all, as the HUD check reads the
+         * game's 8-bit mark; with 8-bit ones again the HUD check each frame. Never paused (core/hdr.c) */
         EXPECT(r.ui == 0 && r.ui_after == r.warp_frames_after);
+        EXPECT(r.pauses == 0 && r.first_paused < 0 && r.copy == NG_COPY_SHOWING);
         if (fails)
             hdr_print("10-bit", &r);
         /* the same with hdr=1 (always 10-bit): on from the first frame shown, no buffer test */
@@ -2025,18 +2109,53 @@ int main(int argc, char **argv)
         EXPECT(r.on == 1 && r.blends == 0 && r.mixes_checked > 100 && r.mixes_high > 50 && r.wrong_mix == 0);
         if (fails)
             hdr_print("hdr=1, four NG buffers", &r);
-        /* registered 8-bit: never 10-bit, whatever the frames look like (the buffer is not even read) */
-        hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, 1, 0, &r, 4);
-        EXPECT(r.on == 0 && r.why == NG_HDR_REGISTERED_8 && r.test == NG_HDR_TEST_NONE && r.first_on < 0);
+        /* registered 8-bit and the frames are: 8-bit, the buffer test asked only for the veto and saying 8-bit */
+        hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, 0, 0, &r, 4);
+        EXPECT(r.on == 0 && r.why == NG_HDR_REGISTERED_8 && r.test == 0 && r.first_on < 0 && r.pauses == 0);
         EXPECT(r.warps_hdr == 0 && r.blends_hdr == 0 && r.overlays_hdr == 0 && r.sharpens_hdr == 0 && r.warps > 1500);
         EXPECT(r.passes > 26 * r.warp_frames && r.passes <= 27 * r.warp_frames && r.ui == r.warp_frames);
         if (fails)
             hdr_print("registered 8-bit", &r);
+        /* registered 8-bit, but the frames look 10-bit (ps5-mvfg's veto: the game switched HDR without registering, or
+         * the test misreads the picture): never 10-bit, and after three such answers (48 frames) paused, the game's
+         * own frames shown, nothing of NG's, until hdr=2 at 2200 forces 8-bit: then NG runs again by itself */
+        hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, 1, 0, &r, 4);
+        EXPECT(r.on == 0 && r.why == NG_HDR_VETO && r.test == 1 && r.first_on < 0 && r.pauses == 1);
+        EXPECT(r.copy == NG_COPY_PAUSED && r.first_paused > 0 && r.first_paused < 600 && r.paused_frames == 1600);
+        EXPECT(r.warps == 0 && r.warps_hdr == 0 && r.doubles == 0 && r.ui == 0);
+        EXPECT(r.warps_hdr_after == 0 && r.warps_after == r.warp_frames_after && r.warp_frames_after > 600);
+        if (fails)
+            hdr_print("registered 8-bit, 10-bit frames", &r);
+        /* registered 10-bit and 10-bit (the path settled on 10-bit for this registration); then 8-bit frames without a
+         * new registration (the game switched HDR off in its menu): the test turns the path to 8-bit, which is not how
+         * NG's buffers were registered: paused at once, the dip's frames NG's no more. 10-bit frames again: on again */
+        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, HDR_TEN_DIP, 0, &r, 4);
+        EXPECT(r.on == 1 && r.why == NG_HDR_TESTED && r.pauses == 1 && r.copy == NG_COPY_SHOWING);
+        EXPECT(r.first_paused > 1200 && r.first_paused < 1300 && r.paused_frames > 450 && r.paused_frames < 600);
+        EXPECT(r.warps_dip < 100 && r.warps == 0 && r.warps_hdr > 900 && r.wrong_mix == 0);
+        if (fails)
+            hdr_print("10-bit, then 8-bit frames unregistered, then 10-bit", &r);
+        /* the same, and the game registers 8-bit buffers at 1500: the pause ends with the new registration, 8-bit */
+        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, HDR_TEN_OFF, 0, &r, 4);
+        EXPECT(r.on == 0 && r.why == NG_HDR_REGISTERED_8 && r.pauses == 1 && r.copy == NG_COPY_SHOWING);
+        EXPECT(r.first_paused > 1200 && r.first_paused < 1300 && r.paused_frames > 150 && r.paused_frames < 350);
+        EXPECT(r.warps > 500 && r.warps_hdr > 500);
+        if (fails)
+            hdr_print("10-bit, then 8-bit frames, registered 8-bit", &r);
         /* registered 10-bit but the frames carry 8-bit alpha: the test says 8-bit, the path stays 8-bit */
         hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 0, 0, &r, 4);
         EXPECT(r.on == 0 && r.why == NG_HDR_UNDECIDED && r.test == 0 && r.first_on < 0 && r.warps_hdr == 0 && r.warps > 1500);
         if (fails)
             hdr_print("10-bit registered, 8-bit frames", &r);
+        /* hdr=1 over 8-bit frames registered 10-bit, then hdr=0 at 1200 (the user's setting, not the game): the test
+         * turns the path to 8-bit by itself, no pause (what the path settles on is learnt anew after the setting) */
+        hdr_unforce_at = 1200;
+        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 0, 1, &r, 4);
+        hdr_unforce_at = 0;
+        EXPECT(r.on == 0 && r.why == NG_HDR_UNDECIDED && r.pauses == 0 && r.first_paused < 0 && r.first_on >= 0);
+        EXPECT(r.warps > 900 && r.warps_hdr > 500 && r.copy == NG_COPY_SHOWING);
+        if (fails)
+            hdr_print("hdr=1, then hdr=0 over 8-bit frames", &r);
         /* a format NG cannot read (16-bit float): NG shows nothing (core/show.c display_fits), no pass runs */
         hdr_session(&t, argv[1], argv[2], 0xc000000022000000ull, 1, 0, &r, 4);
         EXPECT(r.on == 0 && r.first_on < 0 && r.warps_hdr == 0 && r.warps == 0 && r.blends == 0 && r.passes == 0);

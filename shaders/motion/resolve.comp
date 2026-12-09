@@ -21,12 +21,13 @@
 // Before all that the field at the pixel is corrected where it is not the motion of what is seen (fill.glsl).
 // And a pixel whose warped samples do not belong to it (a car's shadow) is held (hold.glsl).
 // With the masks of the game's own UI layer (uiexact.glsl) the UI is known exactly: the rules by the mark are left out
-// then, and UI that moves with the world is moved (8-bit buffers only).
+// then, and UI that moves with the world is moved.
 // Built twice (passes.txt): NG_HDR=1 is the variant for 10-bit display buffers (core/hdr.c). Its images carry the
 // 2_10_10_10 format, so reads and writes are colours as with 8-bit ones (0..255 here, the 10-bit value scaled), but
 // the alpha has two bits: no UI mark. What depends on the mark is left out there, as in ps5-mvfg (mvfg.comp:
-// `marks` false with 10-bit buffers), and the minimap is kept by its place instead (hdr.glsl). The game's UI layer
-// has no 10-bit path yet: the variant has no UI bindings and none of its rules (core/ui.c runs no UI pass then).
+// `marks` false with 10-bit buffers), and the minimap is kept by its place instead (hdr.glsl). The game's UI layer is
+// RGBA8 in both: its exact masks and UI motion run the same in the variant, and with them on the rules by place are
+// left out, as his (`hm` without bit 0 once the masks are exact). The setting hud 2 leaves them out too (his bit 0).
 #extension GL_GOOGLE_include_directive : require
 #include "ng_motion.glsl"
 #ifndef NG_HDR
@@ -62,16 +63,14 @@ vec2 motion_of(uint slot, ivec2 r) { return unpackHalf2x16(snap.data[slot + texe
 #endif
 #include "scene.glsl"
 
-#if !NG_HDR
-// the game's UI layer: its exact masks and UI motion (core/ui.c). Not in the 10-bit variant: it has no UI bindings, so
-// core/hdr.c's same_table check holds and nothing of the layer is read there
+// the game's UI layer: its exact masks and UI motion (core/ui.c). The 10-bit variant has the same bindings, so
+// core/hdr.c's same_table check holds
 #define UI_BLOCK_BINDING 8
 #define UI_BUF_BINDING 7
 #define UI_STATE_BINDING 9
 #define UI_BUF_ACCESS readonly
 #include "ng_ui.glsl"
 #include "uiexact.glsl"
-#endif
 
 // a read pulled towards the nearest texel's centre: most pixels read (nearly) one texel, only those close to
 // half-way mix two. A plain filtered read is the mean of four and blurs fine grain.
@@ -181,21 +180,21 @@ void main()
     // the setting hud 0) the mark alone decides, as before: with them away, what carries a full mark at their place is
     // an overexposed sky or wall, which looks the same held.)
     const float K = size.y / 2160.0;
+    const bool exact = (ui.flags & UI_EXACT) != 0u;
+    bool exactKeep = false; // the exact masks threw out both samples (or the only visible one): the nearer game frame
+    const bool hudRules = (ui.flags & UI_HUD) != 0u && !exact;
 #if NG_HDR
-    const bool strip = all(greaterThanEqual(c, vec2(1320.0, 30.0) * K)) && all(lessThan(c, vec2(2520.0, 170.0) * K));
-    const bool mapHold = on_minimap(c, 40.0, K), mapRej = on_minimap(c, 110.0, K), mapIn = on_minimap(c, 34.0, K);
     bool uiA = false, uiB = false;
-    hdr_panel(qA, qB, inA, inB, K, uiA, uiB);
-    visA = visA && !uiA;
-    visB = visB && !uiB;
+    if (hudRules) {
+        hdr_panel(qA, qB, inA, inB, K, uiA, uiB);
+        visA = visA && !uiA;
+        visB = visB && !uiB;
+    }
 #else
     // With the exact masks (uiexact.glsl) none of the rules by the mark or the HUD's places run. Without: the setting
     // hud - 0 the minimap's rules by its place (with a UI layer in use only while the HUD check sees it up), 1 always,
     // 2 none and no rule by the mark at all. ps5-mvfg's minimap rules (its panel as a source, 13, 14) only while it is
     // seen up (hud 0 with a layer in use) or with hud 1
-    const bool exact = (ui.flags & UI_EXACT) != 0u;
-    bool exactKeep = false; // the exact masks threw out both samples (or the only visible one): the nearer game frame
-    const bool hudRules = (ui.flags & UI_HUD) != 0u && !exact;
     const bool marksOnly = (ui.flags & UI_MARKS_ONLY) != 0u;
     const bool map_up = hudRules && !marksOnly && (ui_hud() & HUD_MAP) != 0u;
     const bool map_on = hudRules && (marksOnly || map_up);
@@ -227,6 +226,7 @@ void main()
         uiA = uiA || panelA;
         uiB = uiB || panelB;
     }
+#endif
     // the exact masks: a sample whose read touches its frame's UI is not the world. Both, or the other not visible:
     // the nearer game frame
     if (exact) {
@@ -236,7 +236,6 @@ void main()
         visB = visB && !sB;
         exactKeep = (sA && sB) || (sA && !visB) || (sB && !visA);
     }
-#endif
 
     // --- the weights ---
     float wA = visA && visB ? (t < 0.5 ? 1.0 : 0.0) : visA ? 1.0 : visB ? 0.0 : hole && inA ? 1.0 : 1.0 - t;
@@ -264,9 +263,7 @@ void main()
     } else if (uiA && uiB) {
         keep = true;
     }
-#if !NG_HDR
     keep = keep || exactKeep;
-#endif
     // NG's counter is in both game frames and has no motion: a sample that lands on it would carry it along
     if ((ng.flags & FLAG_COUNTER) != 0u && !keep) {
         const bool onA = all(greaterThanEqual(qA, vec2(COUNTER_AT) - 2.0)) && all(lessThan(qA, vec2(COUNTER_AT + COUNTER_SIZE) + 2.0));
@@ -365,7 +362,7 @@ void main()
     // frame needs al * U + (1 - al) * G = nr + (1 - al) * (G - W). W is hidden here, but the other game frame shows
     // that piece of world at c -/+ m with no UI over it; its alpha there is the world's.
 #if NG_HDR
-    if (hdr_hold(c, m, t, size, K, nr, cA, cB, o))
+    if (hudRules && hdr_hold(c, m, t, size, K, nr, cA, cB, o))
         rule = 8;
 #else
     // pan_fix 16: a passing pixel whose two samples are the world on the screen (none read UI) is not held by the
@@ -423,6 +420,7 @@ void main()
             rule = 9;
         }
     }
+#endif
 
     // --- the exact masks: the UI itself from the nearer game frame, UI that moves with the world where it is at t ---
     bool drawn = false, gone = false;
@@ -441,12 +439,16 @@ void main()
     }
 #ifdef NG_DEBUG_BUILD
     // the setting ui_masks 2: the nearer game frame's UI pixels magenta whenever both masks are there (on or not),
-    // moved UI cyan (ps5-mvfg's uimaskdebug)
-    if ((ui.flags & UI_TINT) != 0u && drawn)
-        o.rgb = mix(o.rgb, vec3(0.0, 255.0, 255.0), 0.6);
-    else if ((ui.flags & (UI_TINT | UI_MASKS)) == (UI_TINT | UI_MASKS) && !gone && uim(nearMask, p4))
-        o.rgb = mix(o.rgb, vec3(255.0, 0.0, 255.0), 0.6);
+    // moved UI cyan (ps5-mvfg's uimaskdebug; with 10-bit buffers at about the UI's paper white, not 10000 nits)
+#if NG_HDR
+    const float tint = HDR_WHITE;
+#else
+    const float tint = 255.0;
 #endif
+    if ((ui.flags & UI_TINT) != 0u && drawn)
+        o.rgb = mix(o.rgb, vec3(0.0, tint, tint), 0.6);
+    else if ((ui.flags & (UI_TINT | UI_MASKS)) == (UI_TINT | UI_MASKS) && !gone && uim(nearMask, p4))
+        o.rgb = mix(o.rgb, vec3(tint, 0.0, tint), 0.6);
 #endif
     if (rule == 0 && !nearhud && inA && pt.carried && hole)
         o = seam_feather(o, pt, qB, s, size);
@@ -482,7 +484,6 @@ void main()
         if (view == 17u)
             o = vec4(nr.rgb / 255.0 * 0.3, 1.0) + (passPan ? (tHeld ? vec4(0.7, 0.7, 0.0, 0.0) : vec4(0.7)) :
                 hole && no_motion(motion_of(ng.cur, r) * s) ? vec4(0.7, 0.0, 0.0, 0.0) : vec4(0.0));
-#if !NG_HDR
         // 15: the UI masks over the nearer frame, dimmed (only when both are there): red = B's, green = A's, yellow =
         // both; blue added = opaque UI in the nearer frame's mask
         // 16: UI motion's tiles (only when this frame has them): grey = no UI, blue = still, yellow = unsure, a MOVING
@@ -499,7 +500,6 @@ void main()
             if (drawn)
                 o = vec4(1.0);
         }
-#endif
 #if NG_HDR
         o.rgb *= HDR_WHITE / 255.0;
 #endif

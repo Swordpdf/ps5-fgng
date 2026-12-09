@@ -13,6 +13,10 @@ enum { NG_PRESET_NONE, NG_PRESET_AUTO, NG_PRESET_QUALITY, NG_PRESET_BALANCED, NG
  * set itself. model: NG_MODEL_* (common/ng_patch.h). Returns how many settings it set */
 int ng_preset_apply(struct ng_cfg *cfg, const char *text, unsigned len, int model);
 
+/* The output as the core last saw it (1 = 10-bit, HDR): the presets follow it from the next ng_preset_apply on (their
+ * HUD is ALWAYS with HDR output, as ps5-mvfg's). 0 while no game runs */
+void ng_preset_output_hdr(int on);
+
 /* 1 = the last ng_preset_apply set the setting `name` (the file did not set it itself) */
 int ng_preset_sets(const char *name);
 

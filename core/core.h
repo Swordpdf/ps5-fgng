@@ -296,6 +296,9 @@ uint32_t scene_plan(int fresh);
 
 /* hdr.c */
 void hdr_poll(void);
+void hdr_watch(void);
+int hdr_paused(void);
+int hdr_pending(void);
 uint32_t hdr_format(void);
 void hdr_tables(void);
 void hdr_runs(struct run *runs, uint32_t count);

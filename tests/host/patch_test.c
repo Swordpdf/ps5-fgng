@@ -783,6 +783,8 @@ static void xml_apply(void)
     strcat(big, ENTRY("good", LINE("bytes", "0x00500000", "11223344") LINE("bytes", "0x00500100", "5566")));
     strcat(big, ENTRY("same as good, again", LINE("bytes", "0x00500002", "aa")));                    /* overlaps "good" */
     strcat(big, ENTRY("on the flip slot", LINE("bytes", "0x0a7eb6c0", "1122334455667788")));        /* NG's hook */
+    strcat(big, ENTRY("on the size entry", LINE("bytes", "0x0a74c530", "1122334455667788")));       /* NG's live render */
+    strcat(big, ENTRY("on PSSR's size entry", LINE("bytes", "0x0a74c490", "1122334455667788")));    /* not NG's */
     strcat(big, ENTRY("on noblur", LINE("bytes", "0x04467792", "909090")));                         /* a built-in in */
     strcat(big, ENTRY("weather hook", LINE("bytes", "0x0191bf25", "90909090909090")));              /* known crash */
     strcat(big, ENTRY("frame step", LINE("bytes", "0x0afab4a0", "00000000")));                      /* NG sets it */
@@ -836,6 +838,8 @@ static void xml_apply(void)
     EXPECT(xml_state("good", &w) == 3 && !memcmp(mem + 0x100000, "\x11\x22\x33\x44", 4) && mem[0x100101] == 0x66);
     EXPECT(xml_state("same as good, again", &w) == 5 && strstr(w, "overlaps your \"good\"") && mem[0x100002] == 0x33);
     EXPECT(xml_state("on the flip slot", &w) == 5 && strstr(w, "NG's flip hook"));
+    EXPECT(xml_state("on the size entry", &w) == 5 && strstr(w, "NG's upscaler hook")); /* the TAA's entry 10 */
+    EXPECT(xml_state("on PSSR's size entry", &w) == 3); /* entry 10 of the other upscaler: no hook of NG's there */
     EXPECT(xml_state("on noblur", &w) == 5 && strstr(w, "built-in noblur"));
     EXPECT(xml_state("outside", &w) == 5 && strstr(w, "outside the game's program"));
     EXPECT(xml_state("old", &w) == 0 && strstr(w, "01.001.000"));
@@ -846,7 +850,7 @@ static void xml_apply(void)
     EXPECT(xml_state("psp padding", &w) == 1); /* the PS Patch System's file: listed, not applied at level 1 */
     EXPECT(mem[0x8f69c00] == 0);
     ng_patch_status(status, sizeof status);
-    EXPECT(strstr(status, "patch_xml=1 applied, 1 already,") != NULL);
+    EXPECT(strstr(status, "patch_xml=2 applied, 1 already,") != NULL);
     {
         struct stat st;
         EXPECT(stat(logf, &st) == 0 && st.st_size > 200);

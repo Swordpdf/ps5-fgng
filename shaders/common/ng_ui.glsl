@@ -50,6 +50,7 @@ const uint UI_ALWAYS = 32u; // hud 1: the minimap and the compass count as up, n
 const uint UI_BOXES = 64u;  // the element boxes (money, bars, ...): only where the game's mark cannot do their job
 const uint UI_MARKS_ONLY = 128u; // hud 0 with no layer in use: the HUD rules by the game's mark alone, as before the HUD
                                  // check (the minimap's rules by its place, ps5-mvfg's minimap rules 10/13/14 not run)
+const uint UI_HDR = 256u;   // 10-bit display buffers: the self-check by brightness alone, the layer's on PQ's curve
 
 // the UI layer: 3840 x 2160, the HUD's places below are in its pixels
 const uint OW = 3840u, OH = 2160u, MW = OW / 32u, MN = MW * OH;

@@ -235,6 +235,32 @@ static void test_presets(void)
     set(&cfg, t);
     ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO);
     EXPECT(cfg.sharpen == 0 && cfg.mode == 1 && cfg.upscaler == 3 && cfg.graphics == 0);
+    /* HDR output (the core's hdr_on, told by loader/extras.c): every preset's HUD is ALWAYS (ps5-mvfg's mp_builtin), on
+     * both models; a hud line in the file still wins. Back to SDR: DETECT again */
+    ng_preset_output_hdr(1);
+    for (int p = 1; p < NG_PRESET_COUNT; p++)
+        for (int m = 0; m < 2; m++) {
+            char text[32];
+            snprintf(text, sizeof text, "preset=%d\n", p);
+            set(&cfg, text);
+            ng_preset_apply(&cfg, text, (unsigned)strlen(text), m ? NG_MODEL_PRO : NG_MODEL_BASE);
+            EXPECT(cfg.hud == 1 && ng_preset_sets("hud"));
+        }
+    EXPECT(ng_preset_status(line, sizeof line) > 0 && strstr(line, " hud=1 ") && strstr(line, "(HDR output: the HUD always)"));
+    t = "preset=1\nhud=2\n";
+    set(&cfg, t);
+    ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO);
+    EXPECT(cfg.hud == 2 && !ng_preset_sets("hud"));
+    t = "preset=0\n";
+    set(&cfg, t);
+    ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO);
+    EXPECT(cfg.hud == def.hud); /* no preset: the default, HDR or not */
+    ng_preset_output_hdr(0);
+    t = "preset=1\n";
+    set(&cfg, t);
+    ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO);
+    EXPECT(cfg.hud == 0 && ng_preset_sets("hud"));
+    EXPECT(ng_preset_status(line, sizeof line) > 0 && strstr(line, " hud=0 ") && !strstr(line, "HDR output"));
 
     /* every value of every preset is inside its setting's limits */
     for (int p = 1; p < NG_PRESET_COUNT; p++)

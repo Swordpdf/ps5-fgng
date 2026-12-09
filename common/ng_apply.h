@@ -44,6 +44,19 @@ struct ng_apply {
     uint64_t fov_object;        /* L  the upscaler object that keeps those two, 0 = none (no field of view test) */
     uint32_t fov_last;          /* L  their place in it: the last field of view, the limit 4 bytes on */
     uint32_t pad3;
+    /* the texture LOD bias below the output (ps5-mvfg's Texture detail AUTO, by Sword: m3b3/lod_bias.inc). The game's
+     * apply reads the mode in its object at each call: 0 no bias, 1 one made from the render and output widths, 2 a
+     * value of its own; when the bias changes it re-makes its samplers itself. With lod_want the blob writes 1 right
+     * before the game's function, on the same thread, only for fov_object and only while the render is narrower than
+     * the output; else it puts the game's own mode back (only if it wrote one). A game mode above 2 at the first
+     * write: nothing is written for the game's life (lod_refused) */
+    uint16_t lod_mode;          /* L  the mode's place in fov_object, 0 = none (nothing written) */
+    uint16_t lod_sizes;         /* L  the render width's place in it; the output width 8 bytes on */
+    volatile uint8_t lod_want;  /* L  1 = AUTO (the setting lod_bias) */
+    volatile uint8_t lod_active; /* A  1 = the blob's mode is in, the game's own is in lod_saved */
+    volatile uint16_t lod_writes; /* A */
+    volatile uint32_t lod_saved; /* A */
+    volatile uint32_t lod_refused; /* A  the game's mode + 1 when it was not 0 to 2, else 0 */
 };
 
 _Static_assert(NG_APPLY_OFFSET + sizeof(struct ng_apply) <= 0x1000, "struct ng_apply must fit the spare data");

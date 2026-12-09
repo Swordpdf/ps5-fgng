@@ -48,6 +48,35 @@ struct ng_game {
                             * camera cut (the game's own test, core/scene.c). 0 = not known */
     } upscaler[2];
 
+    /* The render size and the output changed while the game runs, through the game's own device reset, and the
+     * game's own texture LOD bias below the output (ps5-mvfg's Upscaling page, by Sword: m3b3/upscale_live.inc,
+     * lod_bias.inc; loader/live.c, core/sizestub.c). Only for upscaler[upscaler] (the game's own TAA). Every place
+     * below is used only when each `proof` holds its bytes: code that reads or writes those places, as the game
+     * ships it. size_slot = 0: not known for this game */
+    struct ng_live_places {
+        uint32_t upscaler;       /* which of upscaler[] */
+        uint32_t size_slot;      /* the entry of its table that sets its two scales (the size setup and every size
+                                  * query call it), and the game's function there */
+        uint32_t size_fn;
+        uint32_t kind;           /* the kind of upscaler in use (32 bits), and its value while this one is */
+        uint32_t kind_this;
+        uint32_t reset_pending;  /* bytes: the game's device reset asked for (its own setter stores 1), the reset
+                                  * running (its listeners re-make the images), the renderer up (the game asks for a
+                                  * reset only then) */
+        uint32_t in_reset;
+        uint32_t renderer_up;
+        uint32_t lod_now;        /* float: the bias the game's samplers were last made with (read only) */
+        uint32_t haze;           /* the heat haze's distortion input: a pointer to an image object */
+        uint16_t scales;         /* in the object: the render scale, the post chain's 4 bytes on (floats) */
+        uint16_t sizes;          /* in the object: render width, height, post-chain width, height (32 bits each) */
+        uint16_t lod_mode;       /* in the object: the LOD bias mode (0 none, 1 by the sizes, 2 a value of its own) */
+        uint16_t pad;
+        struct ng_proof {
+            uint32_t at, bytes;
+            uint8_t was[8];
+        } proof[10];             /* bytes = 0 ends the list */
+    } live;
+
     /* The game's own frame limit, lifted for the modes above 30 FPS: each place must hold `was`, or none is
      * written. at = 0 ends the list */
     struct ng_patch {

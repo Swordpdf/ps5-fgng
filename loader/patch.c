@@ -577,7 +577,9 @@ static const char *keep_hit(const struct ng_game *g, uint32_t off, uint32_t n, u
     if (g->upscaler_active && overlaps(off, n, g->upscaler_active, 8))
         return "the game's upscaler pointer NG reads";
     for (int i = 0; i < 2; i++)
-        if (g->upscaler[i].table && overlaps(off, n, g->upscaler[i].table + 8u * g->upscaler_slot, 8))
+        if (g->upscaler[i].table && (overlaps(off, n, g->upscaler[i].table + 8u * g->upscaler_slot, 8) ||
+                                     (g->live.size_slot && (uint32_t)i == g->live.upscaler &&
+                                      overlaps(off, n, g->upscaler[i].table + 8u * g->live.size_slot, 8))))
             return "NG's upscaler hook";
     for (int i = 0; i < 12 && g->budget_at[i]; i++)
         if (overlaps(off, n, g->budget_at[i], 8))

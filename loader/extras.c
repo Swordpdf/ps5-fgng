@@ -13,6 +13,7 @@
 #include "../common/ng_game.h"
 #include "extras.h"
 #include "hitch.h"
+#include "live.h"
 #include "patch.h"
 #include "report.h"
 #include "timeline.h"
@@ -50,6 +51,17 @@ int ng_extras_model(void)
         }
     }
     return model;
+}
+
+static int settings_now(struct ng_cfg *cfg);
+
+void ng_extras_launched(void)
+{
+    /* ps5-mvfg's Upscaling page at a game's start: native unless kept (loader/live.c). His Pro started on the game's
+     * TAA (upscaler 4) is switched to live_taa=1 at 720p: left out until a console run proves the live render */
+    struct ng_cfg c;
+    if (settings_now(&c) == 0)
+        ng_live_start(&c, NG_SETTINGS_PATH);
 }
 
 /* the settings file as it is now, the preset applied: for the report and for report=1 while no game runs */
@@ -90,6 +102,7 @@ static void report(const struct ng_cfg *cfg)
 
 void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s, struct ng_cfg *cfg)
 {
+    ng_preset_output_hdr(r && r->shared.hdr_on); /* the presets follow the output (loader/preset.c) */
     if (!r)
         in_game = 0;
     else {
@@ -132,11 +145,20 @@ void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s
     }
 }
 
+/* a part's length kept inside cap: a part cut short by snprintf returns more than it wrote */
+static int add(int n, int part, size_t cap)
+{
+    if (part < 0)
+        part = 0;
+    return (size_t)n + (size_t)part >= cap ? (int)cap - 1 : n + part;
+}
+
 int ng_extras_status(char *out, size_t cap)
 {
-    int n = ng_preset_status(out, cap);
-    n += ng_hitch_status(out + n, cap - (size_t)n);
-    n += ng_heat_status(out + n, cap - (size_t)n);
+    int n = add(0, ng_preset_status(out, cap), cap);
+    n = add(n, ng_hitch_status(out + n, cap - (size_t)n), cap);
+    n = add(n, ng_heat_status(out + n, cap - (size_t)n), cap);
+    n = add(n, ng_live_status(out + n, cap - (size_t)n), cap);
     if (report_said[0] && (size_t)n + strlen(report_said) < cap)
         n += snprintf(out + n, cap - (size_t)n, "%s", report_said);
     static const char stuck_text[] = "report_setting=report=1 could NOT be set back to 0 in settings.txt (8 KiB or more, or not "

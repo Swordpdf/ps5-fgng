@@ -339,12 +339,14 @@ static int write_status(const char *state, int code)
     if (n > 0 && (size_t)n < sizeof text - 256) { /* HDR (core/hdr.c) */
         static const char *const hdr_why[] = { "nothing registered", "registered 8-bit", "registered 10-bit, buffer test not sure yet",
                                                "registered 10-bit, buffer test agreed", "forced by hdr=1", "forced by hdr=2",
-                                               "registered as a format NG cannot read", "10-bit wanted but its shaders do not fit" };
+                                               "registered as a format NG cannot read", "10-bit wanted but its shaders do not fit",
+                                               "paused: registered 8-bit, the buffers look 10-bit",
+                                               "paused: the game's buffers changed depth since NG's registration" };
         static const char *const hdr_test[] = { "8-bit", "10-bit", "cannot tell", "not run" };
-        n += snprintf(text + n, sizeof text - (size_t)n, "hdr=%u (%s) format=%#llx test=%s votes=%u frames=%u\n", p->hdr_on,
+        n += snprintf(text + n, sizeof text - (size_t)n, "hdr=%u (%s) format=%#llx test=%s votes=%u frames=%u pauses=%u\n", p->hdr_on,
                       p->hdr_why < sizeof hdr_why / sizeof hdr_why[0] ? hdr_why[p->hdr_why] : "?",
                       (unsigned long long)p->hdr_format, p->hdr_test < 4 ? hdr_test[p->hdr_test] : "?", p->hdr_votes,
-                      p->hdr_frames);
+                      p->hdr_frames, p->hdr_pauses);
     }
     if (n > 0 && (size_t)n < sizeof text - 1024) /* the game's UI layer (loader/uiscan.c): about 600 bytes at most */
         n += ng_ui_status(text + n, sizeof text - (size_t)n, &r.ui);
@@ -544,6 +546,8 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
 
     int code = NG_INJ_NO_GAME, core_in = 0; /* core_in: in any try (each try clears r) */
     const int fresh = launch_code == NG_INJ_OK && !lr.already;
+    if (fresh)
+        ng_extras_launched(); /* the live render's settings at a start (loader/live.c) */
     ng_text_begin(NG_VERSION); /* the patches are in now: their counts go on screen */
     /* the core only with NG's launch block: without it the core cannot show a frame of its own, and a game past its
      * start gets nothing written (TOO_LATE) */

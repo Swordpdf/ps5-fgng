@@ -6,8 +6,9 @@
  *
  * The third argument is the upscaler's input: a row of pointers to image objects (colour first, depth second,
  * motion sixth). From an image object the game's GPU description of it is three pointers away. This blob copies
- * that description and changes nothing. The game's function gets its six arguments as they came, and its result
- * is returned; after it the core is called, when it has asked for that.
+ * that description. It changes one thing only when the loader asks: the texture LOD bias's mode in the game's TAA
+ * upscaler, before the game's function reads it (lod below; the setting lod_bias). The game's function gets its six
+ * arguments as they came, and its result is returned; after it the core is called, when it has asked for that.
  */
 #include <stdint.h>
 
@@ -52,10 +53,45 @@ static inline __attribute__((always_inline)) void note(struct ng_apply *p, uint6
         p->words[which][i] = words ? ((const volatile uint32_t *)(uintptr_t)words)[i] : 0;
 }
 
+/* the texture LOD bias's mode in the object o, before the game's function reads it (ps5-mvfg's lb_apply_before) */
+static inline __attribute__((always_inline)) void lod(struct ng_apply *p, uint64_t o)
+{
+    volatile uint32_t *const mode = (volatile uint32_t *)(uintptr_t)(o + p->lod_mode);
+    int on = p->lod_want && !p->lod_refused;
+    if (on) { /* only below the output */
+        const uint32_t render_w = *(const volatile uint32_t *)(uintptr_t)(o + p->lod_sizes);
+        const uint32_t output_w = *(const volatile uint32_t *)(uintptr_t)(o + p->lod_sizes + 8u);
+        on = render_w && render_w < output_w;
+    }
+    if (!on) {
+        if (p->lod_active) { /* the game's own mode back */
+            *mode = p->lod_saved;
+            p->lod_active = 0;
+            p->lod_writes++;
+        }
+        return;
+    }
+    if (!p->lod_active) {
+        const uint32_t was = *mode;
+        if (was > 2u) {
+            p->lod_refused = was + 1u;
+            return;
+        }
+        p->lod_saved = was;
+        p->lod_active = 1;
+    }
+    if (*mode != 1u) { /* the first write, or again after the game's reset put its own back */
+        *mode = 1u;
+        p->lod_writes++;
+    }
+}
+
 __attribute__((section(".text.entry"), used))
 uint64_t ng_applystub(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 {
     struct ng_apply *p = block();
+    if (p->lod_mode && b && b == p->fov_object)
+        lod(p, b);
     if (c) {
         p->seq++;
         note(p, c, IN_COLOUR, NG_APPLY_COLOUR);

@@ -372,8 +372,8 @@ static int gen_holds(uint32_t gen)
 
 /* Which generator's passes run this frame (GEN_MIX: none); *made: they make its added frames (else the mix is shown;
  * LSFG's first frames only fill its history). In this order:
- *   wanted   the setting `generator` (live: show() copies the settings each frame; 2 without lsfg.ngp is 0). FSR3 and
- *            LSFG have no 10-bit path: MOTION with 10-bit frames. Either of them that cannot run here: MOTION
+ *   wanted   the setting `generator` (live: show() copies the settings each frame; 2 without lsfg.ngp is 0). LSFG
+ *            has no 10-bit path: MOTION with 10-bit frames (FSR3 has, core/fsr3.c). Either that cannot run here: MOTION
  *   memory   one generator holds work memory at a time (struct ng_shared motion_*: the stub gives it back at the stop).
  *            When another is wanted, or what the holder holds does not fit this frame (two added frames asked, LSFG at
  *            a new size), the holder's snapshots stop (motion_end), the mix is shown until the render thread's last
@@ -389,7 +389,8 @@ static uint32_t gen_pick(const uint32_t *blocks, uint32_t added, uint32_t index,
         fsr3_unchosen();
     if (setting != 2)
         lsfg_unchosen();
-    const uint32_t want = ten_bit || (setting == 1 && fsr3_fallback()) || (setting == 2 && lsfg_fallback()) ? GEN_MOTION
+    /* FSR3 runs with 10-bit buffers (ps5-mvfg's hardware path, core/fsr3.c); LSFG does not yet */
+    const uint32_t want = (setting == 1 && fsr3_fallback()) || (setting == 2 && (ten_bit || lsfg_fallback())) ? GEN_MOTION
                           : setting == 1 ? GEN_FSR3 : setting == 2 ? GEN_LSFG : GEN_MOTION;
     *made = 0;
     uint32_t holder = GEN_MIX;
@@ -465,9 +466,11 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         text_side(cb, (uint32_t)index, ours, now); /* the text layer on the game's frames, as while paused */
         return;
     }
-    if (g->copy == NG_COPY_PAUSED && ours)
+    if (g->copy == NG_COPY_PAUSED && ours) {
         flip_status(handle); /* the loader's rates come from it */
-    if (g->copy == NG_COPY_PAUSED && ours && NG_SW(&cfg, enabled) && !g->stop &&
+        hdr_watch();         /* paused for HDR (core/hdr.c): until the game's buffers and NG's registration agree */
+    }
+    if (g->copy == NG_COPY_PAUSED && ours && NG_SW(&cfg, enabled) && !g->stop && !hdr_paused() &&
         ((rate_fn)g->fn_set_flip_rate)((int32_t)handle, show_rate(handle)) == 0) {
         rate_set = 1;
         copy_progress_at = now;
@@ -501,7 +504,7 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         show_end(handle, NG_COPY_STALLED);
         return;
     }
-    const int off = g->stay && !NG_SW(&cfg, enabled);
+    const int off = g->stay && (!NG_SW(&cfg, enabled) || hdr_paused()); /* hdr_paused: core/hdr.c, his pause */
     if (g->stop || refused || off || (!g->stay && sent >= SHOW_FLIPS)) {
         if (sent != finished)
             return;
@@ -577,6 +580,8 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     }
     const uint32_t k = buffer[0]; /* the mix: the first of the turn too, never a buffer the frame before flipped */
     hdr_poll(); /* 8-bit or 10-bit buffers: for everything of this frame (core/hdr.c) */
+    if (g->stay && hdr_paused())
+        return; /* paused for HDR from this frame on: the game's frame as it is, the stage ends from the next (`off`) */
     /* the counter's numbers (counter.c); the text layer draws them after the generator, into every frame shown */
     const int counter = overlay_shader && g->tsc_hz && NG_SW(&cfg, fps_counter);
     struct run runs[3];

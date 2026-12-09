@@ -28,7 +28,7 @@ GAMETAB_C  := loader/gametab.c games/gametabs.c games/gta6/gametab_gen.c
 EXTRAS_C   := loader/hitch.c loader/preset.c loader/report.c loader/screen.c loader/timeline.c
 LIFE_C     := loader/life.c loader/blackbox.c
 LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/lsfg.c loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/game.c $(COMMON_C) $(PATCH_C) \
-              $(GAMETAB_C) loader/extras.c $(EXTRAS_C)
+              $(GAMETAB_C) loader/extras.c $(EXTRAS_C) loader/live.c
 
 .PHONY: all test test-inject gen ngsc shaders core loader check-release clean gen-patches gen-gametab gen-vipatch
 all: gen test shaders core test-inject loader check-release
@@ -247,7 +247,8 @@ BLOB_FLAGS := --target=x86_64-unknown-none-elf -O2 -ffreestanding -fno-builtin -
 .DELETE_ON_ERROR:
 STUB_MAX   := 0x800
 REGSTUB_MAX := 0x600
-APPLYSTUB_MAX := 0x200
+APPLYSTUB_MAX := 0x300
+SIZESTUB_MAX := 0x100
 PADSTUB_MAX := 0x80
 CORE_C     := core/entry.c core/util.c core/probe.c core/show.c core/tests.c core/counter.c core/capture.c \
               core/motion.c core/post.c core/ui.c gpu/ng_gpu_words.c common/ng_switch.c core/scene.c core/hdr.c core/fsr3.c \
@@ -257,7 +258,7 @@ FSR3_BLOBS := luma down search scale of_clear of_scatter of_resolve prep skeys s
 fsr3_blob_defs = $(foreach p,$(FSR3_BLOBS),-DNG_FSR3_$(shell echo $(p) | tr a-z A-Z)='"$(BUILD)/$(1)/shaders/fsr3/$(p).ngs"')
 
 core: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/core/stub.bin $(BUILD)/$(f)/core/regstub.bin $(BUILD)/$(f)/core/applystub.bin \
-      $(BUILD)/$(f)/core/padstub.bin $(BUILD)/$(f)/core/core.img)
+      $(BUILD)/$(f)/core/sizestub.bin $(BUILD)/$(f)/core/padstub.bin $(BUILD)/$(f)/core/core.img)
 
 define CORE
 $(BUILD)/$(1)/core/stub.bin: core/stub.c core/stub.ld $(wildcard common/*.h) switches/switches.def tools/check_blob.py
@@ -294,10 +295,27 @@ $(BUILD)/$(1)/host/pad_test.ok: tests/host/pad_test.c $(BUILD)/$(1)/core/padstub
 	$$(@:.ok=) $(BUILD)/$(1)/core/padstub.bin
 	@touch $$@
 
+$(BUILD)/$(1)/core/sizestub.bin: core/sizestub.c core/stub.ld $(wildcard common/*.h) tools/check_blob.py
+	@mkdir -p $$(@D)
+	$(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIC -mno-red-zone -mgeneral-regs-only -Os -c core/sizestub.c -o $$(@D)/sizestub.o
+	ld.lld -T core/stub.ld -e ng_sizestub -o $$(@D)/sizestub.elf $$(@D)/sizestub.o
+	llvm-objcopy -O binary $$(@D)/sizestub.elf $$@
+	$(PY) tools/check_blob.py stub $$(@D)/sizestub.elf $$@ $(SIZESTUB_MAX) 0x5a5a474e5a49535a
+
 $(BUILD)/$(1)/host/apply_test.ok: tests/host/apply_test.c $(BUILD)/$(1)/core/applystub.bin common/ng_apply.h
 	@mkdir -p $$(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $$(@:.ok=) tests/host/apply_test.c
 	$$(@:.ok=) $(BUILD)/$(1)/core/applystub.bin
+	@touch $$@
+
+# the live render and output (loader/live.c) against a stand-in game in memory, with the size blob (core/sizestub.c)
+# run from a page that can be executed but not read
+$(BUILD)/$(1)/host/live_test.ok: tests/host/live_test.c loader/live.c loader/live.h loader/preset.c $(BUILD)/$(1)/core/sizestub.bin \
+                                 $(BUILD)/$(1)/core/applystub.bin games/gta6/game.c $(wildcard common/*.h) $(SWITCH_SRC)
+	@mkdir -p $$(@D)/live
+	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/live_test.c loader/live.c loader/preset.c games/gta6/game.c \
+	    $(COMMON_C)
+	$$(@:.ok=) $(BUILD)/$(1)/core/sizestub.bin $(BUILD)/$(1)/core/applystub.bin $$(@D)/live
 	@touch $$@
 
 $(BUILD)/$(1)/host/launch_test.ok: tests/host/launch_test.c $(BUILD)/$(1)/core/regstub.bin common/ng_launch.h
@@ -343,7 +361,7 @@ $(foreach f,$(FLAVOURS),$(eval $(call CORE,$(f))))
 
 # the stub and the core run on the PC against a stand-in game and GPU (needs the shader tools, so not in `test`)
 test-inject: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/inject_test.ok $(BUILD)/$(f)/host/launch_test.ok $(BUILD)/$(f)/host/apply_test.ok \
-             $(BUILD)/$(f)/host/pad_test.ok) \
+             $(BUILD)/$(f)/host/pad_test.ok $(BUILD)/$(f)/host/live_test.ok) \
              $(BUILD)/host/lsfg_unit_test.ok
 
 # --- the loader (payload ELF) ---
@@ -352,16 +370,17 @@ loader: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/ps5-fg-ng.elf)
 define LOADER
 $(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(wildcard loader/*.h common/*.h) switches/switches.def \
                              $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/regstub.bin $(BUILD)/$(1)/core/applystub.bin \
-                             $(BUILD)/$(1)/core/padstub.bin $(BUILD)/$(1)/core/core.img tools/bin2c.py
+                             $(BUILD)/$(1)/core/sizestub.bin $(BUILD)/$(1)/core/padstub.bin $(BUILD)/$(1)/core/core.img tools/bin2c.py
 	@test -n "$$(PS5_PAYLOAD_SDK)" || { echo "set PS5_PAYLOAD_SDK (ps5-payload-dev SDK)"; exit 1; }
 	@mkdir -p $$(@D)
 	$(PY) tools/bin2c.py ng_stub_bin $(BUILD)/$(1)/core/stub.bin $$(@D)/gen/stub_bin.c
 	$(PY) tools/bin2c.py ng_regstub_bin $(BUILD)/$(1)/core/regstub.bin $$(@D)/gen/regstub_bin.c
 	$(PY) tools/bin2c.py ng_applystub_bin $(BUILD)/$(1)/core/applystub.bin $$(@D)/gen/applystub_bin.c
+	$(PY) tools/bin2c.py ng_sizestub_bin $(BUILD)/$(1)/core/sizestub.bin $$(@D)/gen/sizestub_bin.c
 	$(PY) tools/bin2c.py ng_padstub_bin $(BUILD)/$(1)/core/padstub.bin $$(@D)/gen/padstub_bin.c
 	$(PY) tools/bin2c.py ng_core_img $(BUILD)/$(1)/core/core.img $$(@D)/gen/core_img.c
 	$$(PS5_PAYLOAD_SDK)/bin/prospero-clang $(WARN) -Os -ffunction-sections -fdata-sections -Wl,--gc-sections \
-	    $(DEF_$(1)) -DNG_SWITCH_TEXT -o $$@ $(LOADER_C) $$(@D)/gen/stub_bin.c $$(@D)/gen/regstub_bin.c $$(@D)/gen/applystub_bin.c $$(@D)/gen/padstub_bin.c \
+	    $(DEF_$(1)) -DNG_SWITCH_TEXT -o $$@ $(LOADER_C) $$(@D)/gen/stub_bin.c $$(@D)/gen/regstub_bin.c $$(@D)/gen/applystub_bin.c $$(@D)/gen/sizestub_bin.c $$(@D)/gen/padstub_bin.c \
 	    $$(@D)/gen/core_img.c 2> $$@.log; rc=$$$$?; \
 	    grep -v 'no version information' $$@.log; rm -f $$@.log; exit $$$$rc
 	@test -s $$@ || { echo "BUILD FAILED: $$@"; exit 1; }

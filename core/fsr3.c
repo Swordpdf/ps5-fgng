@@ -25,8 +25,15 @@
  * hand-made HUD rule. Without them the resolve keeps the game's UI by its own alpha rule (fi_resolve's ui_at, the same
  * rule as shaders/motion/ui.glsl), which his HUD flag turns on. Not here yet, their places marked "ATTACH": the HUD
  * check's boxes (mvfg.comp PASS 7 halves 0 and 1) and UI motion (PASS 13, his bit 14: without it the UI is held, as in
- * his FSR3 without it). HDR: the flags and the second resolve variant are kept (shaders/fsr3/passes.txt); this file
- * runs SDR only.
+ * his FSR3 without it).
+ *
+ * HDR (core/hdr.c): his hardware path (fsr3.inc fsr3_hw_hdr_prepare, lsfg_hdr.inc). With 10-bit buffers the frames
+ * the passes read and write (B's luma, the resolve's A, B and output) get the 2_10_10_10 descriptors: the GPU
+ * decodes and encodes, the shaders are the same, and the resolve's bit 7 picks his 10-bit thresholds. His software
+ * unpack (bit 0, the resolve variant resolve_sw) is only his way out when his driver cannot take the raw descriptors;
+ * NG writes its own, so it is not used. A change of the path restarts the history (his g_fsr3_last_seq reset: its
+ * frames are the other encoding), and while the buffer test has a change pending (hdr_pending) the game's frames are
+ * shown as they are (his: no generated frame for that second).
  *
  * Memory. Every work image has a fixed size (his: 1280x720 field, 480x270 luma, 60x34 optical flow), so it is
  * counted once and taken from the game's free direct memory when FSR3 starts: about 36 MiB for one added frame, 50 MiB
@@ -76,6 +83,7 @@ _Static_assert(sizeof(struct fsr3_block) == UBO_BYTES, "fsr3 block size");
 /* his resolve flags (fsr3.inc fsr3_record) */
 #define F_HUD        4u          /* the HUD rules, and with them the alpha rule for the game's UI (his default: on) */
 #define F_STALE      8u
+#define F_10BIT      128u        /* bit 7: the frames are 10-bit (his g_fg_hdr; core/hdr.c) */
 #define F_FIRST      16u
 #define F_HUD_EXTRA  32u         /* his default: on */
 #define F_ACTIVE     512u        /* also the prep's "clear the scatter's targets" */
@@ -133,6 +141,7 @@ static volatile uint32_t snap_count_set;
 static uint64_t snap_used;
 static uint32_t zero_run;                  /* flips in a row without a new snapshot */
 static uint32_t last_seq;                  /* the frame the flip before made B's luma for; 0 = none */
+static uint32_t last_format;               /* the frames' format of the flip before (core/hdr.c hdr_format) */
 static uint32_t block_no, frame_no, barrier_no;
 static uint64_t seen_calls;                /* the game's upscaler calls the flip before saw (core/ui.c's mask pass) */
 static struct ui_masks masks;              /* this frame's, from core/ui.c; flags 0 = none */
@@ -210,7 +219,7 @@ static void bind_write(uint8_t *table, uint32_t shader, uint32_t binding, const 
 static void bind_frame(uint8_t *table, uint32_t shader, uint32_t binding, uint64_t address, int write)
 {
     struct ng_image image;
-    ng_image_tiled(&image, NG_FMT_RGBA8, shown_w, shown_h);
+    ng_image_tiled(&image, hdr_format(), shown_w, shown_h); /* 8 or 10 bits a channel (core/hdr.c) */
     image.address = address;
     if (write)
         bind_write(table, shader, binding, &image);
@@ -701,15 +710,20 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
     const uint32_t cur = block_no++ & 1;
     const int cut = fresh && a->cut;
     const int stale = !fresh && zero_run >= STALE_RUN;
+    if (hdr_format() != last_format) { /* 8-bit to 10-bit or back: the history's frames are the other encoding */
+        last_format = hdr_format();
+        last_seq = 0;
+    }
     const int first = !fresh || last_seq != seq - 1;
-    const int active = !first && !cut;
+    const int active = !first && !cut && !hdr_pending(); /* his: no generated frame while the path may change */
     const uint32_t gens = count;
     const float t0 = gens == 2 ? 1.0f / 3.0f : 0.5f, t1 = 2.0f / 3.0f;
     struct fsr3_block pc = { 0 };
     pc.num_levels = OF_LEVELS, pc.seq = seq, pc.rw = snap_w, pc.rh = snap_h;
     /* fsr3_bits_off (debug build): his rule bits left out, to measure what each costs */
     pc.flags = (FLAGS_ON & ~(uint32_t)NG_SW(&cfg, fsr3_bits_off)) | (active ? F_ACTIVE | F_B_PREPPED : F_FIRST) |
-               (stale || cut ? F_STALE : 0) | (cut ? F_CUT : 0) | (NG_SW(&cfg, pan_fix) & 32 ? F_PASSING : 0);
+               (stale || cut ? F_STALE : 0) | (cut ? F_CUT : 0) | (NG_SW(&cfg, pan_fix) & 32 ? F_PASSING : 0) |
+               (hdr_format() == NG_FMT_RGB10A2 ? F_10BIT : 0);
     plan_count = 0;
     plan_place = frame_no++ % RING;
     const uint64_t frame_b = launch->game_buffer[index];
