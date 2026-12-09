@@ -129,11 +129,29 @@ STEPPER_IMIN, STEPPER_IMAX = 0x34, 0x38
 # (runs/listprobe.py: the registry read, every tab's rows taken away, keys used by one list only), only with lists of
 # 2 to 5 options. {list id: [text key of option 0, option 1, ...]}: the option count is the number of keys. A named row
 # takes the first list (lowest id) of its exact option count no row before it took; USER rows choose first.
-BORROWED_LISTS = {}
+# Filled from the console probe of 2026-12-09 (runs/listprobe.py, registry of 193 lists): lists of 2 to 4 options that
+# no row of the tabs read shows, that the game's code names nowhere (LISTS_TAKEN) and whose keys no other list holds.
+# Not every game tab was read in that probe, and whether a key is a text the game shows elsewhere could not be read:
+# a game row or text that shows one of FGNG's option names means its list must go from here.
+BORROWED_LISTS = {
+    0x047A381F: [0x16D2D2A8, 0x5E35197B, 0xE36AA248, 0x86F0B991],
+    0x12CE3FA6: [0x5B9B9E2D, 0xFD9B955D, 0x4522F370],
+    0x2DB6307E: [0x57D214FA, 0x85ED33F1],
+    0x40182176: [0x2712DAB2, 0x4CBB2606],
+    0x483C77F4: [0x64C5AE15, 0xF99540C8, 0xE50DD3D4],
+    0x689E28E5: [0x359D404F, 0x0E9FA605, 0xF6324477, 0xAE440ED2],
+    0x6C49ECA4: [0x5837D4E5, 0x0B86B9BA, 0x7B5D5314],
+    0x84CBF115: [0x980EF3B7, 0x7C99412F, 0x54A50BDC],
+    0x946B57E2: [0x76E68EBC, 0xE0C4E0F3, 0x359E8BD4, 0x4E1FE4DF],
+    0x9596CB17: [0xE0F54DD7, 0x86EDEF8F, 0xDCE71386],
+    0xA47A3956: [0x55303E62, 0x5C2F607E],
+    0xE4FEA542: [0xD4DEE4A1, 0xE927B267, 0x57EAEEB5, 0xF7ACDE65],
+    0xECDA51AD: [0x9FBECD41, 0xC0E774BA],
+}
 # The rows that may take a list. The first console build borrows for Generator alone (lists-design.md 4.2 step 8: the
 # Stepper shows FGNG's names, stepping it writes the row's value word, no Stepper on the game's tabs shows a changed
 # text); the other named rows are added here only after that check passed
-BORROW_ROWS = ["generator"]
+BORROW_ROWS = ["generator", "mode", "color", "hud", "ui_masks", "scenes", "hdr", "lsfg_perf", "fps_counter"]
 # Lists the generator refuses to borrow: the game's rows show them. On/off (0x471B54F1) and the slider default
 # (0x0D2A5170), which the game gives rows without a list of their own (0x52CA198..); the two lists of the Graphics page,
 # shown by the second tab "FGNG Graphics" (0xA24F3F28, 0x5921450D); the Steppers of the tab with Aim Response Curve

@@ -1095,11 +1095,13 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     plain = tool["rows_of"](sw, menus, game)
     expect(any(r["list"] or r["options"] for r in plain) == bool(game["BORROWED_LISTS"]),
            "rows borrow lists only when BORROWED_LISTS holds some (it is filled from the console's probe)")
-    # the first console build: Generator alone takes a list, whatever BORROWED_LISTS holds (lists-design.md 4.2 step 8)
-    expect(game["BORROW_ROWS"] == ["generator"], "BORROW_ROWS: Generator alone until its screen check on the console")
+    # the rows that take a list since the console probe of 2026-12-09 (the owner asked for every named row at once,
+    # not Generator alone first: lists-design.md 4.2 step 8 is checked on the console with all nine)
+    expect(game["BORROW_ROWS"] == ["generator", "mode", "color", "hud", "ui_masks", "scenes", "hdr", "lsfg_perf", "fps_counter"],
+           "BORROW_ROWS: the nine named rows of the image that have a free list of their option count")
     first = {r["name"]: r for r in tool["rows_of"](sw, menus, dict(game, BORROWED_LISTS=FAKE_LISTS))}
-    expect([n for n, r in first.items() if r["list"]] == ["generator"] and first["generator"]["list"] == FAKE3,
-           "made-up lists with BORROW_ROWS as shipped: Generator alone on a list")
+    expect([n for n, r in first.items() if r["list"]] == ["mode", "generator"] and first["generator"]["list"] == FAKE3 and
+           first["mode"]["list"] == FAKE4, "made-up lists with BORROW_ROWS as shipped: only rows it names, one row a list")
     # every list id the game's own row attributes name is refused (runs/listprobe.py STATIC: 59 with on/off)
     expect(len(set(game["LISTS_TAKEN"])) == len(game["LISTS_TAKEN"]) == 59 and
            {0x471B54F1, 0x0D2A5170, 0xC5D95202, 0x74E0EBE7, 0xA24F3F28, 0x5921450D} <= set(game["LISTS_TAKEN"]),
@@ -1132,7 +1134,8 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     for name in want:
         i = [k for k, _ in texts].index(f"ng_{name}_desc")
         expect(texts[i + 1:i + 1 + len(by[name]["options"])] == by[name]["options"], f"made-up lists: {name}'s option texts")
-    expect(len(texts) == len(tool["texts_of"](plain, game)) + 3 + 4 + 5 + 5, "made-up lists: one text per option")
+    expect(len(texts) == len(tool["texts_of"](list(was.values()), dict(game, BORROWED_LISTS={}))) + 3 + 4 + 5 + 5,
+           "made-up lists: one text per option")
 
     # what the generator refuses
     one = lambda lists: lambda: tool["texts_of"](tool["rows_of"](sw, menus, dict(game, BORROWED_LISTS=lists)), game)
