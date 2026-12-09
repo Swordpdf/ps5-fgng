@@ -15,14 +15,27 @@
 //   32  boxes[16], 8 words: x0 | y0 << 16, x1 | y1 << 16, colour 0, colour 1, radius | gradient along x << 16, border
 //       colour, border width, unused
 //   160 bars[120], 16 bits each, oldest first: height in layout texels | kind << 12 (0 usual, 1 slow, 2 very slow)
-//   220 the intro's logo: x0 | y0 << 16, 221 x1 | y1 << 16 (layout texels, x1 y1 outside; 221 = 0: no logo), 222 palette
-//       indexes: top | bottom << 4 | glow << 8
+//   220 the intro's logo: x0 | y0 << 16, 221 x1 | y1 << 16 (layout texels, x1 y1 outside; 221 = 0: no logo), 222 its
+//       palette index
+//   223 the mark in place of the game's VI: the box it covers x0 | y0 << 16, 224 x1 | y1 << 16 (layout texels; 224 = 0:
+//       no mark), 225 226 the field's box as 220 221, 227 palette index | probes << 8 | cover probes << 16 | 1 << 24 when
+//       the grid holds nothing else (core/text.h TEXT_MARK_ALONE); 228.. the probes, frame texels: x | y << 13 |
+//       kind << 26 | reach << 28 (core/text.h TEXT_PROBE_*)
 //   256 cells, 192 x 68, 16 bits each: code 0..6, shadow 7, palette index 8..11
-// The font (binding 3) holds the glyphs, then the logo: a distance field of LOGO_W x LOGO_H bytes (tools/gen_font.py),
-// scaled over the logo's box with sharp edges at any size. Under the logo the pass also measures the frame as it was
-// before it drew: one texel in 8 x 8 where the logo draws nothing (beyond its glow) counted into binding 4 (samples, not
-// black), which core/text.c reads back once the frame is done (the intro ends when the game's own picture comes,
-// core/textinfo.c ti_picture).
+// The font (binding 3) holds the glyphs, then NG's mark FGNG: a distance field of LOGO_W x LOGO_H bytes
+// (tools/gen_font.py) to the edges of the letters' strokes, scaled over a box with sharp edges at any size. The pass
+// fills what is inside: the strokes are the letters' outlines, mitred inside and out (made so in tools/gen_font.py), as
+// the game's VI. Under the intro's logo the pass also measures the frame as it was before it drew: one texel in 8 x 8
+// where the logo draws nothing (CLEAR field texels off its strokes) counted into binding 4, the black ones into word 0 and the others
+// into word 1 (core/text.h TEXT_SEEN_*), which core/text.c reads back once the frame is done (the intro ends when the
+// game's own picture comes, core/textinfo.c ti_picture).
+// The mark (8-bit only): core/text.c runs this pass twice into each frame. First as the probes, one group (its frame
+// block's phase is 1): each of the first invocations reads its probe's texel (a pink probe the most pink of a few down
+// a column) and counts it into word 2 of binding 4 when it looks as the VI's (pink, or the panel's colour), a cover
+// probe also its colour into word 3. Then as the pass: in the mark's boxes it covers and draws only when every probe
+// passed, so it reads the frame as it was before anything was drawn into it and every group decides the same. When the
+// grid holds only the mark and the probes did not pass, every group leaves at once, before it reads the frame. A texel
+// the pass leaves as it was is not written back.
 // NG_HDR=1 (passes.txt): the variant for 10-bit display buffers (core/hdr.c): colours at the UI's paper white, the
 // frame's 2-bit alpha kept. The generators read the game's older frame from a copy taken before this pass drew into it
 // (core/text.c), so they never see this text. The 8-bit pass still sets alpha 255 where it drew, the game's mark for
@@ -37,7 +50,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 1, rgba8) uniform image2D dst;
 layout(set = 0, binding = 2, std430) readonly buffer NgText { uint w[]; } text;
 layout(set = 0, binding = 3, std430) readonly buffer NgFont { uint f[]; } font;
-layout(set = 0, binding = 4, std430) buffer NgSeen { uint n[]; } seen; // this target's own: [0] samples, [1] not black
+layout(set = 0, binding = 4, std430) buffer NgSeen { uint n[]; } seen; // this target's own: core/text.h TEXT_SEEN_*
 
 const int CELL_W = 20;
 const int CELL_H = 32;
@@ -49,13 +62,21 @@ const uint BOXES_AT = 32u;
 const uint BARS_AT = 160u;
 const uint CELLS_AT = 256u;
 const uint LOGO_AT = 220u;
+const uint MARK_AT = 223u;
+const uint PROBES_AT = 228u;
 const uint FONT_LOGO = 3840u; // words: after the 96 glyphs of 40 words
-const int LOGO_W = 160;
-const int LOGO_H = 64;
-const float LOGO_STEP = 8.0;  // the field's steps a field texel; 128 is the edge
-const float GLOW = 8.0;       // field texels the glow reaches out
+const int LOGO_W = 236;
+const int LOGO_H = 72;
+const float LOGO_STEP = 16.0; // the field's steps a field texel; 128 is the edge
+const float CLEAR = 3.0;      // field texels off the strokes the intro's measurement keeps
 const float LIT = 0.1;        // a texel brighter than this is not black (the game's own picture). In the NG_HDR
                               // variant this is the encoded 10-bit value, not calibrated: the deferred HDR test
+const vec3 PINK = vec3(255.0, 131.0, 185.0) / 255.0; // the VI's (core/textinfo.c MARK_R G B)
+const vec3 PANEL = vec3(24.0, 24.0, 36.0) / 255.0;   // the pause menu's panel under it
+const float PANEL_OFF = 14.0 / 255.0;                // a panel probe: each channel this near the panel's
+const float PINK_OFF = 0.15;                         // a pink probe: this near the line from the panel to the pink
+const float PINK_MIN = 0.7;                          //   and this far along it
+const uint MARK_ALONE = 1u << 24;                    // word 227: the grid holds nothing but the mark
 const int BARS = 120;
 const ivec2 SHADOW = ivec2(3, 3); // the text's shadow, down and to the right
 
@@ -109,7 +130,7 @@ float field_at(ivec2 q)
     return float((font.f[FONT_LOGO + i / 4u] >> ((i & 3u) * 8u)) & 255u);
 }
 
-// the logo's distance to its edge at q (field texels, bilinear), in field texels, below 0 inside
+// the letters' distance to their edge at q (field texels, bilinear), in field texels, below 0 inside
 float logo_distance(vec2 q)
 {
     q = clamp(q - 0.5, vec2(0.0), vec2(float(LOGO_W - 1), float(LOGO_H - 1)));
@@ -120,8 +141,87 @@ float logo_distance(vec2 q)
     return (v - 128.0) / LOGO_STEP;
 }
 
+// the mark over the box a..z (layout texels) at frame texel p: its strokes' cover 0..1, and the distance in field
+// texels in d. The soft edge is a frame texel wide, at any size
+float outline(ivec2 p, int shift, ivec2 a, ivec2 z, out float d)
+{
+    float per = float(z.x - a.x) / float(LOGO_W); // layout texels a field texel
+    float scale = float(1 << shift);
+    d = logo_distance(((vec2(p) + 0.5) * scale - vec2(a)) / per);
+    float t = per / scale; // frame texels a field texel
+    return clamp(0.5 - d * t, 0.0, 1.0);
+}
+
+#if !NG_HDR
+// how far c lies from the panel's colour towards the VI's pink, 0..1; -1 when it is off that line (another colour)
+float pinkness(vec3 c)
+{
+    vec3 d = PINK - PANEL, v = c - PANEL;
+    float t = dot(v, d) / dot(d, d);
+    return length(v - t * d) <= PINK_OFF * length(d) ? t : -1.0;
+}
+
+// the probes' run: one group, one probe an invocation, into this target's counts (words 2 and 3)
+void mark_probe()
+{
+    uint k = gl_LocalInvocationIndex;
+    uint n = (text.w[MARK_AT + 4u] >> 8) & 255u;
+    if (k >= n || k >= 32u)
+        return;
+    uint w = text.w[PROBES_AT + k];
+    ivec2 c = ivec2(int(w & 0x1fffu), int((w >> 13) & 0x1fffu));
+    uint kind = (w >> 26) & 3u;
+    int reach = int(w >> 28);
+    bool ok;
+    if (kind == 1u) {
+        float best = -1.0;
+        for (int i = -reach; i <= reach; i++)
+            best = max(best, pinkness(imageLoad(dst, clamp(c + ivec2(0, i), ivec2(0), ng.display_size - 1)).rgb));
+        ok = best >= PINK_MIN;
+    } else {
+        vec3 v = imageLoad(dst, clamp(c, ivec2(0), ng.display_size - 1)).rgb;
+        ok = all(lessThanEqual(abs(v - PANEL), vec3(PANEL_OFF)));
+        if (ok && kind == 3u) {
+            uvec3 b = uvec3(v * 255.0 + 0.5);
+            atomicAdd(seen.n[3], b.r | (b.g << 10) | (b.b << 20));
+        }
+    }
+    if (ok)
+        atomicAdd(seen.n[2], 1u);
+}
+#endif
+
+#if !NG_HDR
+shared uint mark_seen[2]; // this target's probes that passed, the cover's colour: read once a group
+#endif
+
 void main()
 {
+#if !NG_HDR
+    if (ng.phase > 0.5) {
+        mark_probe();
+        return;
+    }
+    // the probes' result, read by one invocation of each group that touches the mark's boxes. An atomic reads it from
+    // the GPU's L2, where the probes' run left it: a nearer cache may still hold the counts' line as an earlier target's
+    // pass read it (the three targets' counts share it), from before these probes ran
+    if (gl_LocalInvocationIndex == 0u) {
+        mark_seen[0] = 0u;
+        mark_seen[1] = 0u;
+        int s = int(text.w[2] & 1u);
+        ivec2 ga = (at(text.w[0]) + ivec2(gl_WorkGroupID.xy) * 8) << s, gz = ga + (8 << s);
+        ivec2 ba = min(at(text.w[MARK_AT]), at(text.w[MARK_AT + 2u])), bz = max(at(text.w[MARK_AT + 1u]), at(text.w[MARK_AT + 3u]));
+        if (text.w[MARK_AT + 1u] != 0u && all(lessThan(ga, bz)) && all(greaterThan(gz, ba))) {
+            mark_seen[0] = atomicOr(seen.n[2], 0u);
+            mark_seen[1] = atomicOr(seen.n[3], 0u);
+        }
+    }
+    barrier();
+    // the grid holds only the mark and this group has no mark to draw: nothing to do here (the same for the whole group)
+    uint alone = text.w[MARK_AT + 4u];
+    if ((alone & MARK_ALONE) != 0u && mark_seen[0] != ((alone >> 8) & 255u))
+        return;
+#endif
     ivec2 origin = at(text.w[0]), size = at(text.w[1]);
     ivec2 g = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(g, size)))
@@ -134,6 +234,32 @@ void main()
     vec4 frame = imageLoad(dst, p);
     vec3 col = frame.rgb;
     float drawn = 0.0;
+
+#if !NG_HDR
+    // the mark in place of the game's VI, under everything else: only when the probes found the VI in this frame
+    ivec2 ma = at(text.w[MARK_AT]), mz = at(text.w[MARK_AT + 1u]);
+    ivec2 fa = at(text.w[MARK_AT + 2u]), fz = at(text.w[MARK_AT + 3u]);
+    bool in_cover = mz.x > ma.x && all(greaterThanEqual(lp, ma)) && all(lessThan(lp, mz));
+    bool in_field = mz.x > ma.x && fz.x > fa.x && all(greaterThanEqual(lp, fa)) && all(lessThan(lp, fz));
+    if (in_cover || in_field) {
+        uint mark = text.w[MARK_AT + 4u];
+        if (((mark >> 8) & 255u) != 0u && mark_seen[0] == ((mark >> 8) & 255u)) {
+            if (in_cover) {
+                uint s = mark_seen[1];
+                float covers = float(max((mark >> 16) & 255u, 1u)) * 255.0;
+                col = vec3(float(s & 1023u), float((s >> 10) & 1023u), float((s >> 20) & 1023u)) / covers;
+                drawn = 1.0;
+            }
+            if (in_field) {
+                float d;
+                vec4 k = pal(mark);
+                float a = k.a * outline(p, shift, fa, fz, d);
+                col = mix(col, k.rgb, a);
+                drawn = max(drawn, a);
+            }
+        }
+    }
+#endif
 
     uint boxes = min(text.w[3], 16u);
     for (uint b = 0u; b < boxes; b++) {
@@ -158,24 +284,19 @@ void main()
         }
     }
 
-    // the intro's logo: a soft glow outside it, the letters top to bottom in two colours
+    // the intro's logo: NG's mark, one colour
     ivec2 la = at(text.w[LOGO_AT]), lz = at(text.w[LOGO_AT + 1u]);
     if (lz.x > la.x && all(greaterThanEqual(lp, la)) && all(lessThan(lp, lz))) {
-        uint pals = text.w[LOGO_AT + 2u];
-        float per = float(lz.x - la.x) / float(LOGO_W); // layout texels a field texel
-        vec2 q = (vec2(lp) + 0.5 - vec2(la)) / per;
-        float d = logo_distance(q);
-        // the count only beyond the glow, where the logo leaves the frame as it is: a buffer the game shows again
-        // without drawing it anew still holds NG's logo of before, and that must not count as the game's picture
-        if (((p.x | p.y) & 7) == 0 && d >= GLOW)
+        float d;
+        float a = outline(p, shift, la, lz, d);
+        // the count only clear of the strokes, where the logo leaves the frame as it is: a buffer the game shows again
+        // without drawing it anew still holds NG's logo of before, and that must not count as the game's picture.
+        // Word 0 the black ones, word 1 the others: the samples are the two together (core/text.c seen_read)
+        if (((p.x | p.y) & 7) == 0 && d >= CLEAR)
             atomicAdd(seen.n[dot(frame.rgb, vec3(0.2126, 0.7152, 0.0722)) > LIT ? 1 : 0], 1u);
-        vec4 glow = pal(pals >> 8u);
-        float g_a = glow.a * (1.0 - smoothstep(0.0, GLOW, d));
-        col = mix(col, ui(glow.rgb), g_a);
-        float inside = clamp(0.5 - d * per, 0.0, 1.0);
-        vec4 k = mix(pal(pals), pal(pals >> 4u), clamp(q.y / float(LOGO_H), 0.0, 1.0));
-        col = mix(col, ui(k.rgb), k.a * inside);
-        drawn = max(drawn, max(g_a, k.a * inside));
+        vec4 k = pal(text.w[LOGO_AT + 2u]);
+        col = mix(col, ui(k.rgb), k.a * a);
+        drawn = max(drawn, k.a * a);
     }
 
     // the frame time graph: a dark backing, lines a display frame apart, a bar a frame of the game, newest right
@@ -219,6 +340,8 @@ void main()
         col = mix(col, ui(c.rgb), ink * c.a);
         drawn = max(drawn, ink * c.a);
     }
+    if (drawn <= 0.0 && all(equal(col, frame.rgb)))
+        return; // left as it was (a box's border can change a texel with drawn still 0): no write
 #if NG_HDR
     imageStore(dst, p, vec4(col, frame.a));
 #else

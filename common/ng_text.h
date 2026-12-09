@@ -76,10 +76,13 @@ struct ng_text {
     volatile uint32_t intro_shown_ms; /* C  how long the logo was up before it faded; 0 = never */
     volatile uint32_t intro_black_ms; /* C  from the first frame the text layer could draw to the first measurement
                                        *    of the game's own picture while the logo was up; 0 = none seen */
-    volatile uint32_t intro_lit;      /* C  the last measurement under the logo (beyond its glow): texels not
+    volatile uint32_t intro_lit;      /* C  the last measurement under the logo (clear of its outline): texels not
                                        *    black, per 1000 */
     volatile uint32_t intro_early;    /* C  1 = the text layer could first draw while frame generation waited for the
                                        *    loader (the core went in early for the logo, struct ng_shared fg_hold) */
+    volatile uint16_t intro_first;    /* C  1 + intro_lit of the first measurement (the first look); 0 = none */
+    volatile uint16_t mark_frames;    /* C  frames that got NG's mark in place of the game's VI (pause_mark), held at
+                                       *    65535 */
 };
 
 _Static_assert(NG_LAUNCH_OFFSET + sizeof(struct ng_launch) <= NG_TEXT_OFFSET, "struct ng_launch runs into struct ng_text");

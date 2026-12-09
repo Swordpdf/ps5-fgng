@@ -8,6 +8,7 @@
  *              usual one, lines a display frame apart, the longest and the spikes (over 1.5 x) below
  *   top right  the banner: NG's version and frame rates at the start, or why something did not run, in plain words
  *   centre     the intro: NG's logo while the game shows black at its start
+ *   top left   on the game's pause menu: NG's mark FGNG in place of the game's VI, where the pass finds the VI
  * Nothing here knows the game: core/text.c hands everything in through struct text_view. No libc.
  */
 #include "text.h"
@@ -73,6 +74,31 @@ static uint32_t level_colour(int32_t v, int32_t warm, int32_t hot)
 {
     return v >= hot ? PAL_RED : v >= warm ? PAL_AMBER : PAL_VALUE;
 }
+
+/* the game's VI on its pause menu's front page, measured on a console capture (4K output, looked at as 1920 x 1080):
+ * outline capitals of a 2.85 texel stroke in RGB 255 131 185 with a soft edge, sharp corners, 92.3 texels high from
+ * y 45.7, the V's left corner at x 32.6 and the I from x 124.3 to 157.8, on a flat panel of RGB 24 24 36 that fills
+ * the left 544 texels. Places here in hundredths of a texel of that 1920 x 1080 view; on screen they scale with the
+ * output's height */
+#define MARK_R 255u
+#define MARK_G 131u
+#define MARK_B 185u
+/* NG's mark: its letters' left and top edges where the VI's are, as high, its G's middle over the I's middle
+ * (tools/gen_font.py LOGO_G_MID); the field's box is the letters' box with TEXT_LOGO_PAD field texels around */
+static const uint32_t mark_field[3] = { 2683, 3993, 34036 }; /* x0, y0, width (236 field texels of 1.4422) */
+static const uint32_t mark_cover[4] = { 2900, 4200, 16200, 14200 }; /* the VI with 3 texels around it: x0 y0 x1 y1 */
+/* the probes, each a texel of the frame before the pass drew: pink where the VI's stroke and NG's letters' stroke
+ * lie on each other (the V's top over the F's top, the I's top and bottom over the G's), the panel's colour clear of
+ * both (inside the I, between and inside the V's arms, around). So a frame with NG's mark in place of the VI, and an
+ * added frame made from one of each, look the same to them as a frame with the VI: frames NG adds from the game's
+ * frame with the mark still get it */
+static const uint16_t mark_probes[TEXT_PROBES][3] = {
+    { 4000, 4710, TEXT_PROBE_PINK }, { 5200, 4710, TEXT_PROBE_PINK }, { 14105, 4710, TEXT_PROBE_PINK },
+    { 14105, 13650, TEXT_PROBE_PINK }, { 13700, 7800, TEXT_PROBE_COVER }, { 7650, 6200, TEXT_PROBE_COVER },
+    { 6300, 7500, TEXT_PROBE_COVER }, { 9500, 6600, TEXT_PROBE_COVER }, { 1800, 9100, TEXT_PROBE_PANEL },
+    { 9500, 3400, TEXT_PROBE_PANEL }, { 9500, 15000, TEXT_PROBE_PANEL }, { 10000, 12200, TEXT_PROBE_PANEL },
+    { 4000, 12500, TEXT_PROBE_PANEL }, { 16500, 4200, TEXT_PROBE_PANEL },
+};
 
 static uint32_t fade(uint32_t rgba, uint32_t alpha)
 {
@@ -159,9 +185,10 @@ static void palette(struct text_draft *d, const struct text_view *v)
     tg_palette(d, PAL_PINK, RGBA(255, 120, 230, 255));
     tg_palette(d, PAL_GREEN, RGBA(120, 230, 160, 255));
     tg_palette(d, PAL_LINE, RGBA(255, 255, 255, 255));
-    tg_palette(d, PAL_LOGO_TOP, fade(RGBA(255, 255, 255, 255), v->intro_alpha)); /* plain white, no glow: the owner's choice */
-    tg_palette(d, PAL_LOGO_BOTTOM, fade(RGBA(255, 255, 255, 255), v->intro_alpha));
-    tg_palette(d, PAL_LOGO_GLOW, fade(RGBA(255, 255, 255, 0), v->intro_alpha));
+    /* the logo and the mark: the pink of the game's VI (owner's decision 2026-12-09: the same mark in both places) */
+    tg_palette(d, PAL_LOGO, fade(RGBA(MARK_R, MARK_G, MARK_B, 255), v->intro_alpha));
+    tg_palette(d, PAL_MARK, RGBA(MARK_R, MARK_G, MARK_B, 255));
+    tg_palette(d, PAL_SPARE, 0);
     tg_palette(d, PAL_INTRO_WARN, fade(RGBA(255, 196, 96, 255), v->intro_alpha));
     tg_palette(d, PAL_BANNER_TITLE, fade(RGBA(255, 120, 230, 255), v->banner_alpha));
     tg_palette(d, PAL_BANNER_TEXT, fade(RGBA(176, 182, 204, 255), v->banner_alpha));
@@ -298,15 +325,16 @@ static void banner(struct text_draft *d, const struct text_view *v)
     tg_put(d, cols - 3 - b.n, row + 1, b.s, v->banner == NG_BANNER_START ? PAL_BANNER_TEXT : PAL_BANNER_WARN, 1);
 }
 
-/* the centre: the logo, for now the word FGNG alone (owner's decision 2026-12-09; version, state and patches are in
- * status.txt and in the FGNG tab), in place of the game's black screen at its start, a third of the frame wide. The letters
- * are the font file's field (tools/gen_font.py), so they keep sharp edges at this size, plain white now
- * (the two palette colours and the glow are still there for a later logo, the glow at alpha 0). A refusal still gets its line under it: the player must see that NG is not doing its job */
+/* the centre: the logo, NG's mark FGNG alone (owner's decisions 2026-12-09: the word alone, as the outline mark that
+ * takes the VI's place on the pause menu; version, state and patches are in status.txt and in the FGNG tab), in place
+ * of the game's black screen at its start, about a third of the frame wide. The letters are the font file's field
+ * (tools/gen_font.py), so the outline keeps sharp edges at this size; its stroke grows with the letters, as the VI's
+ * would. A refusal still gets its line under it: the player must see that NG is not doing its job */
 static void intro(struct text_draft *d, const struct text_view *v)
 {
     const uint32_t w = d->layout_w / 3 / TEXT_LOGO_W * TEXT_LOGO_W, h = w * TEXT_LOGO_H / TEXT_LOGO_W;
     const uint32_t x0 = (d->layout_w - w) / 2, y0 = (d->layout_h - h) / 2;
-    tg_logo(d, x0, y0, x0 + w, y0 + h, PAL_LOGO_TOP, PAL_LOGO_BOTTOM, PAL_LOGO_GLOW);
+    tg_logo(d, x0, y0, x0 + w, y0 + h, PAL_LOGO);
     if (!v->refusal)
         return;
     const char *t = ti_banner_text(v->refusal);
@@ -318,16 +346,42 @@ static void intro(struct text_draft *d, const struct text_view *v)
     tg_put(d, col, row, t, PAL_INTRO_WARN, 1);
 }
 
+/* top left: the place of NG's mark over the game's VI. Only for a 16:9 frame up to 3840 wide (the PS5's outputs): the
+ * VI's place on any other is not known */
+void ti_mark(struct text_draft *d, uint32_t shown_w, uint32_t shown_h)
+{
+    if (!shown_h || shown_w * 9u != shown_h * 16u || shown_w > TEXT_COLS * TEXT_CELL_W)
+        return;
+    const uint32_t lh = d->layout_h, reach = shown_h >= 2000u ? 2u : 1u;
+    uint32_t field[4], box[4], probe[TEXT_PROBES], cover = 0;
+    field[0] = (mark_field[0] * lh + 54000u) / 108000u, field[1] = (mark_field[1] * lh + 54000u) / 108000u;
+    const uint32_t fw = (mark_field[2] * lh + 54000u) / 108000u;
+    field[2] = field[0] + fw, field[3] = field[1] + (fw * TEXT_LOGO_H + TEXT_LOGO_W / 2) / TEXT_LOGO_W;
+    for (uint32_t i = 0; i < 4; i++) /* outward: the VI's soft edge stays inside */
+        box[i] = (mark_cover[i] * lh + (i < 2 ? 0u : 107999u)) / 108000u;
+    for (uint32_t i = 0; i < TEXT_PROBES; i++) {
+        const uint32_t x = mark_probes[i][0] * shown_h / 108000u, y = mark_probes[i][1] * shown_h / 108000u;
+        probe[i] = x | y << 13 | (uint32_t)mark_probes[i][2] << 26 | reach << 28;
+        cover += mark_probes[i][2] == TEXT_PROBE_COVER;
+    }
+    tg_mark(d, box, field, PAL_MARK, probe, TEXT_PROBES, cover);
+}
+
 int ti_compose(struct text_draft *d, const struct text_view *v)
 {
     tg_clear(d);
     palette(d, v);
+    if (v->mark)
+        ti_mark(d, v->shown_w, v->shown_h);
+    const int others = v->level || (v->banner && v->banner_alpha) || v->intro;
     if (v->level)
         rates(d, v);
     if (v->banner && v->banner_alpha)
         banner(d, v);
     if (v->intro)
         intro(d, v);
+    if (d->grid.head.mark_z && !others) /* only the mark: the pass need not read the frame where the probes fail */
+        d->grid.head.mark_pal |= TEXT_MARK_ALONE;
     return d->x1 != 0;
 }
 
@@ -335,6 +389,13 @@ int ti_compose(struct text_draft *d, const struct text_view *v)
 int ti_picture(uint32_t samples, uint32_t lit)
 {
     return !samples ? -1 : (uint64_t)lit * 64u > samples; /* more than 1 in 64 not black: the game drew there */
+}
+
+int ti_seen(uint32_t black, uint32_t lit, uint32_t *samples, uint32_t *per_mille)
+{
+    *samples = black + lit;
+    *per_mille = *samples ? (uint32_t)((uint64_t)lit * 1000u / *samples) : 0;
+    return ti_picture(*samples, lit);
 }
 
 static uint32_t intro_end(struct ti_intro *s, uint32_t end)
@@ -373,9 +434,15 @@ uint32_t ti_intro_step(struct ti_intro *s, uint32_t ms, int can_draw, uint32_t c
         /* laid out unseen: the first measurement says whether the game still shows black */
         if (world)
             return intro_end(s, NG_INTRO_WORLD_FIRST);
+        /* the game's picture: looked at again until black comes, or for TI_LOOK_PICTURE_MS. After a picture black
+         * counts only TI_LIT_RUNS measurements in a row: a short dip to black between two of the game's own pictures
+         * (splash cards) is not its black screen */
+        s->black_run = picture == 0 ? s->black_run + 1 : picture == 1 ? 0 : s->black_run;
         if (picture == 1)
-            return intro_end(s, NG_INTRO_PICTURE_FIRST);
-        if (picture != 0)
+            s->pictures++;
+        if (s->pictures && s->black_run < TI_LIT_RUNS)
+            return ms - s->t0 >= TI_LOOK_PICTURE_MS ? intro_end(s, NG_INTRO_PICTURE_FIRST) : 0;
+        if (picture != 0 && !s->pictures)
             return ms - s->t0 >= TI_LOOK_MS ? intro_end(s, NG_INTRO_UNMEASURED) : 0;
         s->state = TI_INTRO_SHOW, s->shown_at = ms, s->lit_run = 0;
     }

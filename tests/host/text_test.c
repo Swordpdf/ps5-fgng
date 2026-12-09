@@ -239,25 +239,25 @@ static void banner_intro_tests(void)
     v.generator = 1, v.gen = TI_GEN_MIX;
     EXPECT(ti_compose(&d, &v) == 1);
     const struct text_head *h = &d.grid.head;
-    EXPECT(h->logo_a == (1280u | 824u << 16) && h->logo_z == (2560u | 1336u << 16) &&
-           h->logo_pal == (PAL_LOGO_TOP | PAL_LOGO_BOTTOM << 4 | PAL_LOGO_GLOW << 8));
+    EXPECT(h->logo_a == (1330u | 900u << 16) && h->logo_z == (2510u | 1260u << 16) && h->logo_pal == PAL_LOGO);
     EXPECT(h->boxes == 0 && d.rows_lo == TEXT_ROWS && !row_has(2, "PS5 FGNG") && !row_has(0, "FGNG"));
-    EXPECT((uint8_t)(h->palette[PAL_LOGO_TOP] >> 24) == 200 && (uint8_t)(h->palette[PAL_LOGO_BOTTOM] >> 24) == 200 &&
-           (uint8_t)(h->palette[PAL_LOGO_GLOW] >> 24) == 0 && (h->palette[PAL_LOGO_TOP] & 0xffffffu) == 0xffffffu);
-    /* the logo's field keeps its shape: 8 layout texels a field texel at 4K */
-    EXPECT((h->logo_z & 0xffff) - (h->logo_a & 0xffff) == 8 * TEXT_LOGO_W && (h->logo_z >> 16) - (h->logo_a >> 16) == 8 * TEXT_LOGO_H);
+    /* the pink of the game's VI, fading with the intro; no mark without v.mark */
+    EXPECT((uint8_t)(h->palette[PAL_LOGO] >> 24) == 200 && (h->palette[PAL_LOGO] & 0xffffffu) == (255u | 131u << 8 | 185u << 16));
+    EXPECT(h->palette[PAL_MARK] == (255u | 131u << 8 | 185u << 16 | 255u << 24) && h->mark_z == 0);
+    /* the logo's field keeps its shape: 5 layout texels a field texel at 4K */
+    EXPECT((h->logo_z & 0xffff) - (h->logo_a & 0xffff) == 5 * TEXT_LOGO_W && (h->logo_z >> 16) - (h->logo_a >> 16) == 5 * TEXT_LOGO_H);
     tg_finish(&d, 3840, 2160);
-    EXPECT(h->origin == (1280u | 824u << 16) && h->size == (1280u | 512u << 16));
+    EXPECT(h->origin == (1330u | 900u << 16) && h->size == (1180u | 360u << 16));
     /* a refusal keeps its line under the logo: centred, on a dark backing that fades with it */
     v.refusal = NG_BANNER_NO_MOTION;
     ti_compose(&d, &v);
     const char *why = ti_banner_text(NG_BANNER_NO_MOTION);
-    EXPECT(row_has(42, why) && colour_of(42, "THE") == PAL_INTRO_WARN && h->logo_z != 0);
-    EXPECT((uint32_t)(strstr(row_text(42), why) - row_text(42)) == (192 - (uint32_t)strlen(why)) / 2);
-    EXPECT(h->boxes == 1 && (h->box[0].c0 >> 24) == (150 * 200 + 127) / 255 && (h->box[0].a >> 16) >= 1336 - 10);
+    EXPECT(row_has(40, why) && colour_of(40, "THE") == PAL_INTRO_WARN && h->logo_z != 0);
+    EXPECT((uint32_t)(strstr(row_text(40), why) - row_text(40)) == (192 - (uint32_t)strlen(why)) / 2);
+    EXPECT(h->boxes == 1 && (h->box[0].c0 >> 24) == (150 * 200 + 127) / 255 && (h->box[0].a >> 16) >= 1260 - 10);
     /* laid out unseen (the first look, alpha 0): there all the same, so the pass measures the picture under it */
     v.refusal = 0, v.intro_alpha = 0;
-    EXPECT(ti_compose(&d, &v) == 1 && h->logo_z != 0 && (h->palette[PAL_LOGO_TOP] >> 24) == 0);
+    EXPECT(ti_compose(&d, &v) == 1 && h->logo_z != 0 && (h->palette[PAL_LOGO] >> 24) == 0);
     v.intro = 0;
     EXPECT(ti_compose(&d, &v) == 0 && h->logo_z == 0);
     /* 1920 x 1080: the same place on screen; 2560 x 1440: a whole number of layout texels a field texel */
@@ -265,15 +265,26 @@ static void banner_intro_tests(void)
     tg_frame(&d, 1920, 1080);
     ti_compose(&d, &v);
     tg_finish(&d, 1920, 1080);
-    EXPECT(h->logo_a == (1280u | 824u << 16) && h->origin == (640u | 412u << 16) && h->size == (640u | 256u << 16));
+    EXPECT(h->logo_a == (1330u | 900u << 16) && h->origin == (665u | 450u << 16) && h->size == (590u | 180u << 16));
     tg_frame(&d, 2560, 1440);
     ti_compose(&d, &v);
-    EXPECT(h->logo_a == (880u | 560u << 16) && h->logo_z == (1680u | 880u << 16));
+    EXPECT(h->logo_a == (926u | 612u << 16) && h->logo_z == (1634u | 828u << 16));
     tg_frame(&d, 3840, 2160);
 
     /* the pass's measurement: more than 1 in 64 texels under the logo not black is the game's own picture */
     EXPECT(ti_picture(0, 0) == -1 && ti_picture(640, 0) == 0 && ti_picture(640, 10) == 0 && ti_picture(640, 11) == 1);
     EXPECT(ti_picture(100, 100) == 1);
+    /* the pass's counts as it leaves them: the black texels and the others apart, the samples the two together. The
+     * console's three readings of 2026-12-09 ("lit 229222", "lit 413400", "lit 7491 of 1000") were these counts with
+     * the black ones taken for the samples: 2072 samples each (one 4K frame under the old logo), 9, 5 and 244 black */
+    uint32_t samples, per_mille;
+    EXPECT(ti_seen(9, 2063, &samples, &per_mille) == 1 && samples == 2072 && per_mille == 995 && 2063u * 1000u / 9u == 229222u);
+    EXPECT(ti_seen(5, 2067, &samples, &per_mille) == 1 && per_mille == 997 && 2067u * 1000u / 5u == 413400u);
+    EXPECT(ti_seen(244, 1828, &samples, &per_mille) == 1 && per_mille == 882 && 1828u * 1000u / 244u == 7491u);
+    /* a black screen: lit 0, black; all lit: the game's picture, where the old reading saw no samples at all */
+    EXPECT(ti_seen(2072, 0, &samples, &per_mille) == 0 && samples == 2072 && per_mille == 0);
+    EXPECT(ti_seen(0, 2072, &samples, &per_mille) == 1 && samples == 2072 && per_mille == 1000);
+    EXPECT(ti_seen(0, 0, &samples, &per_mille) == -1 && samples == 0 && per_mille == 0);
 
     /* the intro's clock: waits for the first frame it may draw in, looks unseen until a measurement says black, fades
      * in, shows until the world ran 1.5 s, fades out */
@@ -330,12 +341,40 @@ static void banner_intro_tests(void)
     ti_intro_step(&in, 5033, 1, 0, 0, 1, 1, -1);
     EXPECT(ti_intro_step(&in, 5066, 1, 0, 0, 1, 1, 1) == 255 && in.state == TI_INTRO_SHOW);
     EXPECT(ti_intro_step(&in, 5099, 1, 0, 0, 1, 1, 1) == 255 && in.state == TI_INTRO_FADE && in.black_ms == 5001);
-    /* NG came in after the game's own picture was there: no logo */
+    /* NG came in after the game's own picture was there: it keeps looking, unseen, for TI_LOOK_PICTURE_MS; the
+     * picture all that time (measurements or none between them): no logo */
     memset(&in, 0, sizeof in);
     ti_intro_step(&in, 0, 1, 0, 0, 1, 1, -1);
-    EXPECT(ti_intro_step(&in, 33, 1, 0, 0, 1, 1, 1) == 0 && in.state == TI_INTRO_DONE && in.end == NG_INTRO_PICTURE_FIRST);
-    EXPECT(in.shown_ms == 0 && ti_intro_step(&in, 66, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_DONE);
+    EXPECT(ti_intro_step(&in, 33, 1, 0, 0, 1, 1, 1) == 0 && in.state == TI_INTRO_LOOK);
+    for (ms = 66; ms < TI_LOOK_PICTURE_MS; ms += 33)
+        EXPECT(ti_intro_step(&in, ms, 1, 0, 0, 1, 1, (ms / 33) % 2 ? 1 : -1) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(ti_intro_step(&in, TI_LOOK_PICTURE_MS, 1, 0, 0, 1, 1, -1) == 0 && in.state == TI_INTRO_DONE &&
+           in.end == NG_INTRO_PICTURE_FIRST);
+    EXPECT(in.shown_ms == 0 && ti_intro_step(&in, ms + 33, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_DONE);
     EXPECT(in.black_ms == 0); /* the screen was never black under the logo: no black time */
+    /* a picture at the first look, black after it (the game's first frames before its black screen): the logo shows
+     * at the third measurement of black in a row, a frame with none new between them does not count */
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 0, 1, 0, 0, 1, 1, -1);
+    ti_intro_step(&in, 33, 1, 0, 0, 1, 1, 1);
+    ti_intro_step(&in, 66, 1, 0, 0, 1, 1, 1);
+    EXPECT(ti_intro_step(&in, 1434, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(ti_intro_step(&in, 1467, 1, 0, 0, 1, 1, -1) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(ti_intro_step(&in, 1480, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(ti_intro_step(&in, 1500, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_SHOW && in.black_ms == 0);
+    EXPECT(ti_intro_step(&in, 1500 + TI_FADE_IN_MS, 1, 0, 0, 1, 1, -1) == 255 && in.state == TI_INTRO_SHOW);
+    /* the game's splash cards with a short dip to black between them: picture, black, picture keeps looking, unseen,
+     * and the pictures until TI_LOOK_PICTURE_MS end it without a logo */
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 0, 1, 0, 0, 1, 1, -1);
+    ti_intro_step(&in, 33, 1, 0, 0, 1, 1, 1);
+    EXPECT(ti_intro_step(&in, 66, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(ti_intro_step(&in, 99, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(ti_intro_step(&in, 132, 1, 0, 0, 1, 1, 1) == 0 && in.state == TI_INTRO_LOOK && in.black_run == 0);
+    for (ms = 165; ms < TI_LOOK_PICTURE_MS; ms += 33)
+        EXPECT(ti_intro_step(&in, ms, 1, 0, 0, 1, 1, (ms / 33) % 3 ? 1 : 0) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(ti_intro_step(&in, TI_LOOK_PICTURE_MS, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_DONE &&
+           in.end == NG_INTRO_PICTURE_FIRST && in.shown_ms == 0);
     /* no measurement back in TI_LOOK_MS: no logo */
     memset(&in, 0, sizeof in);
     ti_intro_step(&in, 5, 1, 0, 0, 1, 1, -1);
@@ -402,11 +441,75 @@ static void banner_intro_tests(void)
     EXPECT(ti_banner_step(&b, 10, refused, 1, &a) == NG_BANNER_REFUSED); /* also while the intro is up */
 }
 
+/* the mark in place of the game's VI: its boxes and probes scale with the output's height, the same place on screen */
+static void mark_tests(void)
+{
+    struct text_view v;
+    const struct text_head *h = &d.grid.head;
+    view_base(&v);
+    v.level = 0, v.mark = 1;
+    tg_frame(&d, 3840, 2160);
+    EXPECT(ti_compose(&d, &v) == 1 && h->logo_z == 0 && h->boxes == 0 && d.rows_lo == TEXT_ROWS);
+    /* 4K: the VI's box (with 3 texels of its 1080p view around it) covered, the field's 681 layout texels wide, its
+     * letters from the VI's left and top edges (54 + 4 x 2.886 = 65.5, 80 + 11.5 = 91.5: 32.8 and 45.8 at 1080p) */
+    EXPECT(h->mark_a == (58u | 84u << 16) && h->mark_z == (324u | 284u << 16));
+    EXPECT(h->mark_fa == (54u | 80u << 16) && h->mark_fz == (735u | 288u << 16));
+    EXPECT(h->mark_pal == (PAL_MARK | TEXT_PROBES << 8 | 4u << 16 | TEXT_MARK_ALONE)); /* nothing else in the grid */
+    /* the probes in frame texels, two texels each way down a column for the pink ones */
+    EXPECT(h->probe[0] == (80u | 94u << 13 | TEXT_PROBE_PINK << 26 | 2u << 28));
+    EXPECT(h->probe[3] == (282u | 273u << 13 | TEXT_PROBE_PINK << 26 | 2u << 28));
+    EXPECT(h->probe[4] == (274u | 156u << 13 | TEXT_PROBE_COVER << 26 | 2u << 28));
+    EXPECT(h->probe[8] == (36u | 182u << 13 | TEXT_PROBE_PANEL << 26 | 2u << 28));
+    uint32_t pink = 0, panel = 0, cover = 0;
+    for (uint32_t i = 0; i < TEXT_PROBES; i++) {
+        const uint32_t kind = h->probe[i] >> 26 & 3u, x = h->probe[i] & 0x1fffu, y = h->probe[i] >> 13 & 0x1fffu;
+        pink += kind == TEXT_PROBE_PINK, panel += kind == TEXT_PROBE_PANEL, cover += kind == TEXT_PROBE_COVER;
+        EXPECT(x < 3840 && y < 2160 && x * 2 < 3840 / 4 && y < 2160 / 6); /* all at the top left */
+    }
+    EXPECT(pink == 4 && panel == 6 && cover == 4);
+    tg_finish(&d, 3840, 2160);
+    EXPECT(h->origin == (54u | 80u << 16) && h->size == (681u | 208u << 16)); /* the pass covers both boxes */
+    /* 1080p: the same layout texels, the probes at half, one texel each way */
+    tg_frame(&d, 1920, 1080);
+    v.shown_w = 1920, v.shown_h = 1080;
+    ti_compose(&d, &v);
+    EXPECT(h->mark_a == (58u | 84u << 16) && h->mark_fz == (735u | 288u << 16));
+    EXPECT(h->probe[0] == (40u | 47u << 13 | TEXT_PROBE_PINK << 26 | 1u << 28));
+    tg_finish(&d, 1920, 1080);
+    EXPECT(h->origin == (27u | 40u << 16) && h->size == (341u | 104u << 16));
+    /* 1440p: two thirds of the 4K places */
+    tg_frame(&d, 2560, 1440);
+    v.shown_w = 2560, v.shown_h = 1440;
+    ti_compose(&d, &v);
+    EXPECT(h->mark_fa == (36u | 53u << 16) && h->probe[0] == (53u | 62u << 13 | TEXT_PROBE_PINK << 26 | 1u << 28));
+    /* not 16:9: the VI's place is not known, no mark; nor without v.mark */
+    tg_frame(&d, 1920, 1200);
+    v.shown_w = 1920, v.shown_h = 1200;
+    EXPECT(ti_compose(&d, &v) == 0 && h->mark_z == 0);
+    tg_frame(&d, 3840, 2160);
+    v.shown_w = 3840, v.shown_h = 2160, v.mark = 0;
+    EXPECT(ti_compose(&d, &v) == 0 && h->mark_z == 0);
+    /* with the rates and the intro: all of them in one draft */
+    v.mark = 1, v.level = 1, v.intro = 1, v.intro_alpha = 255;
+    EXPECT(ti_compose(&d, &v) == 1 && h->mark_z != 0 && h->logo_z != 0 && h->boxes == 1 && row_has(2, "R 30"));
+    EXPECT(h->mark_pal == (PAL_MARK | TEXT_PROBES << 8 | 4u << 16)); /* not alone: the pass reads the frame */
+    /* each of the others alone with the mark also takes the flag away: the counter, the banner, the intro */
+    v.intro = 0;
+    EXPECT(ti_compose(&d, &v) == 1 && !(h->mark_pal & TEXT_MARK_ALONE));
+    v.level = 0, v.intro = 1;
+    EXPECT(ti_compose(&d, &v) == 1 && !(h->mark_pal & TEXT_MARK_ALONE));
+    v.intro = 0, v.banner = NG_BANNER_START, v.banner_alpha = 255;
+    EXPECT(ti_compose(&d, &v) == 1 && !(h->mark_pal & TEXT_MARK_ALONE) && row_has(2, "PS5 FGNG"));
+    v.banner_alpha = 0; /* a banner not drawn: the mark alone again */
+    EXPECT(ti_compose(&d, &v) == 1 && (h->mark_pal & TEXT_MARK_ALONE) && !row_has(2, "PS5 FGNG"));
+}
+
 int main(void)
 {
     grid_tests();
     compose_tests();
     banner_intro_tests();
+    mark_tests();
     if (fails) {
         printf("text_test: %d failed\n", fails);
         return 1;

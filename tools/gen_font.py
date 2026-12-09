@@ -10,12 +10,16 @@ look of ps5-mvfg's stats overlay, all capitals). Five more signs sit in the unus
   0x7b left arrow, 0x7c bar, 0x7d dot, 0x7e right arrow, 0x7f degree.
 
 Output: 96 glyphs (codes 32..127), each 20 x 32 texels of 2 bits (coverage 0..3), row after row, packed from the
-low bits of little-endian 32-bit words: 40 words a glyph. Then the intro's logo (core/textinfo.c intro, the shader's
-logo): a field of LOGO_W x LOGO_H bytes, row after row, four a word from the low byte. Each byte is the distance from
-the texel's centre to the logo's edge, 128 + 8 a field texel outside, below 128 inside, held at 0 and 255: the shader
-scales the field to any size and keeps the edges sharp, and draws a glow from the distance outside. For now the logo
-is the word FGNG drawn with these glyphs' own strokes and a heavier pen. A real logo of one colour (its colours come
-from the text layer's palette) can take its place: its outline as a mask, made into the same field here.
+low bits of little-endian 32-bit words: 40 words a glyph. Then NG's mark, FGNG (core/textinfo.c: the intro's logo in
+the middle of the start's black screen, and the mark in place of the game's VI on its pause menu's front page; the
+shader's outline): a field of LOGO_W x LOGO_H bytes, row after row, four a word from the low byte. Each byte is the
+distance from the texel's centre to the edge of the letters' strokes, 128 + LOGO_STEP a field texel outside, below 128
+inside, held at 0 and 255; the shader fills what is inside. The letters are filled shapes here (polygons, the round
+parts as many short sides). Each stroke is the letter's shape less the same shape moved in by LOGO_STROKE field texels
+on every side, its corners mitred (each side's line moved in, the next side's line cut there): an outline with sharp
+corners inside and out, as the game's VI. They stand LOGO_INK field texels high, LOGO_PAD from the field's top and left edges, and the
+G's middle sits LOGO_G_MID design units from the F's left edge (core/textinfo.c puts the G over the VI's I). Nothing
+of the game's is drawn here: the letters are NG's own geometric capitals.
 """
 import math
 import struct
@@ -23,12 +27,13 @@ import sys
 
 CELL_W, CELL_H = 20, 32
 UNIT = 2.0
-LOGO_W, LOGO_H = 160, 64   # core/text.h TEXT_LOGO_W, TEXT_LOGO_H; shaders/text/text.comp LOGO_W, LOGO_H
-LOGO_WORD = "FGNG"
-LOGO_UNIT = 4.0            # field texels a design unit: the letters 40 field texels high
-LOGO_PEN = 3.6             # pen radius in field texels: bolder than the font's (0.8 of a unit, here 0.9)
-LOGO_GAP = 2.5             # design units between two letters
-LOGO_STEP = 8.0            # the field's steps a field texel
+LOGO_W, LOGO_H = 236, 72   # core/text.h TEXT_LOGO_W, TEXT_LOGO_H; shaders/text/text.comp LOGO_W, LOGO_H
+LOGO_PAD = 4               # core/text.h TEXT_LOGO_PAD: field texels left of and above the letters
+LOGO_INK = 64              # core/text.h TEXT_LOGO_INK: the letters' height in field texels (100 design units)
+LOGO_STEP = 16.0           # shaders/text/text.comp LOGO_STEP: the field's steps a field texel (it holds 8 each way)
+LOGO_STROKE = 2.0          # the outline's width in field texels: 2.88 frame texels at 1080p on the pause menu, as the VI's
+LOGO_GAP = 14.5            # design units between two letters: puts the G's middle over the VI's I
+LOGO_G_MID = 60 + LOGO_GAP + 43  # core/text.h TEXT_LOGO_G_MID (117.5)
 X0, Y0 = 4.0, 6.0  # where unit (0, 0) is in the cell
 PEN = 1.6          # pen radius in texels
 DOT = 2.1          # radius of a dot
@@ -162,21 +167,113 @@ def raster(strokes):
     return cov
 
 
-def logo_field(g):
-    """the logo's distance field: LOGO_W x LOGO_H bytes, the word centred"""
-    width = len(LOGO_WORD) * 6 + (len(LOGO_WORD) - 1) * LOGO_GAP
-    ox, oy = (LOGO_W - width * LOGO_UNIT) / 2, (LOGO_H - 10 * LOGO_UNIT) / 2
-    segs = []
-    for k, ch in enumerate(LOGO_WORD):
-        x0 = ox + k * (6 + LOGO_GAP) * LOGO_UNIT
-        for s in g[ch]:
-            pts = [(x0 + x * LOGO_UNIT, oy + y * LOGO_UNIT) for x, y in s]
-            segs += [(pts[i], pts[i + 1]) for i in range(len(pts) - 1)]
+def mark_letters():
+    """FGNG as closed polygons in design units: 100 high, y down, x from the F's left edge. Bars about 25 units"""
+    f = [(0, 0), (60, 0), (60, 24), (26, 24), (26, 42), (52, 42), (52, 64), (26, 64), (26, 100), (0, 100)]
+    cx, cy, rx, ry, t = 43.0, 50.0, 43.0, 50.0, 25.0
+
+    def outer(a):
+        return (cx + rx * math.cos(math.radians(a)), cy + ry * math.sin(math.radians(a)))
+
+    def inner(a):
+        return (cx + (rx - t + 7) * math.cos(math.radians(a)), cy + (ry - t) * math.sin(math.radians(a)))
+
+    def arc_pts(fn, a0, a1):
+        n = max(2, int(abs(a1 - a0) / 3) + 1)
+        return [fn(a0 + (a1 - a0) * i / (n - 1)) for i in range(n)]
+
+    bar_top, bar_bottom, spur = 48.0, 72.0, 47.0
+    a_in = math.degrees(math.asin((bar_bottom - cy) / (ry - t)))    # the inner edge meets the bar's bottom
+    a_out = math.degrees(math.asin((bar_top - cy) / ry))            # the outer edge meets the bar's top
+    g = ([outer(-38), inner(-38)] + arc_pts(inner, -38, a_in - 360) + [(spur, bar_bottom), (spur, bar_top)] +
+         arc_pts(outer, a_out, 322))
+    n = [(0, 100), (0, 0), (30, 0), (55, 50), (55, 0), (80, 0), (80, 100), (50, 100), (25, 50), (25, 100)]
+    shapes, x = [], 0.0
+    for poly, width in ((f, 60), (g, 86), (n, 80), (g, 86)):
+        shapes.append([(x + px, py) for px, py in poly])
+        x += width + LOGO_GAP
+    return shapes
+
+
+def inside(px, py, polys):
+    hit = False
+    for poly in polys:
+        for i in range(len(poly)):
+            (ax, ay), (bx, by) = poly[i], poly[(i + 1) % len(poly)]
+            if (ay > py) != (by > py) and px < ax + (py - ay) * (bx - ax) / (by - ay):
+                hit = not hit
+    return hit
+
+
+def area(poly):
+    return 0.5 * sum(poly[i][0] * poly[(i + 1) % len(poly)][1] - poly[(i + 1) % len(poly)][0] * poly[i][1]
+                     for i in range(len(poly)))
+
+
+def cross_segs(a, b, c, d):
+    """the segments a-b and c-d cross (not only touch at an end)"""
+    def side(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    return side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0
+
+
+def inset(poly, s):
+    """poly moved in by s on every side, mitred: each side's line moved in by s, each corner where two such lines meet.
+    A side shorter than its corners' mitres (a few short sides of a round part next to a corner) turns round when moved
+    in: it is dropped and its neighbours' lines meet instead, until none turns round. It fails the build if the result
+    crosses itself (a part of the letter too thin for s)"""
+    poly = [v for i, v in enumerate(poly) if math.dist(v, poly[i - 1]) > 1e-9]  # no side of length 0 (an arc's end)
+    k = 1.0 if area(poly) > 0 else -1.0
+    lines = []
+    for i in range(len(poly)):
+        (ax, ay), (bx, by) = poly[i], poly[(i + 1) % len(poly)]
+        dx, dy = bx - ax, by - ay
+        ln = math.hypot(dx, dy)
+        lines.append(((ax - dy / ln * k * s, ay + dx / ln * k * s), (dx, dy)))  # moved towards the inside
+
+    def meet(l0, l1):
+        (p, d), (q, e) = l0, l1
+        den = d[0] * e[1] - d[1] * e[0]
+        if abs(den) < 1e-9 * math.hypot(*d) * math.hypot(*e):
+            return q  # the two sides in one line
+        t = ((q[0] - p[0]) * e[1] - (q[1] - p[1]) * e[0]) / den
+        return (p[0] + t * d[0], p[1] + t * d[1])
+
+    while True:
+        n = len(lines)
+        out = [meet(lines[i - 1], lines[i]) for i in range(n)]  # out[i] starts side i
+        turned = [i for i in range(n) if (out[(i + 1) % n][0] - out[i][0]) * lines[i][1][0] +
+                  (out[(i + 1) % n][1] - out[i][1]) * lines[i][1][1] <= 0]
+        if not turned:
+            break
+        if n - len(turned) < 3:
+            sys.exit("gen_font.py: a letter of the mark is too thin for its stroke")
+        lines = [l for i, l in enumerate(lines) if i not in turned]
+    for i in range(n):
+        for j in range(i + 2, n):
+            if (j + 1) % n != i and cross_segs(out[i], out[(i + 1) % n], out[j], out[(j + 1) % n]):
+                sys.exit("gen_font.py: the mark's inner edge crosses itself")
+    return out
+
+
+def logo_field():
+    """the mark's distance field: LOGO_W x LOGO_H bytes, the letters LOGO_INK high at LOGO_PAD, LOGO_PAD. The distance
+    is to the strokes' edges, outer and inner: the letters' shapes and the same moved in (inset). Inside a stroke is
+    inside one shape and not inside the other, so the even-odd test over both gives it"""
+    unit = LOGO_INK / 100.0
+    polys = [[(LOGO_PAD + x * unit, LOGO_PAD + y * unit) for x, y in p] for p in mark_letters()]
+    polys += [inset(p, LOGO_STROKE) for p in polys]
+    segs = [(p[i], p[(i + 1) % len(p)]) for p in polys for i in range(len(p))]
     field = bytearray(LOGO_W * LOGO_H)
+    reach = 128.0 / LOGO_STEP + 1
     for y in range(LOGO_H):
+        py = y + 0.5
+        near = [s for s in segs if min(s[0][1], s[1][1]) - reach <= py <= max(s[0][1], s[1][1]) + reach]
         for x in range(LOGO_W):
-            px, py = x + 0.5, y + 0.5
-            d = min(seg_dist(px, py, a[0], a[1], b[0], b[1]) for a, b in segs) - LOGO_PEN
+            px = x + 0.5
+            d = min([seg_dist(px, py, a[0], a[1], b[0], b[1]) for a, b in near] or [reach])
+            if inside(px, py, polys):
+                d = -d
             field[y * LOGO_W + x] = max(0, min(255, int(round(128 + d * LOGO_STEP))))
     return field
 
@@ -193,15 +290,23 @@ def main():
         for i, c in enumerate(cov):
             bits[(2 * i) // 32] |= c << ((2 * i) % 32)
         words += bits
-    field = logo_field(g)
+    field = logo_field()
     with open(sys.argv[1], "wb") as f:
         f.write(struct.pack("<%dI" % len(words), *words))
         f.write(bytes(field))
-    if "--logo-preview" in sys.argv:  # the logo as the shader draws it at its field's own size: inside white
+    if "--logo-preview" in sys.argv:  # the mark as the shader draws it, four times the field's size: the outline white
         out = sys.argv[sys.argv.index("--logo-preview") + 1]
-        px = bytes(max(0, min(255, int((0.5 - (v - 128) / LOGO_STEP) * 255))) for v in field)
+        k, rows = 4, []
+        for y in range(LOGO_H * k):
+            for x in range(LOGO_W * k):
+                qx, qy = min(max((x + 0.5) / k - 0.5, 0), LOGO_W - 1.001), min(max((y + 0.5) / k - 0.5, 0), LOGO_H - 1.001)
+                ix, iy, fx, fy = int(qx), int(qy), qx - int(qx), qy - int(qy)
+                v = [field[(iy + j) * LOGO_W + ix + i] for j in (0, 1) for i in (0, 1)]
+                d = ((v[0] * (1 - fx) + v[1] * fx) * (1 - fy) + (v[2] * (1 - fx) + v[3] * fx) * fy - 128) / LOGO_STEP * k
+                c = max(0.0, min(1.0, 0.5 - d))
+                rows.append(int(c * 255 + 0.5))
         with open(out, "wb") as f:
-            f.write(b"P5 %d %d 255\n" % (LOGO_W, LOGO_H) + px)
+            f.write(b"P5 %d %d 255\n" % (LOGO_W * k, LOGO_H * k) + bytes(rows))
     if "--preview" in sys.argv:  # all glyphs in a 16 x 6 grid, for a person to look at
         out = sys.argv[sys.argv.index("--preview") + 1]
         w, h = 16 * CELL_W, 6 * CELL_H

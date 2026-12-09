@@ -55,7 +55,8 @@ GPU:
 - Text and overlays on screen must never be in a frame a generator reads: the game's frame is still on screen
   when it is the older frame of the next added one. ps5-mvfg blended its overlays into its copy of the frame.
   NG's text layer (`core/text.c`) draws after the generator, and copies the game's frame into block 2 before the
-  text goes in; MOTION, FSR3 and the mix read that copy as the older frame.
+  text goes in; MOTION, FSR3 and the mix read that copy as the older frame. One exception: NG's mark over the game's
+  VI, when it is all the layer draws, goes in without the copy (see The pause mark).
 
 ## Run time
 
@@ -267,11 +268,17 @@ block's range compare). The generator refuses a title key twice or one that is a
 
 ### The intro
 
-With `intro=1` NG shows its logo, for now the word FGNG, large in the middle of the screen while the game shows black
-at its start (the logo movie skipped by `skip_intro`), and fades it in and out (`core/textinfo.c` intro,
-ti_intro_step). The letters are a distance field of 160 x 64 bytes after the glyphs in the font file, drawn at build
-time from the font's own strokes (`tools/gen_font.py`); the text pass scales it to a third of the frame's width with
-sharp edges, plain white (the two palette colours and the glow stay in the pass; the glow has alpha 0).
+With `intro=1` NG shows its logo, NG's mark FGNG, large in the middle of the screen while the game shows black at its
+start (the logo movie skipped by `skip_intro`), and fades it in and out (`core/textinfo.c` intro, ti_intro_step). It
+is the same mark that takes the place of the game's VI on its pause menu (see The pause mark): outline capitals in the
+VI's pink, RGB 255 131 185, with sharp corners. The letters are a distance field of 236 x 72 bytes after the glyphs in
+the font file (`tools/gen_font.py`, NG's own geometric capitals as polygons, nothing of the game's). Each letter's
+stroke is made there as a polygon too: the letter's shape less the same shape moved in by 2 field texels on every
+side, its corners mitred (each side's line moved in, the next side's line cut there; a short side of a round part
+that turns round when moved in is dropped). Each byte is the distance to the strokes' edges, 16 steps a field texel,
+below 128 inside a stroke, and the pass fills what is inside with a soft edge one frame texel wide. So the corners are
+sharp inside and out, as the VI's, at any size, only as soft as the field's bilinear reading (about one field texel).
+Here the logo is about a third of the frame wide (1180 x 360 texels at 4K: 5 texels a field texel, a stroke of 10).
 
 When NG can first draw: without the logo the loader puts the core in 10 s after the game's first display
 registration (the launch; `debugger_wait` more while a debugger payload runs), the probe and the copy and tile tests
@@ -300,25 +307,82 @@ while held: no logo (`NG_INTRO_DEPTH`): their depth is decided only on the stage
 could draw before frame generation. How long the game stays black after the launch is not in any log yet. So the
 logo never assumes black: from its first frame it is laid out
 unseen (alpha 0) and the pass counts, under the logo, one texel in 8 x 8 of the frame as it was before the pass drew,
-only beyond the logo's glow, where the pass leaves the frame as it is (so a buffer the game shows again without
-drawing it, which still holds NG's logo, is not counted as the game's picture), into binding 4 (a place for each
-target in the frame's ring place; `core/text.c` reads it back when that ring place comes round again). More than 1 in 64 not black is the game's own picture (ti_picture). Black at the first measurement: the
-logo fades in. Not black (the game's picture came before NG could draw), the world already running, or no answer
-within 1 s: no logo. Shown, it stays until three measurements in a row see the game's picture, but 2 s at least;
+only 3 field texels or more off the strokes (outside the letters or inside them), where the pass leaves the frame as
+it is (so a buffer the game shows again without drawing it, which still holds NG's logo, is not counted as the game's
+picture), into binding 4 (a place for each target in the frame's ring place; `core/text.c` seen_read reads it back
+when that ring place comes round again): the black texels into its word 0, the others into word 1, so the samples are
+the two together. (Until 2026-12-09 the core read word 0 as the samples, so "lit" was lit / black: the console's
+"lit 229222 of 1000", "413400" and "7491" were 2063, 2067 and 1828 lit of 2072 samples, one 4K frame under the old
+logo. `tests/host/inject_text.h`'s stand-in now counts as the shader does, with a picture of 159 lit and 1 black of
+each 160: "lit 993 of 1000", which the old reading made 159000.) More than 1 in 64 not black is the game's own picture
+(ti_picture). Black at a measurement: the logo fades in. The game's own picture at the first look: NG keeps looking,
+unseen, and the logo still comes when black follows within 3 s of the first look (the game's first frames may hold a
+picture before its black screen), three measurements of black in a row (a short dip to black between two of the
+game's pictures, as between splash cards, is not its black screen); the picture all that time, the world already
+running, or no answer within 1 s: no logo. Shown, it stays until three measurements in a row see the game's picture, but 2 s at least;
 until the world runs (the upscaler in each frame for 1.5 s), at once; or until the time limits of before (120 s, 10 s
 without the upscaler's hook). The world's check needs 1.5 s of the upscaler's calls and the fade takes 0.8 s, so the
 logo can sit over the world for up to about 2.3 s, as the small logo before it did. A dark picture (fewer than 1 in 64
 texels above 0.1) counts as black: a dark loading screen keeps the logo until the world or the time limit. In HDR the
 0.1 applies to the encoded 10-bit value and is not calibrated (the deferred HDR test). A buffer the game shows again
-without drawing it gets the logo again over the one before: the glow would build up (the old small logo had the
-same risk). A refusal keeps its line under the logo. `status.txt` `text_intro=` says why it ended (or `not over yet`),
-how long it was up (or `never shown`), how long after NG could draw the game's picture came while the logo was up, and
-the last measurement.
+without drawing it gets the logo again over the one before, at the same place: no change once the logo is fully in;
+while it fades, the logo is mixed in twice there and looks a little brighter for that frame. A refusal keeps its line
+under the logo. `status.txt` `text_intro=` says why it ended (or `not over yet`), how long it was up (or `never
+shown`), how long after NG could draw the game's picture came while the logo was up, and the last measurement and the
+first (NG's first look), each per 1000.
 
-A real logo later: one colour (with the palette's gradient and glow) needs no change but the field: its outline as a
-mask, made into the same field by `tools/gen_font.py` (a larger field fits: the font's place holds 32 KiB, 25 KiB
-used). A logo of several colours needs a texture: an RGBA8 image in NG's GPU block, a sampled image binding of the
-text pass, and the shader reading it in place of the field.
+The font's place holds 32 KiB: the glyphs take 15 KiB and the field 16.6 KiB (416 bytes are left), so a larger field
+needs a new place. A
+logo of several colours needs a texture: an RGBA8 image in NG's GPU block, a sampled image binding of the text pass,
+and the shader reading it in place of the field.
+
+### The pause mark
+
+With `pause_mark=1` (the default; a USER switch with no menu row) the front page of the game's pause menu shows NG's
+mark FGNG at the top left in place of the game's VI, in the VI's style: the same pink outline of the same stroke, the
+letters' left and top edges where the VI's are and as high, the G over the VI's I. Measured on a console capture (4K
+output, looked at as 1920 x 1080): the VI's stroke 2.85 texels, its box x 32.6 to 157.8 and y 45.7 to 138.0, on a flat
+panel of RGB 24 24 36 that fills the left 544 texels; the menu's entries start at y 230. NG's mark runs to x 361.
+Everything scales with the output's height (`core/textinfo.c` ti_mark: 16:9 outputs up to 3840 wide; on any other the
+VI's place is not known and there is no mark).
+
+NG does not read the game's state for it. In each frame the layer draws into (while `pause_mark=1`, 8-bit frames,
+the tile test passed, the text pass now runs into every frame shown), `core/text.c` runs the text pass twice into each
+target: first as the probes, one group of 8 x 8 (its frame block's phase 1, `PROBE_BLOCK`), which reads 14 texels of
+the frame as it is before anything of NG's is drawn into it: 4 pink probes (each the most pink of 3 texels down a
+column at 1080p, 5 at 4K: near the line from the panel's colour to the pink, at least 70 % of the way), and 10 panel
+probes (each channel within 14 of the panel's), 4 of whose colours make the cover's colour. Each probe that passes
+adds one to word 2 of the target's counts. Then as the pass: inside the cover's box (the VI with 3 texels around it)
+it paints the cover's colour and inside the field's box it draws the mark, both only when all 14 passed. The probes'
+run is its own dispatch, done before the pass starts (the dispatch's flush), so every group of the pass decides from
+the frame as it was, though the pass itself draws over probe texels (the mark, the counter's backing): there is no lag
+and no frame of the CPU's in the decision. The cost: one group of 64 invocations and a dispatch more a target, and the
+pass over both boxes (about 680 x 210 texels at 4K) where nothing else is drawn. With the mark alone in the grid
+(`TEXT_MARK_ALONE`, set by `core/textinfo.c` ti_compose: no counter, banner or intro) and the probes failed, each group
+of the pass reads one count and leaves before it reads the frame. With anything else in the grid each texel of the
+pass reads the frame and runs the rest of the pass, as without the mark. A texel the pass leaves as it was is not
+written back (in any frame, with or without the mark). The pass covers one box over everything it draws, so the mark at
+the top left with the intro in the middle or a banner at the top right makes that box much larger (at 4K with the
+intro about 2456 x 1180 texels in place of 1180 x 360, with a banner about the frame's width by 290 rows): this is
+accepted, as both come only in the first seconds of a start and the counter sits at the top left over the mark
+anyway; a dispatch of its own for the mark would cost one more dispatch and flush a target in every frame. Nothing is
+touched when the VI is not there: every probe must pass, the panel's
+colour at 10 places and the pink at 4. The counter (`fps_counter`) and the intro draw over the mark; the probes read
+the frame before either.
+
+The probes sit where the VI and NG's mark look alike: the pink ones where the VI's stroke and the mark's lie on each
+other (the V's top over the F's top, the I's top and bottom over the G's), the panel ones clear of both (inside the I,
+between and inside the V's arms, around). So a frame with the mark in place of the VI, and an added frame made from
+one frame of each (the generators' older frame may hold the mark: with the mark alone in the draft the game's frame
+is not copied into block 2 first, as that copy costs a whole frame's bytes each frame), still pass, and the cover
+hides whatever the generator put there; outside the cover the mark is drawn over the same texels again. A slightly
+blurred added frame passes too: the pink probes take the best of a few texels, and the panel probes are 4 or more
+texels off any stroke. Measured against the capture (a script outside the tree, as the capture is the game's picture):
+the VI passes, a frame with the mark passes, a half and half mix of the two passes, the VI moved by 2 texels right,
+left or down or by 1 each way passes, moved 2 up fails; the panel without the VI fails, black fails.
+
+Not in 10-bit frames: the VI's colours there are not measured (`text_hdr` has no mark, and the CPU puts none in the
+grid). `status.txt` `text=` counts the frames that got the mark (`mark N`).
 
 ### Frame times
 

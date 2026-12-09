@@ -77,7 +77,7 @@
 #define OFF_TEXT_CODE_HDR 0xb2000u /* shaders/text/text_hdr */
 #define OFF_TEXT          0xb4000u /* the fence; the end marker at + 0x40 */
 #define OFF_TEXT_RING     0xb4100u
-#define TEXT_RING_STEP    0x500u
+#define TEXT_RING_STEP    0x800u
 #define OFF_TEXT_FONT     0xb8000u
 #define OFF_TEXT_GRID     0xc0000u
 #define TEXT_GRID_STEP    0x8000u

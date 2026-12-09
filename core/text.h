@@ -18,10 +18,29 @@
 #define TEXT_BARS       120u    /* frames of the game in the graph */
 #define TEXT_SHADOW     3u      /* shaders/text/text.comp SHADOW */
 #define TEXT_GLYPH_BYTES 15360u /* tools/gen_font.py: 96 glyphs of 40 words */
-#define TEXT_LOGO_W     160u    /* the intro's logo after them: a distance field of a byte a texel (tools/gen_font.py) */
-#define TEXT_LOGO_H     64u
+#define TEXT_LOGO_W     236u    /* NG's mark after them, FGNG: a distance field of a byte a texel (tools/gen_font.py) */
+#define TEXT_LOGO_H     72u
+#define TEXT_LOGO_PAD   4u      /* field texels left of and above the letters */
+#define TEXT_LOGO_INK   64u     /* the letters' height in field texels */
 #define TEXT_FONT_BYTES (TEXT_GLYPH_BYTES + TEXT_LOGO_W * TEXT_LOGO_H) /* the whole file, binding 3 */
 #define TEXT_MIN_W      1920u   /* frames narrower get no text */
+
+/* the probes for the game's VI (core/textinfo.c ti_mark, shaders/text/text.comp mark_probe): each reads one texel, a
+ * stroke probe the most pink of 2 x reach + 1 texels down a column */
+#define TEXT_PROBES      14u
+#define TEXT_PROBE_PANEL 0u /* the panel's colour */
+#define TEXT_PROBE_PINK  1u /* the VI's pink */
+#define TEXT_PROBE_COVER 3u /* the panel's colour, and the cover's colour is their mean */
+/* in mark_pal: the grid holds nothing but the mark (core/textinfo.c ti_compose). When the probes did not pass, the pass
+ * then leaves every group at once, before it reads the frame */
+#define TEXT_MARK_ALONE  (1u << 24)
+/* what each target's pass leaves in its 16 bytes of binding 4 (core/text.c reads them back when the frame is done) */
+enum {
+    TEXT_SEEN_BLACK,  /* texels sampled under the intro's logo that were black */
+    TEXT_SEEN_LIT,    /* ... that were not black: the samples are the two together */
+    TEXT_SEEN_PROBES, /* the probes for the VI that passed: all of them = the mark was drawn */
+    TEXT_SEEN_COVER   /* the sum of the cover probes' colours, 10 bits each: red | green << 10 | blue << 20 */
+};
 
 /* the grid as shaders/text/text.comp reads it */
 struct text_box_words {
@@ -36,10 +55,19 @@ struct text_head {
     struct text_box_words box[TEXT_BOXES];
     uint16_t bar[TEXT_BARS]; /* height | kind << 12 */
     uint32_t logo_a, logo_z;  /* the intro's logo: layout texels, x1 y1 outside; logo_z 0 = none */
-    uint32_t logo_pal;        /* palette indexes: top | bottom << 4 | glow << 8 */
-    uint32_t unused2[33];
+    uint32_t logo_pal;        /* palette index of its outline */
+    /* the mark in place of the game's VI (core/textinfo.c ti_mark): drawn only where the pass's probes found the VI */
+    uint32_t mark_a, mark_z;  /* the box covered with the panel's colour: layout texels, x1 y1 outside; mark_z 0 = none */
+    uint32_t mark_fa, mark_fz; /* the field's box (the letters at TEXT_LOGO_PAD in it): layout texels */
+    uint32_t mark_pal;        /* palette index of its outline | probes << 8 | probes that give the cover's colour << 16
+                               * | TEXT_MARK_ALONE */
+    uint32_t probe[TEXT_PROBES]; /* frame texels: x | y << 13 | kind << 26 | reach << 28 (TEXT_PROBE_*) */
+    uint32_t unused2[33 - 5 - TEXT_PROBES];
 };
 _Static_assert(sizeof(struct text_head) == 1024, "the cells start at word 256 (shaders/text/text.comp)");
+_Static_assert(__builtin_offsetof(struct text_head, logo_a) == 220 * 4 && __builtin_offsetof(struct text_head, mark_a) == 223 * 4 &&
+                   __builtin_offsetof(struct text_head, probe) == 228 * 4,
+               "the words shaders/text/text.comp reads: LOGO_AT, MARK_AT, PROBES_AT");
 struct text_grid {
     struct text_head head;
     uint16_t cells[TEXT_COLS * TEXT_ROWS]; /* code | shadow 0x80 | palette << 8 */
@@ -47,7 +75,7 @@ struct text_grid {
 
 /* the palette */
 enum { PAL_NONE, PAL_VALUE, PAL_LABEL, PAL_CYAN, PAL_AMBER, PAL_RED, PAL_PINK, PAL_GREEN, PAL_LINE,
-       PAL_LOGO_TOP, PAL_LOGO_BOTTOM, PAL_LOGO_GLOW, PAL_INTRO_WARN, PAL_BANNER_TITLE, PAL_BANNER_TEXT, PAL_BANNER_WARN };
+       PAL_LOGO, PAL_MARK, PAL_SPARE, PAL_INTRO_WARN, PAL_BANNER_TITLE, PAL_BANNER_TEXT, PAL_BANNER_WARN };
 
 /* this frame's grid, filled on the CPU */
 struct text_draft {
@@ -68,10 +96,13 @@ uint32_t tg_len(const char *s);
 /* a box in layout texels: c0 to c1 (RGBA8) top to bottom, or left to right, rounded, with a border */
 void tg_box(struct text_draft *d, int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t c0, uint32_t c1, uint32_t radius,
             uint32_t along_x, uint32_t border, uint32_t border_w);
-/* the intro's logo (the font file's field) over the box x0 y0 to x1 y1 in layout texels, its top, bottom and glow
- * colours palette indexes */
-void tg_logo(struct text_draft *d, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t top, uint32_t bottom,
-             uint32_t glow);
+/* the intro's logo (the font file's field, as an outline) over the box x0 y0 to x1 y1 in layout texels, its colour a
+ * palette index */
+void tg_logo(struct text_draft *d, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t colour);
+/* the mark in place of the game's VI: the cover's box and the field's box (layout texels, x0 y0 x1 y1), its colour (a
+ * palette index), the probes (count of them, the first `cover` of TEXT_PROBE_COVER kind counted as such by the caller) */
+void tg_mark(struct text_draft *d, const uint32_t box[4], const uint32_t field[4], uint32_t colour, const uint32_t *probe,
+             uint32_t count, uint32_t cover);
 /* the graph's place and its lines; its bars by tg_bar, oldest first */
 void tg_graph(struct text_draft *d, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t pal, const uint32_t line[3]);
 void tg_bar(struct text_draft *d, uint32_t height, uint32_t kind);
@@ -126,6 +157,7 @@ struct text_view {
     uint32_t running;         /* 1 = the stage shows added frames, 0 = it is paused */
     uint32_t patches_on, patches_refused, xml_on, xml_refused;
     uint32_t refusal;         /* the first refusal now (enum ng_text_banner), for the intro's last line; 0 = none */
+    uint32_t mark;            /* 1 = look for the game's VI and put NG's mark in its place (pause_mark; 8-bit frames) */
 };
 /* the draft for this frame; 0 = nothing to draw */
 int ti_compose(struct text_draft *d, const struct text_view *v);
@@ -134,9 +166,11 @@ const char *ti_banner_text(uint32_t banner);
 
 /* the intro: the logo in the middle of the screen while the game shows black at its start (its logo movie skipped).
  * From the first frame the layer may draw in, the logo is laid out unseen (alpha 0) and the pass measures the game's
- * picture under it (ti_picture). Still black: the logo fades in over TI_FADE_IN_MS. Not black any more (the game's own
- * picture came before NG could draw), the world already running (TI_WORLD_CALLS calls of the upscaler seen), or no
- * answer within TI_LOOK_MS: no intro. Shown, it stays until the game's own picture is under it TI_LIT_RUNS
+ * picture under it (ti_picture). Black: the logo fades in over TI_FADE_IN_MS. The game's own picture there: it keeps
+ * looking, unseen, and the logo still comes if black follows within TI_LOOK_PICTURE_MS of the first look (the game's
+ * first frames may hold a picture before its black screen), TI_LIT_RUNS measurements of black in a row (a dip to black
+ * between two pictures is not its black screen); a picture all that time ends it. The world already running
+ * (TI_WORLD_CALLS calls of the upscaler seen), or no answer within TI_LOOK_MS: no intro. Shown, it stays until the game's own picture is under it TI_LIT_RUNS
  * measurements in a row, but at least TI_INTRO_MIN_MS; until the world runs (the upscaler in each frame for
  * TI_WORLD_MS), at once; or until TI_INTRO_MS passed. Then it fades out over TI_FADE_MS. Without the upscaler's hook NG
  * cannot see the world: the intro ends after TI_INTRO_BLIND_MS (the banner saying so follows it) */
@@ -144,6 +178,7 @@ const char *ti_banner_text(uint32_t banner);
 #define TI_INTRO_BLIND_MS 10000u
 #define TI_INTRO_MIN_MS   2000u
 #define TI_LOOK_MS        1000u
+#define TI_LOOK_PICTURE_MS 3000u
 #define TI_LIT_RUNS       3u
 #define TI_WORLD_MS       1500u
 #define TI_FADE_IN_MS     600u
@@ -151,14 +186,21 @@ const char *ti_banner_text(uint32_t banner);
 #define TI_WORLD_CALLS    60u
 struct ti_intro {
     uint32_t state, t0, shown_at, fade_at, from, world_at, miss, lit_run;
+    uint32_t pictures; /* measurements of the game's own picture while it looked, before the logo was shown */
+    uint32_t black_run; /* measurements of black in a row while it looked */
     uint32_t end;      /* enum ng_intro_end (common/ng_text.h) */
     uint32_t shown_ms; /* the logo was up this long before its fade; 0 = never */
     uint32_t black_ms; /* from the first frame the layer could draw to the first measurement of the game's own picture
                         * while the logo was up (a picture at the first look is none); 0 = none seen */
 };
-/* the pass's measurement (core/text.c): of `samples` texels under the logo where it draws nothing (beyond its glow),
- * `lit` were not black. 1 = the game's own picture, 0 = black, -1 = nothing measured */
+/* the pass's measurement (core/text.c): of `samples` texels under the logo where it draws nothing (clear of its
+ * outline), `lit` were not black. 1 = the game's own picture, 0 = black, -1 = nothing measured */
 int ti_picture(uint32_t samples, uint32_t lit);
+/* the pass's counts of one frame (TEXT_SEEN_BLACK and TEXT_SEEN_LIT of each target, added up) as a measurement:
+ * *samples and *per_mille (texels not black, per 1000) set; returns ti_picture */
+int ti_seen(uint32_t black, uint32_t lit, uint32_t *samples, uint32_t *per_mille);
+/* the mark's place for a frame of shown_w x shown_h (the game's VI scales with the output's height), into the draft */
+void ti_mark(struct text_draft *d, uint32_t shown_w, uint32_t shown_h);
 /* once a frame of the game. ms: a millisecond clock; can_draw: the layer may draw this frame; calls: the upscaler's
  * calls since the frame before; total: all its calls so far; on: the setting intro; hooked: the upscaler's hook is
  * in (calls and total mean something); picture: ti_picture of a frame drawn with the logo laid out, -1 = none new.

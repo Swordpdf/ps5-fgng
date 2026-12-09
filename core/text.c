@@ -24,15 +24,26 @@
  *
  * It never draws before the tile test proved the display's layout (overlay_shader), into a frame under 1920 wide, into
  * a registration of another size than the tested one, or into 10-bit frames NG has not taken as 10-bit (then the
- * 10-bit variant shaders/text/text_hdr runs). With nothing to show (fps_counter 0, the intro and the banners over)
- * nothing of this file runs on the GPU and the draft is not filled. The banners follow the settings too: with
- * fps_counter 0 and intro 0 there is no text of NG's at all, no banner either.
+ * 10-bit variant shaders/text/text_hdr runs). With nothing to show (fps_counter 0, the intro and the banners over,
+ * pause_mark 0 or 10-bit frames) nothing of this file runs on the GPU and the draft is not filled. The banners follow
+ * the settings too: with fps_counter 0 and intro 0 there is no text of NG's at all, no banner either.
+ *
+ * The mark (pause_mark, 8-bit frames only): NG's FGNG in place of the game's VI on its pause menu's front page
+ * (core/textinfo.c ti_mark). The core does not know when the game shows that page: in every frame the pass first runs
+ * once more as a single group of probes (its frame block's phase 1: PROBE_BLOCK), which reads a few texels of the
+ * target as it is before the pass draws and counts those that look as the VI's (TEXT_SEEN_PROBES); the pass after it
+ * covers the VI and draws the mark only when all of them did. So the decision is the frame's own, without lag, and an
+ * added frame gets its own. With only the mark in the draft the game's frame is not copied into block 2 first: the
+ * generators may then read the mark in the older frame. That is harmless: the probes sit where the VI and the mark
+ * look alike, so an added frame made from one frame with each still finds the VI, and its cover hides whatever the
+ * generator put there.
  *
  * The intro's logo (core/textinfo.c) needs to know whether the game still shows black under it: the pass counts, in each
  * frame it draws the logo into, one texel in 8 x 8 under the logo as it was before the pass drew, only where the logo
- * draws nothing (beyond its glow: a buffer the game shows again without drawing it still holds NG's logo of before),
- * into a place of the frame's ring place for each target (SEEN), and the core reads the counts back when the ring
- * place comes round again, its frame done.
+ * draws nothing (clear of its outline: a buffer the game shows again without drawing it still holds NG's logo of
+ * before), into a place of the frame's ring place for each target (SEEN): the black ones and the others, each in its
+ * own word (TEXT_SEEN_BLACK, TEXT_SEEN_LIT), and the core reads the counts back when the ring place comes round again,
+ * its frame done (seen_read: the samples are the two together).
  *
  * The block of the loader (struct ng_text) is written to only when the loader wrote it (its magic): else the game's
  * spare data there stays as it was.
@@ -48,14 +59,17 @@ extern const uint8_t ng_text_text[], ng_text_text_end[], ng_text_text_hdr[], ng_
 #define TARGETS   3u /* the frames one pass is drawn into: two added frames and the game's */
 #define MARKER    0x40u
 #define NO_COPY   ~0u
-#define SEEN      0x80u /* in a ring place: the pass's counts under the logo, 16 bytes a target */
+#define SEEN      0x80u /* in a ring place: the pass's counts (TEXT_SEEN_*), 16 bytes a target */
+#define PROBE_BLOCK 0x40u /* in a ring place: the frame block of the probes' run (phase 1) */
+#define PROBE_TABLES (0x100u + (TARGETS + 1) * TABLE2_STEP) /* in a ring place: the probes' tables, one a target */
 
 _Static_assert(sizeof(struct text_grid) <= TEXT_GRID_STEP, "a grid fits its place");
 _Static_assert(OFF_TEXT_RING + TEXT_RING * TEXT_RING_STEP <= OFF_TEXT_FONT, "the ring fits");
 _Static_assert(OFF_TEXT_FONT + TEXT_FONT_BYTES <= OFF_TEXT_GRID && OFF_TEXT_GRID + 2 * TEXT_GRID_STEP <= TEXT_END,
                "the font and the grids fit");
-_Static_assert(0x100 + (TARGETS + 1) * TABLE2_STEP <= TEXT_RING_STEP, "a ring place holds its tables and the copy's");
-_Static_assert(UBO_BYTES <= SEEN && SEEN + TARGETS * 16 <= 0x100, "the counts lie between the frame block and the tables");
+_Static_assert(PROBE_TABLES + TARGETS * TABLE2_STEP <= TEXT_RING_STEP, "a ring place holds its tables, the copy's and the probes'");
+_Static_assert(UBO_BYTES <= PROBE_BLOCK && PROBE_BLOCK + UBO_BYTES <= SEEN && SEEN + TARGETS * 16 <= 0x100,
+               "the counts lie between the frame blocks and the tables");
 _Static_assert((OFF_TEXT_RING - OFF_TABLE2) % TABLE2_STEP == 0 && TEXT_RING_STEP % TABLE2_STEP == 0,
                "the copy's table is one table2() names");
 _Static_assert(TI_GEN_MIX == GEN_MIX && TI_GEN_MOTION == GEN_MOTION && TI_GEN_FSR3 == GEN_FSR3 && TI_GEN_LSFG == GEN_LSFG,
@@ -75,6 +89,7 @@ static uint32_t side_busy, side_at, dead;
 static uint32_t copy_of = NO_COPY; /* the game's buffer that has NG's text now and whose copy without it is in block 2 */
 static uint64_t calls_seen;
 static int picture = -1;           /* ti_picture of the last frame done with the logo laid out; -1 = none new */
+static int others;                 /* 1 = the draft has more than the mark: the game's frame is copied first */
 static struct ng_text none;        /* in place of the loader's block when it wrote none */
 
 static struct ng_text *block(void)
@@ -215,9 +230,10 @@ static uint32_t reasons(int running, const struct ng_apply *a)
     return w;
 }
 
-/* this frame's draft: the clocks always, the draft only when the layer may draw and has anything. 1 = draw */
-static int frame_draft(uint32_t gen, int running, int can_draw, uint64_t now)
+/* this frame's draft: the clocks always, the draft only when the layer may draw and has anything. k: kind(). 1 = draw */
+static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
 {
+    const int can_draw = k != 0;
     struct ng_text *t = block();
     const struct ng_apply *a = (const struct ng_apply *)((const uint8_t *)g + NG_APPLY_OFFSET);
     ti_time(&times, now, g->tsc_hz);
@@ -246,7 +262,9 @@ static int frame_draft(uint32_t gen, int running, int can_draw, uint64_t now)
     t->banner = view.banner;
     t->hold = !running && can_draw && !g->stop && (view.banner == NG_BANNER_REFUSED || view.banner == NG_BANNER_RATE);
     view.level = (uint32_t)NG_SW(&cfg, fps_counter);
-    if (!can_draw || !g->tsc_hz || (!view.level && !view.intro && !view.banner))
+    view.mark = NG_SW(&cfg, pause_mark) && k == 1; /* not in 10-bit frames: the VI's colours there are not measured */
+    others = view.level || view.intro || view.banner;
+    if (!can_draw || !g->tsc_hz || (!others && !view.mark))
         return 0;
 
     struct ti_times_sum s;
@@ -304,21 +322,31 @@ static void table_write(uint8_t *table, const struct ngs_header *s, uint32_t fra
     flush(table, TABLE2_STEP);
 }
 
-/* the counts under the logo of the frame that had this ring place before (done now), then cleared for this one */
+/* the counts of the frame that had this ring place before (done now), then cleared for this one. Under the logo the
+ * pass counts the black texels and the others apart (TEXT_SEEN_BLACK, TEXT_SEEN_LIT): the samples are the two
+ * together. (Until 2026-12-09 the black ones were read as the samples: "lit" came out above 1000, as lit / black) */
 static void seen_read(uint32_t at)
 {
     volatile uint32_t *const n = (volatile uint32_t *)(gpu + at);
     flush(gpu + at, TARGETS * 16);
-    uint32_t samples = 0, lit = 0;
+    uint32_t black = 0, lit = 0, marks = 0;
     for (uint32_t i = 0; i < TARGETS; i++) {
-        samples += n[i * 4], lit += n[i * 4 + 1];
-        n[i * 4] = n[i * 4 + 1] = 0;
+        black += n[i * 4 + TEXT_SEEN_BLACK], lit += n[i * 4 + TEXT_SEEN_LIT];
+        marks += n[i * 4 + TEXT_SEEN_PROBES] == TEXT_PROBES;
+        for (uint32_t k = 0; k < 4; k++)
+            n[i * 4 + k] = 0;
     }
     flush(gpu + at, TARGETS * 16);
-    if (!samples)
+    struct ng_text *const t = block();
+    t->mark_frames += marks != 0 && t->mark_frames != 0xffffu;
+    uint32_t samples, per_mille;
+    const int p = ti_seen(black, lit, &samples, &per_mille);
+    if (p < 0)
         return;
-    picture = ti_picture(samples, lit);
-    block()->intro_lit = (uint32_t)((uint64_t)lit * 1000u / samples);
+    picture = p;
+    t->intro_lit = per_mille;
+    if (!t->intro_first)
+        t->intro_first = (uint16_t)(per_mille + 1);
 }
 
 /* the pass into each target; the last is the game's buffer `game` (0 or 1) and is copied into block 2 before the text
@@ -352,7 +380,8 @@ static int emit(struct cb_head *cb, const uint64_t *targets, uint32_t count, uin
     const uint32_t place = OFF_TEXT_RING + ring * TEXT_RING_STEP;
     const struct ngs_header *s = sh[ten];
     const uint64_t base = (uint64_t)(uintptr_t)gpu, code = base + (ten ? OFF_TEXT_CODE_HDR : OFF_TEXT_CODE);
-    keep = keep && game < 2 && launch->block_at[2] && !capture_busy();
+    keep = keep && others && game < 2 && launch->block_at[2] && !capture_busy(); /* the mark alone: no copy (above) */
+    const int mark = draft.grid.head.mark_z != 0 && !ten;
     /* the copy's table in this ring place, with the game's buffer as it is registered now: also while paused, when
      * the stage's own tables wait for the next showing to follow a new registration */
     const uint32_t copy_table = (place + 0x100 + TARGETS * TABLE2_STEP - OFF_TABLE2) / TABLE2_STEP;
@@ -361,7 +390,9 @@ static int emit(struct cb_head *cb, const uint64_t *targets, uint32_t count, uin
         table2_write(copy_table, copy_shader, OFF_UBO2, images, 2);
     }
     stage_block(place, shown_w, shown_h, 0.0f);
-    uint32_t words[2 * NG_BARRIER_WORDS + (TARGETS + 1) * NG_DISPATCH_MAX_WORDS + NG_DONE_WORDS];
+    if (mark)
+        stage_block(place + PROBE_BLOCK, shown_w, shown_h, 1.0f); /* phase 1: the pass runs as the probes */
+    uint32_t words[2 * NG_BARRIER_WORDS + (2 * TARGETS + 1) * NG_DISPATCH_MAX_WORDS + NG_DONE_WORDS];
     struct ng_words out = { words, words + sizeof words / sizeof words[0], 0 };
     ng_emit_barrier(&out, base + OFF_TEXT, ++barrier_no); /* what the generator and the game wrote is there first */
     /* the game's frame as it is into block 2, beside the passes into NG's frames (they read nothing of either) */
@@ -373,9 +404,20 @@ static int emit(struct cb_head *cb, const uint64_t *targets, uint32_t count, uin
     }
     for (uint32_t i = 0; i < count && i < TARGETS; i++) {
         uint8_t *const table = gpu + place + 0x100 + i * TABLE2_STEP;
-        table_write(table, s, place, targets[i], grid, ten ? NG_FMT_RGB10A2 : NG_FMT_RGBA8, place + SEEN + i * 16);
+        const uint32_t format = ten ? NG_FMT_RGB10A2 : NG_FMT_RGBA8;
+        table_write(table, s, place, targets[i], grid, format, place + SEEN + i * 16);
         if (keep && i + 1 == count)
             ng_emit_barrier(&out, base + OFF_TEXT, ++barrier_no); /* the copy has read the game's frame */
+        /* the probes first, one group: the dispatch's flush holds the pass until they are done, and they write only
+         * this target's counts, which the pass reads */
+        uint8_t *const probes = gpu + place + PROBE_TABLES + i * TABLE2_STEP;
+        if (mark) {
+            table_write(probes, s, place + PROBE_BLOCK, targets[i], grid, format, place + SEEN + i * 16);
+            if (ng_emit_dispatch(&out, s, code, (uint64_t)(uintptr_t)probes, 1, 1) != 0) {
+                fail(NG_FAIL_CMD_SPACE, -7);
+                return -1;
+            }
+        }
         if (ng_emit_dispatch(&out, s, code, (uint64_t)(uintptr_t)table, ng_groups(w, s->workgroup[0]),
                              ng_groups(h, s->workgroup[1])) != 0) {
             fail(NG_FAIL_CMD_SPACE, -7);
@@ -396,7 +438,7 @@ int text_emit(struct cb_head *cb, uint32_t index, const uint32_t *blocks, uint32
 {
     side_busy = 0; /* the stage's marker covers all that is in flight now */
     const uint32_t k = ready() && fits() ? kind(1) : 0;
-    if (!frame_draft(gen, 1, k != 0, t)) /* t: show.c's, the hitch recorder's too */
+    if (!frame_draft(gen, 1, k, t)) /* t: show.c's, the hitch recorder's too */
         return 0;
     uint64_t targets[TARGETS];
     uint32_t n = 0;
@@ -434,7 +476,7 @@ void text_side(struct cb_head *cb, uint32_t index, int ours, uint32_t now)
      * stage shows (core/hdr.c). No logo over them: it could not be drawn right */
     if (c == NG_COPY_HELD && ours && !g->stop && fits() && !k)
         ti_intro_skip(&intro, NG_INTRO_DEPTH);
-    if (!frame_draft(TI_GEN_OFF, 0, k != 0, ticks())) /* no shown frame, so no hitch: the graph's own time stamp */
+    if (!frame_draft(TI_GEN_OFF, 0, k, ticks())) /* no shown frame, so no hitch: the graph's own time stamp */
         return;
     const uint64_t target = launch->game_buffer[index];
     /* paused, and before the stage: the copy, so the first added frames when it goes (on again) do not read this text.

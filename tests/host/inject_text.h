@@ -62,12 +62,18 @@ static void text_game_draws(uint64_t frame)
 static uint64_t t_image_at(const uint32_t *e) { return (uint64_t)e[0] << 8 | (uint64_t)(e[1] & 0xff) << 40; }
 static uint64_t t_buffer_at(const uint32_t *e) { return e[0] | (uint64_t)(e[1] & 0xffff) << 32; }
 
-/* what the stand-in game shows under the intro's logo: 0 black (its screen at the start), 1 its own picture. The
- * stand-in pass counts it into the target's own place as the shader does (samples, those not black); it does not read
- * the frame, so the shader's own measurement (one texel in 8 x 8 beyond the logo's glow, luminance above 0.1) is
- * proven only on the console: status.txt text_intro= lit N of 1000 */
+/* what the stand-in game shows under the intro's logo: 0 black (its screen at the start), 1 its own picture with one
+ * dark texel in 160 (both words count, as on the console). The stand-in pass counts it into the target's own place as
+ * the shader does: the black texels into word 0, the others into word 1 (core/text.h TEXT_SEEN_*; the console's readings of 2026-12-09 prove the shader so: three "lit N of
+ * 1000" above 1000, each lit * 1000 / black of 2072 samples). It does not read the frame, so the shader's own
+ * measurement (one texel in 8 x 8 clear of the logo's outline, luminance above 0.1) is proven only on the console:
+ * status.txt text_intro= lit N of 1000 */
 static int text_game_lit;
 static int text_logo_frames; /* passes with the logo laid out */
+/* the stand-in game's VI on its pause menu: 1 = the probes' run finds it (it counts every probe as passed) */
+static int text_game_vi;
+static uint64_t text_probe_pending; /* the frame the last probes' run read, until the pass into it */
+static int text_probe_runs, text_probe_order_bad, text_mark_frames_drawn;
 
 static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups, const uint32_t *threads)
 {
@@ -75,13 +81,16 @@ static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
     const int hdr = (code & 0x1fffff) == 0xb2000;
     const uint64_t ubo = t_buffer_at(t->ubo), grid = t_buffer_at(t->grid), font = t_buffer_at(t->font), to = t_image_at(t->dst);
     const uint64_t seen = t_buffer_at(t->seen);
-    /* the frame block sits in the ring at 0xb4100 + n * 0x500 of the 64 KiB-aligned GPU block */
-    if ((ubo & 0xffff) < 0x4100 || ((ubo & 0xffff) - 0x4100) % 0x500 || ((ubo & 0xffff) - 0x4100) / 0x500 >= 4)
+    /* the frame block sits in the ring at 0xb4100 + n * 0x800 of the 64 KiB-aligned GPU block; the probes' at + 0x40 */
+    const uint32_t in_ring = (uint32_t)((ubo & 0xffff) - 0x4100) % 0x800;
+    if ((ubo & 0xffff) < 0x4100 || (in_ring != 0 && in_ring != 0x40) || ((ubo & 0xffff) - 0x4100) / 0x800 >= 4)
         return -60;
-    const uint64_t base = ubo - 0xb4100 - ((ubo & 0xffff) - 0x4100);
+    const int probes = in_ring == 0x40;
+    const uint64_t place = ubo - in_ring;
+    const uint64_t base = place - 0xb4100 - ((place & 0xffff) - 0x4100);
     if (code != base + (hdr ? 0xb2000 : 0xb0000) || font != base + 0xb8000 || (grid != base + 0xc0000 && grid != base + 0xc8000))
         return -61;
-    if (seen < ubo + 0x80 || seen >= ubo + 0x80 + 3 * 16 || (seen - ubo) % 16 || t->seen[2] != 16)
+    if (seen < place + 0x80 || seen >= place + 0x80 + 3 * 16 || (seen - place) % 16 || t->seen[2] != 16)
         return -65; /* the counts under the logo: this target's own, between the frame block and the tables */
     if ((t->dst[3] & 0x01f00000) != 0x01b00000 || format_of(t->dst) != (hdr ? 50u : 56u) || !to || t->dst[4])
         return -62; /* the display's tiled layout, the frame's format */
@@ -90,13 +99,32 @@ static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
     if ((uint32_t)block[2] != w || (uint32_t)block[3] != h)
         return -63;
     const uint32_t *head = (const uint32_t *)(uintptr_t)grid;
+    uint32_t *const n = (uint32_t *)(uintptr_t)seen;
+    float phase;
+    memcpy(&phase, &block[4], 4);
+    if (probes) { /* the probes' run: one group of 8 x 8 (one probe an invocation), the mark in the grid, 8-bit only */
+        if (hdr || phase != 1.0f || groups[0] != 1 || groups[1] != 1 || groups[2] != 1 || threads[0] * threads[1] < TEXT_PROBES ||
+            !head[224] || (head[227] >> 8 & 255u) != TEXT_PROBES)
+            return -66;
+        for (uint32_t i = 0; i < TEXT_PROBES; i++) /* every probe inside the frame */
+            if ((head[228 + i] & 0x1fffu) >= w || (head[228 + i] >> 13 & 0x1fffu) >= h)
+                return -67;
+        n[2] = text_game_vi ? TEXT_PROBES : 0, n[3] = text_game_vi ? 4u * (24u | 24u << 10 | 36u << 20) : 0;
+        text_probe_runs++;
+        text_probe_pending = to;
+        return 0;
+    }
+    if (head[224]) { /* the mark: its probes ran just before, into this same frame and counts */
+        text_probe_order_bad += text_probe_pending != to || phase != 0.0f;
+        text_mark_frames_drawn += n[2] == TEXT_PROBES;
+    }
+    text_probe_pending = 0;
     const uint32_t ox = head[0] & 0xffff, oy = head[0] >> 16, sw = head[1] & 0xffff, sh = head[1] >> 16;
     if (!sw || !sh || ox + sw > w || oy + sh > h || threads[0] != 8 || threads[1] != 8 || groups[0] * 8 < sw ||
         groups[1] * 8 < sh || groups[0] * 8 >= sw + 8 || groups[1] * 8 >= sh + 8 || groups[2] != 1)
         return -64;
-    if (head[221]) { /* the logo: 160 samples, as many lit as the game's picture is */
-        uint32_t *const n = (uint32_t *)(uintptr_t)seen;
-        n[0] += 160, n[1] += text_game_lit ? 160 : 0;
+    if (head[221]) { /* the logo: 160 samples, black or the picture's 159 lit and 1 black, as the shader counts */
+        n[0] += text_game_lit ? 1 : 160, n[1] += text_game_lit ? 159 : 0;
         text_logo_frames++;
     }
     text_mark(to, w, ox, oy);
@@ -180,7 +208,9 @@ static void text_start(struct session *t, const char *stub, const char *core, st
     t->s->cfg.fps_counter = level, t->s->cfg.intro = 1, t->s->cfg.hdr = hdr;
     t->s->cfg_set = 1;
     flip_rate = 1, rate_calls = queue_now = 0;
-    text_game_lit = 0, text_logo_frames = 0;
+    text_game_lit = 0, text_logo_frames = 0, text_game_vi = 0;
+    text_probe_runs = text_probe_order_bad = text_mark_frames_drawn = 0;
+    t->s->cfg.pause_mark = 0; /* its own session below: elsewhere the passes are those of the text alone */
     struct ng_text *tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
     tx->magic = NG_TEXT_MAGIC;
     snprintf(tx->version, sizeof tx->version, "ng-test");
@@ -301,7 +331,9 @@ static void text_picture_session(struct session *t, const char *stub, const char
     char line[NG_TEXT_STATUS_MAX];
     ng_text_status(line, sizeof line, tx);
     EXPECT(tx->intro == TI_INTRO_DONE && tx->intro_end == NG_INTRO_PICTURE && shown > 3 && faded > 0);
-    EXPECT(tx->intro_shown_ms >= TI_INTRO_MIN_MS && tx->intro_black_ms > 0 && tx->intro_lit == 1000);
+    /* 159 of 160 lit: 993 of 1000 (before 2026-12-09 the core read the black ones as the samples: 159000) */
+    EXPECT(tx->intro_shown_ms >= TI_INTRO_MIN_MS && tx->intro_black_ms > 0 && tx->intro_lit == 993);
+    EXPECT(strstr(line, ", lit 993 of 1000") != NULL);
     EXPECT(strstr(line, "text_intro=ended by the game's own picture, shown ") != NULL);
     if (fails)
         printf("  picture: intro %u end %u shown %d faded %d shown_ms %u black_ms %u lit %u\n  %s", tx->intro, tx->intro_end,
@@ -321,7 +353,7 @@ static void text_picture_session(struct session *t, const char *stub, const char
     EXPECT(tx->intro == TI_INTRO_DONE && tx->intro_end == NG_INTRO_PICTURE_FIRST && seen_shown == 0 && text_logo_frames > 0);
     ng_text_status(line, sizeof line, tx);
     EXPECT(tx->intro_black_ms == 0 && tx->intro_shown_ms == 0 && /* never black: no black time */
-           strstr(line, "text_intro=ended by the game's own picture, there at NG's first look, never shown, lit 1000 of") != NULL);
+           strstr(line, "text_intro=ended by the game's own picture, there at NG's first look, never shown, lit 993 of 1000") != NULL);
     if (fails)
         printf("  picture first: intro %u end %u shown %d logo frames %d\n", tx->intro, tx->intro_end, seen_shown,
                text_logo_frames);
@@ -457,6 +489,7 @@ static void text_hdr_session(struct session *t, const char *stub, const char *co
     struct scene_run r;
     text_launch(0x8100000022000000ull);
     text_start(t, stub, core, &r, 1, 2, 1);
+    t->s->cfg.pause_mark = 1; /* 10-bit frames: no mark, no probes' run */
     text_in_inputs = 0;
     const int sdr0 = text_passes;
     text_hdr_passes = 0;
@@ -466,6 +499,7 @@ static void text_hdr_session(struct session *t, const char *stub, const char *co
         scene_step(&r, 1, 0, 1.0f, -1);
     EXPECT(t->s->hdr_on == 1 && text_hdr_passes > 200 && text_passes == sdr0 && text_grid_has("1920X1080 HDR"));
     EXPECT(text_in_inputs == 0 && warps_hdr > 100); /* the 10-bit resolve read no frame with NG's text */
+    EXPECT(text_probe_runs == 0 && text_grid && text_grid[224] == 0);
     if (fails)
         printf("  10-bit: on %u passes %d / 8-bit %d\n", t->s->hdr_on, text_hdr_passes, text_passes - sdr0);
     text_stop(t, core);
@@ -611,14 +645,15 @@ static void text_loader_tests(void)
             most.intro_shown_ms = way ? ~0u : 0, most.intro_black_ms = way == 2 ? ~0u : 0;
             const int n = ng_text_status(line, sizeof line, &most);
             longest = n > longest ? n : longest;
-            cut += n <= 0 || (e == NG_INTRO_NOT_YET) != (strstr(line, "text_intro=not over yet, lit 4294967295 of 1000; NG could "
+            cut += n <= 0 || (e == NG_INTRO_NOT_YET) != (strstr(line, "text_intro=not over yet, lit 4294967295 of 1000 (first look "
+                                                                       "65534 of 1000); NG could "
                                                                        "draw before frame generation (the core went in early)\n") != NULL);
             cut += e != NG_INTRO_NOT_YET && !way && !strstr(line, ", never shown, lit ");
             cut += e != NG_INTRO_NOT_YET && way == 2 && !strstr(line, ", shown 4294967295 ms, black 4294967295 ms after ");
         }
     most.magic = 0;
     const int none = ng_text_status(line, sizeof line, &most);
-    EXPECT(longest == 329 && longest < NG_TEXT_STATUS_MAX && cut == 0 && none > 0 && none < NG_TEXT_STATUS_MAX);
+    EXPECT(longest == 367 && longest < NG_TEXT_STATUS_MAX && cut == 0 && none > 0 && none < NG_TEXT_STATUS_MAX);
     if (fails)
         printf("  status lines: longest %d (room %d) cut %d\n", longest, NG_TEXT_STATUS_MAX, cut);
 }
@@ -776,6 +811,65 @@ static void text_held_session(struct session *t, const char *stub, const char *c
     text_stop(t, core);
 }
 
+/* the mark in place of the game's VI (pause_mark): with nothing else to show, a pass into every frame shown, each
+ * right after its probes' run into the same frame and counts; drawn only in the frames whose probes found the VI (the
+ * stand-in game shows its VI from a point on), counted in mark_frames; with the mark alone the game's frame is not
+ * copied first, so the generators may read the pass's frame; paused, the game's frames alone; pause_mark 0: no pass */
+static void text_mark_session(struct session *t, const char *stub, const char *core)
+{
+    struct scene_run r;
+    text_launch(0x8000000022000000ull);
+    text_start(t, stub, core, &r, 1, 0, 0);
+    struct ng_text *tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
+    t->s->cfg.intro = 0, t->s->cfg.pause_mark = 1;
+    for (int i = 0; i < 3000 && t->s->warp_frames < 8; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    EXPECT(t->s->warp_frames >= 8);
+    text_probe_runs = text_probe_order_bad = text_mark_frames_drawn = 0, text_in_inputs = 0;
+    int ok = 0;
+    for (int i = 0; i < 40; i++)
+        ok += text_step(&r, 1, 0, 1.0f, EXP_WARP, 1);
+    EXPECT(ok == 40 && text_probe_runs == 80 && text_probe_order_bad == 0 && text_mark_frames_drawn == 0 && tx->mark_frames == 0);
+    EXPECT(text_grid && text_grid[224] && !text_grid[221] && !text_grid[3] && !text_grid_has("R "));
+    EXPECT(text_in_inputs > 0); /* no copy for the mark alone: the generators read the game's frame as the pass left it */
+    if (fails)
+        printf("  mark, no VI: ok %d probes %d order %d drawn %d frames %u\n", ok, text_probe_runs, text_probe_order_bad,
+               text_mark_frames_drawn, tx->mark_frames);
+    text_game_vi = 1;
+    ok = 0;
+    for (int i = 0; i < 40; i++)
+        ok += text_step(&r, 1, 0, 1.0f, EXP_WARP, 1);
+    EXPECT(ok == 40 && text_probe_runs == 160 && text_probe_order_bad == 0 && text_mark_frames_drawn == 80);
+    EXPECT(tx->mark_frames >= 36 && tx->mark_frames <= 40); /* read back when the ring place comes round */
+    if (fails)
+        printf("  mark, VI: ok %d probes %d drawn %d frames %u\n", ok, text_probe_runs, text_mark_frames_drawn, tx->mark_frames);
+    /* paused: into the game's frames alone, the probes first */
+    t->s->cfg.enabled = 0;
+    for (int i = 0; i < 40 && t->s->copy != NG_COPY_PAUSED; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    int paused_ok = 0;
+    const int runs0 = text_probe_runs;
+    for (int i = 0; i < 20; i++) {
+        text_n = 0;
+        const uint32_t index = r.frame & 1u;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        paused_ok += text_n == 1 && flip_n == 1 && text_into[0] == text_l.game_buffer[index];
+    }
+    EXPECT(t->s->copy == NG_COPY_PAUSED && paused_ok == 20 && text_probe_runs - runs0 == 20 && text_probe_order_bad == 0);
+    /* off: the last passes end, no next one */
+    t->s->cfg.pause_mark = 0;
+    int quiet = 0;
+    for (int i = 0; i < 30; i++) {
+        text_n = 0;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        quiet += i >= 10 && text_n == 0;
+    }
+    EXPECT(quiet == 20);
+    if (fails)
+        printf("  mark paused: ok %d runs %d quiet %d\n", paused_ok, text_probe_runs - runs0, quiet);
+    text_stop(t, core);
+}
+
 static void text_tests(struct session *t, const char *stub, const char *core)
 {
     text_loader_tests();
@@ -791,6 +885,7 @@ static void text_tests(struct session *t, const char *stub, const char *core)
     text_hdr_pause_session(t, stub, core);
     text_unlocked_session(t, stub, core);
     text_held_session(t, stub, core);
+    text_mark_session(t, stub, core);
     for (int i = 0; i < 8; i++)
         munmap(text_mem[i], text_l.block_bytes), text_mem[i] = 0;
 }

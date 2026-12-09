@@ -41,7 +41,7 @@ static inline int ng_text_clear(pid_t pid, uint64_t shared_at, uint32_t shared_b
 }
 
 /* the status file's lines about the text layer, from the core's counters (a copy of the block); what snprintf returns.
- * At most NG_TEXT_STATUS_MAX bytes with the NUL: the longest reason with every counter at 10 digits makes 329 */
+ * At most NG_TEXT_STATUS_MAX bytes with the NUL: the longest reason with every counter at 10 digits makes 367 */
 #define NG_TEXT_STATUS_MAX 400
 static inline int ng_text_status(char *out, size_t cap, const struct ng_text *t)
 {
@@ -71,10 +71,17 @@ static inline int ng_text_status(char *out, size_t cap, const struct ng_text *t)
     const char *when = t->intro_end == NG_INTRO_OFF || t->intro_end == NG_INTRO_DEPTH ? ""
                        : t->intro_early ? "; NG could draw before frame generation (the core went in early)"
                                         : "; NG could draw only with frame generation";
+    /* the measurements: the last and the first (NG's first look) */
+    char lit[64];
+    if (t->intro_first)
+        snprintf(lit, sizeof lit, "lit %u of 1000 (first look %u of 1000)", t->intro_lit, (unsigned)t->intro_first - 1u);
+    else
+        snprintf(lit, sizeof lit, "lit %u of 1000", t->intro_lit);
     return snprintf(out, cap,
-                    "text=frames %u skipped %u intro %u banner %u hold %u stats %u\n"
-                    "text_intro=%s, lit %u of 1000%s\n",
-                    t->frames, t->skipped, t->intro, t->banner, t->hold, t->stats.seq, intro, t->intro_lit, when);
+                    "text=frames %u skipped %u intro %u banner %u hold %u stats %u mark %u\n"
+                    "text_intro=%s, %s%s\n",
+                    t->frames, t->skipped, t->intro, t->banner, t->hold, t->stats.seq, (unsigned)t->mark_frames, intro,
+                    lit, when);
 }
 
 #endif
