@@ -21,14 +21,16 @@ enum {
 enum {
     NG_GT_ALWAYS,  /* in both layouts */
     NG_GT_OWN_TAB, /* only when the rows have their own tab (the tab hook) */
-    NG_GT_GRAPHICS, /* not at the launch: written while the game runs, when the loader turns the game's Graphics rows on
-                     * (menu_graphics = 1) */
+    NG_GT_GRAPHICS, /* not at the launch: written while the game runs, when the loader turns the second tab on with a
+                     * pool too small for the whole Graphics page (menu_graphics = 1) */
+    NG_GT_CAPACITY, /* not with the rest: written at the launch stop on its own, only with menu_graphics = 1 and only
+                     * while the game has not made its row pool yet (a larger pool for the whole Graphics page) */
 };
 
 struct ng_gametab_chunk {
     uint32_t at, bytes;    /* CODE: at = code_origin, the place the bytes are made for */
     uint8_t kind;          /* NG_GT_* */
-    uint8_t route;         /* NG_GT_ALWAYS, NG_GT_OWN_TAB or NG_GT_GRAPHICS */
+    uint8_t route;         /* NG_GT_ALWAYS, NG_GT_OWN_TAB, NG_GT_GRAPHICS or NG_GT_CAPACITY */
     uint16_t ptr_count, cptr_count, rel_count;
     const uint8_t *was;    /* the game's bytes; NULL = all zero */
     const uint8_t *now;    /* NG's; a pointer holds an offset from the game's base */
@@ -50,7 +52,7 @@ struct ng_gametab_row {
 };
 
 struct ng_gametab {
-    const char *title_id, *version, *tab_title, *section_title;
+    const char *title_id, *version, *tab_title, *section_title, *graphics_tab_title;
     const struct ng_gametab_chunk *chunk;
     unsigned chunks;
     const struct ng_gametab_row *row;
@@ -58,18 +60,20 @@ struct ng_gametab {
     uint32_t code_origin, code_bytes;
     uint32_t text_hook;            /* the text piece's offset in the code: the text site's jump finds the code */
     uint32_t page_own, page_display; /* FGNG's own page id (its tab), the game's Display page (menu_page = 1) */
-    const uint32_t *page_at;       /* every u32 that holds the page id */
+    const uint32_t *page_at;       /* every u32 that holds FGNG's page id */
     unsigned pages;
     uint32_t calls_at, tabs_at;    /* u32 counters the code keeps: builds of FGNG's page, tabs added */
     unsigned texts;                /* for the tests: the key list and the text objects */
     uint32_t keys_at, objects_at;
-    /* the game's Graphics rows in FGNG's tab (menu_graphics = 1): the Graphics page id, the register piece's page word
-     * (it tells a later run of the loader which page the tab has), and how many of the game's rows that page takes
-     * at most, with the margin kept free in the row pool */
-    uint32_t page_graphics, page_word_at;
-    uint32_t graphics_rows, graphics_margin;
-    /* the game's row pool: the u64 that points at it, the row size and the mark word at +0x28 it must hold */
-    uint32_t pool_at, pool_row_bytes, pool_mark;
+    /* the second tab "FGNG Graphics" with the game's Graphics page (menu_graphics = 1): the page id; the code's four
+     * u32 words {GTAB: the loader's 1 adds the tab, builds of the Graphics page, the page built last, second tabs
+     * added}; how many of the game's rows that page takes at most without the game's first Graphics structure and as a
+     * whole, with the margin kept free in the row pool */
+    uint32_t page_graphics, gwords_at;
+    uint32_t graphics_rows, graphics_rows_full, graphics_margin;
+    /* the game's row pool: the u64 that points at it, the row size and the mark word at +0x28 it must hold; how many
+     * times larger the NG_GT_CAPACITY patch makes it */
+    uint32_t pool_at, pool_row_bytes, pool_mark, pool_grow_times;
 };
 
 extern const struct ng_gametab *const ng_gametabs[];

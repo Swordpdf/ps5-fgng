@@ -33,6 +33,8 @@
 #include "life.h"
 #include "lsfg.h"
 #include "patch.h"
+#include "preset.h"
+#include "screen.h"
 #include "sensors.h"
 #include "uiscan.h"
 #include "text.h"
@@ -44,6 +46,7 @@ uint64_t sceKernelGetTscFrequency(void);
 #define NG_STATUS   NG_DIR "/status.txt"
 #define NG_CORE_IMG NG_DIR "/core.img"
 #define NG_STOP     NG_DIR "/stop"
+#define NG_SCREEN   NG_DIR "/state/screen.txt" /* what the screen offered at the last start (loader/screen.c) */
 #define NG_MVFG_DIR "/data/ps5-fg" /* ps5-mvfg's folder: its lock files are read (loader/life.c), nothing else */
 #define NG_VERSION  "1.0.0-beta1"
 #define NG_LAUNCH_WAIT_S 600u
@@ -188,6 +191,7 @@ static struct ng_launch_result lr;
 static struct ng_inject_result r;
 static char text[32768]; /* status.txt: with 64 XML entries listed one a line (loader/patch.c) */
 static struct ng_sensors sensors = { -1, -1, -1, -1, -1, -1 };
+static struct ng_screen_run screen; /* this start's frame rates: the mode set, the screen, the mode it runs */
 static double game_fps, shown_fps; /* over the last second or so, while the core stays */
 
 static int write_status(const char *state, int code)
@@ -248,7 +252,8 @@ static int write_status(const char *state, int code)
                       "launch_calls=%u\n"
                       "launch_blocks=%u of %u, %llu bytes each, refusal %#x\n"
                       "frame_limit=%s\n"
-                      "output_120hz=asked %u, offered %#x, answer %#x\n"
+                      "frame_step_count=%d (the N of the game's own frame step 1.0 / N, read only; -1 = not read)\n"
+                      "output_120hz=want %u (1 = requested, 2 = not: no 120 Hz at the last start) asked %u (2 = answered), offered %#x, answer %#x\n"
                       "launch_block_at=%#llx %#llx %#llx %#llx\n"
                       "launch_block_phys=%#llx %#llx %#llx %#llx\n"
                       "display_registered=%u calls=%u rc=%#x fallback=%u first_index=%u game_buffers=%u\n"
@@ -272,8 +277,13 @@ static int write_status(const char *state, int code)
                       (unsigned long long)p->flip_status[7],
                       launch_code, lr.why, lr.hooked, lr.already, lr.waited_ms, (unsigned long long)lr.stub_at, lr.budget_places, l->calls,
                       l->blocks, l->blocks_want, (unsigned long long)l->block_bytes, (unsigned)l->take_rc,
-                      lr.unlock > 0 ? "lifted" : lr.unlock < 0 ? "its places are not as expected: left as it is" : "the game's own",
-                      l->hz_asked, (unsigned)l->hz_supported, (unsigned)l->hz_rc,
+                      lr.limit_back > 0   ? "lifted at the launch, put back: the output is not 120 Hz"
+                      : lr.limit_back < 0 ? "lifted at the launch; the output is not 120 Hz, and it could NOT be put back"
+                      : lr.unlock > 0     ? "lifted"
+                      : lr.unlock < 0     ? "its places are not as expected: left as it is"
+                                          : "the game's own",
+                      (int)lr.step_count,
+                      l->hz_want, l->hz_asked, (unsigned)l->hz_supported, (unsigned)l->hz_rc,
                       (unsigned long long)l->block_at[0], (unsigned long long)l->block_at[1],
                       (unsigned long long)l->block_at[2], (unsigned long long)l->block_at[3],
                       (unsigned long long)l->block_phys[0], (unsigned long long)l->block_phys[1],
@@ -330,6 +340,8 @@ static int write_status(const char *state, int code)
         n += snprintf(text + n, sizeof text - (size_t)n,
                       "sensors=cpu %d C, soc %d C, fan %d %%, cpu use %d %%, gpu clock %d MHz, power %d W (-1 = not known)\n",
                       sensors.cpu_c, sensors.soc_c, sensors.fan_pct, sensors.cpu_pct, sensors.gpu_mhz, sensors.power_w);
+    if (n > 0 && (size_t)n < sizeof text - 1024) /* the screen and the mode this start runs (loader/screen.c) */
+        n += ng_screen_status(text + n, sizeof text - (size_t)n, &screen);
     if (n > 0 && (size_t)n < sizeof text - 1024) /* preset, hitches, heat, report (loader/extras.c) */
         n += ng_extras_status(text + n, sizeof text - (size_t)n);
     if (n > 0 && (size_t)n < sizeof text - 1024) /* one loader, the start left alone or not, notifications (loader/life.c) */
@@ -368,13 +380,19 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
         ng_text_sensors(&sensors);   /* for the stats on screen: loader/inject.c writes them into the game */
     }
     ng_extras_tick(res, &sensors, cfg); /* hitches, sensor history, report (loader/extras.c) */
-    ng_life_shown(p->show_flips, p->flips, cfg); /* a good start: the skip marker goes (loader/life.c) */
+    /* screen.mode and by_preset stay as the launch read them: mode takes effect at the start, and a row changed since
+     * must not change what status.txt says of this start */
+    screen.display_ms = p->vblank_ticks && p->tsc_hz ? (double)p->vblank_ticks * 1000.0 / (double)p->tsc_hz : 0.0;
+    struct ng_cfg shown = *cfg; /* the notification names the frame rates this start runs */
+    shown.mode = ng_screen_mode(&screen);
+    ng_life_shown(p->show_flips, p->flips, &shown); /* a good start: the skip marker goes (loader/life.c) */
     if (calls++ % 4 == 0) { /* every 2 s */
         if (flips0 && dt > 0.5) {
             game_fps = (double)(p->flips - flips0) / dt;
             shown_fps = (double)(p->flip_status[0] - shown0) / dt;
         }
         flips0 = p->flips, shown0 = p->flip_status[0], t0 = t;
+        ng_inject_step_count(&lr); /* read only, until it is read once (frame_step_count=) */
         /* Unlocked (mode 3 at the launch): the core stays with the game's own flips (core/show.c unlocked_flip) */
         write_status(p->copy != NG_COPY_PAUSED ? "running" : boot.cfg.mode == 3 && NG_SW(cfg, enabled) ? "unlocked" : "paused",
                      NG_INJ_OK);
@@ -462,6 +480,7 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     boot.firmware = kernel_get_fw_version() >> 16; /* 0x13000000 -> 0x1300 */
     boot.console = NG_CONSOLE_UNKNOWN;
 
+    ng_extras_start(); /* as_base for this start: the model the presets take (loader/extras.c) */
     skipped = load_settings(&boot.cfg);
     NG_LOG(1, &boot.cfg, "loader start, firmware %x, settings: %d lines skipped", boot.firmware, skipped);
     ng_life_quiet(!NG_SW(&boot.cfg, intro));
@@ -475,16 +494,35 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     /* A game that starts now: NG takes its memory and scan-out buffers at the start, then waits for the game to
      * draw and puts the core in. A game that runs already: only NG's own launch block from an earlier loader is
      * taken over; anything else gets nothing written into it (TOO_LATE) */
-    ng_patch_prepare(&boot.cfg, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, NG_PATCH_LOG, NG_SETTINGS); /* applied by the launch */
+    /* the mode the start is made for: a 120 Hz mode on a screen that offered none at the last start starts as 30 to 60
+     * (loader/screen.c); the patches' autos follow it. The setting stays as set (the menu rows show it) */
+    memset(&screen, 0, sizeof screen);
+    screen.known = ng_screen_read(NG_SCREEN);
+    screen.mode = NG_SW(&boot.cfg, mode), screen.by_preset = ng_preset_sets("mode"), screen.launch = -1, screen.l = &lr.launch;
+    struct ng_cfg made = boot.cfg;
+    made.mode = ng_mode_launch(screen.mode, screen.known);
+    ng_patch_prepare(&made, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, NG_PATCH_LOG, NG_SETTINGS); /* applied by the launch */
     ng_gametab_prepare(&boot.cfg, NG_SETTINGS);
-    ng_bb("waiting for a game start (mode %d)", (int)NG_SW(&boot.cfg, mode));
-    launch_code = ng_inject_launch(&lr, NG_LAUNCH_WAIT_S, waiting, starting, boot.cfg.mode);
+    ng_bb("waiting for a game start (mode %d, made for %d: 120 Hz screen %d at the last start)", screen.mode, (int)made.mode,
+          screen.known);
+    launch_code = ng_inject_launch(&lr, NG_LAUNCH_WAIT_S, waiting, starting, screen.mode, screen.known,
+                                   NG_SW(&boot.cfg, limit_back));
     if (launch_code == NG_INJ_OK && lr.already && !starting()) /* taken over: the same choice as at a start */
         launch_code = NG_INJ_LEFT;
     if (launch_code == NG_INJ_LEFT)
         snprintf(lr.why, sizeof lr.why, "%s", left_why);
     NG_LOG(1, &boot.cfg, "launch: code %d, %s; hook in after %u ms, calls %u, blocks %u, expanded %u", launch_code,
            lr.why, lr.waited_ms, lr.launch.calls, lr.launch.blocks, lr.launch.expanded);
+    if (launch_code == NG_INJ_OK) {
+        /* the screen's answer of this start: kept for the next one; this start runs by it (common/ng_launch.h) */
+        screen.launch = lr.mode_launch, screen.unlock = lr.unlock, screen.limit_back = lr.limit_back;
+        const int kept = ng_screen_keep(NG_SCREEN, &lr.launch, screen.known);
+        char note[160];
+        ng_bb("screen: 120 Hz %d at this start (%d at the last), kept %d; mode %d runs %d, frame limit back %d",
+              ng_screen_answer(&lr.launch), screen.known, kept, screen.mode, ng_screen_mode(&screen), lr.limit_back);
+        if (ng_screen_note(note, sizeof note, &screen))
+            ng_note(NG_NOTE_INFO, "%s", note);
+    }
     ng_bb("launch ended: code %d, pid %d, hooked %d, %s", launch_code, (int)lr.pid, lr.hooked, lr.why[0] ? lr.why : "ok");
     *launch = launch_code;
     *game = lr.pid, *game_start = lr.pid_start;

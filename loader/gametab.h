@@ -3,23 +3,24 @@
  *
  * Where: one section "FGNG Settings" in a tab "FGNG" of its own; with the DEBUG switch menu_page = 1 the same section
  * at the top of the game's Display tab instead, and no tab hook (a console trial). With menu_graphics = 1 (off by
- * default) the loader also gives FGNG's tab the game's Graphics page id while the game runs, so the game's own
- * Graphics rows show below FGNG's rows; it does so only after it has read the game's row pool and found room.
+ * default) the tab piece also adds a second tab "FGNG Graphics" with the game's own Graphics page; the loader turns it
+ * on while the game runs, only after it has read the game's row pool and found room.
  *
  * Order in the loader:
  *   1. ng_gametab_prepare (main, before the launch): the settings the rows start with
  *   2. ng_gametab_launch (inject, the game stopped, after the game's patches): every piece all or none through the
  *      patch applier: the texts and records (static data), the row blocks and their values, the code at a place found
  *      in the code padding that leaves NG's own pieces their places, the hooks last. If anything is not as expected
- *      nothing is written and status.txt says why
+ *      nothing is written and status.txt says why. With menu_graphics = 1, on its own after that: the patch for a
+ *      larger row pool, only while the game has not made its pool yet
  *   3. ng_gametab_poll (often, from the launch on): until the game has built FGNG's page, and right after each build,
  *      the rows get the settings and nothing is read from them; they are written only when FGNG's hook still jumps
  *      to its code on a read before and a read after the rows' reads (a game whose memory is going reads as zeros)
  *   4. ng_gametab_tick (main's tick): a row changed in the menu (the same new value on two ticks in a row; a tick
  *      where more than 2 rows changed since the tick before is left) -> the settings and settings.txt; settings.txt
  *      changed from outside -> the row. Also the game's row pool, read for status.txt, and with menu_graphics = 1 the
- *      Graphics rows turned on when the pool has room and the Settings menu is closed (or off again when a build of
- *      FGNG's page took more rows than counted)
+ *      second tab turned on when the pool has room and the Settings menu is closed (or off again when a build of the
+ *      Graphics page took more rows than counted, or the setting says 0)
  *   5. ng_gametab_status (main): lines for status.txt
  */
 #ifndef NG_LOADER_GAMETAB_H

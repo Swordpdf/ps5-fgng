@@ -38,6 +38,7 @@
 #include "life.h"
 #include "lsfg.h"
 #include "patch.h"
+#include "screen.h"
 #include "uiscan.h"
 #include "place.h"
 #include "text.h"
@@ -129,8 +130,8 @@ int ng_inject_access_status(char *out, size_t cap)
     const int a = ng_fence_status(out, cap, &acc.fence);
     const int b = ng_access_status(out + a, cap - (size_t)a, &acc, ticks_cut);
     const size_t room = cap - (size_t)a - (size_t)b;
-    const int c = room ? snprintf(out + a + b, room, "game_access_ui=reads %u, read failures %u (the UI layer's pointer "
-                                  "probes: some fail by design)\n", ui_acc.reads, ui_acc.read_fails) : 0;
+    const int c = room ? snprintf(out + a + b, room, "game_access_ui=reads %u, read failures %u (the UI layer's and the frame "
+                                  "step count's pointer probes: some fail by design)\n", ui_acc.reads, ui_acc.read_fails) : 0;
     return a + b + (c > 0 && (size_t)c < room ? c : 0);
 }
 
@@ -587,11 +588,54 @@ static const char *const kernel_libs[] = { "libkernel.sprx", "libkernel_sys.sprx
  * carries no frame generation); the padding has a free place; the four system functions were found. */
 static const char *const video_libs[] = { "libSceVideoOut.sprx", NULL };
 
-int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*waiting)(void), int (*starting)(void),
-                     int mode)
+/* N of the game's frame step (the profile's step_count), read only through two pointers of the game: -1 = not read.
+ * `read` is rd at the launch and ui_rd later (a failure there is no news: the object may not be made yet) */
+static int32_t step_count(const struct ng_game *game, pid_t pid, uint64_t base, int (*read)(pid_t, uint64_t, void *, size_t))
 {
-    const int lift = ng_mode_lifts(mode), hz120 = ng_mode_asks_120hz(mode); /* common/ng_launch.h */
+    uint64_t p = 0, q = 0;
+    int32_t n = -1;
+    if (!game || !game->step_count.at || !base || read(pid, base + game->step_count.at, &p, 8) != 0 || !p ||
+        read(pid, p + game->step_count.next, &q, 8) != 0 || !q || read(pid, q + game->step_count.off, &n, 4) != 0)
+        return -1;
+    return n < 0 ? -1 : n;
+}
+
+int32_t ng_inject_step_count(struct ng_launch_result *r)
+{
+    if (r->step_count < 0 && r->unlock > 0 && r->game && r->base && r->pid > 0 && !gone(r->pid))
+        r->step_count = step_count(r->game, r->pid, r->base, ui_rd);
+    return r->step_count;
+}
+
+/* The game's own frame limit back, while the game runs (the switch limit_back): the profile's unlock_data place, which
+ * is data the game reads at each frame and no longer writes itself (the other places of `unlock` stay: they only take
+ * its writes out). Written as the game's own writers store it, 1.0f / N (loader/screen.c ng_screen_step_back), and
+ * only over NG's own bytes. 1 = back, -1 = not */
+static int step_back(const struct ng_game *game, pid_t pid, uint64_t base, int32_t n)
+{
+    const struct ng_patch *p = NULL;
+    for (int i = 0; i < 4 && game->unlock[i].at && !p; i++)
+        p = game->unlock[i].at == game->unlock_data ? &game->unlock[i] : NULL;
+    uint8_t have[4], put[4];
+    if (!p || p->bytes != 4 || rd(pid, base + p->at, have, 4) != 0)
+        return -1;
+    const int act = ng_screen_step_back(put, have, p->now, n);
+    if (act <= 0)
+        return act == 0 ? 1 : -1;
+    if (wr(pid, base + p->at, put, 4) != 0 || rd(pid, base + p->at, have, 4) != 0 || memcmp(have, put, 4))
+        return -1;
+    return 1;
+}
+
+int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*waiting)(void), int (*starting)(void),
+                     int mode, int screen, int step_back_on)
+{
     memset(r, 0, sizeof *r);
+    r->step_count = -1;
+    /* common/ng_launch.h: a 120 Hz mode on a screen known to offer none starts as 30 to 60 (hz_want 2 says so) */
+    const int run = ng_mode_launch(mode, screen);
+    const int lift = ng_mode_lifts(run), hz120 = ng_mode_asks_120hz(run);
+    r->mode_launch = run;
     rights();
     /* a new game: fenced once its launch block is known to be there; the counts are this game's */
     acc = (struct ng_access){ .os = &access_os, .raw_running = 1 };
@@ -736,7 +780,8 @@ look:
             unlock_ok = 0;
     }
     unlock_ok = unlock_ok && unlock_n;
-    l.hz_want = hz120 != 0; /* its two functions are looked up in the stop below */
+    /* its two functions are looked up in the stop below, in every mode: the blob asks the screen at each start */
+    l.hz_want = hz120 ? 1u : ng_mode_asks_120hz(mode) ? 2u : 0u;
     r->unlock = lift ? (unlock_ok ? 1 : -1) : 0;
 
     uint8_t stub[0x1000];
@@ -766,10 +811,11 @@ look:
         STOP(NG_INJ_WRITE, "the game could not be stopped for NG's launch writes, so nothing was written");
     }
     /* the one line with fsync while the game is held (it also puts the lines above on the disk): the whole plan */
-    ng_bb("launch: stopped; about to look up the system's functions%s, then write the launch block at %#llx, the launch "
-          "blob at %#llx, the memory budget (%d places), the frame limit (%d places), the patches, the menu rows and the "
-          "register slot at %#llx",
-          hz120 ? " and the video output's" : "", (unsigned long long)launch_at, (unsigned long long)stub_at,
+    ng_bb("launch: stopped; about to look up the system's functions and the video output's (120 Hz %s), then write the "
+          "launch block at %#llx, the launch blob at %#llx, the memory budget (%d places), the frame limit (%d places), the "
+          "patches, the menu rows and the register slot at %#llx",
+          hz120 ? "asked for" : l.hz_want == 2 ? "not asked: the screen had none at the last start" : "not asked",
+          (unsigned long long)launch_at, (unsigned long long)stub_at,
           budget_ok ? budget_n : 0, unlock_ok ? unlock_n : 0, (unsigned long long)slot);
     /* the skip marker on the disk before the first write (loader/life.c): not earlier, the game raced then */
     if (ng_life_sync() < 0)
@@ -783,9 +829,9 @@ look:
             l.fn_munmap = symbol(pid, kernel_libs, "sceKernelMunmap", NULL);
         if (!l.fn_release_direct)
             l.fn_release_direct = symbol(pid, kernel_libs, "sceKernelReleaseDirectMemory", NULL);
-        if (hz120 && !l.fn_output_supported)
+        if (!l.fn_output_supported)
             l.fn_output_supported = symbol(pid, video_libs, "sceVideoOutIsOutputSupported", NULL);
-        if (hz120 && !l.fn_configure_output)
+        if (!l.fn_configure_output)
             l.fn_configure_output = symbol(pid, video_libs, "sceVideoOutConfigureOutput", NULL);
     }
     if (gone(pid)) { /* closed during the lookups (a held stop does not block SIGKILL): nothing written */
@@ -873,8 +919,27 @@ look:
     }
     sleep_ms(200);
     rd(pid, launch_at, &r->launch, sizeof r->launch);
-    ng_bb("launch: done (calls %u, blocks %u, expanded %u, fallback %u)", r->launch.calls, r->launch.blocks,
-          r->launch.expanded, r->launch.fallback);
+    ng_bb("launch: done (calls %u, blocks %u, expanded %u, fallback %u, 120 Hz: asked %u offered %#x answer %#x)",
+          r->launch.calls, r->launch.blocks, r->launch.expanded, r->launch.fallback, r->launch.hz_asked,
+          (unsigned)r->launch.hz_supported, (unsigned)r->launch.hz_rc);
+    /* a 120 Hz mode, and the screen gave no 120 Hz: this start runs as 30 to 60 (the core by the same answer), so the
+     * game's own frame limit comes back. The mode's other launch patches (the upscaler's and graphics' autos) are in
+     * the game's code and stay until its next start, which is made for 30 to 60 (loader/screen.c) */
+    r->base = base;
+    if (r->unlock > 0 && !gone(pid)) { /* read only: what the game's own writers divide by (status frame_step_count=) */
+        r->step_count = step_count(game, pid, base, rd);
+        ng_bb("launch: the game's frame step count N %d (-1: not read yet)", (int)r->step_count);
+    }
+    /* the switch limit_back (off by default): N is not in the dump, so the game's own step is not known to be 1/30 */
+    if (r->unlock > 0 && ng_mode_run(run, &r->launch) == 0 && game->unlock_data && !gone(pid)) {
+        if (!step_back_on) {
+            ng_bb("launch: no 120 Hz output: the game's frame limit stays lifted (limit_back=0)");
+        } else {
+            ng_bb_nosync("launch: no 120 Hz output: about to put the game's frame limit back (1 / %d)", (int)r->step_count);
+            r->limit_back = step_back(game, pid, base, r->step_count);
+            ng_bb("launch: the game's frame limit %s", r->limit_back > 0 ? "is back" : "could NOT be put back");
+        }
+    }
     return NG_INJ_OK;
 }
 

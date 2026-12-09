@@ -8,9 +8,15 @@
  *   - "game TAA" on a Pro: PSSR's check answers "no PSSR", the TAA preset (with the Pro's own graphics: without
  *     the PSSR preset's 22 places) and the effect image fix; none of them unless PSSR's check is really off.
  *   - a base PS5: the GPU memory cut, lighter shadows and the effect image fix go on by themselves.
+ *   - a Pro acting as a base PS5 (setting as_base, NG's own, for testing on a Pro): a base PS5's rules, and the game's
+ *     TAA with the PS5 preset in place of PSSR (rules below).
  *   - the close game fix is always on. One weather patch and one field of view at a time (one setting each).
  *   - the launch render size (setting `render`): two patches made at the start (render_size below).
  * The frame rate patches stay in the table for the XML checks only: NG lifts the frame limit itself (game.c unlock).
+ *
+ * VI-Patch's game patches NG does not have in this table are its optional table (games/gta6/patches_vipatch.c,
+ * tools/gen_vipatch.py, docs/PATCHES.md): none of them by a rule here, each one only by its own line patch_<id>=1 in
+ * settings.txt (loader/patch.c).
  */
 #include <stdio.h>
 #include <string.h>
@@ -18,9 +24,12 @@
 #include "../../common/ng_patch.h"
 #include "../../common/ng_switch.h"
 #include "patches_gen.h"
+#include "patches_vipatch.h"
 
 extern const struct ng_patch_def ng_gta6_patch[];
 extern const unsigned ng_gta6_patch_count;
+extern const struct ng_patch_def ng_gta6_vipatch[];
+extern const struct ng_patch_need ng_gta6_vipatch_need[];
 
 /* the PSSR availability check's import stub as the game ships it: jmp [slot]; push; jmp to the lazy binder */
 #define PSSR_CHECK 0x8f67550u
@@ -112,7 +121,8 @@ static uint8_t taa_now[sizeof taa_stock], pssr_now[11];
 static struct ng_patch_line render_line[NG_PATCH_MADE];
 static struct ng_patch_def render_def[NG_PATCH_MADE];
 static char render_name[NG_PATCH_MADE][64];
-_Static_assert(NG_GTA6_PATCH_COUNT + NG_PATCH_MADE <= NG_PATCH_MAX, "no room for the patches made at the start");
+_Static_assert(NG_GTA6_PATCH_COUNT + NG_GTA6_VIPATCH_COUNT + NG_PATCH_MADE <= NG_PATCH_MAX,
+               "no room for the patches made at the start");
 _Static_assert(sizeof taa_tail + 5 == sizeof taa_stock, "mov eax, imm32 and the tail fill the function");
 
 static uint32_t render_share(int nn)
@@ -123,12 +133,18 @@ static uint32_t render_share(int nn)
     return bits;
 }
 
-/* the made patch k at index set->count + k: wanted, with its note */
+/* the index of the made patch k: after the table's and the optional ones */
+static unsigned made_at(const struct ng_patch_set *set, int k)
+{
+    return set->count + set->opt_count + (unsigned)k;
+}
+
+/* the made patch k: wanted, with its note */
 static void made(const struct ng_patch_set *set, struct ng_patch_plan *p, int k, const char *note)
 {
     p->made[k] = &render_def[k];
-    p->want[set->count + (unsigned)k] = 1;
-    p->note[set->count + (unsigned)k] = note;
+    p->want[made_at(set, k)] = 1;
+    p->note[made_at(set, k)] = note;
 }
 
 /* pssr: a Pro whose PSSR runs at the share the game ships (PSSR 35 % and 50 % keep theirs, as his rule: a size there
@@ -164,7 +180,7 @@ static const char *render_size(const struct ng_patch_set *set, const struct ng_p
                                                &render_line[1] };
         made(set, p, 1, "setting render, PSSR at the share the game ships");
         if (restore)
-            p->needs[set->count + 1u] = (int8_t)find(set, "pssr-on");
+            p->needs[made_at(set, 1)] = (int8_t)find(set, "pssr-on");
     }
     snprintf(said, cap, "; render %d/60 (%d x %d)%s", nn, w, h, pssr ? ", PSSR's share too" : "");
     return said;
@@ -175,6 +191,7 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
     static const char *const up_name[] = { "auto", "PSSR as the game ships it", "PSSR 35 %", "PSSR 50 %", "game TAA" };
     const struct ng_cfg *c = env->cfg;
     const int pro = env->model == NG_MODEL_PRO, base_ps5 = env->model == NG_MODEL_BASE;
+    const int as_base = env->as_base && base_ps5; /* a PS5 Pro acting as a base PS5: model is NG_MODEL_BASE */
     const int fast = NG_SW(c, mode) != 0;
     int up = NG_SW(c, upscaler), gfx = NG_SW(c, graphics);
     const int up_asked = up, gfx_asked = gfx;
@@ -185,7 +202,22 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
     const char *pssr_said = "PSSR: not a PS5 Pro";
     int pssr = PSSR_NO;
 
-    if (!pro) {
+    /* A Pro acting as a base PS5 (setting as_base): a base PS5 has no PSSR, and the game picks its graphics by its own
+     * "PS5 Pro" flag (0xe0e7650 in this version). So the game's TAA and the PS5 preset with TAA, whatever upscaler
+     * and graphics say: ps5-preset-taa turns every read of that flag in the game's code (44 by its address, all of
+     * them; the 56 other places that name it set it, none takes its address) to a byte that holds 0, and pssr-off
+     * makes PSSR's check answer "no PSSR". Every patch this start then wants is one the rules below want on a Pro for some setting too
+     * (tests/host/patch_test.c as_base), so none of them is a base PS5's only */
+    if (as_base) {
+        static const char *const ids[] = { "", "", "pssr-35", "pssr-50", "" };
+        if (up_asked >= 2 && up_asked <= 3)
+            refuse(set, p, ids[up_asked], "PS5 Pro acting as a base PS5 (as_base=1): no PSSR");
+        if (gfx_asked == 2)
+            refuse(set, p, "ps5-preset-taa-pro", "PS5 Pro acting as a base PS5 (as_base=1): the PS5 graphics");
+        up = 4, gfx = 1;
+    }
+
+    if (!pro && !as_base) {
         static const char *const ids[] = { "", "", "pssr-35", "pssr-50", "pssr-off" };
         if (up_asked >= 2 && up_asked <= 4)
             refuse(set, p, ids[up_asked], env->model == NG_MODEL_UNKNOWN ? "the console model is not known" : "not a PS5 Pro");
@@ -219,10 +251,12 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
             }
         }
     } else { /* game TAA: the game's own upscaler, never with PSSR still live */
-        pssr_said = "PSSR check: switched off for game TAA";
-        want(set, p, "pssr-off", "upscaler game TAA");
+        pssr_said = as_base ? "PSSR check: switched off (a base PS5 has no PSSR)" : "PSSR check: switched off for game TAA";
+        want(set, p, "pssr-off", as_base ? "PS5 Pro acting as a base PS5: no PSSR" : "upscaler game TAA");
         want(set, p, gfx == 1 ? "ps5-preset-taa" : "ps5-preset-taa-pro",
-             gfx == 1 ? "graphics PS5 with game TAA" : "graphics PS5 Pro with game TAA");
+             as_base    ? "PS5 Pro acting as a base PS5: the game reads no PS5 Pro"
+             : gfx == 1 ? "graphics PS5 with game TAA"
+                        : "graphics PS5 Pro with game TAA");
         want(set, p, "fx-lifetime", "game TAA: the render is below the output");
         needs(set, p, "ps5-preset-taa", "pssr-off");
         needs(set, p, "ps5-preset-taa-pro", "pssr-off");
@@ -234,17 +268,20 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
     if (env->budget_places)
         want(set, p, "gpumem", "lowered by NG's launch for its memory");
     else if (base_ps5)
-        want(set, p, "gpumem", "base PS5: the game does not start with frame generation without it");
+        want(set, p, "gpumem", as_base ? "PS5 Pro acting as a base PS5: as on a base PS5"
+                                       : "base PS5: the game does not start with frame generation without it");
     else if (pro && up <= 3 && pssr != PSSR_NO)
         want(set, p, "gpumem", "PSSR live on a Pro: its memory and NG's do not both fit otherwise");
     if (base_ps5)
-        want(set, p, "fx-lifetime", "base PS5: the render can be below the output");
+        want(set, p, "fx-lifetime", as_base ? "PS5 Pro acting as a base PS5: the render can be below the output"
+                                            : "base PS5: the render can be below the output");
 
     const int shadows = NG_SW(c, shadows);
     if (shadows == 1)
         want(set, p, "lightgfx", "setting shadows = 1");
     else if (shadows == 0 && base_ps5)
-        want(set, p, "lightgfx", "base PS5: GPU time for frame generation");
+        want(set, p, "lightgfx", as_base ? "PS5 Pro acting as a base PS5: shadows auto as on a base PS5"
+                                         : "base PS5: GPU time for frame generation");
 
     want(set, p, "closefix", "always on");
     if (NG_SW(c, no_blur))
@@ -272,8 +309,9 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
         snprintf(fov_said, sizeof fov_said, "; fov %d is not 110, 120, 130 or 140: none", fov);
 
     snprintf(p->summary, sizeof p->summary, "%s, direct memory %lld MiB; %s; upscaler %s%s; graphics %s%s",
-             pro ? "PS5 Pro" : base_ps5 ? "base PS5" : "console not known", env->direct_mib, pssr_said, up_name[up],
-             up_asked ? "" : " (auto)", !pro ? "as the game picks" : gfx == 1 ? "PS5" : "PS5 Pro",
+             as_base ? "PS5 Pro acting as a base PS5 (as_base=1)" : pro ? "PS5 Pro" : base_ps5 ? "base PS5" : "console not known",
+             env->direct_mib, pssr_said, up_name[up], as_base ? " (as_base)" : up_asked ? "" : " (auto)",
+             as_base ? "PS5 (as_base)" : !pro ? "as the game picks" : gfx == 1 ? "PS5" : "PS5 Pro",
              gfx_asked || !pro ? "" : " (auto)");
     if (rs[0] && strlen(p->summary) + strlen(rs) < sizeof p->summary)
         strcat(p->summary, rs);
@@ -320,6 +358,10 @@ const struct ng_patch_set ng_patch_set_gta6 = {
     .patch = ng_gta6_patch,
     .count = NG_GTA6_PATCH_COUNT,
     .rules = rules,
+    .opt = ng_gta6_vipatch,
+    .opt_count = NG_GTA6_VIPATCH_COUNT,
+    .need = ng_gta6_vipatch_need,
+    .need_count = NG_GTA6_VIPATCH_NEED_COUNT,
     .xml_base = 0x400000,
     .xml_elf = "eboot.bin",
     .keep = keep,

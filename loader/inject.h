@@ -63,6 +63,13 @@ struct ng_launch_result {
     int budget_places;          /* places where the game's memory budget was lowered (0 = none: no memory taken) */
     unsigned waited_ms;         /* from the game's process being there to the hook being in */
     int unlock;                 /* the game's frame limit: 0 = not asked, 1 = lifted, -1 = its places are not as expected */
+    int limit_back;             /* lifted, and the screen gave no 120 Hz: 1 = the game's own limit is back (the profile's
+                                 * unlock_data), -1 = it could not be put back, 0 = not tried (no such start, or the
+                                 * switch limit_back is 0) */
+    int32_t step_count;         /* N of the game's frame step (the profile's step_count), read only while the frame limit
+                                 * is lifted: -1 = not read (yet) */
+    uint64_t base;              /* the game's image base, 0 = not known */
+    int mode_launch;            /* the mode the start was made for (ng_mode_launch) */
     struct ng_launch launch;    /* the last copy read from the game */
 };
 
@@ -71,10 +78,17 @@ struct ng_launch_result {
  * launch block NG left there, if any, and writes nothing. `waiting` is called about once a second while no game
  * runs; when it returns non-zero the wait ends with NG_INJ_NO_GAME. `starting` is called once a game has started,
  * before anything is written into it; when it returns 0 the start is left alone (NG_INJ_LEFT). mode: the setting
- * `mode`; ng_mode_lifts and ng_mode_asks_120hz (common/ng_launch.h) say whether the game's frame limit is lifted and
- * 120 Hz output asked for. */
+ * `mode`; screen: what the screen offered at the last start (loader/screen.c, NG_SCREEN_UNKNOWN when not known). The
+ * start is made for ng_mode_launch(mode, screen): ng_mode_lifts and ng_mode_asks_120hz (common/ng_launch.h) say
+ * whether the game's frame limit is lifted and 120 Hz output asked for. When the answer says the output is not 120 Hz
+ * (ng_mode_run) and `step_back` (the switch limit_back) is 1, the game's frame limit is put back before this returns
+ * (r->limit_back). With the frame limit lifted, N of the game's frame step is read (r->step_count), read only. */
 int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*waiting)(void), int (*starting)(void),
-                     int mode);
+                     int mode, int screen, int step_back);
+
+/* N of the game's frame step read again, read only, while the frame limit is lifted and N was not read yet (it can be
+ * read only once the game made the object that holds it). Returns r->step_count */
+int32_t ng_inject_step_count(struct ng_launch_result *r);
 
 /* Put the core into the running game, wait for the probe's 100 runs and the stage after it, take the hook out
  * again. With `tick`: the core stays and shows extra frames; `tick` is called twice a second with the last copy

@@ -274,16 +274,16 @@ static void check_pieces(uint32_t at, uint32_t page, int tab)
     }
 }
 
-/* every game word NG changes for the Graphics rows holds NG's bytes (ng = 1) or the game's (ng = 0) */
-static int game_words(int ng)
+/* every game word NG changes for the second tab on `route` holds NG's bytes (ng = 1) or the game's (ng = 0) */
+static int game_words(int route, int ng)
 {
     int n = 0, ok = 1;
     for (unsigned i = 0; i < T->chunks; i++) {
         const struct ng_gametab_chunk *c = &T->chunk[i];
-        if (c->kind != NG_GT_GAME)
+        if (c->kind != NG_GT_GAME || c->route != route)
             continue;
         n++;
-        ok &= c->route == NG_GT_GRAPHICS && c->was && !memcmp(mem + c->at, ng ? c->now : c->was, c->bytes);
+        ok &= c->was && !memcmp(mem + c->at, ng ? c->now : c->was, c->bytes);
     }
     return n > 0 && ok;
 }
@@ -295,6 +295,17 @@ static int pages_are(uint32_t page)
         if (u32(T->page_at[p]) != page)
             return 0;
     return 1;
+}
+
+/* the code's words for the second tab: GTAB, builds of the Graphics page, the page built last, second tabs added */
+static uint32_t gword(unsigned i)
+{
+    return u32(T->gwords_at + 4 * i);
+}
+
+static void set_gword(unsigned i, uint32_t v)
+{
+    memcpy(mem + T->gwords_at + 4 * i, &v, 4);
 }
 
 /* the game's row pool, as the game makes it: {+0 storage, +8 row size, +0xC rows, +0x10 in use, ..., +0x28 mark} */
@@ -340,12 +351,14 @@ static void happy_path(void)
     EXPECT(at + T->code_bytes <= stub0 || at >= stub0 + STUB_BYTES);
     EXPECT(at + T->code_bytes <= apply0 || at >= apply0 + APPLY_BYTES);
 
-    /* the texts are in before anything can ask: tab, section, every row's title and description, as NG's objects */
+    /* the texts are in before anything can ask: tabs, section, every row's title and description, as NG's objects */
     const uint64_t tab = text_object(joaat("ng_tab")), sec = text_object(joaat("ng_sec_fgng"));
     EXPECT(tab && sec && text_object(joaat("ng_sharpen")) && text_object(joaat("ng_sharpen_desc")) && !text_object(0x12345678));
     EXPECT(tab && !strcmp((const char *)mem + (q(tab + 8) - GAME_BASE), "FGNG"));
     EXPECT(sec && !strcmp((const char *)mem + (q(sec + 8) - GAME_BASE), "FGNG Settings"));
-    EXPECT(T->texts == 2 + 2 * T->rows);
+    const uint64_t tab2 = text_object(joaat("ng_tab_graphics")); /* the second tab's title, there before it is turned on */
+    EXPECT(tab2 && !strcmp((const char *)mem + (q(tab2 + 8) - GAME_BASE), "FGNG Graphics"));
+    EXPECT(T->texts == 3 + 2 * T->rows);
     for (unsigned i = 0; i < T->texts; i++) { /* each object's table: 8 entries, all NG's code */
         const uint64_t vt = q(GAME_BASE + T->objects_at + 16 * i);
         for (int s = 0; s < 8; s++)
@@ -649,34 +662,47 @@ static void display_route(void)
 #endif
 }
 
-/* menu_graphics = 1: the game's Graphics rows go into FGNG's tab only while the game runs, the Settings menu is closed
- * and the row pool has room; the game's structure leaves the page before the page words change; a build that takes
- * more rows than counted turns them off again; a later run of the loader takes them over */
+/* the game builds `page` (what the register piece keeps), and `used` rows of the pool are in use after it */
+static void page_built(uint32_t page, uint32_t rows, uint32_t used)
+{
+    if (page == T->page_graphics)
+        set_gword(1, gword(1) + 1);
+    set_gword(2, page);
+    pool(rows, used, 0x90, 0x1ffff);
+}
+
+/* menu_graphics = 1: the second tab "FGNG Graphics". At the launch stop the patch for a larger pool goes in on its own,
+ * only while the game has not made its pool. While the game runs the tab is turned on (GTAB = 1) only when the Settings
+ * menu is closed and the pool has room: with room for the whole Graphics page the game's words stay as they ship, else
+ * the game's first Graphics structure leaves the page first. A build of the Graphics page that takes more rows than
+ * counted turns the tab off for the game's life (GTAB = 2); a later run of the loader takes the state over */
 static void graphics_route(void)
 {
     struct ng_cfg cfg;
-    char status[2048];
-    const uint32_t need = T->rows + T->graphics_rows + T->graphics_margin;
+    char status[3072], want[200];
+    const uint32_t part = T->graphics_rows + T->graphics_margin, whole = T->graphics_rows_full + T->graphics_margin;
+    const uint32_t grown = 80 * T->pool_grow_times;
     EXPECT(T->page_graphics == 0x7a62ca2d && T->pool_at == 0xafac7b0 && T->pool_row_bytes == 0x90 && T->pool_mark == 0x1ffff);
-    EXPECT(T->graphics_rows >= 19 && need <= 80); /* the console's pool holds 80 rows (menu-probes-1.txt P2) */
+    EXPECT(T->graphics_rows >= 19 && part <= 80 && whole > 80 && whole <= grown); /* the console's pool: 80 rows (P2) */
+    EXPECT(!strcmp(T->graphics_tab_title, "FGNG Graphics") && !strcmp(T->tab_title, "FGNG"));
 
-    /* off by default: the pool is read for status.txt, nothing of the Graphics rows is written */
+    /* off by default: the pool is read for status.txt, nothing of the second tab is written */
     ng_cfg_defaults(&cfg);
     put_file(settings, "enabled=1\n");
     fresh_game();
-    pool(80, 0, 0x90, 0x1ffff);
+    no_pool();
     ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
     ng_gametab_prepare(&cfg, settings);
     ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
-    EXPECT(ng_gametab_added());
-    writes = 0;
+    EXPECT(ng_gametab_added() && game_words(NG_GT_CAPACITY, 0));
+    pool(80, 0, 0x90, 0x1ffff);
     EXPECT(ng_gametab_tick(&cfg) == 0);
-    EXPECT(pages_are(T->page_own) && game_words(0));
+    EXPECT(pages_are(T->page_own) && game_words(NG_GT_GRAPHICS, 0) && gword(0) == 0);
     ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, "game_menu_graphics=off (menu_graphics=0)"));
+    EXPECT(strstr(status, "game_menu_graphics=off (menu_graphics=0)\n") && !strstr(status, "game_menu_pool_start="));
     EXPECT(strstr(status, "game_menu_pool=the game's row pool holds 80 rows, 0 in use at the last look, at most 0 seen"));
 
-    /* on: the launch writes only FGNG's own layout; with no pool yet it waits */
+    /* on, and the pool not made yet at the stop: the larger pool's patch goes in, nothing else changes */
     cfg.menu_graphics = 1;
     fresh_game();
     no_pool();
@@ -685,126 +711,180 @@ static void graphics_route(void)
     EXPECT(ng_gametab_added());
     const uint32_t at = ng_gametab_code_at();
     check_pieces(at, T->page_own, 1);
-    EXPECT(game_words(0));
-    EXPECT(ng_gametab_tick(&cfg) == 0 && pages_are(T->page_own) && game_words(0));
+    EXPECT(game_words(NG_GT_CAPACITY, 1) && game_words(NG_GT_GRAPHICS, 0) && gword(0) == 0);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 0);
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "game_menu_graphics=waiting: the game's row pool is not made yet"));
-    EXPECT(strstr(status, "game_menu_pool=not read"));
-    /* a pool that is not as NG reads it: still waiting */
-    pool(80, 0, 0x80, 0x1ffff);
-    EXPECT(ng_gametab_tick(&cfg) == 0 && pages_are(T->page_own) && game_words(0));
+    EXPECT(strstr(status, "game_menu_pool_start=the pool was not made yet at NG's launch stop: the patch for a pool 3 times"));
+    /* a pool that is not as NG reads it, or one in use (the Settings menu is open): still waiting */
+    pool(grown, 0, 0x80, 0x1ffff);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 0);
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "waiting: the game's row pool is not as NG reads it (row size 0x80"));
-    /* the Settings menu is open (rows in use): still waiting */
-    pool(80, 21, 0x90, 0x1ffff);
-    EXPECT(ng_gametab_tick(&cfg) == 0 && pages_are(T->page_own) && game_words(0));
+    pool(grown, 21, 0x90, 0x1ffff);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 0);
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "waiting for the Settings menu to close (21 rows of the game's row pool in use)"));
-    EXPECT(strstr(status, "at most 21 seen in use"));
-    /* closed, room: the game's structure off the page, every page word the Graphics page */
-    pool(80, 0, 0x90, 0x1ffff);
-    EXPECT(ng_gametab_tick(&cfg) == 0);
-    check_pieces(at, T->page_graphics, 1);
-    EXPECT(game_words(1) && pages_are(T->page_graphics));
+    /* closed, and the game took the larger pool: the whole page, the game's words as they ship */
+    pool(grown, 0, 0x90, 0x1ffff);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 1);
+    EXPECT(pages_are(T->page_own) && game_words(NG_GT_GRAPHICS, 0)); /* FGNG's tab keeps its own page */
     ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, "with the game's Graphics rows (menu_graphics=1)") && strstr(status, "game_menu_graphics=on:"));
-    EXPECT(ng_gametab_tick(&cfg) == 0 && pages_are(T->page_graphics)); /* stays */
-
-    /* a build that takes no more rows than counted: stays on, status.txt says how many */
-    built(1);
-    pool(80, T->rows + T->graphics_rows, 0x90, 0x1ffff);
-    EXPECT(ng_gametab_tick(&cfg) == 0 && pages_are(T->page_graphics));
+    EXPECT(strstr(status, "with a second tab \"FGNG Graphics\" for the game's Graphics page"));
+    EXPECT(strstr(status, "game_menu_graphics=on: the tab \"FGNG Graphics\" shows the whole Graphics page"));
+    /* the Graphics page built: its rows counted; another page built after it with more rows: not the Graphics page's */
+    set_gword(3, 1);
+    page_built(T->page_graphics, grown, T->graphics_rows_full);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 1);
+    page_built(0x1b243adf, grown, T->graphics_rows_full + 10);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 1);
     ng_gametab_status(status, sizeof status);
-    char want[160];
-    snprintf(want, sizeof want, "; %u rows of the pool were in use right after the last build", T->rows + T->graphics_rows);
+    snprintf(want, sizeof want, "; the Graphics page built 1 time, the tab added 1 time, at most %u rows of the pool in use "
+             "right after its builds", T->graphics_rows_full);
     EXPECT(strstr(status, want));
-    /* the rows still go both ways */
+    /* FGNG's rows still go both ways */
+    built(1);
+    EXPECT(ng_gametab_tick(&cfg) == 0);
     EXPECT(ng_gametab_tick(&cfg) == 0);
     set_word("sharpen", 61);
     EXPECT(ng_gametab_tick(&cfg) == 0 && ng_gametab_tick(&cfg) == 1 && cfg.sharpen == 61);
-
-    /* a later run of the loader takes the layout over */
+    /* a later run of the loader takes it over */
     ng_gametab_attach(G, &io);
     EXPECT(ng_gametab_added() && ng_gametab_code_at() == at);
     ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, "with the game's Graphics rows") && strstr(status, "game_menu_graphics=on: an earlier run"));
-
-    /* a build that takes more rows than counted: FGNG's own page again, for good */
-    built(1);
-    pool(80, T->rows + T->graphics_rows + 1, 0x90, 0x1ffff);
-    EXPECT(ng_gametab_tick(&cfg) == 0 && pages_are(T->page_own) && game_words(1));
+    EXPECT(strstr(status, "game_menu_graphics=on: an earlier run of the loader turned the tab \"FGNG Graphics\" on (the whole"));
+    EXPECT(strstr(status, "game_menu_pool_start=an earlier run of the loader put the patch for a larger pool in"));
+    /* a build of the Graphics page that takes more rows than counted: off for the game's life, also for a later run */
+    page_built(T->page_graphics, grown, T->graphics_rows_full + 1);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 2);
     ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, "game_menu_graphics=turned off: right after a build of FGNG's page"));
-    EXPECT(strstr(status, "in its own tab \"FGNG\"") && !strstr(status, "with the game's Graphics rows"));
-    pool(80, 0, 0x90, 0x1ffff);
-    EXPECT(ng_gametab_tick(&cfg) == 0 && pages_are(T->page_own));
-    /* and a later run sees FGNG's own layout (the game's structure stays off the page: that only leaves rows out) */
+    EXPECT(strstr(status, "game_menu_graphics=turned off: right after a build of the Graphics page"));
+    EXPECT(strstr(status, "in its own tab \"FGNG\" of the game's Settings menu") && !strstr(status, "with a second tab"));
+    pool(grown, 0, 0x90, 0x1ffff);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 2);
     ng_gametab_attach(G, &io);
     EXPECT(ng_gametab_added());
+    pool(grown, 0, 0x90, 0x1ffff);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 2);
     ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, "in its own tab \"FGNG\"") && !strstr(status, "with the game's Graphics rows"));
+    EXPECT(strstr(status, "game_menu_graphics=turned off by an earlier run of the loader"));
 
-    /* a pool too small for FGNG's rows, the Graphics rows and the margin: refused, nothing written */
+    /* on, and the pool made before the stop with the game's 80 rows: no patch; the page without the first structure */
     fresh_game();
-    pool(need - 1, 0, 0x90, 0x1ffff);
+    pool(80, 0, 0x90, 0x1ffff);
     ng_gametab_prepare(&cfg, settings);
     ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
-    EXPECT(ng_gametab_tick(&cfg) == 0 && pages_are(T->page_own) && game_words(0));
+    EXPECT(ng_gametab_added() && game_words(NG_GT_CAPACITY, 0));
     ng_gametab_status(status, sizeof status);
-    snprintf(want, sizeof want, "game_menu_graphics=refused: the game's row pool holds %u rows", need - 1);
+    EXPECT(strstr(status, "game_menu_pool_start=the game had made its pool before NG's launch stop (80 rows): not changed"));
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 1 && game_words(NG_GT_GRAPHICS, 1) && pages_are(T->page_own));
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "shows the Graphics page without the game's first Graphics structure"));
+    page_built(T->page_graphics, 80, T->graphics_rows);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 1); /* within the count */
+    ng_gametab_attach(G, &io);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "turned the tab \"FGNG Graphics\" on (without the game's first Graphics structure)"));
+    EXPECT(strstr(status, "game_menu_pool_start=the patch for a larger pool is not in this game"));
+    page_built(T->page_graphics, 80, T->graphics_rows + 1);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 2); /* the smaller count holds for it */
+    /* menu_graphics = 0 while the tab is on: GTAB 0, the tab goes at the next opening */
+    fresh_game();
+    pool(80, 0, 0x90, 0x1ffff);
+    ng_gametab_prepare(&cfg, settings);
+    ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 1);
+    cfg.menu_graphics = 0;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_menu_graphics=off: menu_graphics=0; the tab \"FGNG Graphics\" goes at the next opening"));
+    /* and on again in settings.txt while the game runs: no patch at that time, the tab when the menu is closed */
+    cfg.menu_graphics = 1;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 1 && game_words(NG_GT_CAPACITY, 0));
+
+    /* a pool too small even without the first structure: refused, nothing written, and it stays */
+    fresh_game();
+    pool(part - 1, 0, 0x90, 0x1ffff);
+    ng_gametab_prepare(&cfg, settings);
+    ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 0 && game_words(NG_GT_GRAPHICS, 0));
+    ng_gametab_status(status, sizeof status);
+    snprintf(want, sizeof want, "game_menu_graphics=refused: the game's row pool holds %u rows", part - 1);
     EXPECT(strstr(status, want));
-    pool(need, 0, 0x90, 0x1ffff);
-    EXPECT(ng_gametab_tick(&cfg) == 0 && pages_are(T->page_own) && game_words(0)); /* a refusal stays */
+    pool(part, 0, 0x90, 0x1ffff);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 0);
 
     /* the game's word is not as it ships (another mod): refused, nothing written */
     fresh_game();
-    pool(need, 0, 0x90, 0x1ffff);
+    pool(80, 0, 0x90, 0x1ffff);
     ng_gametab_prepare(&cfg, settings);
     ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
     const struct ng_gametab_chunk *gw = NULL;
     for (unsigned i = 0; i < T->chunks; i++)
-        if (T->chunk[i].kind == NG_GT_GAME)
+        if (T->chunk[i].kind == NG_GT_GAME && T->chunk[i].route == NG_GT_GRAPHICS)
             gw = &T->chunk[i];
     EXPECT(gw != NULL);
     if (gw) {
         mem[gw->at] ^= 0x11;
         writes = 0;
-        EXPECT(ng_gametab_tick(&cfg) == 0 && pages_are(T->page_own) && writes == 0);
+        EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 0 && writes == 0);
         ng_gametab_status(status, sizeof status);
-        EXPECT(strstr(status, "refused: the game's words that take its first Graphics structure off the page"));
+        EXPECT(strstr(status, "refused: the game's word that takes its first Graphics structure off the page"));
         mem[gw->at] ^= 0x11;
     }
 
-    /* a page word that cannot be written: every page word FGNG's own again, refused */
+    /* GTAB cannot be written: refused, GTAB 0 again */
     fresh_game();
-    pool(need, 0, 0x90, 0x1ffff);
+    pool(80, 0, 0x90, 0x1ffff);
     ng_gametab_prepare(&cfg, settings);
     ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
-    fail_lo = T->page_at[T->pages / 2], fail_hi = fail_lo + 4, fail_left = 1;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && pages_are(T->page_own));
+    fail_lo = T->gwords_at, fail_hi = fail_lo + 4, fail_left = 1;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 0);
     ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, "refused: FGNG's page word at") && strstr(status, "could not be written"));
+    EXPECT(strstr(status, "refused: the code's word that adds the tab could not be written"));
     fail_left = 0;
+
+    /* the pool's patch site is not as the game ships it: that patch is refused, FGNG's rows and the tab still go in */
+    fresh_game();
+    no_pool();
+    const struct ng_gametab_chunk *grow = NULL;
+    for (unsigned i = 0; i < T->chunks; i++)
+        if (T->chunk[i].route == NG_GT_CAPACITY)
+            grow = &T->chunk[i];
+    EXPECT(grow && grow->kind == NG_GT_GAME && grow->at == 0x2baf356 && grow->bytes == 3);
+    if (grow) {
+        mem[grow->at] = 0x90;
+        ng_gametab_prepare(&cfg, settings);
+        ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
+        EXPECT(ng_gametab_added() && mem[grow->at] == 0x90 && !memcmp(mem + grow->at + 1, grow->was + 1, 2));
+        ng_gametab_status(status, sizeof status);
+        EXPECT(strstr(status, "game_menu_pool_start=refused: "));
+        pool(80, 0, 0x90, 0x1ffff);
+        EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 1);
+        mem[grow->at] = grow->was[0];
+    }
 
     /* the game is going (empty reads): nothing written, still waiting */
     fresh_game();
-    pool(need, 0, 0x90, 0x1ffff);
+    pool(80, 0, 0x90, 0x1ffff);
     ng_gametab_prepare(&cfg, settings);
     ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
     empty_reads = 1;
     writes = 0;
     EXPECT(ng_gametab_tick(&cfg) == 0 && writes == 0);
     empty_reads = 0;
-    EXPECT(pages_are(T->page_own) && game_words(0));
+    EXPECT(gword(0) == 0 && game_words(NG_GT_GRAPHICS, 0));
 
 #ifdef NG_DEBUG_BUILD
-    /* menu_page = 1 wins */
+    /* menu_page = 1 wins: no tab hook, so no second tab, and no patch for the pool */
     cfg.menu_page = 1;
     fresh_game();
-    pool(80, 0, 0x90, 0x1ffff);
+    no_pool();
     ng_gametab_prepare(&cfg, settings);
     ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
-    EXPECT(ng_gametab_added() && ng_gametab_tick(&cfg) == 0 && pages_are(T->page_display) && game_words(0));
+    EXPECT(ng_gametab_added() && game_words(NG_GT_CAPACITY, 0));
+    pool(80, 0, 0x90, 0x1ffff);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && pages_are(T->page_display) && gword(0) == 0 && game_words(NG_GT_GRAPHICS, 0));
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "game_menu_graphics=refused: menu_page=1"));
 #endif

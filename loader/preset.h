@@ -13,6 +13,9 @@ enum { NG_PRESET_NONE, NG_PRESET_AUTO, NG_PRESET_QUALITY, NG_PRESET_BALANCED, NG
  * set itself. model: NG_MODEL_* (common/ng_patch.h). Returns how many settings it set */
 int ng_preset_apply(struct ng_cfg *cfg, const char *text, unsigned len, int model);
 
+/* 1 = the last ng_preset_apply set the setting `name` (the file did not set it itself) */
+int ng_preset_sets(const char *name);
+
 /* the status line of the last ng_preset_apply; returns the length written (< cap) */
 int ng_preset_status(char *out, size_t cap);
 
@@ -35,6 +38,11 @@ struct ng_once {
     long long sec, nsec, size;
 };
 int ng_settings_once(const char *path, const char *name, struct ng_once *o);
+
+/* The settings file into cfg as it is written: the defaults and the file, no preset, nothing written. For a setting no
+ * preset sets that must be known before the presets (as_base: the model they take, loader/extras.c). Returns the lines
+ * not understood, or -1 = no file (cfg then holds the defaults) */
+int ng_settings_read(const char *path, struct ng_cfg *cfg);
 
 /* The settings file into cfg: the defaults, the file, the preset (ng_preset_apply). When the preset differs from the
  * one the last call of this run saw, the preset's lines of the file are put behind a # first, except those the same

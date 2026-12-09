@@ -51,6 +51,7 @@ static struct {
     struct ng_patch_plan plan;
     uint8_t result[NG_PATCH_MAX];
     char why[NG_PATCH_MAX][128];
+    char with[NG_PATCH_MAX][NG_CFG_PATCH_ID + 8]; /* an optional patch another one needs: "with <id>" */
     char summary[256];
     struct file file[NG_PATCH_FILES];
     int files;
@@ -59,6 +60,9 @@ static struct {
     uint32_t choice_id[NG_PATCH_CHOICES]; /* settings.txt's xml_<id> lines (ng_cfg_xml_choices) */
     uint8_t choice_on[NG_PATCH_CHOICES];
     unsigned choices;
+    char line_id[NG_PATCH_CHOICES][NG_CFG_PATCH_ID]; /* settings.txt's patch_<id> lines (ng_cfg_patch_choices) */
+    uint8_t line_on[NG_PATCH_CHOICES];
+    unsigned lines;
     char log[32768];
     size_t log_n;
 } P;
@@ -80,6 +84,9 @@ int ng_patch_find(const struct ng_patch_set *set, const char *id)
     for (unsigned i = 0; set && i < set->count; i++)
         if (!strcmp(set->patch[i].id, id))
             return (int)i;
+    for (unsigned i = 0; set && i < set->opt_count; i++)
+        if (!strcmp(set->opt[i].id, id))
+            return (int)(set->count + i);
     return -1;
 }
 
@@ -279,7 +286,7 @@ int ng_patch_keep_name(char (*names)[NG_PATCH_NAME], int *n, const char *name)
     return dropped;
 }
 
-/* settings.txt's xml_<id> lines (common/ng_switch.h ng_cfg_xml_choices) */
+/* settings.txt's xml_<id> and patch_<id> lines (common/ng_switch.h ng_cfg_xml_choices, ng_cfg_patch_choices) */
 static void read_choices(const char *path)
 {
     static char text[8192];
@@ -288,8 +295,10 @@ static void read_choices(const char *path)
         return;
     const ssize_t n = read(fd, text, sizeof text);
     close(fd);
-    if (n > 0)
+    if (n > 0) {
         P.choices = ng_cfg_xml_choices(text, (unsigned)n, P.choice_id, P.choice_on, NG_PATCH_CHOICES);
+        P.lines = ng_cfg_patch_choices(text, (unsigned)n, P.line_id, P.line_on, NG_PATCH_CHOICES);
+    }
 }
 
 void ng_patch_prepare(const struct ng_cfg *cfg, const char *xml_dir, const char *psp_file, const char *log_path,
@@ -360,10 +369,13 @@ static int mark_line(const struct entry *u, uint32_t off, uint32_t bytes, void *
 
 static void mark_kind(const struct ng_game *game, const struct ng_patch_set *set, uint8_t *pad, int kind)
 {
-    if (kind == 0) { /* the table's (the ones the rules make at the start are not known yet, and none is in the padding) */
-        for (unsigned i = 0; i < set->count; i++)
-            for (unsigned j = 0; j < set->patch[i].lines; j++)
-                mark(game, pad, set->patch[i].line[j].at, set->patch[i].line[j].bytes);
+    if (kind == 0) { /* the table's and the optional ones, on or off (the ones the rules make at the start are not known
+                      * yet, and none is in the padding) */
+        for (unsigned i = 0; i < set->count + set->opt_count; i++) {
+            const struct ng_patch_def *d = i < set->count ? &set->patch[i] : &set->opt[i - set->count];
+            for (unsigned j = 0; j < d->lines; j++)
+                mark(game, pad, d->line[j].at, d->line[j].bytes);
+        }
         return;
     }
     struct mark_arg m = { game, pad };
@@ -429,10 +441,11 @@ static int put(const struct ng_patch_io *io, uint32_t off, const uint8_t *src, u
                : -1;
 }
 
-/* patch i of this start: the table's, then the ones the rules made (common/ng_patch.h struct ng_patch_plan) */
+/* patch i of this start: the table's, the optional table's, then the ones the rules made (common/ng_patch.h struct
+ * ng_patch_plan) */
 static unsigned n_defs(void)
 {
-    unsigned n = P.set ? P.set->count : 0;
+    unsigned n = P.set ? P.set->count + P.set->opt_count : 0;
     for (unsigned k = 0; P.set && k < NG_PATCH_MADE && P.plan.made[k]; k++)
         n++;
     return n < NG_PATCH_MAX ? n : NG_PATCH_MAX;
@@ -440,7 +453,8 @@ static unsigned n_defs(void)
 
 static const struct ng_patch_def *def_at(unsigned i)
 {
-    return i < P.set->count ? &P.set->patch[i] : P.plan.made[i - P.set->count];
+    const unsigned opt_end = P.set->count + P.set->opt_count;
+    return i < P.set->count ? &P.set->patch[i] : i < opt_end ? &P.set->opt[i - P.set->count] : P.plan.made[i - opt_end];
 }
 
 static int in(int i)
@@ -730,6 +744,45 @@ static void apply_xml(const struct ng_game *g, const struct ng_patch_io *io, uin
     }
 }
 
+/* is this optional patch one that another one needs (no line of its own)? */
+static int needed(const struct ng_patch_set *set, const char *id)
+{
+    for (unsigned k = 0; k < set->need_count; k++)
+        if (!strcmp(set->need[k].needs, id))
+            return 1;
+    return 0;
+}
+
+/* the optional patches (common/ng_patch.h opt): each one wanted by its line patch_<id>=1 in settings.txt, before the
+ * game's rules run; one another needs is wanted with it and goes in first */
+static void optional(void)
+{
+    const struct ng_patch_set *set = P.set;
+    for (unsigned c = 0; c < P.lines; c++) {
+        const char *id = P.line_id[c];
+        const int i = ng_patch_find(set, id);
+        if (i < 0 || (unsigned)i < set->count || needed(set, id)) {
+            say("settings.txt: patch_%s=%d: %s\n", id, P.line_on[c],
+                i < 0                     ? "no optional patch has this id: nothing"
+                : (unsigned)i < set->count ? "a patch NG's own settings decide: the line changes nothing"
+                                          : "a part of other optional patches: it comes with them, not by a line");
+            continue;
+        }
+        if (P.line_on[c] && i < NG_PATCH_MAX)
+            P.plan.want[i] = 1, P.plan.note[i] = "its line in settings.txt";
+    }
+    for (unsigned k = 0; k < set->need_count; k++) {
+        const int i = ng_patch_find(set, set->need[k].id), j = ng_patch_find(set, set->need[k].needs);
+        if (i < (int)set->count || j < (int)set->count || i >= NG_PATCH_MAX || j >= NG_PATCH_MAX)
+            continue;
+        P.plan.needs[i] = (int8_t)j;
+        if (P.plan.want[i] && !P.plan.want[j]) {
+            snprintf(P.with[j], sizeof P.with[j], "with %s", set->need[k].id);
+            P.plan.want[j] = 1, P.plan.note[j] = P.with[j];
+        }
+    }
+}
+
 void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, long long direct_bytes, int budget_places,
                      uint32_t stub_at, uint32_t stub_bytes)
 {
@@ -746,14 +799,16 @@ void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, l
         write_log();
         return;
     }
-    if (P.set->count > NG_PATCH_MAX) {
-        snprintf(P.summary, sizeof P.summary, "the patch table has more than %d patches: none applied", NG_PATCH_MAX);
+    if (P.set->count + P.set->opt_count > NG_PATCH_MAX) {
+        snprintf(P.summary, sizeof P.summary, "the patch tables have more than %d patches: none applied", NG_PATCH_MAX);
         write_log();
         return;
     }
+    const int model = model_of(direct_bytes), as_base = model == NG_MODEL_PRO && NG_SW(&P.cfg, as_base);
     const struct ng_patch_env env = {
         .cfg = &P.cfg,
-        .model = model_of(direct_bytes),
+        .model = ng_model_as(model, as_base),
+        .as_base = as_base,
         .direct_mib = direct_bytes >> 20,
         .budget_places = budget_places,
         .pid = io->pid,
@@ -763,10 +818,11 @@ void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, l
     };
     memset(&P.plan, 0, sizeof P.plan);
     memset(P.plan.needs, -1, sizeof P.plan.needs);
+    optional();
     P.set->rules(P.set, &env, &P.plan);
     snprintf(P.summary, sizeof P.summary, "%s", P.plan.summary);
     say("plan: %s\n", P.summary);
-    if (P.set->count + NG_PATCH_MADE > NG_PATCH_MAX) { /* the made ones have no place: none of them */
+    if (P.set->count + P.set->opt_count + NG_PATCH_MADE > NG_PATCH_MAX) { /* the made ones have no place: none of them */
         memset(P.plan.made, 0, sizeof P.plan.made);
         say("the patch table leaves no room for the patches made at the start: none of them\n");
     }
@@ -789,6 +845,12 @@ void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, l
             say("%s (%s; by %s): %s: %s\n", d->id, d->name, d->credit,
                 P.result[i] == R_APPLIED ? "applied" : P.result[i] == R_ALREADY ? "already in place" : "refused",
                 P.result[i] == R_REFUSED ? P.why[i] : P.plan.note[i] ? P.plan.note[i] : "");
+        else if (i >= P.set->count && i < P.set->count + P.set->opt_count) { /* an optional one, off: how to turn it on */
+            if (needed(P.set, d->id))
+                say("%s (%s; by %s): off: it comes with the patches that need it\n", d->id, d->name, d->credit);
+            else
+                say("%s (%s; by %s): off: the line patch_%s=1 in settings.txt turns it on\n", d->id, d->name, d->credit, d->id);
+        }
     }
     apply_xml(game, io, stub_at, stub_bytes);
     write_log();

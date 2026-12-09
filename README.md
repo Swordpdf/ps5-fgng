@@ -66,11 +66,15 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   (`upscaler`, `graphics`), lighter shadows (`shadows`), weather (`weather`), field of view (`fov`), the game's own FPS
   counter (`game_fps`), motion blur off (`no_blur`), skip intro (`skip_intro`), the close game fix, and on a base PS5
   the GPU memory cut. Each one is applied only where the game's bytes are as it ships them; `patches.txt` says what
-  was applied or refused and why. Players' XML patches (`xml_patches`): every entry in `/data/ps5-fg-ng/patches/*.xml`,
-  and with 2 also the PS Patch System's `PPSA38500.xml`; an entry that would touch a place NG sets itself is refused.
+  was applied or refused and why. For testing, a PS5 Pro can act as a base PS5 (`as_base=1` in `settings.txt`):
+  NG's choices and the game's graphics as on a base PS5; the GPU and memory stay a Pro's. Players' XML patches
+  (`xml_patches`): every entry in `/data/ps5-fg-ng/patches/*.xml`, and with 2 also the PS Patch System's `PPSA38500.xml`; an entry that would touch a place NG sets itself is refused.
   Each entry can be turned on or off on its own (ps5-mvfg's per-entry choice): `xml_<id>=1` or `xml_<id>=0` in
   `settings.txt`, the id from `status.txt`, which lists every entry with its id, file and state. An entry with no
-  line of its own follows `xml_patches`; `xml_patches=0` applies none.
+  line of its own follows `xml_patches`; `xml_patches=0` applies none. The folder is for your own patches:
+  VI-Patch's game patches are built in (`docs/PATCHES.md`). Those NG's settings do not cover (No Bloom, No Camera
+  Shake, No Vignette, ultrawide, Dismemberment, ...) are off until a line `patch_<id>=1` in `settings.txt` turns one
+  on, at the next game start; two that write the same bytes never both go in.
 - **Pause-menu tab** (see below): FGNG's settings in the game's own Settings menu.
 - **Presets** (`preset`): AUTO, QUALITY, BALANCED, PERFORMANCE, with ps5-mvfg's values (`loader/preset.c`): they set
   the generator, sharpening, colour, motion blur, HUD rules, UI masks, scene changes, and on a Pro the upscaler and
@@ -143,16 +147,21 @@ are read when the game starts. The game never saves these rows: the loader keeps
 both ways while it runs. `game_menu=0` leaves the game's menu as it is. The debug build's switch `menu_page=1` puts
 the same section at the top of the game's Display tab instead, with no tab of its own (a console trial).
 
-`menu_graphics=1` in `settings.txt` (off by default, a console trial: back up the game's save first) also shows the
-game's own Graphics settings in the FGNG tab, below "FGNG Settings". That page has no tab on PS5. Every row of a
-settings page comes from a pool of the game that holds 80 rows on the console, and a full pool stops the game. The
-full Graphics page would need more than that, so the loader leaves out the larger of its two structures (80 rows) and
-shows its 19 own rows and the smaller structure (at most 14 rows). It turns this on while the game runs, only while
-the Settings menu is closed and only when the pool holds FGNG's rows, those Graphics rows and 16 rows to spare. Right
-after each build of the tab it reads the pool again, and it gives the tab FGNG's own page back when more rows are in
-use than it counted. `status.txt` says what it found: `game_menu_pool=` (how many rows the pool holds, how many are in
-use, and the most seen in use) and `game_menu_graphics=` (off, waiting and why, on, refused and why, or turned off and
-why).
+`menu_graphics=1` in `settings.txt` (off by default, a console trial: back up the game's save first) adds a second
+tab "FGNG Graphics" with the game's own Graphics settings. That page has no tab on PS5. Every row of a settings page
+comes from a pool of the game that holds 80 rows on the console, and a full pool stops the game. The game builds one
+page at a time, so the pool must hold the largest one, and the whole Graphics page takes about 115 rows. So at the
+game's start, while the game has not made its pool yet, the loader puts in a patch that makes it 3 times larger. When
+the pool is large enough the tab shows the whole page; when the game made its pool before the patch went in, the tab
+leaves out the larger of the page's two structures (80 rows) and shows its 19 own rows and the smaller structure (at
+most 14 rows). The loader turns the tab on while the game runs, only while the Settings menu is closed and only when
+the pool holds the page and 16 rows to spare; the tab comes at the next opening of the Settings menu. After each
+build of the Graphics page it reads the pool again, and it turns the tab off until the game starts again when more
+rows are in use than it counted. `menu_graphics=0` takes the tab away at the next opening. `status.txt` says what it
+found: `game_menu_pool=` (how many rows the pool holds, how many are in use, and the most seen in use),
+`game_menu_pool_start=` (whether the game had made its pool before NG's start writes, and whether the patch went in)
+and `game_menu_graphics=` (off, waiting and why, on with the whole page or without the larger structure, refused and
+why, or turned off and why; how often the page was built and how many rows it took).
 
 The loader adds the rows at the game's start, all or none. It adds nothing, and `status.txt` (`game_menu=`) says why,
 when a place is not as the game ships it: VI-Patch's "Unlock hidden settings" is in (it and NG cannot run together),
@@ -172,7 +181,7 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 | `status.txt` | what NG found and does, written every 2 s: versions, game, state, memory, generators, HDR, patches, the pause-menu tab, sensors, `preset=`, `hitches=`, `heat=`, `report=`, each XML entry (`xml_<id>=` with its state, its name and its file), the reads and writes into the game (`game_writes=`, `game_access=`), the loader (`loader=`, `loader_start=`, `next_start=`, `debugger=`, `notifications=`) |
 | `status-prev.txt` | `status.txt` of the game before (a status of no game, or of a start left alone, is not kept) |
 | `patches.txt` | each game patch and XML entry: applied, already in place, or refused and why |
-| `patches/*.xml` | your own XML patches (`xml_patches=1`; one entry on or off: `xml_<id>=` in `settings.txt`) |
+| `patches/*.xml` | your own XML patches (`xml_patches=1`; one entry on or off: `xml_<id>=` in `settings.txt`). VI-Patch's patches are built in: `patch_<id>=1` in `settings.txt` (`docs/PATCHES.md`) |
 | `lsfg.ngp` | LSFG's shaders, made by you from your own Lossless Scaling (`docs/LSFG.md`). Never shared |
 | `core.img` | the core, written by the loader at each start (the core reads LSFG's file next to it) |
 | `hitches.txt`, `hitches-prev.txt` | this game's hitches, and the last game's. At most 256 KiB, then only counted |
@@ -198,7 +207,7 @@ the game gives the core's memory back, and the loader waits for the next start.
 | `core/` | Runs inside the game: the flip hook, the probe and copy tests, pacing, the stage that shows added frames, the three generators (`motion.c`, `fsr3.c`, `lsfg.c`), HDR, UI masks, scene changes, sharpening and colour, the text layer, the hitch recorder |
 | `gpu/` | The GPU layer: command words, tables, dispatch. No Vulkan, no shader compiler on the console |
 | `shaders/` | Compute shaders (`motion`, `fsr3`, `post`, `text`, `probe`). Compiled to PS5 GPU code on the PC, at build time, by `tools/ngsc` |
-| `games/<name>/` | Everything that belongs to one game: how to recognise it, where its frames and motion are, its patches (`patches_gen.c`), its menu rows (`gametab*.py`, `gametab_gen.c`) |
+| `games/<name>/` | Everything that belongs to one game: how to recognise it, where its frames and motion are, its patches (`patches_gen.c`; VI-Patch's optional ones in `patches_vipatch.c`), its menu rows (`gametab*.py`, `gametab_gen.c`) |
 | `switches/switches.def` | The one table of every setting. C code, shader constants, `docs/SWITCHES.md` and the menu rows are made from it |
 | `common/` | What the parts share: the settings code, the blocks in the game's spare data, the debug macros |
 | `tools/` | The PC tools: shader compiler `ngsc`, the generators of the switch block, the docs, the menu rows and the patch table, LSFG's importer, the font |
@@ -211,6 +220,7 @@ the game gives the core's memory back, and the loader waits for the next start.
 | `tools/gen_switches.py` | the shader switch block and `docs/SWITCHES.md` from `switches/switches.def` (`make gen`) |
 | `tools/gen_gametab.py` | `games/gta6/gametab_gen.c`: the pause-menu rows, their texts, code and data places, from `switches.def` (`make gen-gametab`; needs clang, ld.lld, llvm-objcopy, llvm-nm). It refuses more rows than the proven-free game memory holds |
 | `tools/gen_patches.py` | `games/gta6/patches_gen.c`: the patch table from ps5-mvfg's tree (`make gen-patches SWORD_DIR=...`) |
+| `tools/gen_vipatch.py` | `games/gta6/patches_vipatch.c`: VI-Patch's patches NG's table does not have, each line checked against a dump of the game (`make gen-vipatch VIPATCH_SRC=... DUMP_DIR=...`) |
 | `tools/ngsc`, `tools/build_shaders.sh` | every `.comp` to SPIR-V to PS5 GPU code (`make shaders`) |
 | `tools/lsfg_import.py` | `lsfg.ngp` from your own `Lossless.dll` (`docs/LSFG.md`); never run by the build on a real DLL |
 | `tools/gen_font.py` | the text layer's font, drawn at build time |
@@ -234,7 +244,8 @@ make check-release
 make all             # everything
 ```
 
-`docs/TOOLCHAIN.md` says where each tool comes from, `docs/ARCHITECTURE.md` how the parts work together.
+`docs/TOOLCHAIN.md` says where each tool comes from, `docs/ARCHITECTURE.md` how the parts work together,
+`docs/PATCHES.md` which game patches NG carries.
 
 ## Rules of this tree
 
@@ -254,7 +265,11 @@ make all             # everything
   game fix), HSgod (dynamic weather), ZiZc3, TaPiOn- and idarius (VI-Patch: story weather fix), ZiZc3 and Kemerd
   (field of view), LPZ Framegen by Lilpez (lighter shadows), leomars32012-cyber / LPZ Framegen (motion blur off),
   ps5-mvfg (PSSR check, GPU memory cut, built-in FPS counter).
-- VI-Patch (ZiZc3): the method of adding a tab and rows to the game's Settings menu.
+- VI-Patch (ZiZc3): the method of adding a tab and rows to the game's Settings menu, and the optional game patches
+  (`games/gta6/patches_vipatch.c`, credited there per patch): ZiZc3 (No Motion Blur, No Bloom, No lens flare, No
+  Camera Shake, No Vignette, No depth of field, Weather fix Classic, Uncensored, Gore dead bodies, Dismemberment,
+  No criminal profile, Explosion dismemberment), ZiZc3 and HSgod (1080p, 720p), ZiZc3 and Kemerd (VIctory)
+  (Ultrawide 21:9 and 32:9), OverkillLabs3 (No Dark Edges).
 - AMD FidelityFX SDK (MIT): FSR 3.1, through ps5-mvfg's shaders.
 - Lossless Scaling: LSFG runs only from a file each user makes from their own bought copy; nothing of it is here.
 

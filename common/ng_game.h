@@ -50,6 +50,16 @@ struct ng_game {
         uint32_t at, bytes;
         uint8_t was[8], now[8];
     } unlock[4];
+    /* the place of `unlock` that is data the game reads at each frame, whose own writes the other places take out:
+     * written back to `was` while the game runs, it gives the game its own frame limit again (a 120 Hz mode on a
+     * screen without 120 Hz, loader/inject.c). 0 = none */
+    uint32_t unlock_data;
+    /* where the game keeps N, the count its own writers of unlock_data divide 1.0 by (they store the float 1.0f / N):
+     * a pointer in the game's data at `at`, a pointer at +`next` in what that names, and N, 32 bits, at +`off` in
+     * what the second one names. Read only (loader/inject.c). at = 0: not known */
+    struct {
+        uint32_t at, next, off;
+    } step_count;
 
     /* unused bytes between the end of the code and the next section, where the stub goes */
     uint32_t pad_lo, pad_hi;

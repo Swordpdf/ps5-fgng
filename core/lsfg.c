@@ -555,7 +555,7 @@ static int start(uint32_t count)
     }
     const uint32_t set = NG_SW(&cfg, lsfg_perf) ? NGP_SET_PERFORMANCE : NGP_SET_QUALITY;
     chans = set == NGP_SET_PERFORMANCE ? 2 : 4;
-    gens_max = NG_SW(&cfg, mode) == 1 || count > 1 ? 2 : 1; /* the memory and tables of a second only then */
+    gens_max = mode_run() == 1 || count > 1 ? 2 : 1; /* the memory and tables of a second only then (as this start runs) */
     nslots = gens_max == 2 ? SLOTS_MAX : 1;
     /* Sword's flow scale: 0.5 with two added frames, else 1.0; or the setting's 50, 75, 100 */
     const int32_t want = NG_SW(&cfg, lsfg_flow);

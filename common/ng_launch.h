@@ -31,10 +31,13 @@ struct ng_launch {
     uint32_t blocks_want;          /* L  how many blocks to take, at most NG_LAUNCH_BLOCKS */
     uint32_t display_want;         /* L  how many of them to register as scan-out buffers */
     uint64_t fn_output_supported, fn_configure_output; /* L  the system's; 0 = not found */
-    uint32_t hz_want;              /* L  1 = ask for 120 Hz output before the game's first registration */
-    volatile uint32_t hz_asked;    /* R  1 = the question was put */
+    uint32_t hz_want;              /* L  1 = ask for 120 Hz output before the game's first registration; 2 = not asked
+                                    *    though the mode asks for it: the screen offered none at the last start
+                                    *    (loader/screen.c), so this start was made for 30 to 60; 0 = not asked */
+    volatile uint32_t hz_asked;    /* R  1 = the question is being put, 2 = answered: hz_supported (and hz_rc with
+                                    *    hz_want 1) hold the system's answers. The question is put whatever hz_want */
     volatile int32_t hz_supported; /* R  the system's answer: above 0 = this screen offers 120 Hz */
-    volatile int32_t hz_rc;        /* R  the answer to the request: 0 = the output is 120 Hz now */
+    volatile int32_t hz_rc;        /* R  the answer to the request: 0 = the output is 120 Hz now; -1 = not requested */
 
     volatile uint32_t calls;       /* R  register calls of the game seen */
     volatile uint32_t taken;       /* R  1 = the blocks were asked for (once per game) */
@@ -64,6 +67,38 @@ static inline int ng_mode_lifts(int mode)
 static inline int ng_mode_asks_120hz(int mode)
 {
     return mode == 1 || mode == 2;
+}
+
+/* What the screen is known to offer: 1 = 120 Hz, 0 = none, -1 = not known */
+#define NG_SCREEN_UNKNOWN (-1)
+
+/* The mode a start is made for (the launch's frame limit, 120 Hz request and patches): a mode that asks for 120 Hz on a
+ * screen known to offer none (loader/screen.c, the answer of an earlier start) starts as 30 to 60 */
+static inline int ng_mode_launch(int mode, int screen)
+{
+    return ng_mode_asks_120hz(mode) && screen == 0 ? 0 : mode;
+}
+
+/* Is the output 120 Hz at this start, by the launch block: 1 = yes (asked for and granted), 0 = no (the screen offers
+ * none, the system refused the request, or the start was made for 30 to 60: hz_want 2), -1 = not known (no 120 Hz
+ * asked for by NG, or no answer: the system's functions not found, the call not seen yet, an older blob) */
+static inline int ng_launch_120hz(const struct ng_launch *l)
+{
+    if (!l || l->magic != NG_LAUNCH_MAGIC || l->hz_want == 0)
+        return -1;
+    if (l->hz_want == 2)
+        return 0;
+    if (l->hz_asked != 2)
+        return -1;
+    return l->hz_supported > 0 && l->hz_rc == 0;
+}
+
+/* The mode this start of the game runs: a mode that asks for 120 Hz runs as 30 to 60 (0) when the output is known not
+ * to be 120 Hz. The core shows by it (core/core.h mode_run), and with the switch limit_back the loader puts the game's
+ * frame limit back by it (loader/inject.c); the setting itself stays as the player set it */
+static inline int ng_mode_run(int mode, const struct ng_launch *l)
+{
+    return ng_mode_asks_120hz(mode) && ng_launch_120hz(l) == 0 ? 0 : mode;
 }
 
 /* NG's scan-out buffer i is block: 0, 1, 4, 5. Blocks 2 and 3 stay plain memory (tests, captures, POST's copy) */

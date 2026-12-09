@@ -79,6 +79,7 @@ static int32_t fake_register(int32_t handle, int32_t set, int32_t start, void *b
 }
 
 static int output_calls, output_offered = 1, output_reg_calls = -1; /* reg_calls when 120 Hz was requested */
+static int output_refuse; /* 1 = the request is refused */
 static int32_t fake_supported(int32_t handle, uint32_t request, const void *a, const void *b, const void *c)
 {
     (void)a, (void)b, (void)c;
@@ -90,6 +91,8 @@ static int32_t fake_configure(int32_t handle, uint32_t request, const void *a, c
     (void)a, (void)b, (void)c;
     output_calls++;
     output_reg_calls = reg_calls;
+    if (output_refuse)
+        return (int32_t)0x8029000b;
     return handle == 7 && request == NG_OUTPUT_120HZ ? 0 : -1;
 }
 
@@ -211,10 +214,11 @@ int main(int argc, char **argv)
     EXPECT(rc == 0 && seen_count == 6 && l->blocks == 6 && l->expanded == 1 && l->first_index == 2);
     EXPECT(seen[2].data == l->block_at[0] && seen[3].data == l->block_at[1] && seen[4].data == l->block_at[4] &&
            seen[5].data == l->block_at[5]);
-    EXPECT(output_calls == 2 && output_reg_calls == 0 && l->hz_asked == 1 && l->hz_supported == 1 && l->hz_rc == 0);
+    EXPECT(output_calls == 2 && output_reg_calls == 0 && l->hz_asked == 2 && l->hz_supported == 1 && l->hz_rc == 0);
+    EXPECT(ng_launch_120hz(l) == 1 && ng_mode_run(1, l) == 1 && ng_mode_run(2, l) == 2);
     rc = entry(7, 0, 0, (uint64_t)(uintptr_t)game, 2, (uint64_t)(uintptr_t)attr, 0, 0);
     EXPECT(rc == 0 && output_calls == 2 && l->expand_calls == 2);
-    /* a screen without 120 Hz: asked, not requested */
+    /* a screen without 120 Hz: asked, not requested; a 120 Hz mode runs as 30 to 60 */
     start(argv[1]);
     l->blocks_want = 6, l->display_want = 4;
     l->fn_output_supported = (uint64_t)(uintptr_t)fake_supported;
@@ -222,7 +226,49 @@ int main(int argc, char **argv)
     l->hz_want = 1;
     output_offered = 0, output_calls = 0;
     rc = entry(7, 0, 0, (uint64_t)(uintptr_t)game, 2, (uint64_t)(uintptr_t)attr, 0, 0);
-    EXPECT(rc == 0 && output_calls == 1 && l->hz_supported == 0 && l->hz_rc == -1 && l->expanded == 1);
+    EXPECT(rc == 0 && output_calls == 1 && l->hz_supported == 0 && l->hz_rc == -1 && l->expanded == 1 && l->hz_asked == 2);
+    EXPECT(ng_launch_120hz(l) == 0 && ng_mode_run(1, l) == 0 && ng_mode_run(2, l) == 0 && ng_mode_run(3, l) == 3 &&
+           ng_mode_run(0, l) == 0);
+    /* the system's refusal (an error code) counts as none */
+    start(argv[1]);
+    l->fn_output_supported = (uint64_t)(uintptr_t)fake_supported;
+    l->fn_configure_output = (uint64_t)(uintptr_t)fake_configure;
+    l->hz_want = 1;
+    output_offered = (int32_t)0x80290001, output_calls = 0;
+    rc = entry(7, 0, 0, (uint64_t)(uintptr_t)game, 2, (uint64_t)(uintptr_t)attr, 0, 0);
+    EXPECT(rc == 0 && output_calls == 1 && l->hz_asked == 2 && ng_mode_run(1, l) == 0);
+    /* offered, but the request refused: 30 to 60 */
+    start(argv[1]);
+    l->fn_output_supported = (uint64_t)(uintptr_t)fake_supported;
+    l->fn_configure_output = (uint64_t)(uintptr_t)fake_configure;
+    l->hz_want = 1;
+    output_offered = 1, output_calls = 0, output_refuse = 1;
+    rc = entry(7, 0, 0, (uint64_t)(uintptr_t)game, 2, (uint64_t)(uintptr_t)attr, 0, 0);
+    EXPECT(rc == 0 && output_calls == 2 && l->hz_supported == 1 && l->hz_rc == (int32_t)0x8029000b &&
+           ng_launch_120hz(l) == 0 && ng_mode_run(1, l) == 0);
+    output_refuse = 0;
+    /* the question at every start, the request only with hz_want 1: a 30 to 60 start (0) and a start made for 30 to 60
+     * because the screen had no 120 Hz last time (2) learn the screen and change nothing */
+    for (uint32_t want = 0; want <= 2; want += 2) {
+        start(argv[1]);
+        l->fn_output_supported = (uint64_t)(uintptr_t)fake_supported;
+        l->fn_configure_output = (uint64_t)(uintptr_t)fake_configure;
+        l->hz_want = want;
+        output_offered = 1, output_calls = 0, output_reg_calls = -1;
+        rc = entry(7, 0, 0, (uint64_t)(uintptr_t)game, 2, (uint64_t)(uintptr_t)attr, 0, 0);
+        EXPECT(rc == 0 && output_calls == 1 && output_reg_calls == -1 && l->hz_asked == 2 && l->hz_supported == 1 &&
+               l->hz_rc == -1 && l->expanded == 1);
+        EXPECT(ng_launch_120hz(l) == (want == 2 ? 0 : -1) && ng_mode_run(1, l) == (want == 2 ? 0 : 1));
+    }
+    /* no answer: the system's functions not found. Nothing asked, nothing known, the mode as set */
+    start(argv[1]);
+    l->hz_want = 1;
+    rc = entry(7, 0, 0, (uint64_t)(uintptr_t)game, 2, (uint64_t)(uintptr_t)attr, 0, 0);
+    EXPECT(rc == 0 && l->hz_asked == 0 && ng_launch_120hz(l) == -1 && ng_mode_run(1, l) == 1);
+    EXPECT(ng_launch_120hz(NULL) == -1 && ng_mode_run(2, NULL) == 2);
+    /* the start's mode from what the screen was at the last start */
+    EXPECT(ng_mode_launch(1, 0) == 0 && ng_mode_launch(2, 0) == 0 && ng_mode_launch(1, 1) == 1 &&
+           ng_mode_launch(1, NG_SCREEN_UNKNOWN) == 1 && ng_mode_launch(3, 0) == 3 && ng_mode_launch(0, 1) == 0);
 
     printf("%s launch_test\n", fails ? "FAILED" : "ok");
     return fails != 0;

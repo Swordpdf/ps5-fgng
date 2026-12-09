@@ -28,7 +28,7 @@ uint32_t copy_height, shown_w, shown_h, overlay_ok, mix_base, rate_set, copy_pro
 uint64_t rate_handle; /* the display handle rate_set belongs to */
 static uint32_t refused, launch_seen, display_ok;
 static uint32_t ui_told; /* the registration core/ui.c was last told of (ui_remade) */
-static uint32_t show_mode; /* the setting `mode` when the stage started: modes apply at the start */
+static uint32_t show_mode; /* the mode this start runs (mode_run) when the stage started: modes apply at the start */
 static uint32_t unlocked;  /* Unlocked (mode 3) when the core first showed: no stage for the core's life (show_unlocked) */
 static uint32_t show_hold; /* vblanks each flip is held by the flip rate show_rate gave: 1 or 2 (the hitch aim) */
 static uint32_t turn; /* flips of NG's buffers so far: they take turns */
@@ -182,12 +182,13 @@ void copy_setup(struct ng_shared *s)
     s->copy_detail = 0;
 }
 
-/* The flip rate while NG shows, from the setting `mode` as the stage starts. ps5-mvfg's g_hold2: 30 to 60 on a
+/* The flip rate while NG shows, from the mode this start runs (mode_run: a 120 Hz mode on an output that is not
+ * 120 Hz runs as 30 to 60) as the stage starts. ps5-mvfg's g_hold2: 30 to 60 on a
  * 120 Hz output holds each flip 2 vblanks (rate 1), so the added frame and the game's each stay 16.7 ms. Else each
  * flip one vblank (rate 0). Unlocked chosen while frames are added waits for the next start: 30 to 60 until then */
 int32_t show_rate(uint64_t handle)
 {
-    const int32_t m = NG_SW(&cfg, mode);
+    const int32_t m = mode_run();
     show_mode = (uint32_t)(m == 3 ? 0 : m);
     rate_handle = handle;
     const uint64_t v = g->vblank_ticks;

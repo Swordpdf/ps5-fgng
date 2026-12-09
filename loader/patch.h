@@ -2,11 +2,12 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Order in the loader:
- *   1. ng_patch_prepare (main, before the launch): the settings, the XML files read
+ *   1. ng_patch_prepare (main, before the launch): the settings (with settings.txt's xml_<id> and patch_<id> lines),
+ *      the XML files read
  *   2. ng_patch_mark_pad (inject, before a stub is placed): every place a patch writes in the code padding is
  *      marked taken in the loader's copy, so NG's stubs keep clear of it
- *   3. ng_patch_launch (inject, the game stopped, after NG's own writes): the game's rules pick the patches; each one
- *      all or none, then the XML entries all or none each
+ *   3. ng_patch_launch (inject, the game stopped, after NG's own writes): the optional patches a patch_<id>=1 line asks
+ *      for, then the game's rules pick the patches; each one all or none, then the XML entries all or none each
  *   4. ng_patch_status (main): one line per patch for status.txt; the details go to the log file
  */
 #ifndef NG_LOADER_PATCH_H
@@ -32,7 +33,7 @@ struct ng_cfg;
 #define NG_PATCH_RANGES     512      /* lines of players' entries written at one start */
 #define NG_PATCH_UNDO_BYTES (64u * 1024u)
 #define NG_PATCH_UNDO_LINES 256u
-#define NG_PATCH_CHOICES    128      /* xml_<id> lines of settings.txt read */
+#define NG_PATCH_CHOICES    128      /* xml_<id> lines of settings.txt read, and as many patch_<id> lines */
 
 /* reading and writing the game: the loader's own functions (inject.c); each write is read back */
 struct ng_patch_io {

@@ -33,6 +33,7 @@ static uint32_t fsr3_resolve_flags, fsr3_resolves;
 static uint64_t fsr3_skeys_dm;
 static int fsr3_cost_set = -1, fsr3_pan_set; /* the settings fsr3_cost (< 0: 0) and pan_fix for the next session */
 static int fsr3_ui_set; /* the next session: 1 a UI layer the loader named and ui_masks 1; 2 the layer, ui_masks 0 */
+static int fsr3_no120;  /* the next session: the launch's answer says the screen offers no 120 Hz (common/ng_launch.h) */
 static uint64_t fsr3_resolve_masks;              /* the last resolve's binding 9 (the UI masks' buffer) */
 static uint32_t fsr3_resolve_ui[3];              /* ... and its block's mask_b, mask_a, ui */
 
@@ -144,6 +145,8 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
     l.handle = 2;
     l.attribute[1] = (uint64_t)width << 32, l.attribute[2] = height;
     l.attribute[4] = 0x8000000022000000ull; /* 8 bits a channel */
+    if (fsr3_no120) /* 120 Hz asked for, the screen offers none: a 120 Hz mode runs as 30 to 60 (core.h mode_run) */
+        l.hz_want = 1, l.hz_asked = 2, l.hz_supported = 0, l.hz_rc = -1;
     uint8_t *mem[8];
     for (uint32_t i = 0; i < blocks; i++) {
         mem[i] = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -188,7 +191,7 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
         motion_words[i] = 0x11110000u + (uint32_t)i;
     /* the render: 256 x 144, the smallest ps5-mvfg's FSR3 takes (MOTION's memory stays small beside it) */
     motion_words[1] = 0xc1d00000u, motion_words[2] = 63u | 143u << 14;
-    const uint32_t gens = mode == 1 && blocks >= 6 ? 2 : 1;
+    const uint32_t gens = mode == 1 && blocks >= 6 && !fsr3_no120 ? 2 : 1;
     char want_active[256] = "Bmae", want_first[64] = "BaBbBb", want_idle[16] = "B";
     strcat(want_active, "Bib" "Bjb");
     strcat(want_active, gens == 2 ? "BkkcBkkd" : "BkcBkd");
@@ -488,6 +491,12 @@ static void fsr3_tests(struct session *t, const char *stub_path, const char *cor
     /* two added frames: the mode "40 to 120" with six blocks and a fast display */
     EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 6, 1, ~0ull, &motion_runs) > 800);
     EXPECT(motion_runs == 0 && t->s->fsr3_bytes > one && t->s->fsr3_bytes < 56ull << 20 && t->s->added_per_frame == 2);
+    /* the same on a screen that offers no 120 Hz (the launch's answer; the display measured fast all the same): the
+     * start runs as 30 to 60, one added frame, and the memory of one */
+    fsr3_no120 = 1;
+    EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 6, 1, ~0ull, &motion_runs) > 800);
+    EXPECT(motion_runs == 0 && t->s->fsr3_bytes == one && t->s->added_per_frame == 1);
+    fsr3_no120 = 0;
     /* the same two with every bit of the settings fsr3_cost and pan_fix that FSR3 reads (above: 0, the old way): his
      * groups side by side, the tables flushed as far as they reach, the shadow hold's passing bit */
     fsr3_cost_set = 3, fsr3_pan_set = 63;

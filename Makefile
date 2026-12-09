@@ -22,14 +22,15 @@ DEF_debug   := -DNG_DEBUG_BUILD
 
 SWITCH_SRC := switches/switches.def common/ng_switch.h common/ng_switch.c
 COMMON_C   := common/ng_switch.c
-PATCH_C    := loader/patch.c loader/xml.c games/patch_sets.c games/gta6/patches.c games/gta6/patches_gen.c
+PATCH_C    := loader/patch.c loader/xml.c games/patch_sets.c games/gta6/patches.c games/gta6/patches_gen.c \
+              games/gta6/patches_vipatch.c
 GAMETAB_C  := loader/gametab.c games/gametabs.c games/gta6/gametab_gen.c
-EXTRAS_C   := loader/hitch.c loader/preset.c loader/report.c
+EXTRAS_C   := loader/hitch.c loader/preset.c loader/report.c loader/screen.c
 LIFE_C     := loader/life.c loader/blackbox.c
 LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/lsfg.c loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/game.c $(COMMON_C) $(PATCH_C) \
               $(GAMETAB_C) loader/extras.c $(EXTRAS_C)
 
-.PHONY: all test test-inject gen ngsc shaders core loader check-release clean gen-patches gen-gametab
+.PHONY: all test test-inject gen ngsc shaders core loader check-release clean gen-patches gen-gametab gen-vipatch
 all: gen test shaders core test-inject loader check-release
 
 # --- generated files ---
@@ -154,7 +155,7 @@ $(foreach f,$(FLAVOURS),$(eval $(call GAMETAB_TEST,$(f))))
 # (VIPATCH_DIR=<VI-Patch tree> also decodes VI-Patch's own tab with the same reader)
 $(BUILD)/host/gametab_gen_test.ok: tests/host/gametab_gen_test.py tools/gen_gametab.py games/gta6/gametab_gen.c \
                                    games/gta6/gametab.py games/gta6/gametab_vipatch.py games/gta6/gametab_caves.S \
-                                   games/gta6/patches_gen.c switches/switches.def
+                                   games/gta6/patches_gen.c games/gta6/patches_vipatch.c switches/switches.def
 	@mkdir -p $(@D)
 	$(PY) tests/host/gametab_gen_test.py switches/switches.def games/gta6 games/gta6/gametab_gen.c
 	@touch $@
@@ -192,6 +193,13 @@ gen-patches:
 	@test -n "$(SWORD_DIR)" || { echo "set SWORD_DIR (ps5-mvfg's tree)"; exit 1; }
 	$(PY) tools/gen_patches.py $(SWORD_DIR)/native/one/game_patches.h $(SWORD_DIR)/patches/PPSA38500.xml \
 	    games/gta6/patches_gen.c tools/patch_sites.txt $(if $(wildcard games/gta6/patch_stock.txt),--stock games/gta6/patch_stock.txt)
+
+# games/gta6/patches_vipatch.c again from VI-Patch's tree (VIPATCH_SRC = its src/) and a memory dump of the game
+# version (DUMP_DIR: code_0.bin, data_8f6c000.bin, bss_e7c5000.bin), which every line's shipped bytes are checked
+# against; the file is kept in this tree
+gen-vipatch:
+	@test -n "$(VIPATCH_SRC)" -a -n "$(DUMP_DIR)" || { echo "set VIPATCH_SRC (VI-Patch's src/) and DUMP_DIR"; exit 1; }
+	$(PY) tools/gen_vipatch.py $(VIPATCH_SRC) games/gta6/patches_gen.c $(DUMP_DIR) games/gta6/patches_vipatch.c
 
 # --- shaders ---
 # PSBC_DIR = the built opengnm-psbc tree (docs/TOOLCHAIN.md): it holds libpsbc.a and libpsbc/psbc_compile.h

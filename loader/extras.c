@@ -26,12 +26,35 @@ static long long sampled_at;
 static const struct ng_game *game_seen;
 static char report_said[160];
 
-int ng_extras_model(void)
+static int as_base; /* the setting as_base as settings.txt said it at this game's start (ng_extras_start) */
+
+static int real_model(void)
 {
     static int model = -1;
     if (model < 0)
         model = ng_patch_model((long long)sceKernelGetDirectMemorySize());
     return model;
+}
+
+int ng_extras_model(void)
+{
+    return ng_model_as(real_model(), as_base);
+}
+
+void ng_extras_start(void)
+{
+    struct ng_cfg now;
+    ng_settings_read(NG_SETTINGS_PATH, &now); /* no preset sets as_base: the file alone says it; the default without one */
+    as_base = NG_SW(&now, as_base);
+}
+
+/* the console for status.txt and the report */
+static const char *console_name(void)
+{
+    const int model = real_model();
+    return model == NG_MODEL_PRO ? (as_base ? "PS5 Pro acting as a base PS5" : "PS5 Pro")
+           : model == NG_MODEL_BASE ? "base PS5"
+                                    : "not known";
 }
 
 /* the settings file as it is now, the preset applied: for the report and for report=1 while no game runs */
@@ -45,9 +68,7 @@ static struct ng_once report_once; /* report=1: one request, one report (loader/
 static void report(const struct ng_cfg *cfg)
 {
     static char head[4096];
-    const int model = ng_extras_model();
-    int n = snprintf(head, sizeof head, "console: %s (direct memory %lld MiB)\n",
-                     model == NG_MODEL_PRO ? "PS5 Pro" : model == NG_MODEL_BASE ? "base PS5" : "not known",
+    int n = snprintf(head, sizeof head, "console: %s (direct memory %lld MiB)\n", console_name(),
                      (long long)sceKernelGetDirectMemorySize() >> 20);
     for (unsigned i = 0; i < ng_game_count; i++)
         if (!game_seen || ng_games[i] == game_seen)
@@ -110,11 +131,26 @@ void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s
     }
 }
 
+/* n characters in the buffer and a part's length after them, which may run past cap: what the buffer holds then
+ * (snprintf's cut text, cap - 1 characters) */
+static int add(int n, int part, size_t cap)
+{
+    return part <= 0 ? n : (size_t)n + (size_t)part < cap ? n + part : (int)cap - 1;
+}
+
 int ng_extras_status(char *out, size_t cap)
 {
-    int n = ng_preset_status(out, cap);
-    n += ng_hitch_status(out + n, cap - (size_t)n);
-    n += ng_heat_status(out + n, cap - (size_t)n);
+    int n = snprintf(out, cap, "console=%s (direct memory %lld MiB)%s\n", console_name(),
+                     (long long)sceKernelGetDirectMemorySize() >> 20,
+                     real_model() == NG_MODEL_PRO && as_base
+                         ? "; as_base=1: NG's choices and the game's graphics as a base PS5's, the GPU and memory still a Pro's"
+                         : "");
+    if (n < 0 || (size_t)n >= cap)
+        n = 0, out[0] = 0;
+    /* each part's length kept inside cap: a part cut short by snprintf returns more than it wrote */
+    n = add(n, ng_preset_status(out + n, cap - (size_t)n), cap);
+    n = add(n, ng_hitch_status(out + n, cap - (size_t)n), cap);
+    n = add(n, ng_heat_status(out + n, cap - (size_t)n), cap);
     if (report_said[0] && (size_t)n + strlen(report_said) < cap)
         n += snprintf(out + n, cap - (size_t)n, "%s", report_said);
     static const char stuck_text[] = "report_setting=report=1 could NOT be set back to 0 in settings.txt (8 KiB or more, or not "

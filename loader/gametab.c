@@ -17,14 +17,19 @@
  * zeroed before its read, and the rows are written only when FGNG's hook, read before and after the rows, still
  * jumps to FGNG's code.
  *
- * The game's Graphics rows (menu_graphics = 1, off by default). The game's "Graphics" settings page has no tab on PS5.
- * With the switch on, the loader gives FGNG's tab that page id while the game runs, so the game's page build puts its
- * own Graphics rows into the tab below FGNG's rows. Every row of a page comes from the game's row pool, and a full
- * pool stops the game when the page is built. So the loader first takes one of the game's two Graphics structures (80
- * rows) off the page, and it changes the page words only when it has read the pool: it must hold FGNG's rows, the
- * Graphics rows that are left (GRAPHICS_ROWS in games/gta6/gametab.py) and a margin, and no row may be in use, which
- * means the Settings menu is closed. Otherwise status.txt says why it waits or refuses. Right after each build of the
- * page it reads the pool again: when more rows are in use than it counted, it gives the tab FGNG's own page back.
+ * The second tab "FGNG Graphics" (menu_graphics = 1, off by default). The game's "Graphics" settings page has no tab
+ * on PS5. With the switch on, the tab piece adds a second tab with that page id once the loader sets the code's word
+ * GTAB, so the game's page build puts its own Graphics rows there; FGNG's rows stay in the tab "FGNG". Every row of a
+ * page comes from the game's row pool, and a full pool stops the game when the page is built. The Settings screen
+ * builds one page at a time and frees the rows of the one before (games/gta6/gametab.py), so the pool must hold the
+ * largest page. At the launch stop, while the game has not made its pool yet, the loader puts in a patch that makes
+ * it 3 times larger (80 rows on the console). While the game runs it reads the pool: when it holds the whole Graphics
+ * page and a margin, the tab shows the whole page; when it holds only the page without the game's first Graphics
+ * structure (80 rows), the loader takes that structure off the page first; when it holds less, it refuses. It turns
+ * the tab on only while no row is in use, which means the Settings menu is closed. Otherwise status.txt says why it
+ * waits or refuses. After each build of the Graphics page it reads the pool again (status.txt says how many rows the
+ * page took): when more rows are in use than it counted, it turns the tab off again (GTAB = 2, kept for the game's
+ * life). The tab comes and goes at the next opening of the Settings menu, when the game builds its tab list.
  */
 #include <fcntl.h>
 #include <stdio.h>
@@ -58,17 +63,29 @@ static struct {
     unsigned too_many; /* ticks left because more than 2 rows changed since the tick before */
     unsigned lost; /* menu changes not taken yet when the page was built again: the settings went back in */
     uint32_t calls, calls_seen, tabs;
-    /* the game's Graphics rows (menu_graphics = 1) */
+    /* the second tab "FGNG Graphics" (menu_graphics = 1) */
     int graphics; /* NG_GR_* */
+    int graphics_whole; /* with the whole Graphics page (the pool is large enough), else without its first structure */
     char graphics_why[240];
-    uint32_t graphics_calls; /* the page count when the Graphics rows went on, or at the last look after a build */
-    uint32_t graphics_used;  /* rows of the pool in use at the first look after the last build with them; ~0 none yet */
+    uint32_t gcalls, gtabs; /* the code's counts at the last look: builds of the Graphics page, second tabs added */
+    uint32_t graphics_used; /* the most rows of the pool seen in use right after a build of the Graphics page; ~0 none */
+    int grow; /* NG_GROW_*: the larger pool asked for at the launch stop */
+    uint32_t grow_rows; /* NG_GROW_LATE: the rows the pool already held at the stop */
+    char grow_why[200];
     /* the game's row pool at the last look: 0 not read, 1 not as NG reads it, 2 read */
     int pool_state;
     uint32_t pool_rows, pool_used, pool_used_max, pool_size_seen, pool_mark_seen;
 } S;
 
 enum { NG_GR_OFF, NG_GR_WAIT, NG_GR_ON, NG_GR_REFUSED, NG_GR_TURNED_OFF };
+/* the larger pool: not asked (menu_graphics = 0, or menu_page = 1), put in at the stop, the pool was made before the
+ * stop, refused; a later run of the loader found it in, or not */
+enum { NG_GROW_NONE, NG_GROW_IN, NG_GROW_LATE, NG_GROW_REFUSED, NG_GROW_SEEN, NG_GROW_NOT_SEEN };
+/* the code's four words for the second tab (struct ng_gametab gwords_at): GTAB is 0 (no tab), 1 (the tab) or 2 (turned
+ * off by the loader, for the game's life) */
+enum { GW_TAB, GW_CALLS, GW_LAST, GW_TABS, GW_WORDS };
+#define GTAB_ON 1u
+#define GTAB_TURNED_OFF 2u
 
 static uint8_t buf[NG_GT_BUF], zero[4096], have[4096];
 
@@ -160,19 +177,20 @@ const char *ng_gametab_other_mod(const struct ng_game *game, const struct ng_pat
     return NULL;
 }
 
-/* The layouts (S.route): 0 = FGNG's own tab, 1 = a section of the game's Display tab (menu_page = 1), 2 = FGNG's own
- * tab with the game's Graphics page id (menu_graphics = 1), which the loader switches to only while the game runs.
- * A piece goes in at the launch unless it belongs to another layout; the Graphics pieces never do */
+/* The layouts (S.route): 0 = FGNG's own tab (and with menu_graphics = 1 the second tab), 1 = a section of the game's
+ * Display tab (menu_page = 1). A piece goes in with the rest at the launch unless it belongs to another layout; the
+ * game's words for the second tab never do (the Graphics word is written while the game runs, the larger pool's patch
+ * on its own) */
 static int at_launch(const struct ng_gametab_chunk *c, int route)
 {
-    if (c->route == NG_GT_GRAPHICS)
+    if (c->route == NG_GT_GRAPHICS || c->route == NG_GT_CAPACITY)
         return 0;
     return !(c->route == NG_GT_OWN_TAB && route == 1);
 }
 
 static uint32_t page_of(const struct ng_gametab *t, int route)
 {
-    return route == 1 ? t->page_display : route == 2 ? t->page_graphics : t->page_own;
+    return route == 1 ? t->page_display : t->page_own;
 }
 
 /* every piece for this base, code place and layout, with the rows' values filled in, as patch lines */
@@ -243,6 +261,7 @@ static void begin(const struct ng_patch_io *io)
         ng_cfg_defaults(&S.cfg);
     S.ran = 1;
     S.io = *io;
+    S.graphics_used = ~0u;
 }
 
 /* where the code goes: first the places NG's own two pieces will take at the probe (the same search on the same
@@ -278,6 +297,42 @@ static uint32_t code_place(const struct ng_game *game, const struct ng_gametab *
         snprintf(why, cap, "no room for its %u bytes of code in the game's code padding beside NG's own pieces (other "
                            "mods use it)", t->code_bytes);
     return at;
+}
+
+/* The larger row pool for the whole Graphics page (menu_graphics = 1), in the launch stop, on its own: whatever
+ * happens to it, FGNG's rows stay. Only while the pool pointer reads 0 (the game has not made its pool yet); the
+ * patch's line must hold the game's bytes. Whether the game takes it is read later, from the pool itself */
+static void grow_at_launch(const struct ng_gametab *t, const struct ng_patch_io *io)
+{
+    uint64_t q = 1;
+    if (!t->pool_at || io->rd(io->pid, io->base + t->pool_at, &q, 8) != 0) {
+        S.grow = NG_GROW_REFUSED;
+        snprintf(S.grow_why, sizeof S.grow_why, "the game's pool pointer could not be read");
+        return;
+    }
+    if (q) {
+        uint32_t rows = 0;
+        S.grow = NG_GROW_LATE;
+        S.grow_rows = io->rd(io->pid, q + 0x0C, &rows, 4) == 0 ? rows : 0;
+        return;
+    }
+    struct ng_patch_line line[4];
+    unsigned n = 0;
+    for (unsigned i = 0; i < t->chunks && n < 4; i++) {
+        const struct ng_gametab_chunk *c = &t->chunk[i];
+        if (c->route == NG_GT_CAPACITY && c->kind == NG_GT_GAME && c->was)
+            line[n++] = (struct ng_patch_line){ c->at, c->bytes, c->was, c->now };
+    }
+    char why[160];
+    const struct ng_patch_def def = { "game_menu_pool", "a larger row pool for the game's Settings pages (the whole "
+                                      "Graphics page in the tab FGNG Graphics)", "NG", 0, 1, (uint16_t)n, line };
+    const int r = n ? ng_patch_apply_def(io, &def, why, sizeof why) : 3;
+    if (r == 3) {
+        S.grow = NG_GROW_REFUSED;
+        snprintf(S.grow_why, sizeof S.grow_why, "%s", n ? why : "this game's table has no line for it");
+        return;
+    }
+    S.grow = NG_GROW_IN;
 }
 
 void ng_gametab_launch(const struct ng_game *game, const struct ng_patch_io *io, uint32_t stub_bytes, uint32_t apply_bytes)
@@ -320,8 +375,11 @@ void ng_gametab_launch(const struct ng_game *game, const struct ng_patch_io *io,
     if (NG_SW(&S.cfg, menu_graphics)) {
         S.graphics = S.route ? NG_GR_REFUSED : NG_GR_WAIT;
         snprintf(S.graphics_why, sizeof S.graphics_why, "%s",
-                 S.route ? "refused: menu_page=1 puts FGNG's rows on the Display tab, and it wins over menu_graphics=1"
+                 S.route ? "refused: menu_page=1 puts FGNG's rows on the Display tab with no tab hook, and it wins over "
+                           "menu_graphics=1"
                          : "waiting: the game's row pool was not read yet");
+        if (!S.route)
+            grow_at_launch(t, io);
     }
 #undef NO
 }
@@ -345,26 +403,19 @@ void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io)
         return;
     if (io->rd(io->pid, io->base + tab->at, site, tab->bytes) != 0)
         return;
-    int route = !memcmp(site, tab->was, tab->bytes);
-    uint32_t page_word = 0;
-    if (!route && io->rd(io->pid, io->base + t->page_word_at, &page_word, 4) == 0 && page_word == t->page_graphics)
-        route = 2; /* an earlier run turned the game's Graphics rows on */
+    const int route = !memcmp(site, tab->was, tab->bytes);
     static struct ng_patch_line line[NG_GT_CHUNKS];
     unsigned lines = 0;
     if (build(t, io->base, at, route, line, &lines) != 0)
         return;
     for (unsigned i = 0, k = 0; i < t->chunks; i++) {
         const struct ng_gametab_chunk *c = &t->chunk[i];
-        if (c->route == NG_GT_GRAPHICS && route == 2) { /* the game's words NG changed with the Graphics rows */
-            if (c->bytes > sizeof have || io->rd(io->pid, io->base + c->at, have, c->bytes) != 0 || memcmp(have, c->now, c->bytes))
-                return;
-            continue;
-        }
         if (!at_launch(c, route))
             continue;
         const struct ng_patch_line *l = &line[k++];
-        if (c->kind == NG_GT_VALUES || (t->calls_at >= c->at && t->calls_at < c->at + c->bytes))
-            continue; /* the values are the player's, the counters and the context the code's */
+        if (c->kind == NG_GT_VALUES || (t->calls_at >= c->at && t->calls_at < c->at + c->bytes) ||
+            (t->gwords_at >= c->at && t->gwords_at < c->at + c->bytes))
+            continue; /* the values are the player's, the counters, the context and the second tab's words the code's */
         if (l->bytes > sizeof have || io->rd(io->pid, io->base + l->at, have, l->bytes) != 0 || memcmp(have, l->now, l->bytes))
             return;
     }
@@ -379,14 +430,35 @@ void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io)
     S.code_at = at;
     S.added = 1;
     snprintf(S.why, sizeof S.why, "put in by an earlier run of the loader");
-    if (route == 2) {
-        S.graphics = NG_GR_ON;
-        S.graphics_calls = S.calls;
-        S.graphics_used = ~0u;
-        snprintf(S.graphics_why, sizeof S.graphics_why, "on: an earlier run of the loader put the game's Graphics rows in");
-    } else if (route == 0 && NG_SW(&S.cfg, menu_graphics)) {
-        S.graphics = NG_GR_WAIT;
-        snprintf(S.graphics_why, sizeof S.graphics_why, "waiting: the game's row pool was not read yet");
+    /* the second tab as an earlier run left it: its word GTAB, and the game's words */
+    uint32_t w[GW_WORDS] = { 0 };
+    S.graphics_used = ~0u;
+    if (route == 0 && io->rd(io->pid, io->base + t->gwords_at, w, sizeof w) == 0) {
+        S.gcalls = w[GW_CALLS], S.gtabs = w[GW_TABS];
+        if (w[GW_TAB] == GTAB_ON) {
+            S.graphics = NG_GR_ON;
+            S.graphics_whole = 1;
+            for (unsigned i = 0; i < t->chunks; i++) {
+                const struct ng_gametab_chunk *c = &t->chunk[i];
+                if (c->route == NG_GT_GRAPHICS && (c->bytes > sizeof have || io->rd(io->pid, io->base + c->at, have, c->bytes) != 0 ||
+                                                    !memcmp(have, c->now, c->bytes)))
+                    S.graphics_whole = 0;
+            }
+            snprintf(S.graphics_why, sizeof S.graphics_why, "on: an earlier run of the loader turned the tab \"%s\" on (%s)",
+                     t->graphics_tab_title, S.graphics_whole ? "the whole Graphics page" : "without the game's first Graphics structure");
+        } else if (w[GW_TAB] == GTAB_TURNED_OFF) {
+            S.graphics = NG_GR_TURNED_OFF;
+            snprintf(S.graphics_why, sizeof S.graphics_why, "turned off by an earlier run of the loader (a build of the "
+                     "Graphics page took more rows than counted): it stays off until the game starts again");
+        } else if (NG_SW(&S.cfg, menu_graphics)) {
+            S.graphics = NG_GR_WAIT;
+            snprintf(S.graphics_why, sizeof S.graphics_why, "waiting: the game's row pool was not read yet");
+        }
+    }
+    for (unsigned i = 0; i < t->chunks; i++) { /* the larger pool: only the launch puts it in */
+        const struct ng_gametab_chunk *c = &t->chunk[i];
+        if (c->route == NG_GT_CAPACITY && c->bytes <= sizeof have && io->rd(io->pid, io->base + c->at, have, c->bytes) == 0)
+            S.grow = !memcmp(have, c->now, c->bytes) ? NG_GROW_SEEN : S.graphics != NG_GR_OFF ? NG_GROW_NOT_SEEN : S.grow;
     }
 }
 
@@ -562,42 +634,31 @@ static void pool_look(const struct ng_gametab *t)
 
 #define GR_WHY(...) snprintf(S.graphics_why, sizeof S.graphics_why, __VA_ARGS__)
 
-/* FGNG's page words back to FGNG's own page (the game's structure stays off the page: that only leaves rows out) */
-static void graphics_off(const struct ng_gametab *t)
+/* the code's words for the second tab; a zeroed buffer, so an empty copy reads as all 0 */
+static int gwords_read(const struct ng_gametab *t, uint32_t w[GW_WORDS])
 {
-    unsigned failed = 0;
-    for (unsigned p = 0; p < t->pages; p++) {
-        uint32_t w = 0;
-        if (S.io.rd(S.io.pid, S.io.base + t->page_at[p], &w, 4) == 0 && w == t->page_own)
-            continue;
-        failed += S.io.wr(S.io.pid, S.io.base + t->page_at[p], &t->page_own, 4) != 0;
-    }
-    S.route = 0;
-    if (failed)
-        { /* added behind the text: the buffer may not be its own %s source */
-            const size_t had = strlen(S.graphics_why);
-            snprintf(S.graphics_why + had, sizeof S.graphics_why - had, "; %u of FGNG's page words could not be written back",
-                     failed);
-        }
+    memset(w, 0, GW_WORDS * sizeof w[0]);
+    return S.io.rd(S.io.pid, S.io.base + t->gwords_at, w, GW_WORDS * sizeof w[0]);
 }
 
-/* the Settings menu is closed and the pool has room: the game's structure leaves the page, then FGNG's page words get
- * the Graphics page. In that order, a page the game builds while the words change never takes more rows than with
- * all of them changed. Every word is read first and must be as the launch left it (or, for the game's own words,
- * already NG's); a game that stops answering in between leaves everything for a later tick */
-static void graphics_on(const struct ng_gametab *t)
+/* GTAB to `v`: the tab piece reads it each time the game builds its tab list (the Settings menu opens) */
+static int gtab_set(const struct ng_gametab *t, uint32_t v)
+{
+    uint32_t back = ~v;
+    return S.io.wr(S.io.pid, S.io.base + t->gwords_at + 4 * GW_TAB, &v, 4) == 0 &&
+                   S.io.rd(S.io.pid, S.io.base + t->gwords_at + 4 * GW_TAB, &back, 4) == 0 && back == v
+               ? 0
+               : -1;
+}
+
+/* the Settings menu is closed and the pool has room. Without room for the whole page the game's first Graphics
+ * structure leaves the page first (with room, it is put back if an earlier run of the loader had taken it off: no
+ * Graphics page is alive while GTAB is not 1 and the menu is closed). Then GTAB = 1. Every game word is read first and
+ * must hold the game's bytes or NG's; a game that stops answering in between leaves everything for a later tick */
+static void graphics_on(const struct ng_gametab *t, int whole)
 {
     uint8_t now[16];
-    uint32_t w[3 * NG_GT_ROWS];
-    if (t->pages > sizeof w / sizeof w[0]) {
-        S.graphics = NG_GR_REFUSED;
-        GR_WHY("refused: more page words than the loader takes");
-        return;
-    }
-    memset(w, 0, sizeof w);
-    int game_ok = 1;
-    if (!hook_answers(t))
-        return;
+    int ok = 1, any = 0;
     for (unsigned i = 0; i < t->chunks; i++) {
         const struct ng_gametab_chunk *c = &t->chunk[i];
         if (c->route != NG_GT_GRAPHICS)
@@ -605,68 +666,97 @@ static void graphics_on(const struct ng_gametab *t)
         memset(now, 0, sizeof now);
         if (c->kind != NG_GT_GAME || !c->was || c->bytes > sizeof now || S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) != 0)
             return;
-        game_ok &= !memcmp(now, c->was, c->bytes) || !memcmp(now, c->now, c->bytes);
+        ok &= !memcmp(now, c->was, c->bytes) || !memcmp(now, c->now, c->bytes);
+        any = 1;
     }
-    for (unsigned p = 0; p < t->pages; p++)
-        if (S.io.rd(S.io.pid, S.io.base + t->page_at[p], &w[p], 4) != 0)
-            return;
     if (!hook_answers(t))
         return; /* the reads may be an empty copy */
-    if (!game_ok) {
+    if (!any || !ok) {
         S.graphics = NG_GR_REFUSED;
-        GR_WHY("refused: the game's words that take its first Graphics structure off the page hold neither the game's "
-               "bytes nor NG's (another mod?)");
+        GR_WHY("refused: %s", any ? "the game's word that takes its first Graphics structure off the page holds neither "
+                                    "the game's bytes nor NG's (another mod?)"
+                                  : "this game's table has no word for the game's first Graphics structure");
         return;
     }
-    for (unsigned p = 0; p < t->pages; p++)
-        if (w[p] != t->page_own) {
-            S.graphics = NG_GR_REFUSED;
-            GR_WHY("refused: FGNG's page word at %#x holds %#x, not FGNG's page", t->page_at[p], w[p]);
-            return;
-        }
     for (unsigned i = 0; i < t->chunks; i++) {
         const struct ng_gametab_chunk *c = &t->chunk[i];
         if (c->route != NG_GT_GRAPHICS)
             continue;
-        if (S.io.wr(S.io.pid, S.io.base + c->at, c->now, c->bytes) != 0) {
+        const uint8_t *want = whole ? c->was : c->now;
+        memset(now, 0, sizeof now);
+        if (S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) == 0 && !memcmp(now, want, c->bytes))
+            continue; /* already so */
+        memset(now, 0, sizeof now);
+        if (S.io.wr(S.io.pid, S.io.base + c->at, want, c->bytes) != 0 ||
+            S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) != 0 || memcmp(now, want, c->bytes)) {
+            S.io.wr(S.io.pid, S.io.base + c->at, c->now, c->bytes); /* off the page: that can only leave rows out */
             S.graphics = NG_GR_REFUSED;
             GR_WHY("refused: the game's word at %#x could not be written", c->at);
             return;
         }
     }
-    for (unsigned p = 0; p < t->pages; p++)
-        if (S.io.wr(S.io.pid, S.io.base + t->page_at[p], &t->page_graphics, 4) != 0) {
-            S.graphics = NG_GR_REFUSED;
-            GR_WHY("refused: FGNG's page word at %#x could not be written", t->page_at[p]);
-            graphics_off(t);
-            return;
-        }
-    S.route = 2;
+    if (gtab_set(t, GTAB_ON) != 0) {
+        gtab_set(t, 0);
+        S.graphics = NG_GR_REFUSED;
+        GR_WHY("refused: the code's word that adds the tab could not be written");
+        return;
+    }
     S.graphics = NG_GR_ON;
-    S.graphics_calls = S.calls;
+    S.graphics_whole = whole;
     S.graphics_used = ~0u;
-    GR_WHY("on: the game's Graphics rows are in the FGNG tab (the game's row pool holds %u rows; FGNG's %u and the "
-           "Graphics rows' %u at most)", S.pool_rows, t->rows, t->graphics_rows);
+    if (whole)
+        GR_WHY("on: the tab \"%s\" shows the whole Graphics page from the next opening of the Settings menu (the game's "
+               "row pool holds %u rows; the page takes %u at most)", t->graphics_tab_title, S.pool_rows, t->graphics_rows_full);
+    else
+        GR_WHY("on: the tab \"%s\" shows the Graphics page without the game's first Graphics structure from the next "
+               "opening of the Settings menu (the game's row pool holds %u rows, the whole page needs %u; without it the "
+               "page takes %u at most)", t->graphics_tab_title, S.pool_rows, t->graphics_rows_full + t->graphics_margin,
+               t->graphics_rows);
 }
 
-/* Once a tick, after a poll that found the game alive: the pool for status.txt; the Graphics rows turned on when the
- * pool has room, or checked after each build of FGNG's page */
+/* Once a tick, after a poll that found the game alive: the pool for status.txt; the second tab turned on when the
+ * pool has room and the Settings menu is closed, off when the setting says 0, and checked after each build of the
+ * Graphics page */
 static void graphics_step(const struct ng_gametab *t)
 {
+    uint32_t w0[GW_WORDS], w1[GW_WORDS];
+    int gw = gwords_read(t, w0) == 0;
     pool_look(t);
+    /* the words did not move while the pool was read: the pool holds the page built last (or nothing, closed) */
+    gw = gw && gwords_read(t, w1) == 0 && !memcmp(w0, w1, sizeof w0) && hook_answers(t);
+    if (gw)
+        S.gcalls = w1[GW_CALLS], S.gtabs = w1[GW_TABS];
+    if (!NG_SW(&S.cfg, menu_graphics)) {
+        if (S.graphics == NG_GR_ON && gw && w1[GW_TAB] == GTAB_ON) {
+            if (gtab_set(t, 0) == 0) {
+                S.graphics = NG_GR_OFF;
+                GR_WHY("off: menu_graphics=0; the tab \"%s\" goes at the next opening of the Settings menu",
+                       t->graphics_tab_title);
+            }
+        } else if (S.graphics == NG_GR_WAIT) {
+            S.graphics = NG_GR_OFF;
+            GR_WHY("off (menu_graphics=0)");
+        }
+        return;
+    }
+    if (S.graphics == NG_GR_OFF) { /* turned on in settings.txt while the game runs */
+        S.graphics = S.route ? NG_GR_REFUSED : NG_GR_WAIT;
+        GR_WHY("%s", S.route ? "refused: menu_page=1 puts FGNG's rows on the Display tab with no tab hook, and it wins "
+                               "over menu_graphics=1"
+                             : "waiting: the game's row pool was not read yet");
+    }
     if (S.graphics == NG_GR_ON) {
-        if (S.calls == S.graphics_calls || S.pool_state != 2)
+        if (!gw || S.pool_state != 2 || w1[GW_LAST] != t->page_graphics || !w1[GW_CALLS] || !S.pool_used)
             return;
-        /* built since the last look: the pool now holds FGNG's page (or the tab the player went on to) */
-        S.graphics_calls = S.calls;
-        S.graphics_used = S.pool_used;
-        const uint32_t most = t->rows + t->graphics_rows;
-        if (S.pool_used > most) {
+        /* the Graphics page was built last and is alive: every row in use is its own */
+        if (S.graphics_used == ~0u || S.pool_used > S.graphics_used)
+            S.graphics_used = S.pool_used;
+        const uint32_t most = S.graphics_whole ? t->graphics_rows_full : t->graphics_rows;
+        if (S.pool_used > most && gtab_set(t, GTAB_TURNED_OFF) == 0) {
             S.graphics = NG_GR_TURNED_OFF;
-            GR_WHY("turned off: right after a build of FGNG's page %u rows of the game's row pool were in use, more than "
-                   "the %u counted (FGNG's %u and the Graphics rows' %u): the tab has FGNG's own page again",
-                   S.pool_used, most, t->rows, t->graphics_rows);
-            graphics_off(t);
+            GR_WHY("turned off: right after a build of the Graphics page %u rows of the game's row pool were in use, more "
+                   "than the %u counted: the tab \"%s\" goes at the next opening of the Settings menu and stays off until "
+                   "the game starts again", S.pool_used, most, t->graphics_tab_title);
         }
         return;
     }
@@ -680,18 +770,20 @@ static void graphics_step(const struct ng_gametab *t)
             GR_WHY("waiting: the game's row pool is not made yet");
         return;
     }
-    const uint32_t need = t->rows + t->graphics_rows + t->graphics_margin;
-    if (S.pool_rows < need) {
+    const uint32_t part = t->graphics_rows + t->graphics_margin, whole = t->graphics_rows_full + t->graphics_margin;
+    if (S.pool_rows < part || S.pool_rows < t->rows + t->graphics_margin) {
         S.graphics = NG_GR_REFUSED;
-        GR_WHY("refused: the game's row pool holds %u rows; FGNG's %u, the Graphics rows' %u at most and %u kept free "
-               "need %u", S.pool_rows, t->rows, t->graphics_rows, t->graphics_margin, need);
+        GR_WHY("refused: the game's row pool holds %u rows; the Graphics page without its first structure takes %u at "
+               "most, and %u are kept free", S.pool_rows, t->graphics_rows, t->graphics_margin);
         return;
     }
     if (S.pool_used) {
         GR_WHY("waiting for the Settings menu to close (%u rows of the game's row pool in use)", S.pool_used);
         return;
     }
-    graphics_on(t);
+    if (!gw)
+        return;
+    graphics_on(t, S.pool_rows >= whole);
 }
 
 #undef GR_WHY
@@ -798,11 +890,12 @@ int ng_gametab_status(char *out, size_t cap)
     else if (!S.added)
         n = snprintf(out, cap, "game_menu=not added: %s\n", S.why);
     else {
-        char where[128];
+        char where[160];
         if (S.route == 1)
             snprintf(where, sizeof where, "on the game's Display tab (menu_page=1)");
-        else if (S.route == 2)
-            snprintf(where, sizeof where, "in its own tab \"%s\" with the game's Graphics rows (menu_graphics=1)", S.tab->tab_title);
+        else if (S.graphics == NG_GR_ON)
+            snprintf(where, sizeof where, "in its own tab \"%s\", with a second tab \"%s\" for the game's Graphics page "
+                     "(menu_graphics=1)", S.tab->tab_title, S.tab->graphics_tab_title);
         else
             snprintf(where, sizeof where, "in its own tab \"%s\"", S.tab->tab_title);
         n = snprintf(out, cap,
@@ -832,13 +925,36 @@ int ng_gametab_status(char *out, size_t cap)
             n += m;
         }
         if (n > 0 && (size_t)n < cap) {
-            if (S.graphics == NG_GR_OFF)
-                m = snprintf(out + n, cap - (size_t)n, "game_menu_graphics=off (menu_graphics=0)\n");
-            else if (S.graphics == NG_GR_ON && S.graphics_used != ~0u)
-                m = snprintf(out + n, cap - (size_t)n, "game_menu_graphics=%s; %u rows of the pool were in use right after the "
-                             "last build of FGNG's page\n", S.graphics_why, S.graphics_used);
+            char seen[200] = "";
+            if (S.gcalls || S.gtabs || S.graphics_used != ~0u)
+                snprintf(seen, sizeof seen, "; the Graphics page built %u time%s, the tab added %u time%s%s", S.gcalls,
+                         S.gcalls == 1 ? "" : "s", S.gtabs, S.gtabs == 1 ? "" : "s",
+                         S.graphics_used != ~0u ? ", at most " : "");
+            if (S.graphics_used != ~0u && strlen(seen) + 64 < sizeof seen)
+                snprintf(seen + strlen(seen), sizeof seen - strlen(seen), "%u rows of the pool in use right after its builds",
+                         S.graphics_used);
+            m = snprintf(out + n, cap - (size_t)n, "game_menu_graphics=%s%s\n",
+                         S.graphics_why[0] ? S.graphics_why : "off (menu_graphics=0)", seen);
+            if (m < 0 || (size_t)m >= cap - (size_t)n)
+                m = 0;
+            n += m;
+        }
+        if (n > 0 && (size_t)n < cap && S.grow != NG_GROW_NONE) {
+            /* the larger pool, and the answer to console probe L1: was the pool made before NG's launch stop? */
+            if (S.grow == NG_GROW_IN)
+                m = snprintf(out + n, cap - (size_t)n, "game_menu_pool_start=the pool was not made yet at NG's launch stop: "
+                             "the patch for a pool %u times larger was put in (game_menu_pool= says what the game made)\n",
+                             S.tab->pool_grow_times);
+            else if (S.grow == NG_GROW_LATE)
+                m = snprintf(out + n, cap - (size_t)n, "game_menu_pool_start=the game had made its pool before NG's launch "
+                             "stop (%u rows): not changed\n", S.grow_rows);
+            else if (S.grow == NG_GROW_REFUSED)
+                m = snprintf(out + n, cap - (size_t)n, "game_menu_pool_start=refused: %s\n", S.grow_why);
+            else if (S.grow == NG_GROW_SEEN)
+                m = snprintf(out + n, cap - (size_t)n, "game_menu_pool_start=an earlier run of the loader put the patch for a "
+                             "larger pool in at the launch stop\n");
             else
-                m = snprintf(out + n, cap - (size_t)n, "game_menu_graphics=%s\n", S.graphics_why);
+                m = snprintf(out + n, cap - (size_t)n, "game_menu_pool_start=the patch for a larger pool is not in this game\n");
             if (m < 0 || (size_t)m >= cap - (size_t)n)
                 m = 0;
             n += m;

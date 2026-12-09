@@ -7,10 +7,12 @@
 Every USER switch with an NG_MENU line becomes a row of the one section "FGNG Settings", then every TUNE one. The
 game dir holds gametab.py (NG's choices and NG's own reading of the game) and gametab_vipatch.py with
 gametab_caves.S (how the game takes rows and adds a tab: derived from VI-Patch, see there). The output is one C file
-with every piece the loader writes at the game's start (loader/gametab.c): the row records, the row blocks, the tab
-definition, the lookup tables, the texts, the code pieces and the three hooks. Pointers in the file are offsets from
-the game's base (the loader adds the base); pointers into the code, the code's rel32 fields to anything outside it
-and the hooks' rel32 are listed, because the loader puts the code where it finds room. The output is kept in the tree.
+with every piece the loader writes at the game's start (loader/gametab.c): the row records, the row blocks, the two
+tab definitions (FGNG's, and "FGNG Graphics" for the game's Graphics page, added only while the loader turns it on),
+the lookup tables, the texts, the code pieces and the three hooks, and the game's own words NG changes for the second
+tab. Pointers in the file are offsets from the game's base (the loader adds the base); pointers into the code, the
+code's rel32 fields to anything outside it and the hooks' rel32 are listed, because the loader puts the code where it
+finds room. The output is kept in the tree.
 """
 import json
 import os
@@ -106,7 +108,8 @@ def rows_of(switches, menus, game):
 
 def texts_of(rows, game):
     """(key string, text) in the order of the key list"""
-    t = [("ng_tab", game["TAB_TITLE"]), ("ng_sec_fgng", game["SECTION_TITLE"])]
+    t = [("ng_tab", game["TAB_TITLE"]), ("ng_sec_fgng", game["SECTION_TITLE"]),
+         ("ng_tab_graphics", game["GRAPHICS_TAB_TITLE"])]
     for r in rows:
         t.append((f"ng_{r['name']}", r["label"]))
         t.append((f"ng_{r['name']}_desc", r["desc"]))
@@ -167,7 +170,10 @@ def tool(name):
 
 
 CONSTANTS = ("NKEYS", "TABDEF_BYTES", "TAB_LIST_CURRENT", "TAB_FRAME_REMEMBERED", "TAB_OBJECT_BYTES", "CTX_R12_WORD",
-             "NROWS", "BLOCK_BYTES")
+             "NROWS", "BLOCK_BYTES", "GRAPHICS_PAGE")
+# the second tab's words (writable, zero at the start): GTAB (the loader sets it to turn the tab "FGNG Graphics" on),
+# GCALLS (builds of the Graphics page), LAST_PAGE (the page built last), GTABS (second tabs added)
+GWORDS = ("GTAB", "GCALLS", "LAST_PAGE", "GTABS")
 
 
 def assemble(src, syms, origin, scratch):
@@ -250,10 +256,10 @@ def build(table, gamedir):
     # --- the writable places: counters, then the context with its stacks; the values; the row blocks ---
     stack = max(STACK_KEEP, game["STACK_MIN"], 8 * n)
     ctx_bytes = (vi["CTX_USED"] + stack + 15) // 16 * 16
-    bss = place_data([("ctx", 16 + ctx_bytes, 16), ("values", 4 * n, 8), ("blocks", vi["BLOCK_BYTES"] * n, 8)],
-                     game["BSS"])
+    bss = place_data([("ctx", 16 + ctx_bytes, 16), ("values", 4 * n, 8), ("blocks", vi["BLOCK_BYTES"] * n, 8),
+                      ("gwords", 4 * len(GWORDS), 8)], game["BSS"])
     calls, tabs, ctx = bss["ctx"], bss["ctx"] + 4, bss["ctx"] + 16
-    values, blocks = bss["values"], bss["blocks"]
+    values, blocks, gwords = bss["values"], bss["blocks"], bss["gwords"]
     for name, lo, hi in (("values", values, values + 4 * n), ("blocks", blocks, blocks + vi["BLOCK_BYTES"] * n)):
         if lo < ctx + ctx_bytes and ctx < hi:
             sys.exit(f"internal: {name} inside the context's {ctx_bytes:#x} bytes")
@@ -266,7 +272,8 @@ def build(table, gamedir):
     for _, t in texts:
         offs.append(len(strings))
         strings += t.encode("utf-8") + b"\0"
-    items = [("fields", 16 * len(vi["FIELDS"]) + 16, 8), ("tabdef", vi["TABDEF_BYTES"], 16), ("attr_vt", 24, 8),
+    items = [("fields", 16 * len(vi["FIELDS"]) + 16, 8), ("tabdef", vi["TABDEF_BYTES"], 16),
+             ("tabdef2", vi["TABDEF_BYTES"], 16), ("attr_vt", 24, 8),
              ("text_vt", 8 * vi["TEXT_VTABLE_SLOTS"], 8), ("keys", 4 * k, 8), ("objects", 16 * k, 8),
              ("strings", len(strings), 8), ("page", 4, 4)]
     items += [(f"rec{i}", vi["ROWREC_BYTES"], 8) for i in range(n)]
@@ -278,11 +285,12 @@ def build(table, gamedir):
         "TABS": tabs, "TABDEF": at["tabdef"], "TABDEF_BYTES": vi["TABDEF_BYTES"], "PAGE": at["page"],
         "TAB_LIST_CURRENT": vi["TAB_LIST_CURRENT"], "TAB_FRAME_REMEMBERED": vi["TAB_FRAME_REMEMBERED"],
         "TAB_OBJECT_BYTES": vi["TAB_OBJECT_BYTES"], "CTX": ctx, "CTX_R12_WORD": vi["CTX_R12_WORD"], "BLOCKS": blocks,
-        "NROWS": n, "BLOCK_BYTES": vi["BLOCK_BYTES"],
+        "NROWS": n, "BLOCK_BYTES": vi["BLOCK_BYTES"], "TABDEF2": at["tabdef2"], "GRAPHICS_PAGE": game["GRAPHICS_PAGE"],
         "GAME_ALLOC": g["alloc"], "GAME_TAB_CTOR": g["tab_ctor"], "GAME_TAB_VTABLE": g["tab_vtable"],
         "GAME_TAB_APPEND": g["tab_append"], "GAME_MEMBER_ADD": g["member_add"], "GAME_SETTINGS_INIT": g["settings_init"],
         "GAME_TEXT_BACK": g["text_back"],
     }
+    syms.update({w: gwords + 4 * i for i, w in enumerate(GWORDS)})
     origin = game["CODE_ORIGIN"]
     code, sym, rels = code_with_rels(os.path.join(gamedir, "gametab_caves.S"), syms, origin)
 
@@ -324,15 +332,18 @@ def build(table, gamedir):
         img.ptr(at["fields"] + 16 * j, word)
         img.put(at["fields"] + 16 * j + 8, struct.pack("<Q", off))
     img.put(at["fields"] + 16 * len(vi["FIELDS"]), bytes(16))
-    td, T = at["tabdef"], vi["TABDEF"]
-    img.ptr(td + T["ptr"], g["tab_def_ptr"])
-    img.put(td + 8, bytes(T["page"] - 8))
-    img.u32(td + T["page"], page)
-    img.u32(td + T["name"], joaat(game["TAB_NAME"]))
-    img.u32(td + T["title"], joaat("ng_tab"))
-    img.u32(td + T["unknown"], vi["TABDEF_UNKNOWN"])
-    img.put(td + T["unknown"] + 4, bytes(vi["TABDEF_BYTES"] - T["unknown"] - 4))
-    pages += [td + T["page"]]
+    T = vi["TABDEF"]
+    for td, pg, name, title in ((at["tabdef"], page, game["TAB_NAME"], "ng_tab"),
+                                (at["tabdef2"], game["GRAPHICS_PAGE"], game["GRAPHICS_TAB_NAME"], "ng_tab_graphics")):
+        img.ptr(td + T["ptr"], g["tab_def_ptr"])
+        img.put(td + 8, bytes(T["page"] - 8))
+        img.u32(td + T["page"], pg)
+        img.u32(td + T["name"], joaat(name))
+        img.u32(td + T["title"], joaat(title))
+        img.u32(td + T["unknown"], vi["TABDEF_UNKNOWN"])
+        img.put(td + T["unknown"] + 4, bytes(vi["TABDEF_BYTES"] - T["unknown"] - 4))
+    pages += [at["tabdef"] + T["page"]]  # the second tab keeps the Graphics page in every layout
+    img.put(gwords, bytes(4 * len(GWORDS)))
     img.u32(at["page"], page)
     pages += [at["page"]]
     img.cptr(at["attr_vt"], origin + sym["attr_has"])
@@ -375,27 +386,38 @@ def build(table, gamedir):
     chunks += runs(calls, ctx + ctx_bytes)
     chunks.append(dict(kind="VALUES", at=values, now=bytes(4 * n), ptrs=[], cptrs=[], rels=[], was=None, route="ALWAYS"))
     chunks += runs(blocks, blocks + vi["BLOCK_BYTES"] * n)
+    chunks += runs(gwords, gwords + 4 * len(GWORDS))
     chunks.append(dict(kind="CODE", at=origin, now=code, ptrs=[], cptrs=[], rels=rels, was=None, route="ALWAYS"))
     for h in hooks:
         chunks.append(dict(kind="HOOK", at=h["at"], now=h["now"], ptrs=[], cptrs=[], rels=[1], was=h["was"],
                            name=h["name"], vipatch=h["vipatch"], route="OWN_TAB" if h["name"] == "tab" else "ALWAYS"))
-    # the game's Graphics rows (menu_graphics = 1): words of the game's own data, written while the game runs
+    # the second tab (menu_graphics = 1): the game's words NG changes for it. GRAPHICS: data, written while the game
+    # runs when the pool is too small for the whole Graphics page; CAPACITY: code, written at the launch stop only
     gpage = game["GRAPHICS_PAGE"]
     if gpage not in game["GAME_PAGES"] or gpage in (page, game["DISPLAY_PAGE"]):
         sys.exit("the Graphics page id must be one of the game's pages, and neither FGNG's own nor the Display page")
+    if game["GRAPHICS_TAB_NAME"] == game["TAB_NAME"] or game["GRAPHICS_TAB_TITLE"] == game["TAB_TITLE"]:
+        sys.exit("the two tabs must differ in name and title")
     ours = [(c["at"], c["at"] + len(c["now"])) for c in chunks if c["kind"] != "CODE"]
-    for a, was, now in game["GRAPHICS_OFF"]:
-        if len(was) != len(now) or not was or was == now:
-            sys.exit(f"Graphics word {a:#x}: the game's bytes and NG's must differ and be as long")
-        if any(lo < a + len(was) and a < hi for lo, hi in list(game["DATA"]) + list(game["BSS"]) + ours):
-            sys.exit(f"Graphics word {a:#x}: inside NG's own places")
-        chunks.append(dict(kind="GAME", at=a, now=now, was=was, ptrs=[], cptrs=[], rels=[], route="GRAPHICS"))
-    if game["GRAPHICS_ROWS"] <= 0 or game["GRAPHICS_MARGIN"] < 0:
-        sys.exit("GRAPHICS_ROWS must be above 0 and GRAPHICS_MARGIN not below 0")
+    for route, words in (("GRAPHICS", game["GRAPHICS_OFF"]), ("CAPACITY", game["POOL_GROW"])):
+        for a, was, now in words:
+            if len(was) != len(now) or not was or was == now:
+                sys.exit(f"game word {a:#x}: the game's bytes and NG's must differ and be as long")
+            if any(lo < a + len(was) and a < hi for lo, hi in list(game["DATA"]) + list(game["BSS"]) + ours):
+                sys.exit(f"game word {a:#x}: inside NG's own places")
+            if (route == "CAPACITY") != (a < game["CODE_ORIGIN"]):
+                sys.exit(f"game word {a:#x}: the pool's patch is code, the Graphics words are data")
+            chunks.append(dict(kind="GAME", at=a, now=now, was=was, ptrs=[], cptrs=[], rels=[], route=route))
+            ours.append((a, a + len(now)))
+    if not 0 < game["GRAPHICS_ROWS"] < game["GRAPHICS_ROWS_FULL"] or game["GRAPHICS_MARGIN"] < 0:
+        sys.exit("GRAPHICS_ROWS must be above 0 and below GRAPHICS_ROWS_FULL, GRAPHICS_MARGIN not below 0")
+    if game["POOL_GROW_TIMES"] < 2:
+        sys.exit("POOL_GROW_TIMES: the pool's patch must make it larger")
     covered = sum(len(c["now"]) for c in chunks if c["kind"] == "DATA")
     if covered < len(img.mem) or any(len(c["now"]) > CHUNK_MAX for c in chunks):
         sys.exit("internal: the pieces do not cover the image")
     return dict(rows=rows, texts=texts, chunks=chunks, game=game, page=page, values=values, calls=calls, tabs=tabs,
+                gwords=gwords,
                 code=code, sym=sym, rels=rels, origin=origin, at=at, blocks=blocks, ctx=ctx, ctx_bytes=ctx_bytes,
                 pages=sorted(pages))
 
@@ -423,8 +445,8 @@ def emit(m, out, gamedir):
          f" * games/{gid}/gametab_vipatch.py). Not published before VI-Patch's author agrees.",
          " *",
          f" * \"{game['SECTION_TITLE']}\" in the game's Settings menu, {len(m['rows'])} rows, in the tab \"{game['TAB_TITLE']}\" (or, with the",
-         " * DEBUG switch menu_page, on the game's Display tab; with menu_graphics, the tab also shows the game's Graphics",
-         " * rows). Pointers hold offsets from the game's base; `ptrs` lists",
+         f" * DEBUG switch menu_page, on the game's Display tab); with menu_graphics, a second tab \"{game['GRAPHICS_TAB_TITLE']}\"",
+         " * shows the game's Graphics page. Pointers hold offsets from the game's base; `ptrs` lists",
          " * them, `cptrs` the ones into the code, `rels` the rel32 fields that change with the code's place. */",
          "#include <stddef.h>", "",
          '#include "../../common/ng_gametab.h"', '#include "../../common/ng_switch.h"', ""]
@@ -456,8 +478,7 @@ def emit(m, out, gamedir):
                  f"{'values%d' % i if r['values'] else 'NULL'} }}, /* {r['label']} */")
     L.append("};")
     L.append("")
-    L.append("/* every place that holds the page id: FGNG's own, the Display tab's with menu_page = 1, or the Graphics page's")
-    L.append(" * with menu_graphics = 1 */")
+    L.append("/* every place that holds FGNG's page id: FGNG's own, or the Display tab's with menu_page = 1 */")
     L.append("static const uint32_t page_at[] = { " + ", ".join(f"{p:#x}" for p in m["pages"]) + " };")
     L.append("")
     L.append("/* the texts, as the data holds them (for people reading this file):")
@@ -469,6 +490,7 @@ def emit(m, out, gamedir):
     L.append(f"    .version = {c_str(game['VERSION'])},")
     L.append(f"    .tab_title = {c_str(game['TAB_TITLE'])},")
     L.append(f"    .section_title = {c_str(game['SECTION_TITLE'])},")
+    L.append(f"    .graphics_tab_title = {c_str(game['GRAPHICS_TAB_TITLE'])},")
     L.append("    .chunk = chunks,")
     L.append("    .chunks = sizeof chunks / sizeof chunks[0],")
     L.append("    .row = rows,")
@@ -486,12 +508,14 @@ def emit(m, out, gamedir):
     L.append(f"    .keys_at = {m['at']['keys']:#x},")
     L.append(f"    .objects_at = {m['at']['objects']:#x},")
     L.append(f"    .page_graphics = {game['GRAPHICS_PAGE']:#x},")
-    L.append(f"    .page_word_at = {m['at']['page']:#x},")
+    L.append(f"    .gwords_at = {m['gwords']:#x},")
     L.append(f"    .graphics_rows = {game['GRAPHICS_ROWS']},")
+    L.append(f"    .graphics_rows_full = {game['GRAPHICS_ROWS_FULL']},")
     L.append(f"    .graphics_margin = {game['GRAPHICS_MARGIN']},")
     L.append(f"    .pool_at = {game['POOL_PTR']:#x},")
     L.append(f"    .pool_row_bytes = {game['POOL_ROW_BYTES']:#x},")
     L.append(f"    .pool_mark = {game['POOL_MARK']:#x},")
+    L.append(f"    .pool_grow_times = {game['POOL_GROW_TIMES']},")
     L.append("};")
     with open(out, "w") as f:
         f.write("\n".join(L) + "\n")

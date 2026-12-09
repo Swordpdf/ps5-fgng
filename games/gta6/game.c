@@ -39,6 +39,14 @@ const struct ng_game ng_game_gta6 = {
         { 0x03f73ef3, 8, { 0xc5, 0xfa, 0x11, 0x05, 0xa5, 0x75, 0xc3, 0x06 }, { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 } },
         { 0x0abab4a0, 4, { 0x89, 0x88, 0x08, 0x3d }, { 0x3e, 0xc3, 0xae, 0x39 } },
     },
+    /* the frame step (1/30 s as shipped) is game data: the game's time step function reads it at each frame
+     * (0x113f246, 0x113f4d9, 0x113f7c4, 0x113f80e, and through its address taken at 0x113f41a, read at 0x113f437)
+     * and only the two writes above, taken out, change it */
+    .unlock_data = 0x0abab4a0,
+    /* what those two writes store: 1.0f / N (0x3f73eac..0x3f73eeb and 0x41ec7aa..0x41ec7f2: N = [[[0xe76f510] + 8] +
+     * 0x808 + 0x614], each write only when N is not 0, vcvtsi2ss then vdivss of 1.0f at 0x9c7a2dc). N is not in the
+     * dump (the data holds 1/30 before the game first writes it; that N is 30 then is not proven) */
+    .step_count = { 0x0e76f510, 0x8, 0x808 + 0x614 },
 
     .pad_lo = 0x8f69300,
     .pad_hi = 0x8f6c000,

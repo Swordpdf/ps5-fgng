@@ -18,6 +18,7 @@
 #include "../../loader/hitch.h"
 #include "../../loader/preset.h"
 #include "../../loader/report.h"
+#include "../../loader/screen.h"
 
 static int fails;
 #define EXPECT(cond) \
@@ -187,7 +188,8 @@ static void test_presets(void)
     /* PERFORMANCE on a Pro: FSR3, no sharpening, PSSR 35 %, PS5 graphics, 40 to 120 */
     const char *t = "preset=4\n";
     set(&cfg, t);
-    EXPECT(ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO) == 10);
+    EXPECT(ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO) == 10 && ng_preset_sets("mode") &&
+           ng_preset_sets("generator") && !ng_preset_sets("fov") && !ng_preset_sets("nothing"));
     EXPECT(cfg.generator == 1 && cfg.sharpen == 0 && cfg.upscaler == 2 && cfg.graphics == 1 && cfg.no_blur == 1 &&
            cfg.mode == 1 && cfg.ui_masks == 1 && cfg.scenes == 0);
     EXPECT(ng_preset_status(line, sizeof line) > 0 && strstr(line, "preset=4 PERFORMANCE for a PS5 Pro: sets mode=1 generator=1 ") &&
@@ -201,7 +203,7 @@ static void test_presets(void)
     /* the mode written in the file wins over the preset's */
     t = "preset=1\nmode=2\n";
     set(&cfg, t);
-    EXPECT(ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO) == 7 && cfg.mode == 2);
+    EXPECT(ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO) == 7 && cfg.mode == 2 && !ng_preset_sets("mode"));
     t = "preset=2\nsharpen=0\n  color = 1 # mine\n";
     set(&cfg, t);
     ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO);
@@ -231,6 +233,25 @@ static void test_presets(void)
     set(&cfg, t);
     ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO);
     EXPECT(cfg.sharpen == 0 && cfg.mode == 1 && cfg.upscaler == 3 && cfg.graphics == 0);
+    /* a Pro acting as a base PS5 (as_base = 1, loader/extras.c ng_model_as): the base PS5's values, in both models */
+    for (int p = 1; p < NG_PRESET_COUNT; p++) {
+        char text[32];
+        struct ng_cfg as_pro, as_base;
+        snprintf(text, sizeof text, "preset=%d\n", p);
+        set(&as_base, text);
+        ng_preset_apply(&as_base, text, (unsigned)strlen(text), ng_model_as(NG_MODEL_PRO, 1));
+        set(&cfg, text);
+        ng_preset_apply(&cfg, text, (unsigned)strlen(text), NG_MODEL_BASE);
+        EXPECT(!memcmp(&as_base, &cfg, sizeof cfg) && as_base.mode == 0 && as_base.upscaler == 0 && as_base.graphics == 0);
+        set(&as_pro, text);
+        ng_preset_apply(&as_pro, text, (unsigned)strlen(text), ng_model_as(NG_MODEL_PRO, 0));
+        EXPECT(p == NG_PRESET_QUALITY ? as_pro.mode == 0 : as_pro.mode == 1); /* a plain Pro keeps its own */
+    }
+    t = "preset=1\nas_base=1\n";
+    set(&cfg, t);
+    EXPECT(cfg.as_base == 1 && ng_preset_apply(&cfg, t, (unsigned)strlen(t), ng_model_as(NG_MODEL_PRO, cfg.as_base)) == 8 &&
+           cfg.mode == 0);
+    EXPECT(ng_preset_status(line, sizeof line) > 0 && strstr(line, "AUTO for a base PS5: sets mode=0 "));
 
     /* every value of every preset is inside its setting's limits */
     for (int p = 1; p < NG_PRESET_COUNT; p++)
@@ -345,6 +366,14 @@ static void test_presets(void)
     before = (long)strlen(out);
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.generator == 0 && cfg.sharpen == 30);
     EXPECT(file_text("settings.txt", out, sizeof out) == before);
+
+    /* the file as written, no preset (ng_settings_read: as_base before the presets take the model) */
+    put_file("settings.txt", "preset=4\nas_base=1\n#sharpen=3\n");
+    EXPECT(ng_settings_read(path("settings.txt"), &cfg) == 0 && cfg.as_base == 1 && cfg.preset == 4 && cfg.generator == 0 &&
+           cfg.sharpen == 0);
+    EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, "preset=4\nas_base=1\n#sharpen=3\n"));
+    cfg.as_base = 1;
+    EXPECT(ng_settings_read(path("none.txt"), &cfg) == -1 && cfg.as_base == 0 && cfg.preset == 1);
     (void)def;
 }
 
@@ -455,6 +484,139 @@ static void test_report(void)
     unlink(path("debug.txt"));
 }
 
+/* a launch block as the blob leaves it (core/regstub.c): want = hz_want; supported < -1000 = no answer */
+static struct ng_launch answered(uint32_t want, int32_t supported, int32_t rc)
+{
+    struct ng_launch l;
+    memset(&l, 0, sizeof l);
+    l.magic = NG_LAUNCH_MAGIC, l.hz_want = want;
+    if (supported > -1000)
+        l.hz_asked = 2, l.hz_supported = supported, l.hz_rc = rc;
+    return l;
+}
+
+/* the screen between starts and the mode a start runs (loader/screen.c) */
+static void test_screen(void)
+{
+    char line[1024];
+    const char *file = path("screen.txt");
+    unlink(file);
+    /* no file: not known; a start that asked nothing keeps nothing */
+    EXPECT(ng_screen_read(file) == NG_SCREEN_UNKNOWN);
+    struct ng_launch l = answered(1, -2000, 0);
+    EXPECT(ng_screen_answer(&l) == NG_SCREEN_UNKNOWN && ng_screen_keep(file, &l, NG_SCREEN_UNKNOWN) == 0 &&
+           ng_screen_read(file) == NG_SCREEN_UNKNOWN);
+    /* 1. the first start in 40 to 120 (AUTO's on a Pro), on a 60 Hz screen: the launch was made for 40 to 120, the
+     * answer says no 120 Hz. The start runs 30 to 60, the frame limit is back (limit_back=1), the next start is made for
+     * 30 to 60 */
+    l = answered(1, 0, -1);
+    struct ng_screen_run s = { .mode = 1, .by_preset = 1, .known = NG_SCREEN_UNKNOWN, .launch = 1, .unlock = 1,
+                               .limit_back = 1, .l = &l };
+    EXPECT(ng_screen_mode(&s) == 0);
+    EXPECT(ng_screen_keep(file, &l, s.known) == 1 && ng_screen_read(file) == 0);
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "screen_120hz=no (this start: offered 0, 120 Hz requested") &&
+           strstr(line, "known at the launch: not known)\n") &&
+           strstr(line, "mode_run=0 (30 to 60) for this start: mode=1 (40 to 120, the preset's) needs a 120 Hz screen, and this "
+                        "screen offers none (answer 0). Since the answer came: the game's frame limit is back; the upscaler and "
+                        "graphics stay as for 40 to 120 until the next start, which is made for 30 to 60\n"));
+    EXPECT(ng_screen_note(line, sizeof line, &s) == 1 &&
+           !strcmp(line, "40 to 120 FPS needs a 120 Hz screen, and this one offers none: the game runs at 30 to 60 FPS."));
+    /* the frame limit could not be put back: said so */
+    s.limit_back = -1;
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "could NOT be put back (it stays lifted)"));
+    /* not tried: the switch limit_back is 0 (the default) */
+    s.limit_back = 0;
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "the game's frame limit stays lifted (limit_back=0)"));
+    /* an answer wins over the core's measure: granted 120 Hz, a display measured slow while the output switched */
+    {
+        const struct ng_launch g = answered(1, 1, 0);
+        const struct ng_screen_run m = { .mode = 1, .known = NG_SCREEN_UNKNOWN, .launch = 1, .unlock = 1, .l = &g,
+                                         .display_ms = 16.68 };
+        EXPECT(ng_screen_mode(&m) == 1);
+    }
+    /* 2. the next start: the screen known to have none. The start is made for 30 to 60 (hz_want 2), the question is
+     * put again; a mode the player set himself gets the same, and the status names it */
+    EXPECT(ng_mode_launch(2, ng_screen_read(file)) == 0);
+    l = answered(2, 0, -1);
+    s = (struct ng_screen_run){ .mode = 2, .by_preset = 0, .known = 0, .launch = 0, .l = &l };
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_keep(file, &l, s.known) == 0);
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "screen_120hz=no (this start: offered 0, not requested; known at the launch: no)") &&
+           strstr(line, "mode_run=0 (30 to 60) for this start: mode=2 (60 to 120, set in settings.txt or the game's menu) needs a "
+                        "120 Hz screen, and this screen offered none at the last start, so the start was made for 30 to 60 "
+                        "(frame limit, upscaler and graphics)\n"));
+    EXPECT(ng_screen_note(line, sizeof line, &s) == 1 && !strncmp(line, "60 to 120 FPS needs a 120 Hz screen", 35));
+    /* 3. a 120 Hz screen plugged in since: this start stays 30 to 60, the next one gets the mode again */
+    l = answered(2, 1, -1);
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_keep(file, &l, s.known) == 1 && ng_screen_read(file) == 1);
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "screen_120hz=yes") &&
+           strstr(line, "It offers 120 Hz now: the next start is made for the mode set\n"));
+    EXPECT(ng_mode_launch(2, ng_screen_read(file)) == 2);
+    /* 4. 120 Hz offered and granted: as set, no notification */
+    l = answered(1, 1, 0);
+    s = (struct ng_screen_run){ .mode = 1, .by_preset = 1, .known = 1, .launch = 1, .unlock = 1, .l = &l };
+    EXPECT(ng_screen_mode(&s) == 1 && ng_screen_keep(file, &l, s.known) == 0 && ng_screen_note(line, sizeof line, &s) == 0);
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "mode_run=1 (40 to 120): as set (the preset's)\n"));
+    /* offered, the request refused: 30 to 60 at this start; the screen is kept as one with 120 Hz (the next start asks
+     * again) */
+    l = answered(1, 1, (int32_t)0x8029000b);
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_answer(&l) == 1);
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "the system refused it (answer 0x8029000b)") &&
+           strstr(line, "until the next start\n"));
+    /* 5. no answer (the video functions not found): the mode as set until the core measures the display; a display
+     * that is not 120 Hz makes the core show as 30 to 60 */
+    l = answered(1, -2000, 0);
+    s = (struct ng_screen_run){ .mode = 1, .known = NG_SCREEN_UNKNOWN, .launch = 1, .unlock = 1, .l = &l };
+    EXPECT(ng_screen_mode(&s) == 1);
+    s.display_ms = 8.33;
+    EXPECT(ng_screen_mode(&s) == 1);
+    s.display_ms = 10.0; /* 10 ms or more: the core's test (core/core.h mode_run, vblank_ticks * 100 >= tsc_hz) */
+    EXPECT(ng_screen_mode(&s) == 0);
+    s.display_ms = 9.99;
+    EXPECT(ng_screen_mode(&s) == 1);
+    s.display_ms = 16.68;
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "not answered") &&
+           strstr(line, "the display measures 16.68 ms a frame: the core shows as 30 to 60"));
+    /* 6. 30 to 60 and Unlocked are never changed; no launch of NG's: the setting */
+    l = answered(0, 0, -1);
+    s = (struct ng_screen_run){ .mode = 3, .known = 0, .launch = 3, .l = &l, .display_ms = 16.68 };
+    EXPECT(ng_screen_mode(&s) == 3 && ng_screen_note(line, sizeof line, &s) == 0);
+    s.mode = 0, s.launch = 0;
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "mode_run=0 (30 to 60): as set"));
+    s = (struct ng_screen_run){ .mode = 1, .known = 0, .launch = -1, .l = NULL };
+    EXPECT(ng_screen_mode(&s) == 1 && ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "no launch of NG's"));
+    /* a file that is not ours, or damaged: not known */
+    put_file("screen.txt", "hz120=7\n");
+    EXPECT(ng_screen_read(file) == NG_SCREEN_UNKNOWN);
+    put_file("screen.txt", "# x\nxhz120=1\nhz120=0\n");
+    EXPECT(ng_screen_read(file) == 0);
+    /* too small a buffer: nothing */
+    EXPECT(ng_screen_status(line, 40, &s) == 0);
+    unlink(file);
+}
+
+/* the game's frame step put back (the switch limit_back, loader/inject.c step_back): 1.0f / N as the game's own writers
+ * store it, only over NG's bytes */
+static void test_step_back(void)
+{
+    static const uint8_t lifted[4] = { 0x3e, 0xc3, 0xae, 0x39 };  /* NG's tiny step (games/gta6/game.c unlock) */
+    static const uint8_t shipped[4] = { 0x89, 0x88, 0x08, 0x3d }; /* 1/30 as the game ships it */
+    uint8_t put[4];
+    /* N = 30: the shipped bytes exactly, written over NG's */
+    EXPECT(ng_screen_step_back(put, lifted, lifted, 30) == 1 && !memcmp(put, shipped, 4));
+    /* already the game's value: nothing to write */
+    EXPECT(ng_screen_step_back(put, shipped, lifted, 30) == 0);
+    /* another N: its own step, and 1/30 is then not the game's value (NG's bytes are not there either: refused) */
+    const float sixty = 1.0f / 60.0f;
+    EXPECT(ng_screen_step_back(put, lifted, lifted, 60) == 1 && !memcmp(put, &sixty, 4));
+    EXPECT(ng_screen_step_back(put, shipped, lifted, 60) == -1);
+    /* N not read, 0 (the game's writers skip it) or past any frame rate: nothing */
+    EXPECT(ng_screen_step_back(put, lifted, lifted, -1) == -1 && ng_screen_step_back(put, lifted, lifted, 0) == -1 &&
+           ng_screen_step_back(put, lifted, lifted, 241) == -1 && ng_screen_step_back(put, lifted, lifted, 240) == 1);
+    /* bytes that are neither NG's nor the game's value: not NG's place to write */
+    static const uint8_t other[4] = { 1, 2, 3, 4 };
+    EXPECT(ng_screen_step_back(put, other, lifted, 30) == -1);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -465,6 +627,8 @@ int main(int argc, char **argv)
     test_hitches();
     test_presets();
     test_report();
+    test_screen();
+    test_step_back();
     printf("%s extras_test (%s)\n", fails ? "FAILED" : "ok",
 #ifdef NG_DEBUG_BUILD
            "debug"

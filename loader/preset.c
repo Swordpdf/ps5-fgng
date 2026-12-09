@@ -5,7 +5,8 @@
  * values and changes some; the table below holds the result. -1 = the preset leaves that setting alone.
  * The mode is his: AUTO 40 to 120 on a Pro, else 30 to 60; QUALITY 30 to 60; the other two as AUTO (owner's decision
  * 2026-12-09: a base PS5 stays at 30 to 60 until 60 is proven to hold there). His AUTO also asks for a 120 Hz screen:
- * the loader does not know the screen before the game starts, so that part is not here yet.
+ * the loader learns the screen only while the game starts, so that part is not in this table: a 120 Hz mode on a
+ * screen without 120 Hz runs as 30 to 60, whoever set it (loader/screen.c, common/ng_launch.h ng_mode_run).
  * Sharpening: his AUTO and BALANCED have LOW (40) on a Pro; NG has 0 (owner's decision 2026-12-09).
  * What NG does not take from him:
  *   - the HUD: his AUTO picks ALWAYS in HDR. The settings are read before the game says HDR, so NG keeps DETECT (0);
@@ -103,6 +104,14 @@ int ng_preset_apply(struct ng_cfg *cfg, const char *text, unsigned len, int mode
         count++;
     }
     return count;
+}
+
+int ng_preset_sets(const char *name)
+{
+    for (unsigned i = 0; i < ROWS; i++)
+        if (!strcmp(rows[i].name, name))
+            return (int)(last.set >> i & 1);
+    return 0;
 }
 
 int ng_preset_status(char *out, size_t cap)
@@ -306,6 +315,18 @@ static int take(const char *path, const char *text, unsigned n, const struct ng_
     if (!count)
         return 0;
     return write_whole(path, out, o) == 0 ? count : -1;
+}
+
+int ng_settings_read(const char *path, struct ng_cfg *cfg)
+{
+    static char text[8192];
+    ng_cfg_defaults(cfg);
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    const ssize_t n = read(fd, text, sizeof text);
+    close(fd);
+    return n < 0 ? -1 : ng_cfg_parse(cfg, text, (unsigned)n);
 }
 
 int ng_settings_load(const char *path, struct ng_cfg *cfg, int model)

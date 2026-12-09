@@ -73,6 +73,17 @@ int ng_cfg_xml_entry(const char *name, unsigned name_len, const char *value, uns
 /* Every such choice of a settings text, the last line of an id winning: at most cap. Returns how many */
 unsigned ng_cfg_xml_choices(const char *text, unsigned len, uint32_t *id, uint8_t *on, unsigned cap);
 
+/* An optional built-in game patch on or off: the line patch_<id>=0 or 1, <id> the patch's id (1 to NG_CFG_PATCH_ID - 1
+ * of a-z, 0-9 and '-'; common/ng_patch.h, docs/PATCHES.md). Not a switch: loader/patch.c reads these lines, ng_cfg_parse
+ * does not count them as skipped. Returns 0 or 1 (*id and *id_len set, may be NULL), or -1 when the line is no such choice */
+#define NG_CFG_PATCH_ID 48
+int ng_cfg_patch_entry(const char *name, unsigned name_len, const char *value, unsigned value_len, const char **id,
+                       unsigned *id_len);
+
+/* Every such choice of a settings text (the id with its 0 at the end), the last line of an id winning: at most cap.
+ * Returns how many */
+unsigned ng_cfg_patch_choices(const char *text, unsigned len, char (*id)[NG_CFG_PATCH_ID], uint8_t *on, unsigned cap);
+
 /* Write the settings as text. Returns the length written (without the final 0), or -1 if it does not fit. */
 int ng_cfg_print(const struct ng_cfg *cfg, char *out, unsigned cap);
 

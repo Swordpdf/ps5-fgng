@@ -1,0 +1,86 @@
+# Game patches of FrameGen NextGeneration (PS5 FGNG)
+
+NG writes the game's patches itself, at the game's start, while the game is stopped (`loader/patch.c`). Every patch
+is a list of lines; each line has the bytes the game ships and the patch's bytes. A patch goes in only when every
+line holds one or the other, and then all of it or none. `patches.txt` says for each one what happened and why,
+`status.txt` has a line `patch_<id>=` for each one that was asked for.
+
+There are three kinds:
+
+| Kind | Where | Who decides |
+|---|---|---|
+| NG's table | `games/gta6/patches_gen.c` (`tools/gen_patches.py`, from ps5-mvfg) | NG's settings: `upscaler`, `graphics`, `shadows`, `weather`, `fov`, `game_fps`, `no_blur`, `skip_intro`; the close game fix is always on (`games/gta6/patches.c`) |
+| The optional table | `games/gta6/patches_vipatch.c` (`tools/gen_vipatch.py`, from VI-Patch) | one line each in `settings.txt`: `patch_<id>=1` |
+| Made at the start | `games/gta6/patches.c` | the setting `render` |
+
+The folder `/data/ps5-fg-ng/patches/` (`xml_patches`) is for your own XML patches only. VI-Patch's patches do not
+need its XML: the ones NG can carry are built in.
+
+## The optional patches (VI-Patch)
+
+Each one is off unless `settings.txt` has its line, read at the game's start:
+
+```
+patch_vi-no-camera-shake=1
+patch_vi-no-bloom=1
+```
+
+`patch_<id>=0` or no line is off. A line for a patch of NG's table changes nothing (NG's settings decide those);
+`patches.txt` says so, and lists every optional patch with the line that turns it on. None of them has a row in the
+pause menu (its rows are full).
+
+| Line | VI-Patch's name | By | Goes with |
+|---|---|---|---|
+| `patch_vi-no-motion-blur=1` | No Motion Blur | ZiZc3 | NG's `no_blur` writes other places: both can be on |
+| `patch_vi-no-bloom=1` | No Bloom | ZiZc3 | not with `game_fps=1` (its code goes where the game's FPS counter's routine does: the counter wins) |
+| `patch_vi-no-lens-flare=1` | No lens flare | ZiZc3 | with No Bloom: the line both write goes in once (`vi-shared-a727e9`) |
+| `patch_vi-no-camera-shake=1` | No Camera Shake | ZiZc3 | |
+| `patch_vi-no-vignette=1` | No Vignette | ZiZc3 | |
+| `patch_vi-no-dark-edges=1` | No Dark Edges | OverkillLabs3 | |
+| `patch_vi-no-depth-of-field=1` | No depth of field | ZiZc3 | |
+| `patch_vi-weather-fix-classic=1` | Weather fix Classic | ZiZc3 | one weather patch at a time: not with `weather=1` or `2` (NG's wins) |
+| `patch_vi-uncensored=1` | Uncensored | ZiZc3 | for Australia / New Zealand copies |
+| `patch_vi-ultrawide-21-9=1` | Ultrawide 21:9 | ZiZc3, Kemerd (VIctory) | one ultrawide at a time; not with `fov` (the field of view wins) |
+| `patch_vi-ultrawide-32-9=1` | Ultrawide 32:9 | ZiZc3, Kemerd (VIctory) | as 21:9 |
+| `patch_vi-gore-dead-bodies=1` | Gore dead bodies | ZiZc3 | |
+| `patch_vi-dismemberment-25=1` | Dismemberment 25% | ZiZc3 | one Dismemberment at a time |
+| `patch_vi-dismemberment-50=1` | Dismemberment 50% | ZiZc3 | |
+| `patch_vi-dismemberment-100=1` | Dismemberment 100% | ZiZc3 | |
+| `patch_vi-no-criminal-profile=1` | No criminal profile | ZiZc3 | |
+| `patch_vi-explosion-dismemberment=1` | Explosion dismemberment | ZiZc3 | |
+| `patch_vi-1080p=1` | 1080p | ZiZc3, HSgod | one of 1080p and 720p; not with `render` (the patch wins, `render` is refused). NG's `render=30` is the same size |
+| `patch_vi-720p=1` | 720p | ZiZc3, HSgod | as 1080p |
+
+Two patches that write the same bytes never both go in: one of a group (weather, ultrawide, Dismemberment, 1080p /
+720p) at a time, and a patch that shares a byte with one already in is refused (`tests/host/patch_test.c` tries
+every such pair of both tables). The table's patches go first, then the optional ones in the order above, then
+`render`.
+
+Every line was checked against a memory dump of 01.002.001 when the file was made (`make gen-vipatch
+VIPATCH_SRC=<VI-Patch>/src DUMP_DIR=<dump>`); the generated file's head lists every entry of VI-Patch's XML and what
+became of it. None of them has been run on a console with NG yet.
+
+## VI-Patch's patches NG has in its own table
+
+Same places, same bytes: 60 FPS (Criminal; NG's frame limit lift, `fps-unlock`), Skip intro logos (`skipintro`),
+Close game fix (Eizovoid; `closefix`), Weather fix (`weather-story`, `weather=2`), PS5 preset on PS5 Pro with PSSR
+and with TAA (Criminal, Raul; `ps5-preset`, `ps5-preset-taa`, by `graphics` and `upscaler`). VI-Patch's payload
+field of view (its FOV group) is NG's `fov-*` without the value word NG sets.
+
+## Not built in, and what each would need
+
+| VI-Patch | Why not | What it needs |
+|---|---|---|
+| Unlock FPS, 40 FPS | they set the game's own frame rate cap (`0x3f73e51`, `0x40d2be1`, `0x3f73e57`, `0x40d2bc8`), which NG's modes leave to NG's pacing | nothing while `mode` covers them (40 FPS = mode 1); a console test of the cap with NG's pacing before either goes in |
+| First person | its code reads the pad (R3 + D-pad Right); its code goes at `0x8f692e0`, where NG's launch code sits | its code moved to free padding (every relative jump and load fixed, as `tools/gen_patches.py` does for the FPS counter), then a console test |
+| No clothing | reads the pad (D-pad Down + R3); two of its five code pieces are at `0x8f69580` and `0x8f69800`, NG's stretch | the same move, for about 2 KiB of code |
+| Freecam (SoftCastleCode) | reads the pad and both sticks while the game runs (hooks on the pad update and the camera frame) | a decision to carry pad-driven hooks; its places are free in the dump |
+| Gyro aim | reads the pad's motion sensors; the payload form lives in memory the payload maps after the game (`0xE800000`) and has a settings file it reads while the game runs | NG's loader mapping that memory and a tick that writes its settings, or the XML form (code at `0x8f6a600`, `0x8f6a800`, `0x8f6bc00`) |
+| Mandy replaces Lucia, Vicky replaces Lucia | their code goes at `0x8f69700` and `0x8f69b80`, inside NG's launch and flip stretch (the dump holds NG's code there) | their code (about 1.6 KiB) moved to free padding with every relative address fixed |
+| 120 Hz (payload only) | swaps the game's video-out import while the game is frozen; NG asks for 120 Hz itself (`mode`) | nothing |
+| Custom radio (payload only) | a station of its own: code in memory the payload maps, a player process, the radio wheel's names written while the game runs | NG's loader running a player and writing the wheel at run time |
+| Unlock hidden settings, VI-PATCH tab (payload only) | VI-Patch's own menu: rows NG has no room for (the 21 rows of game memory proven free are FGNG's) | room for rows (`docs/ARCHITECTURE.md`, the pause-menu tab) |
+| Third person FOV row, First Person FOV row, Weather / Time / Season rows, Dismemberment slider, Color filter (payload only) | each is a row of VI-Patch's tab whose value the payload reads and writes while the game runs | the rows, and a loader tick per row |
+
+Eizovoid's own patches (github.com/Eizovoid/gta-vi-ps5-patches) are not in the tree NG was made from; VI-Patch
+credits him with the close game fix, which NG has.

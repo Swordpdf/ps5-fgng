@@ -548,8 +548,9 @@ static int start(uint32_t count)
         g->fsr3_why = 100 - fit;
         return 0;
     }
-    /* two added frames only in the mode "40 to 120" (core/show.c); the memory for the second only then */
-    const int rc = work_take(NG_SW(&cfg, mode) == 1 || count > 1 ? 2 : 1);
+    /* two added frames only in the mode "40 to 120" (core/show.c), as this start runs it; the memory for the second only
+     * then */
+    const int rc = work_take(mode_run() == 1 || count > 1 ? 2 : 1);
     if (rc != 0) {
         state = ST_REFUSED;
         g->fsr3_why = 8 - rc; /* 9, 10, 11: see struct ng_shared */

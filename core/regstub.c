@@ -4,7 +4,8 @@
  * See common/ng_launch.h for why. Same rules as stub.c: the page can be executed but not read, so no data, no
  * strings, no compiler-made calls; the one address is a constant inside an instruction.
  *
- * What it does on the game's first call: asks for 120 Hz output if the loader wants it, and takes NG's blocks of
+ * What it does on the game's first call: asks whether the screen offers 120 Hz output and requests it if the loader
+ * wants it, and takes NG's blocks of
  * direct memory (all or none). On that call and on
  * every later call for the same buffers: registers the game's buffers with NG's appended, in the game's one call.
  * If the system refuses that, the game's own call goes through unchanged. The game always gets its answer.
@@ -79,13 +80,16 @@ uint64_t ng_regstub(uint64_t handle, uint64_t set_index, uint64_t start_index, u
         take(l);
     }
 
-    /* 120 Hz, once, before the game's first registration (where the PS Patch System's "120 Hz forced" asks too) */
-    if (!l->hz_asked && l->hz_want && l->fn_output_supported && l->fn_configure_output) {
+    /* 120 Hz, once, before the game's first registration (where the PS Patch System's "120 Hz forced" asks too). The
+     * question is put at every start, so the loader knows the screen for the next one (loader/screen.c; ps5-mvfg asks
+     * it at every bring-up too); the request only when the loader wants 120 Hz (hz_want 1) */
+    if (!l->hz_asked && l->fn_output_supported && l->fn_configure_output) {
         l->hz_asked = 1;
         l->hz_rc = -1;
         l->hz_supported = ((output_fn)l->fn_output_supported)((int32_t)handle, NG_OUTPUT_120HZ, 0, 0, 0);
-        if (l->hz_supported > 0)
+        if (l->hz_supported > 0 && l->hz_want == 1)
             l->hz_rc = ((output_fn)l->fn_configure_output)((int32_t)handle, NG_OUTPUT_120HZ, 0, 0, 0);
+        l->hz_asked = 2;
     }
 
     const uint32_t ours = ng_launch_shown_count(l->display_want, l->blocks);

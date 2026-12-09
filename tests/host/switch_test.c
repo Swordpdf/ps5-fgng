@@ -93,20 +93,26 @@ int main(void)
     EXPECT(cfg.hdr == 0 && ng_cfg_set(&cfg, "hdr", 3, "2", 1) == 0 && cfg.hdr == 2 && ng_cfg_set(&cfg, "hdr", 3, "3", 1) == -3);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 41); /* with hud, ui_masks, menu_page, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost,
-                                    * fsr3_bits_off, preset, report, auto_launch, debugger_wait, menu_graphics and render */
+    EXPECT(ng_switch_count == 43); /* with hud, ui_masks, menu_page, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost,
+                                    * fsr3_bits_off, preset, report, auto_launch, debugger_wait, menu_graphics, limit_back,
+                                    * render and as_base */
     /* menu_page: where FGNG's rows go in the game's Settings menu, debug build only */
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 33); /* with hud, ui_masks, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost, preset,
-                                    * report, auto_launch, debugger_wait, menu_graphics and render */
+    EXPECT(ng_switch_count == 35); /* with hud, ui_masks, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost, preset,
+                                    * report, auto_launch, debugger_wait, menu_graphics, limit_back, render and as_base */
     EXPECT(ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == -1 && NG_SW(&cfg, menu_page) == 0); /* debug build only */
 #endif
-    /* menu_graphics: the game's Graphics rows in FGNG's tab, a trial set in settings.txt in every build, off by default */
+    /* menu_graphics: the second tab FGNG Graphics, a trial set in settings.txt in every build, off by default */
     EXPECT(NG_DEF_menu_graphics == 0 && ng_cfg_set(&cfg, "menu_graphics", 13, "1", 1) == 0 && NG_SW(&cfg, menu_graphics) == 1 &&
            ng_cfg_set(&cfg, "menu_graphics", 13, "2", 1) == -3);
     cfg.menu_graphics = 0;
+    /* limit_back: the game's frame limit back on a start without 120 Hz, a trial set in settings.txt, off by default
+     * (N of the game's frame step is not in the dump) */
+    EXPECT(NG_DEF_limit_back == 0 && ng_cfg_set(&cfg, "limit_back", 10, "1", 1) == 0 && NG_SW(&cfg, limit_back) == 1 &&
+           ng_cfg_set(&cfg, "limit_back", 10, "2", 1) == -3);
+    cfg.limit_back = 0;
     /* scene changes: 0 REAL (default), 1 BLEND, 2 MIXED */
     EXPECT(NG_DEF_scenes == 0 && ng_cfg_set(&cfg, "scenes", 6, "2", 1) == 0 && cfg.scenes == 2 &&
            ng_cfg_set(&cfg, "scenes", 6, "3", 1) == -3 && cfg.scenes == 2);
@@ -153,6 +159,33 @@ int main(void)
         uint32_t one = 0;
         EXPECT(ng_cfg_xml_entry("xml_deadbeef", 12, "1", 1, &one) == 1 && one == 0xdeadbeefu);
         EXPECT(ng_cfg_xml_entry("xml_deadbeef", 12, "10", 2, &one) == -1 && ng_cfg_xml_entry("xmL_deadbeef", 12, "1", 1, &one) == -1);
+    }
+    /* an optional built-in patch on or off: patch_<id>=0 or 1, read by the loader, not skipped */
+    {
+        const char *t = "patch_vi-no-bloom=1\n"
+                        "patch_vi-no-dof = 0 # off\n"
+                        "patch_vi-no-bloom=0\n" /* the last line of an id wins */
+                        "patch_=1\n"            /* no id */
+                        "patch_vi-No-Dof=1\n"   /* not lower case */
+                        "patch_vi-no-dof=2\n"   /* neither 0 nor 1 */
+                        "patch_vi-x=1\n"
+                        "sharpen=40\n";
+        ng_cfg_defaults(&cfg);
+        EXPECT(ng_cfg_parse(&cfg, t, (unsigned)strlen(t)) == 3 && cfg.sharpen == 40);
+        char id[4][NG_CFG_PATCH_ID];
+        uint8_t on[4];
+        EXPECT(ng_cfg_patch_choices(t, (unsigned)strlen(t), id, on, 4) == 3);
+        EXPECT(!strcmp(id[0], "vi-no-bloom") && on[0] == 0 && !strcmp(id[1], "vi-no-dof") && on[1] == 0);
+        EXPECT(!strcmp(id[2], "vi-x") && on[2] == 1);
+        EXPECT(ng_cfg_patch_choices(t, (unsigned)strlen(t), id, on, 1) == 1 && !strcmp(id[0], "vi-no-bloom"));
+        const char *pid = NULL;
+        unsigned pid_len = 0;
+        EXPECT(ng_cfg_patch_entry("patch_closefix", 14, "1", 1, &pid, &pid_len) == 1 && pid_len == 8 && !strncmp(pid, "closefix", 8));
+        char longest[6 + NG_CFG_PATCH_ID];
+        memset(longest, 'a', sizeof longest);
+        memcpy(longest, "patch_", 6);
+        EXPECT(ng_cfg_patch_entry(longest, 6 + NG_CFG_PATCH_ID - 1, "1", 1, NULL, NULL) == 1);
+        EXPECT(ng_cfg_patch_entry(longest, 6 + NG_CFG_PATCH_ID, "1", 1, NULL, NULL) == -1); /* one over */
     }
     printf("%s switch_test (%s): %u switches\n", fails ? "FAILED" : "ok",
 #ifdef NG_DEBUG_BUILD

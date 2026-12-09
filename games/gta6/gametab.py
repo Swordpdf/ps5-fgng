@@ -47,22 +47,30 @@ SECTION_ORDER = 0x7FFFFFFF
 # writes nothing there; NG still keeps this much zero behind the context
 STACK_MIN = 0x90
 
-# --- the game's Graphics rows in FGNG's tab (the switch menu_graphics, off by default) ---
-# The game's "Graphics" settings page has no tab on PS5. With menu_graphics = 1 the loader gives FGNG's tab this page
-# id while the game runs (loader/gametab.c), so the game's page build puts its own Graphics rows into FGNG's tab below
-# "FGNG Settings". It does so only after it has read the game's row pool and found room (see GRAPHICS_ROWS).
+# --- the second tab "FGNG Graphics": the game's own Graphics page (the switch menu_graphics, off by default) ---
+# The game's "Graphics" settings page has no tab on PS5. With menu_graphics = 1 the tab piece adds a second tab with
+# this page id after FGNG's own (loader/gametab.c turns it on while the game runs), so the game's page build puts its
+# own Graphics rows there. NG's rows stay in the tab "FGNG": the register piece adds them only to FGNG's own page.
 GRAPHICS_PAGE = 0x7A62CA2D       # joaat("Graphics"), one of GAME_PAGES
+GRAPHICS_TAB_TITLE = "FGNG Graphics"
+GRAPHICS_TAB_NAME = "fgng_graphics"
+# Every page of the Settings menu is built into one page object of the Settings screen: the tab loop (0x51D280B,
+# 0x51D2895) into [r14 + 0xFD0] and the selected tab's build in 0x52BE3E0 (0x52BE744) into [rdi + 0xF58], where rdi is
+# r14 + 0x78 (0x51D1F5E, kept at [rbp - 0x68]). Each build frees that object's rows first (0x52BEEA3 -> 0x51BF450). So
+# the row pool must hold the largest page, not all pages together.
 # The page word of the root settings member 0xD662DADD (its rows are in section 0xE195934B). Only its attribute getter
 # 0x8B191F0 reads it. It holds {Graphics, 0}; with the first word 0, the member add (0x52C00E8 -> 0x52C2F02) leaves
-# this structure and its 80 rows off the page, because 80 rows more would not fit the row pool. The second structure
-# (page word 0xAB99520, section 0x28A43C76) and the 19 rows of section 0x9A46CDB1 stay. Entries: (where, the game's
-# bytes, NG's bytes); the loader writes NG's bytes only where it reads the game's.
+# this structure and its 80 rows off the page. The loader writes it only when the pool is too small for the whole page.
+# The second structure (page word 0xAB99520, section 0x28A43C76) and the 19 rows of section 0x9A46CDB1 stay.
+# Entries: (where, the game's bytes, NG's bytes); the loader writes NG's bytes only where it reads the game's.
 GRAPHICS_OFF = [(0xAB99510, bytes.fromhex("2dca627a"), bytes(4))]
-# How many of the game's rows the Graphics page then takes, at most: the 19 rows of section 0x9A46CDB1 and the rows
-# of the second structure. The console probe P4 (work/reports/menu-probes-1.txt) counted 14 there; the dump allows
-# at most 12, because two of the 14 are members of a type the member add makes no row for. The larger count is kept.
+# How many of the game's rows the Graphics page takes, at most. Without the first structure: the 19 rows of section
+# 0x9A46CDB1 and the rows of the second structure. The console probe P4 (work/reports/menu-probes-1.txt) counted 14
+# there; the dump allows at most 12, because two of the 14 are members of a type the member add makes no row for.
+# The whole page adds the first structure: P4 counted 82 there, the dump allows 80. The larger counts are kept.
 GRAPHICS_ROWS = 19 + 14
-# Rows of the pool kept free beyond FGNG's rows and GRAPHICS_ROWS before the loader turns the Graphics rows on.
+GRAPHICS_ROWS_FULL = 19 + 82 + 14
+# Rows of the pool kept free beyond the Graphics page's rows before the loader turns the tab on.
 GRAPHICS_MARGIN = 16
 
 # --- the game's row pool, which every row of a settings page is taken from (decoded from the dump, layout read on
@@ -72,3 +80,15 @@ POOL_ROW_BYTES = 0x90            # pool +0x08: the size of one row
 POOL_MARK = 0x1FFFF              # pool +0x28: the word the pool's maker writes there
 # pool +0x0C: how many rows it holds (the game's config, 80 on the console); +0x10: how many are in use (0 while the
 # Settings menu is closed). A full pool stops the game (int 0x41) when a page is built.
+# A larger pool for the whole Graphics page, asked for at NG's launch stop (menu_graphics = 1), and only while the pool
+# pointer still reads 0. The pool's maker 0x2BAF2E0 is reached once: from the startup 0x41EB5B0 (call 0x524F6A0 at
+# 0x41EC191), through 0x2BAF1D0 and the app object's table slot 0x110 (0xA3BCD50; no other code calls that slot, and no
+# other pointer to the maker is in the image). It looks up the config key 0xB74AE5DD twice: the first walk sets ebx to
+# the value, or 1 when the value is -1 (0x2BAF32F..0x2BAF33A); the second walk, which finds the same entry, ends with
+# cmovne ebx,eax at 0x2BAF356. ebx is then the count: storage ebx*0x90 bytes (0x2BAF3A3..0x2BAF3BB) and the pool's
+# constructor 0x3C80130(pool, storage, ebx, 0x90) at 0x2BAF3CD. NG puts lea ebx,[rbx+rbx*2] there: the same length on
+# the same instruction boundary, no flags read after it (0x2BAF359 is mov rax,fs:0), and 3 times the count the first
+# walk set (240 rows for the console's 80; a value of -1 gives 3, never a negative count). A thread stopped before
+# 0x2BAF356 takes the new count, one stopped after it keeps 80: the loader reads the count before it uses it.
+POOL_GROW = [(0x2BAF356, bytes.fromhex("0f45d8"), bytes.fromhex("8d1c5b"))]
+POOL_GROW_TIMES = 3

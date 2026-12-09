@@ -231,6 +231,16 @@ extern uint64_t show_t0, rate_handle;
 int32_t show_rate(uint64_t handle);
 int32_t show_first_rate(uint64_t handle); /* the first one: decides Unlocked (mode 3) for the core's life */
 int show_unlocked(void);
+/* The mode this start runs (common/ng_launch.h ng_mode_run): a 120 Hz mode runs as 30 to 60 when the launch's answer
+ * says the output is not 120 Hz, or, with no answer, while the display measures a frame of 10 ms or more (show()'s
+ * test for 120 Hz; loader/screen.c ng_screen_mode the same). The setting stays as set; the banner NG_BANNER_NO_120HZ says why (core/text.c) */
+static inline int32_t mode_run(void)
+{
+    const int32_t m = ng_mode_run(NG_SW(&cfg, mode), launch);
+    /* the measure only with no answer: an answer of 120 Hz wins over a display measured while the output switched */
+    const int slow = ng_launch_120hz(launch) < 0 && g->tsc_hz && g->vblank_ticks && g->vblank_ticks * 100 >= g->tsc_hz;
+    return ng_mode_asks_120hz(m) && slow ? 0 : m;
+}
 void rate_back(void);
 void tables_refresh(void);
 struct ng_image block_rows(uint64_t address); /* a block as plain rows of COPY_WIDTH texels, every byte of it */

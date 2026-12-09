@@ -16,6 +16,7 @@
 #include "../../loader/xml.h"
 
 static int fails;
+static int pairs_checked; /* pairs of patches whose lines meet, both asked for (optional_patches) */
 #define EXPECT(cond) \
     do { \
         if (!(cond)) { \
@@ -79,22 +80,29 @@ static int idx(const char *id)
     return i;
 }
 
-/* the game as it ships: every line's shipped bytes, the PSSR check's stub */
+/* patch i: the table's, then the optional table's */
+static const struct ng_patch_def *def_of(int i)
+{
+    return (unsigned)i < set.count ? &set.patch[i] : &set.opt[(unsigned)i - set.count];
+}
+
+/* the game as it ships: every line's shipped bytes (the table's and the optional ones), the PSSR check's stub */
 static void stock(void)
 {
     memset(mem, 0, mem_bytes);
-    for (unsigned i = 0; i < set.count; i++) {
-        if (!strcmp(set.patch[i].id, "pssr-on"))
+    for (unsigned i = 0; i < set.count + set.opt_count; i++) {
+        const struct ng_patch_def *d = def_of((int)i);
+        if (!strcmp(d->id, "pssr-on"))
             continue;
-        for (unsigned j = 0; j < set.patch[i].lines; j++)
-            memcpy(mem + set.patch[i].line[j].at, set.patch[i].line[j].was, set.patch[i].line[j].bytes);
+        for (unsigned j = 0; j < d->lines; j++)
+            memcpy(mem + d->line[j].at, d->line[j].was, d->line[j].bytes);
     }
     memcpy(mem + 0x8f67550, pssr_stock, 16);
 }
 
 static int holds(const char *id, int now)
 {
-    const struct ng_patch_def *d = &set.patch[idx(id)];
+    const struct ng_patch_def *d = def_of(idx(id));
     for (unsigned j = 0; j < d->lines; j++)
         if (memcmp(mem + d->line[j].at, now ? d->line[j].now : d->line[j].was, d->line[j].bytes))
             return 0;
@@ -343,10 +351,10 @@ static const uint8_t taa_update[18] = { 0xc4, 0xe2, 0x79, 0x18, 0x05, 0x23, 0x0c
 #define TAA_UPDATE 0x62eadc0u
 #define PSSR_SHARE 0x62e6bc5u
 
-/* the made patch k (0 = render, 1 = render-pssr) after the table's: its result */
+/* the made patch k (0 = render, 1 = render-pssr) after the table's and the optional ones: its result */
 static int made_result(int k, const char **w)
 {
-    return ng_patch_result((int)set.count + k, w);
+    return ng_patch_result((int)(set.count + set.opt_count) + k, w);
 }
 
 static uint32_t imm32(const uint8_t *p)
@@ -443,8 +451,379 @@ static void render_size(void)
     EXPECT(taa_blocked && pssr_blocked);
 }
 
-/* --- XML --- */
+/* --- as_base: a PS5 Pro acting as a base PS5 (games/gta6/patches.c rules) --- */
+
+/* the patches of this start that went in (applied or already), one bit each */
+static uint64_t went_in(void)
+{
+    uint64_t in = 0;
+    for (unsigned i = 0; i < set.count + set.opt_count; i++) {
+        const int r = ng_patch_result((int)i, NULL);
+        if (r == 1 || r == 2)
+            in |= 1ull << i;
+    }
+    return in;
+}
+
+static void as_base(void)
+{
+    struct ng_cfg cfg;
+    _Static_assert(NG_PATCH_MAX <= 64, "one bit per patch");
+
+    /* the model NG's choices take: only a Pro changes */
+    EXPECT(ng_model_as(NG_MODEL_PRO, 1) == NG_MODEL_BASE && ng_model_as(NG_MODEL_PRO, 0) == NG_MODEL_PRO);
+    EXPECT(ng_model_as(NG_MODEL_BASE, 1) == NG_MODEL_BASE && ng_model_as(NG_MODEL_UNKNOWN, 1) == NG_MODEL_UNKNOWN);
+    EXPECT(NG_DEF_as_base == 0);
+
+    /* a Pro acting as a base PS5, the defaults: the base PS5's patches, and PSSR's check off with the PS5 preset with
+     * TAA (no PSSR on a base PS5; every read of the game's "PS5 Pro" flag answers no) */
+    ng_cfg_defaults(&cfg);
+    cfg.as_base = 1;
+    stock();
+    launch(&cfg, PRO, 0);
+    EXPECT(result("gpumem") == 1 && result("lightgfx") == 1 && result("fx-lifetime") == 1 && result("closefix") == 1);
+    EXPECT(result("pssr-off") == 1 && result("ps5-preset-taa") == 1 && holds("ps5-preset-taa", 1));
+    EXPECT(result("pssr-35") == 0 && result("pssr-50") == 0 && result("ps5-preset") == 0 && result("pssr-on") == 0);
+    EXPECT(status_has("patch_plan=PS5 Pro acting as a base PS5 (as_base=1), direct memory 13654 MiB; PSSR check: switched off"));
+    EXPECT(status_has("upscaler game TAA (as_base); graphics PS5 (as_base)"));
+    EXPECT(status_has("patch_lightgfx=applied: PS5 Pro acting as a base PS5"));
+    /* the same in mode 1, and the launch lowered the budget itself */
+    cfg.mode = 1;
+    stock();
+    launch(&cfg, PRO, 10);
+    EXPECT(result("pssr-off") == 1 && result("ps5-preset-taa") == 1 && result("pssr-35") == 0 && result("gpumem") == 1);
+
+    /* PSSR or the Pro's graphics asked for: refused and said why; the base PS5's side all the same */
+    cfg.upscaler = 2, cfg.graphics = 2;
+    stock();
+    launch(&cfg, PRO, 0);
+    EXPECT(result("pssr-35") == 3 && strstr(why("pssr-35"), "acting as a base PS5") && holds("pssr-35", 0));
+    EXPECT(result("ps5-preset-taa-pro") == 3 && strstr(why("ps5-preset-taa-pro"), "acting as a base PS5"));
+    EXPECT(result("ps5-preset-taa") == 1 && result("pssr-off") == 1 && result("pssr-jitter") == 0 && result("pssr-lodbias") == 0);
+    cfg.upscaler = 3;
+    stock();
+    launch(&cfg, PRO, 0);
+    EXPECT(result("pssr-50") == 3 && holds("pssr-50", 0) && result("ps5-preset-taa") == 1);
+    /* shadows: the game's own stays the game's own */
+    ng_cfg_defaults(&cfg);
+    cfg.as_base = 1, cfg.shadows = 2;
+    stock();
+    launch(&cfg, PRO, 0);
+    EXPECT(result("lightgfx") == 0 && holds("lightgfx", 0) && result("ps5-preset-taa") == 1);
+
+    /* PSSR's check holds bytes nobody knows: not switched off, so neither the TAA preset nor the effect fix */
+    ng_cfg_defaults(&cfg);
+    cfg.as_base = 1;
+    stock();
+    mem[0x8f67550] = 0xe9;
+    launch(&cfg, PRO, 0);
+    EXPECT(result("pssr-off") == 3 && result("ps5-preset-taa") == 3 && result("fx-lifetime") == 3);
+    EXPECT(holds("ps5-preset-taa", 0) && holds("fx-lifetime", 0) && result("gpumem") == 1);
+    /* a copy with the check off already (the PS Patch System's): in place, not put back to PSSR */
+    stock();
+    memcpy(mem + 0x8f67550, (const uint8_t[]){ 0x31, 0xc0, 0xc3 }, 3);
+    launch(&cfg, PRO, 0);
+    EXPECT(result("pssr-off") == 2 && result("pssr-on") == 0 && result("ps5-preset-taa") == 1);
+
+    /* a render size: the game's own upscaler's (TAA2U) only, as on a base PS5; PSSR's share is not touched */
+    cfg.render = 35;
+    stock();
+    memcpy(mem + TAA_UPDATE, taa_update, sizeof taa_update);
+    launch(&cfg, PRO, 0);
+    EXPECT(made_result(0, NULL) == 1 && made_result(1, NULL) == 0 && imm32(mem + TAA_UPDATE + 1) == 0x3f155785u);
+
+    /* as_base on a base PS5 or a console not known: nothing changes */
+    for (int k = 0; k < 2; k++) {
+        const long long direct = k ? 4ll << 30 : BASE;
+        ng_cfg_defaults(&cfg);
+        cfg.mode = 1;
+        stock();
+        launch(&cfg, direct, 0);
+        const uint64_t without = went_in();
+        ng_patch_status(status, sizeof status);
+        char plan[256];
+        snprintf(plan, sizeof plan, "%.*s", (int)(strchr(status, '\n') - status), status);
+        cfg.as_base = 1;
+        stock();
+        launch(&cfg, direct, 0);
+        EXPECT(went_in() == without && status_has(plan) && !status_has("acting as a base PS5"));
+        EXPECT(result("pssr-off") == 0 && result("ps5-preset-taa") == 0);
+    }
+
+    /* Not one patch a Pro acting as a base PS5 puts in is a base PS5's only: each one goes in on a plain Pro too, for
+     * some setting. The patches' bytes are the same on both (the table has no model), so what is left to prove is the
+     * pairing, which only the console shows (ARCHITECTURE.md: the base PS5 and the single patches not tested yet) */
+    uint64_t on_pro = 0, on_as_base = 0;
+    for (int mode = 0; mode <= 1; mode++) /* the rules take 2 and 3 as 1 (above 30 FPS) */
+        for (int up = 0; up <= 4; up++)
+            for (int gfx = 0; gfx <= 2; gfx++)
+                for (int sh = 0; sh <= 2; sh++)
+                    for (int budget = 0; budget <= 10; budget += 10)
+                        for (int ab = 0; ab <= 1; ab++) {
+                            ng_cfg_defaults(&cfg);
+                            cfg.mode = mode, cfg.upscaler = up, cfg.graphics = gfx, cfg.shadows = sh, cfg.as_base = ab;
+                            stock();
+                            launch(&cfg, PRO, budget);
+                            *(ab ? &on_as_base : &on_pro) |= went_in();
+                        }
+    EXPECT(on_as_base && (on_as_base & ~on_pro) == 0);
+    /* and a Pro acting as a base PS5 never has PSSR's or the Pro's graphics patches */
+    EXPECT(!(on_as_base >> idx("pssr-35") & 1) && !(on_as_base >> idx("pssr-50") & 1) && !(on_as_base >> idx("ps5-preset") & 1));
+    EXPECT(!(on_as_base >> idx("ps5-preset-taa-pro") & 1) && !(on_as_base >> idx("pssr-on") & 1));
+}
+
+/* --- the optional patches: VI-Patch's (games/gta6/patches_vipatch.c), each by its line patch_<id>=1 --- */
 static char dir[512], ngdir[600], psp[600], logf[600];
+
+static void put_file(const char *path, const char *text);
+
+/* a start with these lines in settings.txt */
+static void launch_lines(struct ng_cfg *cfg, long long direct, const char *lines)
+{
+    char settings[700];
+    snprintf(settings, sizeof settings, "%s/settings-opt.txt", dir);
+    put_file(settings, lines);
+    ng_patch_prepare(cfg, NULL, NULL, logf, settings);
+    ng_patch_launch(&ng_game_gta6, &io, direct, 0, 0x8f69300, 1164);
+    unlink(settings);
+}
+
+static int in(int i)
+{
+    const int r = ng_patch_result(i, NULL);
+    return r == 1 || r == 2;
+}
+
+/* rules for the pair test: these two (and what either needs) */
+static int pair_a, pair_b;
+static void two_patches(const struct ng_patch_set *s, const struct ng_patch_env *env, struct ng_patch_plan *p)
+{
+    (void)s, (void)env;
+    p->want[pair_a] = p->want[pair_b] = 1;
+    if (p->needs[pair_a] >= 0)
+        p->want[(int)p->needs[pair_a]] = 1;
+    if (p->needs[pair_b] >= 0)
+        p->want[(int)p->needs[pair_b]] = 1;
+    snprintf(p->summary, sizeof p->summary, "pair");
+}
+
+static int lines_meet(const struct ng_patch_def *a, const struct ng_patch_def *b)
+{
+    for (unsigned i = 0; i < a->lines; i++)
+        for (unsigned j = 0; j < b->lines; j++)
+            if (a->line[i].at < b->line[j].at + b->line[j].bytes && b->line[j].at < a->line[i].at + a->line[i].bytes)
+                return 1;
+    return 0;
+}
+
+static void optional_patches(void)
+{
+    struct ng_cfg cfg;
+    const char *w = "";
+    snprintf(logf, sizeof logf, "%s/patches.txt", dir);
+    mkdir(dir, 0777);
+
+    /* the table: what tools/gen_vipatch.py made; every id once over both tables, VI-Patch credited on each */
+    EXPECT(set.opt && set.opt_count == 20 && set.need_count == 2);
+    EXPECT(set.count + set.opt_count + NG_PATCH_MADE <= NG_PATCH_MAX);
+    for (unsigned i = 0; i < set.opt_count; i++) {
+        const struct ng_patch_def *d = &set.opt[i];
+        const char *c = d->credit, *e = strstr(c, "Eizovoid");
+        EXPECT(!strncmp(d->id, "vi-", 3) && d->stock_known && d->lines > 0 && strstr(c, "(VI-Patch)") != NULL);
+        EXPECT(!e || e == c); /* Eizovoid first where he is one of the authors */
+        EXPECT(ng_patch_find(&set, d->id) == (int)(set.count + i));
+        for (unsigned j = 0; j < d->lines; j++) {
+            const struct ng_patch_line *l = &d->line[j];
+            EXPECT(l->at + l->bytes <= ng_game_gta6.image_end && memcmp(l->was, l->now, l->bytes));
+            /* clear of NG's own places: its hooks, its shared blocks, the frame limit and the budget it writes itself,
+             * and the keep list players' XML entries are held off */
+            const struct ng_game *g = &ng_game_gta6;
+#define MEETS(at_, n_) ((at_) < l->at + l->bytes && l->at < (at_) + (n_))
+            EXPECT(!MEETS(g->flip_stub, 0x10) && !MEETS(g->flip_slot, 8) && !MEETS(g->register_stub, 0x10) &&
+                   !MEETS(g->register_slot, 8) && !MEETS(g->shared_at, g->shared_bytes) && !MEETS(g->other_fg_at, g->other_fg_bytes));
+            for (int k = 0; k < 12 && g->budget_at[k]; k++)
+                EXPECT(!MEETS(g->budget_at[k], 8));
+            for (int k = 0; k < 4 && g->unlock[k].at; k++)
+                EXPECT(!MEETS(g->unlock[k].at, g->unlock[k].bytes));
+            for (unsigned k = 0; k < set.keep_count; k++)
+                EXPECT(!MEETS(set.keep[k].at, set.keep[k].bytes));
+            EXPECT(!MEETS(0x8f69300u, 0x8f6a000u - 0x8f69300u)); /* NG's launch and flip stretch of the padding */
+#undef MEETS
+        }
+    }
+    for (unsigned i = 0; i < set.count + set.opt_count; i++)
+        for (unsigned j = i + 1; j < set.count + set.opt_count; j++)
+            EXPECT(strcmp(def_of((int)i)->id, def_of((int)j)->id));
+    /* both tables say the same shipped bytes where their lines meet: the stand-in holds every line's */
+    stock();
+    for (unsigned i = 0; i < set.count + set.opt_count; i++) {
+        const struct ng_patch_def *d = def_of((int)i);
+        for (unsigned j = 0; strcmp(d->id, "pssr-on") && j < d->lines; j++)
+            EXPECT(!memcmp(mem + d->line[j].at, d->line[j].was, d->line[j].bytes));
+    }
+
+    /* the defaults put none of them in: no line, no patch */
+    ng_cfg_defaults(&cfg);
+    stock();
+    launch(&cfg, PRO, 0);
+    for (unsigned i = 0; i < set.opt_count; i++)
+        EXPECT(ng_patch_result((int)(set.count + i), NULL) == 0 && holds(set.opt[i].id, 0));
+    EXPECT(!status_has("patch_vi-"));
+
+    /* one line, one patch; No Bloom brings the timecycle line it shares with No lens flare, first */
+    stock();
+    launch_lines(&cfg, PRO, "patch_vi-no-camera-shake=1\npatch_vi-no-bloom = 1 # VI-Patch's\n");
+    EXPECT(result("vi-no-camera-shake") == 1 && holds("vi-no-camera-shake", 1) && result("vi-no-bloom") == 1);
+    EXPECT(result("vi-shared-a727e9") == 1 && holds("vi-shared-a727e9", 1) && holds("vi-no-bloom", 1));
+    EXPECT(result("vi-no-lens-flare") == 0 && holds("vi-no-lens-flare", 0) && result("closefix") == 1);
+    EXPECT(status_has("patch_vi-no-camera-shake=applied: its line in settings.txt"));
+    EXPECT(status_has("patch_vi-shared-a727e9=applied: with vi-no-bloom"));
+    /* both of them: the shared line once, both in; the next start finds all of it in place */
+    stock();
+    launch_lines(&cfg, PRO, "patch_vi-no-bloom=1\npatch_vi-no-lens-flare=1\n");
+    EXPECT(result("vi-no-bloom") == 1 && result("vi-no-lens-flare") == 1 && result("vi-shared-a727e9") == 1);
+    writes = 0;
+    launch_lines(&cfg, PRO, "patch_vi-no-bloom=1\npatch_vi-no-lens-flare=1\n");
+    EXPECT(result("vi-no-bloom") == 2 && result("vi-no-lens-flare") == 2 && result("vi-shared-a727e9") == 2 && writes == 0);
+    /* the shared line holds bytes nobody knows: neither of them, nothing of them written */
+    stock();
+    mem[0xa727e9] = 0x77;
+    launch_lines(&cfg, PRO, "patch_vi-no-bloom=1\npatch_vi-no-lens-flare=1\n");
+    EXPECT(result("vi-shared-a727e9") == 3 && result("vi-no-bloom") == 3 && strstr(why("vi-no-bloom"), "needs vi-shared-a727e9"));
+    EXPECT(result("vi-no-lens-flare") == 3 && holds("vi-no-bloom", 0) && holds("vi-no-lens-flare", 0));
+    /* the last line of an id wins; 0 is off; a line for the shared part, for a patch NG's settings decide or for no
+     * patch changes nothing */
+    stock();
+    launch_lines(&cfg, PRO, "patch_vi-uncensored=1\npatch_vi-uncensored=0\npatch_vi-shared-a727e9=1\npatch_closefix=0\n"
+                            "patch_skipintro=0\npatch_vi-nothing=1\npatch_vi-no-dof=1\n");
+    EXPECT(result("vi-uncensored") == 0 && result("vi-shared-a727e9") == 0 && holds("vi-shared-a727e9", 0));
+    EXPECT(result("closefix") == 1 && result("skipintro") == 1 && result("vi-no-depth-of-field") == 0);
+    {
+        FILE *lf = fopen(logf, "r");
+        static char log[32768];
+        const size_t ln = lf ? fread(log, 1, sizeof log - 1, lf) : 0;
+        if (lf)
+            fclose(lf);
+        log[ln] = 0;
+        EXPECT(strstr(log, "patch_closefix=0: a patch NG's own settings decide: the line changes nothing") != NULL);
+        EXPECT(strstr(log, "patch_vi-nothing=1: no optional patch has this id") != NULL);
+        EXPECT(strstr(log, "patch_vi-shared-a727e9=1: a part of other optional patches") != NULL);
+        EXPECT(strstr(log, "vi-gore-dead-bodies (Gore dead bodies; by ZiZc3 (VI-Patch)): off: the line "
+                           "patch_vi-gore-dead-bodies=1 in settings.txt turns it on") != NULL);
+    }
+    /* every one of them on its own goes in on the stand-in */
+    for (unsigned i = 0; i < set.opt_count; i++) {
+        char line[96];
+        if (!strncmp(set.opt[i].id, "vi-shared-", 10))
+            continue;
+        snprintf(line, sizeof line, "patch_%s=1\n", set.opt[i].id);
+        stock();
+        launch_lines(&cfg, PRO, line);
+        EXPECT(result(set.opt[i].id) == 1 && holds(set.opt[i].id, 1));
+    }
+
+    /* two patches that write the same bytes: the loader's checks let one in, never both (table order: the table's
+     * first, then the optional ones). The settings that meet them: */
+    cfg.game_fps = 1; /* the FPS counter's routine is where No Bloom's code goes */
+    stock();
+    launch_lines(&cfg, PRO, "patch_vi-no-bloom=1\n");
+    EXPECT(result("fpscounter") == 1 && result("vi-no-bloom") == 3 && strstr(why("vi-no-bloom"), "shares bytes with fpscounter"));
+    {
+        const struct ng_patch_line *hook = &def_of(idx("vi-no-bloom"))->line[1]; /* its call into its code: not written */
+        EXPECT(hook->at == 0xa732ba && !memcmp(mem + hook->at, hook->was, hook->bytes) && holds("fpscounter", 1));
+    }
+    ng_cfg_defaults(&cfg);
+    cfg.fov = 120; /* the ultrawide patches hook where the field of view does */
+    stock();
+    launch_lines(&cfg, PRO, "patch_vi-ultrawide-21-9=1\n");
+    EXPECT(result("fov-120") == 1 && result("vi-ultrawide-21-9") == 3 && strstr(why("vi-ultrawide-21-9"), "shares bytes with fov-120"));
+    ng_cfg_defaults(&cfg);
+    cfg.weather = 2; /* one weather patch at a time */
+    stock();
+    launch_lines(&cfg, PRO, "patch_vi-weather-fix-classic=1\n");
+    EXPECT(result("weather-story") == 1 && result("vi-weather-fix-classic") == 3 &&
+           strstr(why("vi-weather-fix-classic"), "one of its kind at a time: weather-story is in"));
+    cfg.weather = 1;
+    stock();
+    launch_lines(&cfg, PRO, "patch_vi-weather-fix-classic=1\n");
+    EXPECT(result("weather") == 1 && result("vi-weather-fix-classic") == 3 && holds("weather", 1));
+    ng_cfg_defaults(&cfg);
+    stock();
+    launch_lines(&cfg, PRO, "patch_vi-ultrawide-21-9=1\npatch_vi-ultrawide-32-9=1\npatch_vi-dismemberment-25=1\n"
+                            "patch_vi-dismemberment-100=1\npatch_vi-1080p=1\npatch_vi-720p=1\n");
+    EXPECT(result("vi-ultrawide-21-9") == 1 && result("vi-ultrawide-32-9") == 3 && strstr(why("vi-ultrawide-32-9"), "one of its kind"));
+    EXPECT(result("vi-dismemberment-25") == 1 && result("vi-dismemberment-100") == 3 && holds("vi-dismemberment-25", 1));
+    EXPECT(result("vi-1080p") == 1 && result("vi-720p") == 3);
+    /* the launch render size goes where 1080p and 720p do: the optional patch is before the made one */
+    cfg.render = 35;
+    stock();
+    launch_lines(&cfg, BASE, "patch_vi-720p=1\n");
+    EXPECT(result("vi-720p") == 1 && made_result(0, &w) == 3 && strstr(w, "shares bytes with vi-720p"));
+    ng_cfg_defaults(&cfg);
+
+    /* every pair of patches of both tables whose lines meet, both wanted: exactly one goes in, the other is refused by
+     * the overlap or the one-of-a-kind check and wrote nothing */
+    set.rules = two_patches;
+    int pairs = 0;
+    for (unsigned a = 0; a < set.count + set.opt_count; a++)
+        for (unsigned b = a + 1; b < set.count + set.opt_count; b++) {
+            const struct ng_patch_def *da = def_of((int)a), *db = def_of((int)b);
+            if (!lines_meet(da, db) || !strcmp(da->id, "pssr-on") || !strcmp(db->id, "pssr-on"))
+                continue;
+            pairs++;
+            pair_a = (int)a, pair_b = (int)b;
+            stock();
+            launch(&cfg, PRO, 0);
+            EXPECT(in((int)a) + in((int)b) == 1);
+            const char *wb = "";
+            const int loser = in((int)a) ? (int)b : (int)a;
+            ng_patch_result(loser, &wb);
+            EXPECT(ng_patch_result(loser, NULL) == 3 && (strstr(wb, "shares bytes with") || strstr(wb, "one of its kind")));
+        }
+    set.rules = ng_patch_set_gta6.rules;
+    EXPECT(pairs >= 20); /* the frame rate, preset, weather and field of view ones, and the optional ones above */
+    pairs_checked = pairs;
+
+    /* a player's XML entry on an optional patch that is in: refused, as on any built-in in at this start */
+    {
+        char path[700];
+        snprintf(ngdir, sizeof ngdir, "%s/ng-opt", dir);
+        mkdir(ngdir, 0777);
+        snprintf(path, sizeof path, "%s/01.xml", ngdir);
+        put_file(path, "<Patch><Metadata Name=\"on the camera shake\"><Line Type=\"bytes\" Address=\"0x012c6c40\" "
+                       "Value=\"90\"/></Metadata></Patch>");
+        char settings[700];
+        snprintf(settings, sizeof settings, "%s/settings-opt.txt", dir);
+        put_file(settings, "patch_vi-no-camera-shake=1\n");
+        const unsigned prints = set.print_count;
+        set.print_count = 0; /* no fingerprint here: the stand-in is not the game's code */
+        cfg.xml_patches = 1;
+        stock();
+        ng_patch_prepare(&cfg, ngdir, NULL, logf, settings);
+        ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+        const char *nm = "";
+        EXPECT(ng_patch_xml_result(0, &nm, &w) == 5 && strstr(w, "overlaps the built-in vi-no-camera-shake"));
+        EXPECT(holds("vi-no-camera-shake", 1));
+        set.print_count = prints;
+        unlink(path);
+        unlink(settings);
+        rmdir(ngdir);
+    }
+
+    /* the code padding: NG's stub keeps clear of the optional patches' code too, on or off */
+    {
+        static uint8_t pad[0x8f6c000 - 0x8f69300];
+        ng_cfg_defaults(&cfg);
+        ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
+        memset(pad, 0, sizeof pad);
+        ng_patch_mark_pad(&ng_game_gta6, pad, 1164);
+        EXPECT(pad[0x8f6bf00 - ng_game_gta6.pad_lo] != 0 && pad[0x8f6ab60 - ng_game_gta6.pad_lo] != 0);
+        EXPECT(ng_place(&ng_game_gta6, pad, 1164) == 0x8f69300);
+    }
+    ng_patch_reset();
+}
+
+/* --- XML --- */
 
 static void put_file(const char *path, const char *text)
 {
@@ -872,12 +1251,14 @@ int main(int argc, char **argv)
     }
     built_in();
     render_size();
+    as_base();
+    optional_patches();
     xml_reader();
     xml_apply();
     xml_limits();
     xml_names();
     ng_patch_reset();
     free(mem);
-    printf("%s patch_test\n", fails ? "FAILED" : "ok");
+    printf("%s patch_test (%d pairs of patches that write the same bytes: one of each pair in)\n", fails ? "FAILED" : "ok", pairs_checked);
     return fails != 0;
 }

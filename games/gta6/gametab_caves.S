@@ -10,9 +10,10 @@
  * Differences from VI-Patch's caves: the texts are NG's static data (nothing is allocated for them; the only
  * allocation is the tab object's, in the tab piece, as VI-Patch and the game's own tab code make it); the register
  * piece adds the rows only to FGNG's own page (the page being built is [r12 + 0x22c]) and counts those builds, and
- * keeps the original call's rax; the tab piece keeps the argument registers, calls the allocator as the game's own
- * tab code does (edi = 0x40, nothing else set) and clears the object's first 0x18 bytes before the constructor as
- * it does; NG's rows sit in one run of blocks, so no pointer table.
+ * keeps the original call's rax, and counts the builds of the game's Graphics page; the tab piece keeps the argument
+ * registers, calls the allocator as the game's own tab code does (edi = 0x40, nothing else set) and clears the
+ * object's first 0x18 bytes before the constructor as it does, and can add a second tab of NG's (the game's Graphics
+ * page, "FGNG Graphics") the same way; NG's rows sit in one run of blocks, so no pointer table.
  */
     .intel_syntax noprefix
     .text
@@ -74,12 +75,13 @@ attr_get:
     ret
 
 /* Where the Settings tab list is built (called in place of mov rax,[r13]; mov rdi,r13, which it does at its end):
- * one tab object more, made as the game makes its own. Only with FGNG's own tab (the loader leaves the site alone
- * otherwise). */
+ * one tab object more, made as the game makes its own, and a second one, "FGNG Graphics" with the game's Graphics
+ * page, while the loader has set GTAB. Only with FGNG's own tab (the loader leaves the site alone otherwise). */
     .globl tab_hook
 tab_hook:
     push    rbx
     push    r12
+    push    r14
     push    r15
     push    rsi
     push    rdx
@@ -87,11 +89,36 @@ tab_hook:
     push    r8
     push    r9
     push    r10
-    push    r11
-    sub     rsp, 8                          /* 16-byte stack for the calls */
-    mov     r15d, dword ptr [r13 + TAB_LIST_CURRENT]
+    push    r11                             /* 11 pushes: the stack is 16-byte aligned for the calls */
     mov     rax, qword ptr [rbp + TAB_FRAME_REMEMBERED]
     mov     ebx, dword ptr [rax]
+    lea     r14, [rip + TABDEF]
+    call    tab_one
+    add     dword ptr [rip + TABS], eax
+    cmp     dword ptr [rip + GTAB], 1            /* 1: the tab; 0 or 2 (turned off): none */
+    jne     9f
+    lea     r14, [rip + TABDEF2]
+    call    tab_one
+    add     dword ptr [rip + GTABS], eax
+9:  pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rcx
+    pop     rdx
+    pop     rsi
+    pop     r15
+    pop     r14
+    pop     r12
+    pop     rbx
+    mov     rax, qword ptr [r13]
+    mov     rdi, r13
+    ret
+
+/* one tab: r14 = its definition, ebx = the tab the menu remembers, r13 = the tab list; eax = 1 when it was added */
+tab_one:
+    sub     rsp, 8                          /* 16-byte stack for the calls */
+    mov     r15d, dword ptr [r13 + TAB_LIST_CURRENT]
     mov     edi, TAB_OBJECT_BYTES
     call    GAME_ALLOC
     test    rax, rax
@@ -105,7 +132,7 @@ tab_hook:
     call    GAME_TAB_CTOR
     lea     rax, [rip + GAME_TAB_VTABLE]
     mov     qword ptr [r12], rax
-    lea     rsi, [rip + TABDEF]             /* the definition into the object at +0x10 */
+    mov     rsi, r14                        /* the definition into the object at +0x10 */
     lea     rdi, [r12 + 0x10]
     mov     ecx, TABDEF_BYTES / 8
     cld
@@ -115,24 +142,13 @@ tab_hook:
     mov     rdi, r13
     mov     rsi, r12
     call    GAME_TAB_APPEND
-    inc     dword ptr [rip + TABS]
+    mov     eax, 1
 9:  add     rsp, 8
-    pop     r11
-    pop     r10
-    pop     r9
-    pop     r8
-    pop     rcx
-    pop     rdx
-    pop     rsi
-    pop     r15
-    pop     r12
-    pop     rbx
-    mov     rax, qword ptr [r13]
-    mov     rdi, r13
     ret
 
 /* Where a settings page takes its members (called in place of the game's call there, which it makes first): when
- * the page being built is FGNG's, FGNG's rows go in too, and the build is counted. */
+ * the page being built is FGNG's, FGNG's rows go in too, and the build is counted. Every page built is kept in
+ * LAST_PAGE, and builds of the Graphics page are counted in GCALLS (the loader reads the row pool after them). */
     .globl reg_hook
 reg_hook:
     push    rbx
@@ -141,7 +157,11 @@ reg_hook:
     call    GAME_SETTINGS_INIT
     mov     r15, rax                        /* the original call's answer, given back at the end */
     mov     eax, dword ptr [r12 + CTX_R12_WORD]
-    cmp     eax, dword ptr [rip + PAGE]
+    mov     dword ptr [rip + LAST_PAGE], eax
+    cmp     eax, GRAPHICS_PAGE
+    jne     3f
+    inc     dword ptr [rip + GCALLS]
+3:  cmp     eax, dword ptr [rip + PAGE]
     jne     2f
     mov     dword ptr [rip + CTX + 0x10], eax
     mov     qword ptr [rip + CTX + 0x18], r12

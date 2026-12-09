@@ -6,6 +6,7 @@
   - the file is current: its rows and texts are what tools/gen_gametab.py makes of switches.def now (and, when the
     generator's tools are on PATH, the whole file is made again and must be the same)
   - every data piece is inside NG's places, clear of NG's shared block, of ps5-mvfg's and of every built-in patch line
+    (the optional ones of games/<game>/patches_vipatch.c too)
   - laid out at base 0x400000 with the code moved to another place of the padding, each hook, the text piece, the
     text objects (8 entries each, all into the code), the row blocks, the row records, the attribute table, the
     tab definition and the register piece's page word decode to the rows and texts of the table; every place that
@@ -186,6 +187,12 @@ def main():
     if os.path.exists(pg):
         lines = [(int(a, 16), int(b)) for a, b in re.findall(r"\{ ?(0x[0-9a-f]+), (\d+), b\d+, b\d+", open(pg).read())]
         expect(any(a == 0x9EC9F08 for a, _ in lines), "the built-in lines are read")
+    # and the optional ones (VI-Patch's, tools/gen_vipatch.py): on by a line in settings.txt, so their places too
+    pv = os.path.join(gamedir, "patches_vipatch.c")
+    if os.path.exists(pv):
+        opt = [(int(a, 16), int(b)) for a, b in re.findall(r"\{ ?(0x[0-9a-f]+), (\d+), v\d+, v\d+", open(pv).read())]
+        expect(any(a == 0x8F6BF00 for a, _ in opt), "the optional lines are read")
+        lines += opt
     places = list(game["DATA"]) + list(game["BSS"])
     for c in chunks:
         lo, hi = c["at"], c["at"] + c["bytes"]
@@ -198,23 +205,45 @@ def main():
             expect(hi <= a or lo >= a + b, f"chunk {lo:#x} clear of the built-in line at {a:#x}")
         expect(c["was"] is None, f"chunk {lo:#x}: a free place is all zero")
 
-    # the game's Graphics rows (menu_graphics = 1): one game word, written only where the game's bytes are read
+    # the second tab (menu_graphics = 1): the game's words, each written only where the game's bytes are read: one data
+    # word while the game runs (the first Graphics structure off the page), one code patch at the launch stop (the pool)
     game_words = [c for c in chunks if c["kind"] == "GAME"]
     expect([(c["at"], c["was"], c["now"], c["route"]) for c in game_words] ==
-           [(a, was, now, "GRAPHICS") for a, was, now in game["GRAPHICS_OFF"]], "the Graphics words as gametab.py has them")
-    expect([(c["at"], c["was"], c["now"]) for c in game_words] == [(0xAB99510, bytes.fromhex("2dca627a"), bytes(4))],
-           "one Graphics word: the first Graphics structure's page word, Graphics to 0")
-    expect(all(c["route"] != "GRAPHICS" or c["kind"] == "GAME" for c in chunks), "only game words wait for the Graphics rows")
+           [(a, was, now, "GRAPHICS") for a, was, now in game["GRAPHICS_OFF"]] +
+           [(a, was, now, "CAPACITY") for a, was, now in game["POOL_GROW"]], "the game's words as gametab.py has them")
+    expect([(c["at"], c["was"], c["now"], c["route"]) for c in game_words] ==
+           [(0xAB99510, bytes.fromhex("2dca627a"), bytes(4), "GRAPHICS"),
+            (0x2BAF356, bytes.fromhex("0f45d8"), bytes.fromhex("8d1c5b"), "CAPACITY")],
+           "the first Graphics structure's page word, Graphics to 0; the pool maker's cmovne ebx,eax to lea ebx,[rbx+rbx*2]")
+    expect(all(c["route"] not in ("GRAPHICS", "CAPACITY") or c["kind"] == "GAME" for c in chunks),
+           "only the game's words wait for the second tab")
     for c in game_words:
         lo, hi = c["at"], c["at"] + c["bytes"]
-        expect(not any(a < hi and lo < b for a, b in places), f"Graphics word {lo:#x} outside NG's places")
+        expect(not any(a < hi and lo < b for a, b in places), f"game word {lo:#x} outside NG's places")
+        expect((c["route"] == "CAPACITY") == (hi <= 0x8F69300), f"game word {lo:#x}: the pool's patch is in the code")
         for a, b in lines:
-            expect(hi <= a or lo >= a + b, f"Graphics word {lo:#x} clear of the built-in line at {a:#x}")
+            expect(hi <= a or lo >= a + b, f"game word {lo:#x} clear of the built-in line at {a:#x}")
+    grow = [c for c in game_words if c["route"] == "CAPACITY"]
+    if grow:  # the same length, one instruction each: the lea reads rbx only, the cmovne it replaces wrote only ebx
+        dw, dn = disasm(grow[0]["was"], grow[0]["at"]), disasm(grow[0]["now"], grow[0]["at"])
+        if dw and dn:
+            expect(re.search(r"cmovne\s+%eax,%ebx", dw) is not None, "the game's instruction: cmovne eax -> ebx")
+            expect(re.search(r"lea\s+\(%rbx,%rbx,2\),%ebx", dn) is not None, "NG's: lea ebx,[rbx+rbx*2]")
     expect(consts["page_graphics"] == game["GRAPHICS_PAGE"] == joaat("Graphics") and consts["page_graphics"] in game["GAME_PAGES"]
            and consts["page_graphics"] not in (consts["page_own"], consts["page_display"]), "the Graphics page id")
-    expect((consts["graphics_rows"], consts["graphics_margin"]) == (game["GRAPHICS_ROWS"], game["GRAPHICS_MARGIN"]) and
-           consts["graphics_rows"] >= 19, "the Graphics rows counted")
+    expect((consts["graphics_rows"], consts["graphics_rows_full"], consts["graphics_margin"]) ==
+           (game["GRAPHICS_ROWS"], game["GRAPHICS_ROWS_FULL"], game["GRAPHICS_MARGIN"]), "the Graphics rows counted")
+    # the console's pool holds 80 rows (menu-probes-1.txt P2): the page without the first structure fits it, the whole
+    # page (19 + 82 + 14 counted by probe P4) does not, and fits the pool made 3 times larger
+    expect(19 <= consts["graphics_rows"] and consts["graphics_rows"] + consts["graphics_margin"] <= 80 <
+           consts["graphics_rows_full"] + consts["graphics_margin"] <= 80 * consts["pool_grow_times"] and
+           consts["graphics_rows_full"] - consts["graphics_rows"] >= 80 and consts["pool_grow_times"] == 3, "pool arithmetic")
     expect((consts["pool_at"], consts["pool_row_bytes"], consts["pool_mark"]) == (0xAFAC7B0, 0x90, 0x1FFFF), "the row pool")
+    expect(strs.get("graphics_tab_title") == "FGNG Graphics", "the second tab's name the owner chose")
+    gw_chunk = [c for c in chunks if c["at"] == consts["gwords_at"]]
+    expect(len(gw_chunk) == 1 and gw_chunk[0]["kind"] == "DATA" and gw_chunk[0]["now"] == bytes(16) and
+           any(a <= consts["gwords_at"] and consts["gwords_at"] + 16 <= b for a, b in game["BSS"]),
+           "the second tab's four words: their own zero piece in NG's writable place")
 
     # the image at base 0x400000, the code moved to `at`
     code = [c for c in chunks if c["kind"] == "CODE"][0]
@@ -277,6 +306,7 @@ def main():
     expect(len(vt_seen) == 1, "one text table")
     expect([text_of.get(joaat(s)) for s, _ in want_texts] == [t for _, t in want_texts], "texts in the data")
     expect(text_of.get(joaat("ng_tab")) == "FGNG" and text_of.get(joaat("ng_sec_fgng")) == "FGNG Settings", "tab and section")
+    expect(text_of.get(joaat("ng_tab_graphics")) == "FGNG Graphics", "the second tab's title")
 
     # the row blocks: one run, each pointing at its value word
     block_runs = [c for c in chunks if c["kind"] == "DATA" and c["bytes"] == n * vi["BLOCK_BYTES"]]
@@ -317,6 +347,23 @@ def main():
         expect(text_of.get(mem.u32(td + vi["TABDEF"]["title"])) == "FGNG", "tab title")
         expect(mem.u32(td + vi["TABDEF"]["name"]) == joaat(game["TAB_NAME"]), "tab name")
         expect(mem.u32(td + vi["TABDEF"]["unknown"]) == vi["TABDEF_UNKNOWN"], "tab word +0x24")
+    # the second tab's definition: the game's Graphics page, its own name and title, the same rest
+    gp = game["GRAPHICS_PAGE"]
+    tab2 = [a for a in sorted(mem.m) if a % 4 == 0 and mem.u32(a) == gp and mem.q(a - vi["TABDEF"]["page"]) == BASE + vi["GAME"]["tab_def_ptr"]]
+    expect(len(tab2) == 1, "one second tab definition")
+    td2 = tab2[0] - vi["TABDEF"]["page"] if tab2 else 0
+    if tab2:
+        expect(text_of.get(mem.u32(td2 + vi["TABDEF"]["title"])) == "FGNG Graphics", "second tab title")
+        expect(mem.u32(td2 + vi["TABDEF"]["name"]) == joaat(game["GRAPHICS_TAB_NAME"]) != joaat(game["TAB_NAME"]), "second tab name")
+        expect(mem.u32(td2 + vi["TABDEF"]["unknown"]) == vi["TABDEF_UNKNOWN"], "second tab word +0x24")
+        expect(td2 + vi["TABDEF"]["page"] not in page_at, "the second tab's page word is not FGNG's")
+    # the tab piece adds it only while the first of the four words is 1: cmp dword ptr [rip + GTAB], 1
+    tb = mem.rd(hook["tab"], 0x80)
+    cmp1 = [i for i in range(len(tb) - 7) if tb[i:i + 2] == bytes.fromhex("833d") and tb[i + 6] == 1]
+    expect(len(cmp1) == 1 and hook["tab"] + cmp1[0] + 7 + struct.unpack_from("<i", tb, cmp1[0] + 2)[0] == consts["gwords_at"],
+           "tab piece: the second tab only while GTAB is 1")
+    lea2 = [i for i in range(len(tb) - 7) if tb[i:i + 3] == bytes.fromhex("4c8d35")]  # lea r14, [rip + definition]
+    expect(sorted(rip(mem, hook["tab"] + i, 7) for i in lea2) == sorted([td, td2]), "tab piece: both definitions")
 
     # the register piece: compares the page being built with a page word, then the context and the rows
     rh = hook["register"]
@@ -326,7 +373,12 @@ def main():
     expect(cmp_ > 0 and mem.u32(page_word) == page, "register piece: the page word")
     expect(body.find(bytes.fromhex("418b8424") + struct.pack("<I", vi["CTX_R12_WORD"])) > 0, "register piece: [r12 + 0x22c]")
     expect(sorted(page_at) == sorted(rec_pages | {td + vi["TABDEF"]["page"], page_word}), "every page word is listed")
-    expect(consts["page_word_at"] == page_word, "the register piece's page word, for a later run of the loader")
+    # every page built goes to LAST_PAGE, a build of the Graphics page counts in GCALLS
+    mv = body.find(bytes.fromhex("8905"))  # mov [rip + LAST_PAGE], eax
+    expect(mv > 0 and rip(mem, rh + mv, 6) == consts["gwords_at"] + 8, "register piece: the page built last")
+    expect(body.find(bytes.fromhex("3d") + struct.pack("<I", game["GRAPHICS_PAGE"])) > 0, "register piece: cmp eax, Graphics")
+    inc = body.find(bytes.fromhex("ff05"))  # inc [rip + GCALLS], the first inc
+    expect(inc > 0 and rip(mem, rh + inc, 6) == consts["gwords_at"] + 4, "register piece: builds of the Graphics page")
     ctx_lea = body.find(bytes.fromhex("488d3d"))  # lea rdi, [rip + ctx]
     ctx = rip(mem, rh + ctx_lea, 7) if ctx_lea > 0 else 0
     expect(mem.q(ctx) == mem.q(ctx + 8) == BASE + ctx + vi["CTX_USED"], "context: both stacks at +0x20")

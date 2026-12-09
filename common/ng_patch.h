@@ -16,7 +16,7 @@
 
 struct ng_cfg;
 
-#define NG_PATCH_MAX 32 /* patches of one game: its table and the ones its rules make (NG_PATCH_MADE) */
+#define NG_PATCH_MAX 64 /* patches of one game: its table, its optional table and the ones its rules make (NG_PATCH_MADE) */
 #define NG_PATCH_MADE 2 /* patches a game's rules make at a start, for bytes that depend on a setting */
 
 struct ng_patch_line {
@@ -34,6 +34,12 @@ struct ng_patch_def {
     const struct ng_patch_line *line;
 };
 
+/* an optional patch that needs another of the optional table: the other is wanted with it and goes in first (a line two
+ * optional patches write alike, kept as a patch of its own so it is written once) */
+struct ng_patch_need {
+    const char *id, *needs;
+};
+
 /* a piece of the game that a player's XML patch may not change, and why */
 struct ng_patch_keep {
     uint32_t at, bytes;
@@ -42,10 +48,18 @@ struct ng_patch_keep {
 
 enum { NG_MODEL_UNKNOWN, NG_MODEL_BASE, NG_MODEL_PRO };
 
+/* The model NG's choices take: a PS5 Pro with the setting as_base = 1 takes the base PS5's side; any other console
+ * is what it is (as_base changes nothing on a base PS5 or a console not known) */
+static inline int ng_model_as(int model, int as_base)
+{
+    return model == NG_MODEL_PRO && as_base ? NG_MODEL_BASE : model;
+}
+
 /* what the game's rules may look at */
 struct ng_patch_env {
     const struct ng_cfg *cfg;
-    int model;           /* NG_MODEL_* */
+    int model;           /* NG_MODEL_* as NG's choices take it (ng_model_as) */
+    int as_base;         /* 1 = a PS5 Pro acting as a base PS5 (setting as_base): model is NG_MODEL_BASE */
     long long direct_mib; /* the console's direct memory as the loader reads it */
     int budget_places;   /* NG's launch lowered the game's GPU budget at this many places (0 = not) */
     pid_t pid;
@@ -54,15 +68,17 @@ struct ng_patch_env {
     int (*rd)(pid_t pid, uint64_t at, void *buf, size_t n);
 };
 
-/* What the game's rules decide. Patch i is the table's for i < count, else made[i - count]: a patch whose bytes the
- * rules make at this start from a setting (the launch render size). Made ones follow the table's and are applied,
- * refused and listed by the same rules; the game must keep count + NG_PATCH_MADE <= NG_PATCH_MAX */
+/* What the game's rules decide. Patch i is the table's for i < count, the optional table's for i < count + opt_count
+ * (the loader has set want for those from settings.txt before the rules run), else made[i - count - opt_count]: a
+ * patch whose bytes the rules make at this start from a setting (the launch render size). Made ones follow the
+ * others and are applied, refused and listed by the same rules; the game must keep count + opt_count +
+ * NG_PATCH_MADE <= NG_PATCH_MAX */
 struct ng_patch_plan {
     const struct ng_patch_def *made[NG_PATCH_MADE]; /* NULL = none; the first NULL ends them */
     uint8_t want[NG_PATCH_MAX];     /* 1 = apply at this start */
     int8_t needs[NG_PATCH_MAX];     /* index of a patch that must be in (applied or already) first, -1 = none */
     const char *note[NG_PATCH_MAX]; /* why it is wanted, or why not although asked for (then it shows as refused) */
-    char summary[192];              /* one line: console, upscaler, graphics */
+    char summary[256];              /* one line: console, upscaler, graphics */
 };
 
 struct ng_patch_set {
@@ -70,6 +86,13 @@ struct ng_patch_set {
     const struct ng_patch_def *patch;
     unsigned count;
     void (*rules)(const struct ng_patch_set *set, const struct ng_patch_env *env, struct ng_patch_plan *plan);
+
+    /* optional patches: each one only by its own line patch_<id>=1 in settings.txt (loader/patch.c), checked and
+     * applied as the table's; a patch some other one needs (`need`) has no line of its own, it comes with that one */
+    const struct ng_patch_def *opt;
+    unsigned opt_count;
+    const struct ng_patch_need *need;
+    unsigned need_count;
 
     /* players' XML patches (the PS Patch System's format) */
     uint32_t xml_base;               /* an XML address is the offset plus this */
@@ -90,7 +113,7 @@ struct ng_patch_set {
 extern const struct ng_patch_set *const ng_patch_sets[];
 extern const unsigned ng_patch_set_count;
 
-/* index of a patch by id, -1 when the table has none */
+/* index of a patch by id (the table's, then the optional table's), -1 when neither has it */
 int ng_patch_find(const struct ng_patch_set *set, const char *id);
 
 #endif

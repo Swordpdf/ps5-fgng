@@ -121,6 +121,25 @@ int ng_cfg_xml_entry(const char *name, unsigned name_len, const char *value, uns
     return value[0] - '0';
 }
 
+int ng_cfg_patch_entry(const char *name, unsigned name_len, const char *value, unsigned value_len, const char **id,
+                       unsigned *id_len)
+{
+    if (name_len <= 6 || name_len - 6 >= NG_CFG_PATCH_ID || !name_is_prefix(name, "patch_"))
+        return -1;
+    for (unsigned i = 6; i < name_len; i++) {
+        const char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+            return -1;
+    }
+    if (value_len != 1 || (value[0] != '0' && value[0] != '1'))
+        return -1;
+    if (id)
+        *id = name + 6;
+    if (id_len)
+        *id_len = name_len - 6;
+    return value[0] - '0';
+}
+
 /* every "name = value" line of a settings text, trimmed, a comment cut off: fn(name, value). Returns the lines with
  * text but no '=' */
 static int each_line(const char *text, unsigned len, int (*fn)(void *arg, const char *name, unsigned name_len,
@@ -167,7 +186,9 @@ static int parse_one(void *arg, const char *name, unsigned name_len, const char 
 {
     if (ng_cfg_set(arg, name, name_len, value, value_len) == 0)
         return 0;
-    return ng_cfg_xml_entry(name, name_len, value, value_len, NULL) < 0; /* read by the loader (loader/patch.c) */
+    /* read by the loader (loader/patch.c) */
+    return ng_cfg_xml_entry(name, name_len, value, value_len, NULL) < 0 &&
+           ng_cfg_patch_entry(name, name_len, value, value_len, NULL, NULL) < 0;
 }
 
 int ng_cfg_parse(struct ng_cfg *cfg, const char *text, unsigned len)
@@ -204,6 +225,42 @@ unsigned ng_cfg_xml_choices(const char *text, unsigned len, uint32_t *id, uint8_
 {
     struct choices c = { id, on, cap, 0 };
     each_line(text, len, choice_one, &c);
+    return c.n;
+}
+
+struct patch_choices {
+    char (*id)[NG_CFG_PATCH_ID];
+    uint8_t *on;
+    unsigned cap, n;
+};
+
+static int patch_choice_one(void *arg, const char *name, unsigned name_len, const char *value, unsigned value_len)
+{
+    struct patch_choices *c = arg;
+    const char *id;
+    unsigned id_len;
+    const int on = ng_cfg_patch_entry(name, name_len, value, value_len, &id, &id_len);
+    if (on < 0)
+        return 0;
+    unsigned k = 0;
+    while (k < c->n && !(name_is(c->id[k], id, id_len)))
+        k++;
+    if (k == c->n) {
+        if (c->n == c->cap)
+            return 0;
+        for (unsigned i = 0; i < id_len; i++)
+            c->id[c->n][i] = id[i];
+        c->id[c->n][id_len] = 0;
+        c->n++;
+    }
+    c->on[k] = (uint8_t)on; /* the last line of an id wins, as for a switch */
+    return 0;
+}
+
+unsigned ng_cfg_patch_choices(const char *text, unsigned len, char (*id)[NG_CFG_PATCH_ID], uint8_t *on, unsigned cap)
+{
+    struct patch_choices c = { id, on, cap, 0 };
+    each_line(text, len, patch_choice_one, &c);
     return c.n;
 }
 

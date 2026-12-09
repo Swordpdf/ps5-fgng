@@ -10,6 +10,7 @@ SPIR-V --tools/ngsc--> .ngs              finds console, firmware, game -> game p
 switches.def --> C, GLSL, docs,          launch: memory, display buffers, game patches, FGNG's menu tab
                  menu rows               puts the core into the game; settings, status, hitches, report
 ps5-mvfg's patches --> patch table     core (in the game)
+VI-Patch's patches --> optional table
 Lossless.dll (user's) --> lsfg.ngp       flip hook, GPU layer, pacing, the stage, text layer, hitch ring
                                        generator (in the core): motion | fsr3 | lsfg, one at a time
                                          shader passes and their order; work memory taken when it starts
@@ -61,9 +62,21 @@ GPU:
 1. **Launch** (`loader/inject.c` ng_inject_launch, `core/regstub.c`): the loader waits for the game's process and
    puts its blob on the game's display-buffer register import before the game registers. In that one call NG takes
    its work memory and adds its own scan-out buffers. In the same stop the loader applies the game patches
-   (`loader/patch.c`, `games/gta6/patches.c`, the players' XML patches through `loader/xml.c`, each entry on or off
-   by its `xml_<id>` line in `settings.txt`) and adds FGNG's menu tab (`loader/gametab.c`, all or none).
-   `games/gta6/game.c` lifts the game's frame limit for the 120 Hz modes and Unlocked. Patches made at the start
+   (`loader/patch.c`, `games/gta6/patches.c`; VI-Patch's optional ones, `games/gta6/patches_vipatch.c`, each by its
+   `patch_<id>` line in `settings.txt`, docs/PATCHES.md; the players' XML patches through `loader/xml.c`, each entry
+   on or off by its `xml_<id>` line) and adds FGNG's menu tab (`loader/gametab.c`, all or none).
+   `games/gta6/game.c` lifts the game's frame limit for the 120 Hz modes and Unlocked. The 120 Hz modes need a
+   120 Hz screen, and the system says so only inside the game, at its first registration (`core/regstub.c` asks at
+   every start, after the launch patches are in). The answer is kept for the next start (`loader/screen.c`,
+   `state/screen.txt`): a 120 Hz mode on a screen known to have none starts as 30 to 60 (`ng_mode_launch`: no frame
+   limit lifted, no 120 Hz asked, the patches' autos as for 30 to 60). A start that learns it only then runs as 30 to
+   60 all the same (`ng_mode_run`, common/ng_launch.h): the core shows by it (`mode_run`), the banner and `status.txt`
+   `mode_run=` say why; the game's frame limit stays lifted for that start, and the upscaler's and graphics' autos
+   (code) stay until the next start. With the trial switch `limit_back=1` the loader also puts the game's frame step
+   back (data, the profile's `unlock_data`) as the game's own writers store it, 1.0 / N; N (the profile's
+   `step_count`) is not in the dump, so it is read, read only, at every start with the frame limit lifted
+   (`status.txt` `frame_step_count=`) until the console shows what it is. An error code from the system's question is
+   kept as "no 120 Hz": one failed question makes the next start a 30 to 60 one, and the start after it asks again. The setting `mode` is never changed. Patches made at the start
    from a setting's value (the render size, `render`) are data like the table's (`struct ng_patch_plan` `made`),
    checked and applied by the same rules.
 2. **Probe** (`core/probe.c`, `core/tests.c`): once the game draws, the core goes in on the flip slot
@@ -125,14 +138,17 @@ the page is built and reads the rows back only after that, so nothing the game d
 `settings.txt`. The game writes a row's value word as soon as the player steps the row, without X (seen on the console
 2026-12-09 on a number row and an on/off row); the loader takes a change after two equal reads, about a second.
 
-With `menu_graphics=1` (off by default) the loader also gives FGNG's tab the game's Graphics page id while the game
-runs, so the game's own Graphics rows show in the tab. Every row of a page is taken from the game's row pool (80 rows
-on the console), and a full pool stops the game. So the loader first sets the page word of the game's larger Graphics
-structure (80 rows) to 0, which leaves it off the page, and then changes FGNG's page words. It does this only while
-no row of the pool is in use (the Settings menu is closed) and when the pool holds FGNG's rows, the 33 Graphics rows
-counted at most and a margin of 16. After each build of the tab it reads the pool again and gives the tab FGNG's own
-page back when more rows are in use than it counted. The page ids and the pool's layout are in
-`games/gta6/gametab.py`.
+With `menu_graphics=1` (off by default) the tab piece also adds a second tab "FGNG Graphics" with the game's own
+Graphics page (a page with no tab on PS5); FGNG's rows stay in the tab "FGNG". Every row of a page is taken from the
+game's row pool (80 rows on the console), and a full pool stops the game. The Settings screen builds one page at a
+time and frees the rows of the page before, so the pool must hold the largest page: the whole Graphics page takes
+about 115 rows. At the launch stop, only while the game has not made its pool yet, the loader puts in a patch that
+makes the pool 3 times larger. While the game runs it reads the pool and turns the tab on (a word of NG's code) only
+while no row is in use (the Settings menu is closed): with the whole page when the pool holds it and a margin, else
+without the game's first Graphics structure (80 rows), whose page word it sets to 0 first. After each build of the
+Graphics page it reads the pool again and turns the tab off for the game's life when more rows are in use than it
+counted. `status.txt` says which (`game_menu_graphics=`), and whether the pool was made before the launch stop
+(`game_menu_pool_start=`). The page ids, the pool's layout and the patch are in `games/gta6/gametab.py`.
 
 ### Frame times
 
@@ -157,7 +173,14 @@ Each one ends with a test. A console test is asked for only when the PC cannot a
 | M7 | Second game profile | "a game is data" | console (open) |
 
 Not yet tested on a console in any milestone: HDR, other output resolutions than 4K, 60 Hz output, the base PS5,
-and the single patches (field of view, weather, lighter shadows).
+the single patches (field of view, weather, lighter shadows) and VI-Patch's optional patches (`docs/PATCHES.md`).
+
+A PS5 Pro can stand in for a base PS5 in part (setting `as_base`, read at each game start: `loader/extras.c` for the
+presets, `loader/patch.c` and `games/gta6/patches.c` for the patches, `common/ng_patch.h` `ng_model_as`): every choice
+NG makes by the model takes the base PS5's side, and the game gets PSSR's check off and the PS5 preset with TAA, which
+turns every read of the game's own "PS5 Pro" flag the code holds to "no". Each patch it puts in also goes in on a plain
+Pro for some setting (`tests/host/patch_test.c` as_base). The GPU and the memory stay a Pro's: it tests NG's base PS5
+paths and the game's base graphics, not a base PS5's frame times or its memory room.
 
 ## Budgets (checked in the build once the parts exist)
 

@@ -191,7 +191,7 @@ static uint32_t reasons(int running, const struct ng_apply *a)
         w |= 1u << NG_BANNER_LSFG; /* MOTION in its place (core/show.c gen_pick) */
     else if (a->magic != NG_APPLY_MAGIC && generator != 2)
         w |= 1u << NG_BANNER_NO_MOTION; /* LSFG needs no hook into the game's upscaler */
-    if ((NG_SW(&cfg, mode) == 1 || NG_SW(&cfg, mode) == 2) && g->vblank_ticks && g->tsc_hz && g->vblank_ticks * 100 >= g->tsc_hz)
+    if (ng_mode_asks_120hz(NG_SW(&cfg, mode)) && mode_run() == 0) /* the screen's answer, or the display measured */
         w |= 1u << NG_BANNER_NO_120HZ;
     if (g->copy == NG_COPY_REFUSED)
         w |= 1u << NG_BANNER_REFUSED;
@@ -248,7 +248,7 @@ static int frame_draft(uint32_t gen, int running, int can_draw, uint64_t now)
     view.times = &times;
     view.slot = view.fps[2] > 0 ? 100000u / (uint32_t)view.fps[2] : (uint32_t)(g->vblank_ticks * 100000u / g->tsc_hz);
     view.version = version;
-    view.mode = (uint32_t)NG_SW(&cfg, mode);
+    view.mode = (uint32_t)mode_run(); /* the frame rates this start runs: 30 to 60 on an output that is not 120 Hz */
     view.generator = (uint32_t)generator_setting();
     view.hdr = g->hdr_on;
     view.patches_on = t->magic == NG_TEXT_MAGIC ? t->patches_on : 0;
