@@ -22,6 +22,10 @@ struct ng_game {
     uint32_t flip_stub, flip_slot;
     uint32_t image_end;    /* end of the main program in memory */
 
+    /* the same for the system's controller read (scePadReadState), which the game calls once a frame of its simulation:
+     * Anti-Lag's place (common/ng_pad.h). 0 = not known for this game: no Anti-Lag */
+    uint32_t pad_stub, pad_slot;
+
     /* the same for the function the game registers its scan-out buffers with, and the size of one such buffer.
      * 0 = not known for this game: NG then cannot take memory at launch */
     uint32_t register_stub, register_slot;

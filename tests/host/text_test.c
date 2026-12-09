@@ -232,77 +232,149 @@ static void banner_intro_tests(void)
     for (uint32_t r = NG_BANNER_FSR3_MEMORY; r < NG_BANNER_COUNT; r++)
         EXPECT(strlen(ti_banner_text(r)) > 20 && strlen(ti_banner_text(r)) < 64);
 
-    /* the intro at the bottom centre, fading with its alpha */
+    /* the intro: the logo alone in the middle, a third of the frame wide, fading with its alpha. No version, no state,
+     * no patch counts, no text at all without a refusal */
     view_base(&v);
-    v.level = 0, v.intro_alpha = 200, v.patches_on = 6, v.patches_refused = 1, v.xml_on = 2;
-    v.refusal = NG_BANNER_NO_MOTION, v.generator = 1, v.gen = TI_GEN_MIX;
+    v.level = 0, v.intro = 1, v.intro_alpha = 200, v.patches_on = 6, v.patches_refused = 1, v.xml_on = 2;
+    v.generator = 1, v.gen = TI_GEN_MIX;
     EXPECT(ti_compose(&d, &v) == 1);
-    int title = -1;
-    for (uint32_t r = 40; r < TEXT_ROWS; r++)
-        if (row_has(r, "FGNG"))
-            title = (int)r;
-    EXPECT(title > 50 && title < 67);
-    if (title > 0) {
-        const uint32_t r = (uint32_t)title;
-        /* the logo alone: no version, state or patch counts; a refusal keeps its line */
-        EXPECT(colour_of(r, "FGNG") == PAL_INTRO_TITLE && !row_has(r + 2, "PS5 FGNG") && !row_has(r + 3, "GAME LOADING"));
-        EXPECT(row_has(r + 2, "THE GAME'S MOTION IS NOT REACHABLE") && colour_of(r + 2, "THE") == PAL_INTRO_WARN);
-        /* centred */
-        const char *t = row_text(r);
-        const uint32_t at = (uint32_t)(strstr(t, "FGNG") - t);
-        EXPECT(at == (192 - 4) / 2);
-    }
-    EXPECT((uint8_t)(d.grid.head.palette[PAL_INTRO_TEXT] >> 24) == 200 && d.grid.head.boxes == 1 &&
-           (d.grid.head.box[0].c0 >> 24) == (230 * 200 + 127) / 255);
+    const struct text_head *h = &d.grid.head;
+    EXPECT(h->logo_a == (1280u | 824u << 16) && h->logo_z == (2560u | 1336u << 16) &&
+           h->logo_pal == (PAL_LOGO_TOP | PAL_LOGO_BOTTOM << 4 | PAL_LOGO_GLOW << 8));
+    EXPECT(h->boxes == 0 && d.rows_lo == TEXT_ROWS && !row_has(2, "PS5 FGNG") && !row_has(0, "FGNG"));
+    EXPECT((uint8_t)(h->palette[PAL_LOGO_TOP] >> 24) == 200 && (uint8_t)(h->palette[PAL_LOGO_BOTTOM] >> 24) == 200 &&
+           (uint8_t)(h->palette[PAL_LOGO_GLOW] >> 24) == (96 * 200 + 127) / 255);
+    /* the logo's field keeps its shape: 8 layout texels a field texel at 4K */
+    EXPECT((h->logo_z & 0xffff) - (h->logo_a & 0xffff) == 8 * TEXT_LOGO_W && (h->logo_z >> 16) - (h->logo_a >> 16) == 8 * TEXT_LOGO_H);
+    tg_finish(&d, 3840, 2160);
+    EXPECT(h->origin == (1280u | 824u << 16) && h->size == (1280u | 512u << 16));
+    /* a refusal keeps its line under the logo: centred, on a dark backing that fades with it */
+    v.refusal = NG_BANNER_NO_MOTION;
+    ti_compose(&d, &v);
+    const char *why = ti_banner_text(NG_BANNER_NO_MOTION);
+    EXPECT(row_has(42, why) && colour_of(42, "THE") == PAL_INTRO_WARN && h->logo_z != 0);
+    EXPECT((uint32_t)(strstr(row_text(42), why) - row_text(42)) == (192 - (uint32_t)strlen(why)) / 2);
+    EXPECT(h->boxes == 1 && (h->box[0].c0 >> 24) == (150 * 200 + 127) / 255 && (h->box[0].a >> 16) >= 1336 - 10);
+    /* laid out unseen (the first look, alpha 0): there all the same, so the pass measures the picture under it */
+    v.refusal = 0, v.intro_alpha = 0;
+    EXPECT(ti_compose(&d, &v) == 1 && h->logo_z != 0 && (h->palette[PAL_LOGO_TOP] >> 24) == 0);
+    v.intro = 0;
+    EXPECT(ti_compose(&d, &v) == 0 && h->logo_z == 0);
+    /* 1920 x 1080: the same place on screen; 2560 x 1440: a whole number of layout texels a field texel */
+    v.intro = 1, v.intro_alpha = 255;
+    tg_frame(&d, 1920, 1080);
+    ti_compose(&d, &v);
+    tg_finish(&d, 1920, 1080);
+    EXPECT(h->logo_a == (1280u | 824u << 16) && h->origin == (640u | 412u << 16) && h->size == (640u | 256u << 16));
+    tg_frame(&d, 2560, 1440);
+    ti_compose(&d, &v);
+    EXPECT(h->logo_a == (880u | 560u << 16) && h->logo_z == (1680u | 880u << 16));
+    tg_frame(&d, 3840, 2160);
 
-    /* the intro's clock: waits for the first frame it may draw in, shows until the world ran 1.5 s, fades for 1 s */
+    /* the pass's measurement: more than 1 in 64 texels under the logo not black is the game's own picture */
+    EXPECT(ti_picture(0, 0) == -1 && ti_picture(640, 0) == 0 && ti_picture(640, 10) == 0 && ti_picture(640, 11) == 1);
+    EXPECT(ti_picture(100, 100) == 1);
+
+    /* the intro's clock: waits for the first frame it may draw in, looks unseen until a measurement says black, fades
+     * in, shows until the world ran 1.5 s, fades out */
     struct ti_intro in;
     memset(&in, 0, sizeof in);
-    EXPECT(ti_intro_step(&in, 1000, 0, 0, 0, 1, 1) == 0 && in.state == TI_INTRO_WAIT);
-    EXPECT(ti_intro_step(&in, 1033, 1, 0, 0, 1, 1) == 255 && in.state == TI_INTRO_SHOW);
-    uint32_t ms = 1033, a = 0;
-    for (; ms < 30000; ms += 33) /* logos: no upscaler */
-        a = ti_intro_step(&in, ms, 1, 0, 0, 1, 1);
+    uint32_t ms = 1000, a = 0;
+    EXPECT(ti_intro_step(&in, ms, 0, 0, 0, 1, 1, -1) == 0 && in.state == TI_INTRO_WAIT);
+    EXPECT(ti_intro_step(&in, ms += 33, 1, 0, 0, 1, 1, -1) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(ti_intro_step(&in, ms += 33, 1, 0, 0, 1, 1, -1) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(ti_intro_step(&in, ms += 33, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_SHOW);
+    EXPECT(ti_intro_step(&in, ms + TI_FADE_IN_MS / 2, 1, 0, 0, 1, 1, 0) == 127);
+    for (ms += TI_FADE_IN_MS; ms < 30000; ms += 33) /* the game's black screen: no upscaler, black under the logo */
+        a = ti_intro_step(&in, ms, 1, 0, 0, 1, 1, (ms / 33) % 4 ? -1 : 0);
     EXPECT(a == 255 && in.state == TI_INTRO_SHOW);
     for (uint32_t i = 0; i < 40; i++, ms += 33) /* the world, one flip without a call in between */
-        a = ti_intro_step(&in, ms, 1, i == 20 ? 0 : 1, 100 + i, 1, 1);
+        a = ti_intro_step(&in, ms, 1, i == 20 ? 0 : 1, 100 + i, 1, 1, -1);
     EXPECT(in.state == TI_INTRO_SHOW);
     uint32_t fade_seen = 0;
     for (uint32_t i = 0; i < 100; i++, ms += 33) {
-        a = ti_intro_step(&in, ms, 1, 1, 200 + i, 1, 1);
+        a = ti_intro_step(&in, ms, 1, 1, 200 + i, 1, 1, -1);
         fade_seen += a > 0 && a < 255;
     }
-    EXPECT(in.state == TI_INTRO_DONE && a == 0 && fade_seen >= 25 && fade_seen <= 31);
-    EXPECT(ti_intro_step(&in, ms, 1, 0, 0, 1, 1) == 0 && in.state == TI_INTRO_DONE); /* over for good */
+    EXPECT(in.state == TI_INTRO_DONE && a == 0 && fade_seen >= 22 && fade_seen <= 25);
+    EXPECT(in.end == NG_INTRO_WORLD && in.shown_ms > 28000 && in.black_ms == 0);
+    EXPECT(ti_intro_step(&in, ms, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_DONE); /* over for good */
     /* two misses in a row start the world's wait again */
     memset(&in, 0, sizeof in);
-    ti_intro_step(&in, 0, 1, 0, 0, 1, 1);
+    ti_intro_step(&in, 0, 1, 0, 0, 1, 1, -1);
+    ti_intro_step(&in, 1, 1, 0, 0, 1, 1, 0);
     for (ms = 33; ms < 6000; ms += 33)
-        ti_intro_step(&in, ms, 1, (ms / 33) % 30 < 28, 10, 1, 1);
+        ti_intro_step(&in, ms, 1, (ms / 33) % 30 < 28, 10, 1, 1, -1);
     EXPECT(in.state == TI_INTRO_SHOW);
+
+    /* the game's own picture under the logo: three measurements in a row end it, not before TI_INTRO_MIN_MS; a black
+     * one between starts the count again, a frame with none new does not */
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 0, 1, 0, 0, 1, 1, -1);
+    ti_intro_step(&in, 33, 1, 0, 0, 1, 1, 0);
+    const int seq[6] = { 1, 1, 0, 1, -1, 1 };
+    for (ms = 66; ms < 66 + 6 * 33; ms += 33)
+        a = ti_intro_step(&in, ms, 1, 0, 0, 1, 1, seq[(ms - 66) / 33]);
+    EXPECT(in.state == TI_INTRO_SHOW && in.lit_run == 2 && in.black_ms == 67);
+    for (; ms < 33 + TI_INTRO_MIN_MS; ms += 33)
+        a = ti_intro_step(&in, ms, 1, 0, 0, 1, 1, 1);
+    EXPECT(in.state == TI_INTRO_SHOW && a == 255); /* the game moved on: the logo stays its least time */
+    EXPECT(ti_intro_step(&in, 33 + TI_INTRO_MIN_MS, 1, 0, 0, 1, 1, 1) == 255 && in.state == TI_INTRO_FADE);
+    EXPECT(in.end == NG_INTRO_PICTURE && in.shown_ms == TI_INTRO_MIN_MS);
+    EXPECT(ti_intro_step(&in, 33 + TI_INTRO_MIN_MS + TI_FADE_MS, 1, 0, 0, 1, 1, 1) == 0 && in.state == TI_INTRO_DONE);
+    /* after a long black screen: the third measurement in a row */
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 0, 1, 0, 0, 1, 1, -1);
+    ti_intro_step(&in, 33, 1, 0, 0, 1, 1, 0);
+    ti_intro_step(&in, 5000, 1, 0, 0, 1, 1, 1);
+    ti_intro_step(&in, 5033, 1, 0, 0, 1, 1, -1);
+    EXPECT(ti_intro_step(&in, 5066, 1, 0, 0, 1, 1, 1) == 255 && in.state == TI_INTRO_SHOW);
+    EXPECT(ti_intro_step(&in, 5099, 1, 0, 0, 1, 1, 1) == 255 && in.state == TI_INTRO_FADE && in.black_ms == 5001);
+    /* NG came in after the game's own picture was there: no logo */
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 0, 1, 0, 0, 1, 1, -1);
+    EXPECT(ti_intro_step(&in, 33, 1, 0, 0, 1, 1, 1) == 0 && in.state == TI_INTRO_DONE && in.end == NG_INTRO_PICTURE_FIRST);
+    EXPECT(in.shown_ms == 0 && ti_intro_step(&in, 66, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_DONE);
+    EXPECT(in.black_ms == 0); /* the screen was never black under the logo: no black time */
+    /* no measurement back in TI_LOOK_MS: no logo */
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 5, 1, 0, 0, 1, 1, -1);
+    EXPECT(ti_intro_step(&in, 5 + TI_LOOK_MS - 1, 1, 0, 0, 1, 1, -1) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(ti_intro_step(&in, 5 + TI_LOOK_MS, 1, 0, 0, 1, 1, -1) == 0 && in.end == NG_INTRO_UNMEASURED);
     /* the time limit */
     memset(&in, 0, sizeof in);
-    ti_intro_step(&in, 5, 1, 0, 0, 1, 1);
-    EXPECT(ti_intro_step(&in, 5 + TI_INTRO_MS - 1, 1, 0, 0, 1, 1) == 255);
-    EXPECT(ti_intro_step(&in, 5 + TI_INTRO_MS, 1, 0, 0, 1, 1) == 255 && in.state == TI_INTRO_FADE);
-    EXPECT(ti_intro_step(&in, 5 + TI_INTRO_MS + 500, 1, 0, 0, 1, 1) == 128);
-    /* switched off: never, or ends at once */
+    ti_intro_step(&in, 5, 1, 0, 0, 1, 1, -1);
+    ti_intro_step(&in, 6, 1, 0, 0, 1, 1, 0);
+    EXPECT(ti_intro_step(&in, 6 + TI_INTRO_MS - 1, 1, 0, 0, 1, 1, 0) == 255);
+    EXPECT(ti_intro_step(&in, 6 + TI_INTRO_MS, 1, 0, 0, 1, 1, 0) == 255 && in.state == TI_INTRO_FADE && in.end == NG_INTRO_TIME);
+    EXPECT(ti_intro_step(&in, 6 + TI_INTRO_MS + TI_FADE_MS / 2, 1, 0, 0, 1, 1, 0) == 128);
+    /* switched off: never, or ends at once; switched off while fading keeps the reason it faded */
     memset(&in, 0, sizeof in);
-    EXPECT(ti_intro_step(&in, 5, 1, 0, 0, 0, 1) == 0 && in.state == TI_INTRO_DONE);
+    EXPECT(ti_intro_step(&in, 5, 1, 0, 0, 0, 1, -1) == 0 && in.state == TI_INTRO_DONE && in.end == NG_INTRO_OFF);
     memset(&in, 0, sizeof in);
-    ti_intro_step(&in, 5, 1, 0, 0, 1, 1);
-    EXPECT(ti_intro_step(&in, 40, 1, 0, 0, 0, 1) == 0 && in.state == TI_INTRO_DONE);
+    ti_intro_step(&in, 5, 1, 0, 0, 1, 1, -1);
+    ti_intro_step(&in, 6, 1, 0, 0, 1, 1, 0);
+    EXPECT(ti_intro_step(&in, 40, 1, 0, 0, 0, 1, -1) == 0 && in.state == TI_INTRO_DONE && in.end == NG_INTRO_OFF);
+    EXPECT(in.shown_ms == 34); /* switched off while shown: how long it was up */
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 5, 1, 0, 0, 1, 1, -1);
+    ti_intro_step(&in, 6, 1, 0, 0, 1, 1, 0);
+    ti_intro_step(&in, 6 + TI_INTRO_MS, 1, 0, 0, 1, 1, 0);
+    EXPECT(ti_intro_step(&in, 7 + TI_INTRO_MS, 1, 0, 0, 0, 1, -1) == 0 && in.end == NG_INTRO_TIME);
     /* NG came in while the world already runs (the loader sent mid-game): no intro */
     memset(&in, 0, sizeof in);
-    EXPECT(ti_intro_step(&in, 5, 1, 1, TI_WORLD_CALLS, 1, 1) == 0 && in.state == TI_INTRO_DONE);
+    EXPECT(ti_intro_step(&in, 5, 1, 1, TI_WORLD_CALLS, 1, 1, -1) == 0 && in.state == TI_INTRO_DONE &&
+           in.end == NG_INTRO_WORLD_FIRST);
     /* review: without the upscaler's hook the world is never seen (no calls): the intro ends after a short time, not
      * after 120 s over the game */
     memset(&in, 0, sizeof in);
-    ti_intro_step(&in, 5, 1, 0, 0, 1, 0);
-    EXPECT(ti_intro_step(&in, 5 + TI_INTRO_BLIND_MS - 1, 1, 0, 0, 1, 0) == 255 && in.state == TI_INTRO_SHOW);
-    EXPECT(ti_intro_step(&in, 5 + TI_INTRO_BLIND_MS, 1, 0, 0, 1, 0) == 255 && in.state == TI_INTRO_FADE);
-    EXPECT(ti_intro_step(&in, 5 + TI_INTRO_BLIND_MS + TI_FADE_MS, 1, 0, 0, 1, 0) == 0 && in.state == TI_INTRO_DONE);
-    EXPECT(TI_INTRO_BLIND_MS + TI_FADE_MS <= 15000u);
+    ti_intro_step(&in, 5, 1, 0, 0, 1, 0, -1);
+    ti_intro_step(&in, 6, 1, 0, 0, 1, 0, 0);
+    EXPECT(ti_intro_step(&in, 6 + TI_INTRO_BLIND_MS - 1, 1, 0, 0, 1, 0, 0) == 255 && in.state == TI_INTRO_SHOW);
+    EXPECT(ti_intro_step(&in, 6 + TI_INTRO_BLIND_MS, 1, 0, 0, 1, 0, 0) == 255 && in.state == TI_INTRO_FADE);
+    EXPECT(ti_intro_step(&in, 6 + TI_INTRO_BLIND_MS + TI_FADE_MS, 1, 0, 0, 1, 0, 0) == 0 && in.state == TI_INTRO_DONE &&
+           in.end == NG_INTRO_BLIND);
+    EXPECT(TI_INTRO_BLIND_MS + TI_FADE_MS <= 15000u && TI_FADE_IN_MS < TI_INTRO_MIN_MS);
 
     /* the banner's clock: START after the intro, each reason once, a stage's end at once */
     struct ti_banner b;

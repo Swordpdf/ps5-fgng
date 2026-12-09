@@ -959,6 +959,28 @@ int ng_gametab_status(char *out, size_t cap)
                 m = 0;
             n += m;
         }
+        if (n > 0 && (size_t)n < cap) {
+            /* rows that show the game's Stepper on a borrowed list, by name and list id (for the screen check) */
+            char lists[256] = "";
+            unsigned k = 0;
+            for (unsigned r = 0; r < S.tab->rows; r++) {
+                if (!S.tab->row[r].list)
+                    continue;
+                if (strlen(lists) + 48 < sizeof lists)
+                    snprintf(lists + strlen(lists), sizeof lists - strlen(lists), "%s%s %#x", k ? ", " : "",
+                             S.tab->row[r].name, S.tab->row[r].list);
+                k++;
+            }
+            if (k)
+                m = snprintf(out + n, cap - (size_t)n, "game_menu_lists=%u row%s show the game's Stepper with FGNG's "
+                             "names: %s\n", k, k == 1 ? "" : "s", lists);
+            else
+                m = snprintf(out + n, cap - (size_t)n, "game_menu_lists=none: named rows show a number, the names in "
+                             "their description\n");
+            if (m < 0 || (size_t)m >= cap - (size_t)n)
+                m = 0;
+            n += m;
+        }
     }
     if (n < 0 || (size_t)n >= cap) {
         out[0] = 0;

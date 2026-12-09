@@ -358,7 +358,10 @@ static void happy_path(void)
     EXPECT(sec && !strcmp((const char *)mem + (q(sec + 8) - GAME_BASE), "FGNG Settings"));
     const uint64_t tab2 = text_object(joaat("ng_tab_graphics")); /* the second tab's title, there before it is turned on */
     EXPECT(tab2 && !strcmp((const char *)mem + (q(tab2 + 8) - GAME_BASE), "FGNG Graphics"));
-    EXPECT(T->texts == 3 + 2 * T->rows);
+    unsigned options = 0; /* a row on a borrowed list has a text for each option, under the list's own keys */
+    for (unsigned i = 0; i < T->rows; i++)
+        options += T->row[i].list ? (unsigned)(T->row[i].max - T->row[i].min + 1) : 0;
+    EXPECT(T->list_texts == options && T->texts == 3 + 2 * T->rows + options);
     for (unsigned i = 0; i < T->texts; i++) { /* each object's table: 8 entries, all NG's code */
         const uint64_t vt = q(GAME_BASE + T->objects_at + 16 * i);
         for (int s = 0; s < 8; s++)
@@ -452,6 +455,8 @@ static void happy_path(void)
            strstr(status, "page built 2 times") && strstr(status, "4 from the menu"));
     EXPECT(strstr(status, "game_menu_refused=2 looks the game did not answer as a live one") &&
            strstr(status, " 0 ticks with more than 2 rows") && strstr(status, " 0 menu changes lost"));
+    EXPECT(options ? strstr(status, "game_menu_lists=") && !strstr(status, "game_menu_lists=none")
+                   : strstr(status, "game_menu_lists=none: named rows show a number") != NULL);
 
     /* the loader sent again while the game runs: it takes the rows over where they are, writes nothing new */
     ng_gametab_attach(G, &io);

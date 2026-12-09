@@ -4,8 +4,10 @@
   gen_gametab.py <switches.def> <game dir> <out.c>        (needs clang, ld.lld, llvm-objcopy, llvm-nm)
   gen_gametab.py --rows <switches.def> <game dir>         the rows and texts only, as JSON (for the tests)
 
-Every USER switch with an NG_MENU line becomes a row of the one section "FGNG Settings", then every TUNE one. The
-game dir holds gametab.py (NG's choices and NG's own reading of the game) and gametab_vipatch.py with
+Every USER switch with an NG_MENU line becomes a row of the one section "FGNG Settings", then every TUNE one. A row
+with named values is a number with the names in its description, or, when the game dir's BORROWED_LISTS has a list of
+the game's with as many options and BORROW_ROWS names the row, the game's Stepper on that list, which shows the names (NG's text hook answers the
+list's text keys). The game dir holds gametab.py (NG's choices and NG's own reading of the game) and gametab_vipatch.py with
 gametab_caves.S (how the game takes rows and adds a tab: derived from VI-Patch, see there). The output is one C file
 with every piece the loader writes at the game's start (loader/gametab.c): the row records, the row blocks, the two
 tab definitions (FGNG's, and "FGNG Graphics" for the game's Graphics page, added only while the loader turns it on),
@@ -65,6 +67,30 @@ def read_table(path):
     return [switches[n] for n in order], menus
 
 
+def borrowed_lists(game):
+    """games/<game>/gametab.py BORROWED_LISTS, checked: [(list id, [text keys])], lowest id first"""
+    lists = game.get("BORROWED_LISTS", {})
+    taken = set(game.get("LISTS_TAKEN", []))
+    seen = set()
+    out = []
+    for lid in sorted(lists):
+        keys = list(lists[lid])
+        if not isinstance(lid, int) or not 0 < lid <= 0xFFFFFFFF:
+            sys.exit(f"BORROWED_LISTS: list id {lid!r} is not a u32 above 0")
+        if lid in taken:
+            sys.exit(f"BORROWED_LISTS: list {lid:#010x} is one the game's rows show (LISTS_TAKEN)")
+        if not 2 <= len(keys) <= 15:
+            sys.exit(f"BORROWED_LISTS: list {lid:#010x} has {len(keys)} keys, 2 to 15 can be rows")
+        for k in keys:
+            if not isinstance(k, int) or not 0 < k <= 0xFFFFFFFF:
+                sys.exit(f"BORROWED_LISTS: list {lid:#010x}: text key {k!r} is not a u32 above 0")
+            if k in seen:
+                sys.exit(f"BORROWED_LISTS: text key {k:#010x} is in two places: NG would answer it with one name")
+            seen.add(k)
+        out.append((lid, keys))
+    return out
+
+
 def rows_of(switches, menus, game):
     """the rows in table order: USER rows, then TUNE rows"""
     rows = []
@@ -72,14 +98,15 @@ def rows_of(switches, menus, game):
         m = menus.get(s["name"])
         if not m or s["cls"] == "DEBUG":
             continue
-        r = dict(name=s["name"], label=m["label"], restart=m["when"] == "START", values=None, tune=s["cls"] == "TUNE")
+        r = dict(name=s["name"], label=m["label"], restart=m["when"] == "START", values=None, tune=s["cls"] == "TUNE",
+                 list=0, options=[], text=m["text"])
         names = [v for v in m["values"].split("|")] if m["values"] else []
         if names and all(":" in v for v in names):
             pairs = [(int(v.split(":", 1)[0]), v.split(":", 1)[1]) for v in names]
             for v, _ in pairs:
                 if v < s["min"] or v > s["max"]:
                     sys.exit(f"NG_MENU {s['name']}: value {v} outside {s['min']}..{s['max']}")
-            r.update(kind="slider", min=0, max=len(pairs) - 1, values=[v for v, _ in pairs])
+            r.update(kind="slider", min=0, max=len(pairs) - 1, values=[v for v, _ in pairs], named=[n for _, n in pairs])
             said = ", ".join(f"{i} = {n}" for i, (_, n) in enumerate(pairs))
         elif [v.lower() for v in names] == ["off", "on"] and (s["min"], s["max"]) == (0, 1):
             # A plain on/off row is a toggle: the game shows a toggle with its own list of names, Off and On (list
@@ -89,7 +116,7 @@ def rows_of(switches, menus, game):
         elif names:
             if any(":" in v for v in names) or len(names) != s["max"] - s["min"] + 1:
                 sys.exit(f"NG_MENU {s['name']}: {len(names)} names for {s['min']}..{s['max']}")
-            r.update(kind="slider", min=s["min"], max=s["max"])
+            r.update(kind="slider", min=s["min"], max=s["max"], named=names)
             said = ", ".join(f"{s['min'] + i} = {n}" for i, n in enumerate(names))
         elif s["min"] == 0 and s["max"] == 1:
             r.update(kind="toggle", min=0, max=1)
@@ -99,21 +126,50 @@ def rows_of(switches, menus, game):
             said = ""
         if r["min"] < 0:
             sys.exit(f"NG_MENU {s['name']}: the game's rows count from 0")
-        r["desc"] = " ".join(x for x in (m["text"], said + "." if said else "", APPLY_NOTE,
-                                         START_NOTE if r["restart"] else "") if x)
+        r["said"] = said
         rows.append(r)
     rows.sort(key=lambda r: r["tune"])  # stable: table order inside each part
+    # Named rows on a borrowed game list become Steppers: the list's option i is the row's value i, its key's text is
+    # NG's name i. The list must count exactly the row's options (what the Stepper counts to is not known), from 0.
+    # Only the rows BORROW_ROWS names take one (Generator alone until its screen check on the console)
+    lists = borrowed_lists(game)
+    may = set(game.get("BORROW_ROWS", []))
+    for r in rows:
+        named = r.pop("named", None)
+        if not named or r["kind"] != "slider" or r["min"] != 0 or r["name"] not in may:
+            continue
+        for j, (lid, keys) in enumerate(lists):
+            if len(keys) == len(named):
+                r.update(kind="stepper", list=lid, options=list(zip(keys, named)))
+                del lists[j]
+                break
+    for r in rows:
+        said = r.pop("said")
+        if r["kind"] == "stepper":
+            said = ""  # the Stepper shows the names
+        r["desc"] = " ".join(x for x in (r.pop("text"), said + "." if said else "", APPLY_NOTE,
+                                         START_NOTE if r["restart"] else "") if x)
     return rows
 
 
+def text_key(key):
+    """a text's u32 key: NG's own are joaat of a name, a borrowed list's are the game's raw keys"""
+    return key if isinstance(key, int) else joaat(key)
+
+
 def texts_of(rows, game):
-    """(key string, text) in the order of the key list"""
+    """(key, text) in the order of the key list: a key string (NG's), or a u32 (a borrowed list's option)"""
     t = [("ng_tab", game["TAB_TITLE"]), ("ng_sec_fgng", game["SECTION_TITLE"]),
          ("ng_tab_graphics", game["GRAPHICS_TAB_TITLE"])]
     for r in rows:
         t.append((f"ng_{r['name']}", r["label"]))
         t.append((f"ng_{r['name']}_desc", r["desc"]))
-    keys = [joaat(k) for k, _ in t]
+        t += [(k, name) for k, name in r["options"]]
+    own = set(joaat(k) for k, _ in t if not isinstance(k, int))
+    raw = [k for k, _ in t if isinstance(k, int)]
+    if any(k in own for k in raw):
+        sys.exit("a borrowed list's text key is one of NG's own (joaat of an ng_ name)")
+    keys = [text_key(k) for k, _ in t]
     if len(set(keys)) != len(keys) or 0 in keys:
         sys.exit("two text keys hash alike")
     return t
@@ -239,6 +295,9 @@ def build(table, gamedir):
     n, k = len(rows), len(texts)
     if not n:
         sys.exit("no NG_MENU rows")
+    named = {s["name"] for s in switches if s["name"] in menus and menus[s["name"]]["values"]}
+    if not set(game.get("BORROW_ROWS", [])) <= named:
+        sys.exit(f"BORROW_ROWS: {sorted(set(game['BORROW_ROWS']) - named)} are not rows with named values")
     if n > vi["VIPATCH_TAB"]["rows"]:
         sys.exit(f"{n} rows: more than the {vi['VIPATCH_TAB']['rows']} a working tab is known to have (the game's row pool)")
     for i, r in enumerate(rows):
@@ -318,13 +377,23 @@ def build(table, gamedir):
         img.ptr(b + B["attr_vtable"], at["attr_vt"])
         img.ptr(b + B["rowrec"], at[f"rec{i}"])
         rec = bytearray(vi["ROWREC_BYTES"])
+        kind = dict(toggle=vi["KIND_TOGGLE"], slider=vi["KIND_SLIDER"], stepper=game.get("KIND_STEPPER"))[r["kind"]]
         fields = dict(page=page, page2=page, section=joaat("ng_sec_fgng"), section_order=game["SECTION_ORDER"],
                       title=joaat(f"ng_{r['name']}"), desc=joaat(f"ng_{r['name']}_desc"),
-                      kind=vi["KIND_TOGGLE"] if r["kind"] == "toggle" else vi["KIND_SLIDER"], order=r["order"],
+                      kind=kind, order=r["order"],
                       min=0 if r["kind"] == "toggle" else r["min"], max=0 if r["kind"] == "toggle" else r["max"],
                       step=0 if r["kind"] == "toggle" else 1)
         for f, v in fields.items():
             struct.pack_into("<I", rec, R[f], v)
+        if r["kind"] == "stepper":
+            # the kind attribute's id (the list), and the int range game Steppers carry
+            extra = (game["STEPPER_LIST"], game["STEPPER_IMIN"], game["STEPPER_IMAX"])
+            if any(o in R.values() or not 0 <= o <= vi["ROWREC_BYTES"] - 4 for o in extra) or \
+                    (0xE799350, R["kind"]) not in vi["FIELDS"] or \
+                    [(w, o) for w, o in vi["FIELDS"] if o in extra[1:]] != [(0xE5606C8, extra[1]), (0xE5606D8, extra[2])]:
+                sys.exit("internal: the Stepper's words are not where the field table has them")
+            for o, v in zip(extra, (r["list"], r["min"], r["max"])):
+                struct.pack_into("<I", rec, o, v)
         img.put(at[f"rec{i}"], bytes(rec))
         pages += [at[f"rec{i}"] + R["page"], at[f"rec{i}"] + R["page2"]]
     # lookup tables, tab definition, page word, texts
@@ -351,7 +420,7 @@ def build(table, gamedir):
     img.ptr(at["attr_vt"] + 16, g["attr_slot2"])
     for j in range(vi["TEXT_VTABLE_SLOTS"]):
         img.cptr(at["text_vt"] + 8 * j, origin + (sym["text_get"] if j == vi["TEXT_GET_SLOT"] else sym["text_none"]))
-    img.put(at["keys"], b"".join(struct.pack("<I", joaat(key)) for key, _ in texts))
+    img.put(at["keys"], b"".join(struct.pack("<I", text_key(key)) for key, _ in texts))
     for j in range(k):
         img.ptr(at["objects"] + 16 * j, at["text_vt"])
         img.ptr(at["objects"] + 16 * j + 8, at["strings"] + offs[j])
@@ -475,7 +544,7 @@ def emit(m, out, gamedir):
     for i, r in enumerate(m["rows"]):
         L.append(f"    {{ \"{r['name']}\", offsetof(struct ng_cfg, {r['name']}), {m['values'] + 4 * i:#x}, "
                  f"{1 if r['kind'] == 'toggle' else 4}, {int(r['restart'])}, {r['min']}, {r['max']}, "
-                 f"{'values%d' % i if r['values'] else 'NULL'} }}, /* {r['label']} */")
+                 f"{'values%d' % i if r['values'] else 'NULL'}, {r['list']:#x} }}, /* {r['label']} */")
     L.append("};")
     L.append("")
     L.append("/* every place that holds FGNG's page id: FGNG's own, or the Display tab's with menu_page = 1 */")
@@ -483,7 +552,8 @@ def emit(m, out, gamedir):
     L.append("")
     L.append("/* the texts, as the data holds them (for people reading this file):")
     for key, t in m["texts"]:
-        L.append(f" *   {key}: {t}".replace("*/", "* /"))
+        name = f"{key:#010x} (a borrowed list's)" if isinstance(key, int) else key
+        L.append(f" *   {name}: {t}".replace("*/", "* /"))
     L.append(" */")
     L.append(f"const struct ng_gametab ng_gametab_{gid} = {{")
     L.append(f"    .title_id = {c_str(game['TITLE_ID'])},")
@@ -505,6 +575,7 @@ def emit(m, out, gamedir):
     L.append(f"    .calls_at = {m['calls']:#x},")
     L.append(f"    .tabs_at = {m['tabs']:#x},")
     L.append(f"    .texts = {len(m['texts'])},")
+    L.append(f"    .list_texts = {sum(len(r['options']) for r in m['rows'])},")
     L.append(f"    .keys_at = {m['at']['keys']:#x},")
     L.append(f"    .objects_at = {m['at']['objects']:#x},")
     L.append(f"    .page_graphics = {game['GRAPHICS_PAGE']:#x},")
@@ -532,7 +603,8 @@ def main():
         sys.exit(__doc__)
     m = build(sys.argv[1], sys.argv[2])
     emit(m, sys.argv[3], sys.argv[2])
-    print(f"{sys.argv[3]}: {len(m['rows'])} rows, {len(m['texts'])} texts, code {len(m['code'])} bytes "
+    print(f"{sys.argv[3]}: {len(m['rows'])} rows ({sum(r['kind'] == 'stepper' for r in m['rows'])} on borrowed lists), "
+          f"{len(m['texts'])} texts, code {len(m['code'])} bytes "
           f"({len(m['rels'])} rel32 fields move with it), context {m['ctx']:#x}")
 
 

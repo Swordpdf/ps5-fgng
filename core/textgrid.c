@@ -42,6 +42,7 @@ void tg_clear(struct text_draft *d)
     d->rows_lo = TEXT_ROWS, d->rows_hi = 0;
     d->grid.head.boxes = 0;
     d->grid.head.graph_n = 0;
+    d->grid.head.logo_a = d->grid.head.logo_z = 0;
     d->x0 = d->y0 = d->x1 = d->y1 = 0;
 }
 
@@ -91,6 +92,17 @@ void tg_box(struct text_draft *d, int32_t x0, int32_t y0, int32_t x1, int32_t y1
     b->c0 = c0, b->c1 = c1, b->radius = radius | (along_x ? 1u << 16 : 0), b->border = border, b->border_w = border_w;
     b->unused = 0;
     grow(d, (uint32_t)x0, (uint32_t)y0, (uint32_t)x1, (uint32_t)y1);
+}
+
+void tg_logo(struct text_draft *d, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t top, uint32_t bottom,
+             uint32_t glow)
+{
+    struct text_head *h = &d->grid.head;
+    if (x1 <= x0 || y1 <= y0 || x1 > d->layout_w || y1 > d->layout_h)
+        return;
+    h->logo_a = x0 | y0 << 16, h->logo_z = x1 | y1 << 16;
+    h->logo_pal = (top & 15u) | (bottom & 15u) << 4 | (glow & 15u) << 8;
+    grow(d, x0, y0, x1, y1);
 }
 
 void tg_graph(struct text_draft *d, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t pal, const uint32_t line[3])

@@ -61,14 +61,14 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   own UI layer (`ui_masks`, `hud`), scene changes as REAL, BLEND or MIXED (`scenes`).
 - **Text layer** (`fps_counter`, `intro`): frame rates, stats (generator, sizes, frame time, NG's delay,
   temperatures, fan, power), a graph of the game's last 120 frame times, banners (NG's version, why a generator did
-  not run) and an intro while the game loads. It is drawn after the generator, never into a frame a generator reads.
+  not run) and NG's logo in the middle of the game's black screen at its start (until the game's own picture comes,
+  2 s at least). It is drawn after the generator, never into a frame a generator reads.
 - **Game patches** at the game's start, from the settings: PSSR scale and the PS5 graphics preset on a Pro
   (`upscaler`, `graphics`), lighter shadows (`shadows`), weather (`weather`), field of view (`fov`), the game's own FPS
   counter (`game_fps`), motion blur off (`no_blur`), skip intro (`skip_intro`), the close game fix, and on a base PS5
   the GPU memory cut. Each one is applied only where the game's bytes are as it ships them; `patches.txt` says what
-  was applied or refused and why. For testing, a PS5 Pro can act as a base PS5 (`as_base=1` in `settings.txt`):
-  NG's choices and the game's graphics as on a base PS5; the GPU and memory stay a Pro's. Players' XML patches
-  (`xml_patches`): every entry in `/data/ps5-fg-ng/patches/*.xml`, and with 2 also the PS Patch System's `PPSA38500.xml`; an entry that would touch a place NG sets itself is refused.
+  was applied or refused and why. Players' XML patches (`xml_patches`): every entry in `/data/ps5-fg-ng/patches/*.xml`,
+  and with 2 also the PS Patch System's `PPSA38500.xml`; an entry that would touch a place NG sets itself is refused.
   Each entry can be turned on or off on its own (ps5-mvfg's per-entry choice): `xml_<id>=1` or `xml_<id>=0` in
   `settings.txt`, the id from `status.txt`, which lists every entry with its id, file and state. An entry with no
   line of its own follows `xml_patches`; `xml_patches=0` applies none. The folder is for your own patches:
@@ -77,8 +77,9 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   on, at the next game start; two that write the same bytes never both go in.
 - **Pause-menu tab** (see below): FGNG's settings in the game's own Settings menu.
 - **Presets** (`preset`): AUTO, QUALITY, BALANCED, PERFORMANCE, with ps5-mvfg's values (`loader/preset.c`): they set
-  the generator, sharpening, colour, motion blur, HUD rules, UI masks, scene changes, and on a Pro the upscaler and
-  graphics. The mode stays yours. A line written in `settings.txt` wins over the preset. When a preset is chosen
+  the frame rates (`mode`: on a Pro 40 to 120, QUALITY 30 to 60; on a base PS5 30 to 60), the generator, sharpening,
+  colour, motion blur, HUD rules, UI masks, scene changes, and on a Pro the upscaler and graphics. A line written in
+  `settings.txt` wins over the preset, the mode's too. When a preset is chosen
   while NG runs, the loader puts the preset's lines of `settings.txt` behind a `#` (not a line changed in the same
   edit), so the new preset decides them; `status.txt` (`preset=`) says what the preset set and what the file sets
   itself.
@@ -91,9 +92,19 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   back to 0) writes `/data/ps5-fg-ng/report.zip`, the one file a tester sends back: a summary (versions, console
   model, game version, settings not at their default, patch files by name and size, the state of this game and of
   the game before), `status.txt`, `status-prev.txt`, `settings.txt` (its setting lines only), `patches.txt`,
-  `hitches.txt`, `hitches-prev.txt`, the sensor history of the last ten minutes, and `debug.txt` in the debug build. It holds no personal data: no account or user name, no user id, no IP
+  `hitches.txt`, `hitches-prev.txt`, the sensor history of the last ten minutes, the timeline of the last game, and `debug.txt` in the debug build. It holds no personal data: no account or user name, no user id, no IP
   address, no console id; files are taken by fixed name, never a folder, and a player's own comments in
   `settings.txt` stay out.
+- **Timeline** (ps5-mvfg's, `loader/timeline.c`): one line a minute of the game, kept in the loader's memory (ten
+  hours at most) and written only into the report, as `timeline.txt`, so "it got worse after N minutes" shows there.
+  Each line covers the minute before it: `min` (minutes since the game's first line), `real` and `gen` (frames of
+  the game shown and frames NG added, a second), `frame` (the mean and the slowest frame time of the game that
+  minute), `hitches` (frames of 1.5 times the frame time aimed at, as in `hitches.txt`), `hold` (display frames the
+  game was held on the flip queue), `full` (frames whose hold ran out) and `dropped` (of those, shown without their
+  added frames: `pair_drop`), `ring` (frames shown without NG's work: four of NG's frames still on the GPU), `pending`
+  (flips waiting at the line), `made by` (MOTION, FSR3, LSFG or mix: the most frames that minute; `none`, and
+  `paused` when the stage was paused at the line), and the SoC temperature, GPU clock and power at the line. Nothing
+  runs for it in the game, and no file is written while the game runs.
 - **Temperature warning**: `status.txt` gets a `heat=warning` line when the CPU or SoC reaches 85 C in a game. NG
   changes nothing for it.
 
@@ -137,11 +148,14 @@ Pause menu > Settings > FGNG: one section "FGNG Settings" with a row for each us
 `NG_MENU` line in `switches/switches.def` (`docs/SWITCHES.md`, column "Pause menu"). The rows are made at build
 time by `tools/gen_gametab.py` (the method of adding a tab and rows to the game's menu is VI-Patch's). The 21 rows
 fill the game memory proven free, and the generator refuses a 22nd, so `intro`, `lsfg_flow`, `lsfg_perf`,
-`game_menu`, `menu_graphics`, `preset`, `report`, `auto_launch`, `debugger_wait` and `render` have no row: they are set in
+`game_menu`, `menu_graphics`, `preset`, `report`, `auto_launch`, `debugger_wait`, `render` and `pair_drop` have no row: they are set in
 `settings.txt`, as are the XML entries' `xml_<id>` lines. So are
 the engineering switches `pan_fix` and `fsr3_cost`, which have no row by choice: they stay settable in the release build only until the
-console has proven each of their bits. A row that names its choices is a number with the names in its description
-(the game's named lists take their names from data it loads at run time, not decoded). An on/off row is the game's
+console has proven each of their bits. A row that names its choices is a number with the names in its description.
+The build can instead give such a row the game's own Stepper, which shows the names ("MOTION 1 / 3"): it borrows an
+option list of the game's that no screen shows, and NG's text hook answers that list's texts with FGNG's names
+(`games/gta6/gametab.py` `BORROWED_LISTS`; the lists are the game's run-time data, so it stays empty until the console
+probe `listprobe.py` has found free lists, and the first such build gives Generator alone a list (`BORROW_ROWS`); `status.txt` `game_menu_lists=` says which rows have one). An on/off row is the game's
 own toggle with its Off and On names. A change in a row takes effect about a second after you step it; no button is needed. Rows marked "Takes effect at the next game start"
 are read when the game starts. The game never saves these rows: the loader keeps them in step with `settings.txt`
 both ways while it runs. `game_menu=0` leaves the game's menu as it is. The debug build's switch `menu_page=1` puts

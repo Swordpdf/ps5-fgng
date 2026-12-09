@@ -7,7 +7,7 @@
  *              bar a frame of the game for the last 120 (3): cyan as usual, amber over 1.25 x, red over 1.75 x the
  *              usual one, lines a display frame apart, the longest and the spikes (over 1.5 x) below
  *   top right  the banner: NG's version and frame rates at the start, or why something did not run, in plain words
- *   bottom     the intro, while the game shows its logos and loads
+ *   centre     the intro: NG's logo while the game shows black at its start
  * Nothing here knows the game: core/text.c hands everything in through struct text_view. No libc.
  */
 #include "text.h"
@@ -159,9 +159,9 @@ static void palette(struct text_draft *d, const struct text_view *v)
     tg_palette(d, PAL_PINK, RGBA(255, 120, 230, 255));
     tg_palette(d, PAL_GREEN, RGBA(120, 230, 160, 255));
     tg_palette(d, PAL_LINE, RGBA(255, 255, 255, 255));
-    tg_palette(d, PAL_INTRO_TITLE, fade(RGBA(255, 120, 230, 255), v->intro_alpha));
-    tg_palette(d, PAL_INTRO_TEXT, fade(RGBA(242, 244, 250, 255), v->intro_alpha));
-    tg_palette(d, PAL_INTRO_DIM, fade(RGBA(176, 182, 204, 255), v->intro_alpha));
+    tg_palette(d, PAL_LOGO_TOP, fade(RGBA(255, 120, 230, 255), v->intro_alpha));
+    tg_palette(d, PAL_LOGO_BOTTOM, fade(RGBA(150, 96, 255, 255), v->intro_alpha));
+    tg_palette(d, PAL_LOGO_GLOW, fade(RGBA(255, 80, 200, 96), v->intro_alpha));
     tg_palette(d, PAL_INTRO_WARN, fade(RGBA(255, 196, 96, 255), v->intro_alpha));
     tg_palette(d, PAL_BANNER_TITLE, fade(RGBA(255, 120, 230, 255), v->banner_alpha));
     tg_palette(d, PAL_BANNER_TEXT, fade(RGBA(176, 182, 204, 255), v->banner_alpha));
@@ -298,29 +298,24 @@ static void banner(struct text_draft *d, const struct text_view *v)
     tg_put(d, cols - 3 - b.n, row + 1, b.s, v->banner == NG_BANNER_START ? PAL_BANNER_TEXT : PAL_BANNER_WARN, 1);
 }
 
-/* bottom centre: the logo, for now the name alone (owner's decision 2026-12-09; version, state and patches are in
- * status.txt and in the FGNG tab). A refusal still gets its line: the player must see that NG is not doing its job */
+/* the centre: the logo, for now the word FGNG alone (owner's decision 2026-12-09; version, state and patches are in
+ * status.txt and in the FGNG tab), in place of the game's black screen at its start, a third of the frame wide. The letters
+ * are the font file's field (tools/gen_font.py), so they keep sharp edges at this size, top to bottom in two colours
+ * with a soft glow. A refusal still gets its line under it: the player must see that NG is not doing its job */
 static void intro(struct text_draft *d, const struct text_view *v)
 {
-    struct line t[2];
-    uint32_t colour[2] = { PAL_INTRO_TITLE, PAL_INTRO_WARN }, n = 0;
-    l_start(&t[n]);
-    l_add(&t[n++], "FGNG");
-    if (v->refusal) {
-        l_start(&t[n]);
-        l_add(&t[n++], ti_banner_text(v->refusal));
-    }
-    uint32_t w = 0;
-    for (uint32_t i = 0; i < n; i++)
-        w = t[i].n > w ? t[i].n : w;
-    const uint32_t cols = d->layout_w / TEXT_CELL_W, rows = d->layout_h / TEXT_CELL_H;
-    const uint32_t col = (cols - w) / 2, row = rows - 4 - n - 1; /* title, a gap, the rest */
-    const uint32_t a = v->intro_alpha;
-    tg_box(d, (int32_t)((col - 2) * TEXT_CELL_W), (int32_t)(row * TEXT_CELL_H) - 20, (int32_t)((col + w + 2) * TEXT_CELL_W),
-           (int32_t)((row + n + 1) * TEXT_CELL_H) + 20, fade(RGBA(58, 28, 96, 230), a), fade(RGBA(14, 12, 34, 230), a), 24, 0,
-           fade(RGBA(255, 80, 200, 200), a), 3);
-    for (uint32_t i = 0; i < n; i++)
-        tg_put(d, (cols - t[i].n) / 2, row + i + (i > 0), t[i].s, colour[i], 1);
+    const uint32_t w = d->layout_w / 3 / TEXT_LOGO_W * TEXT_LOGO_W, h = w * TEXT_LOGO_H / TEXT_LOGO_W;
+    const uint32_t x0 = (d->layout_w - w) / 2, y0 = (d->layout_h - h) / 2;
+    tg_logo(d, x0, y0, x0 + w, y0 + h, PAL_LOGO_TOP, PAL_LOGO_BOTTOM, PAL_LOGO_GLOW);
+    if (!v->refusal)
+        return;
+    const char *t = ti_banner_text(v->refusal);
+    const uint32_t n = tg_len(t), cols = d->layout_w / TEXT_CELL_W, col = (cols - n) / 2;
+    const uint32_t row = (y0 + h) / TEXT_CELL_H + 1;
+    tg_box(d, (int32_t)((col - 1) * TEXT_CELL_W), (int32_t)(row * TEXT_CELL_H) - 10, (int32_t)((col + n + 1) * TEXT_CELL_W),
+           (int32_t)((row + 1) * TEXT_CELL_H) + 10, fade(RGBA(10, 10, 20, 150), v->intro_alpha),
+           fade(RGBA(10, 10, 20, 110), v->intro_alpha), 14, 0, 0, 0);
+    tg_put(d, col, row, t, PAL_INTRO_WARN, 1);
 }
 
 int ti_compose(struct text_draft *d, const struct text_view *v)
@@ -331,13 +326,25 @@ int ti_compose(struct text_draft *d, const struct text_view *v)
         rates(d, v);
     if (v->banner && v->banner_alpha)
         banner(d, v);
-    if (v->intro_alpha)
+    if (v->intro)
         intro(d, v);
     return d->x1 != 0;
 }
 
 /* --- the intro's and the banner's clocks --- */
-uint32_t ti_intro_step(struct ti_intro *s, uint32_t ms, int can_draw, uint32_t calls, uint64_t total, int on, int hooked)
+int ti_picture(uint32_t samples, uint32_t lit)
+{
+    return !samples ? -1 : (uint64_t)lit * 64u > samples; /* more than 1 in 64 not black: the game drew there */
+}
+
+static uint32_t intro_end(struct ti_intro *s, uint32_t end)
+{
+    s->state = TI_INTRO_DONE, s->end = s->end ? s->end : end; /* switched off while fading: the reason it faded */
+    return 0;
+}
+
+uint32_t ti_intro_step(struct ti_intro *s, uint32_t ms, int can_draw, uint32_t calls, uint64_t total, int on, int hooked,
+                       int picture)
 {
     if (calls) {
         s->miss = 0;
@@ -347,24 +354,47 @@ uint32_t ti_intro_step(struct ti_intro *s, uint32_t ms, int can_draw, uint32_t c
         s->world_at = 0;
     }
     const int world = s->world_at && ms + 1 - s->world_at >= TI_WORLD_MS;
+    if ((s->state == TI_INTRO_SHOW || s->state == TI_INTRO_FADE) && picture == 1 && !s->black_ms)
+        s->black_ms = ms - s->t0 + 1; /* black while the logo was up: a picture there at the first look is no black */
+    if (s->state != TI_INTRO_DONE && !on) {
+        if (s->state == TI_INTRO_SHOW)
+            s->shown_ms = ms - s->shown_at ? ms - s->shown_at : 1;
+        return intro_end(s, NG_INTRO_OFF);
+    }
     if (s->state == TI_INTRO_WAIT) {
-        if (!on || (can_draw && (world || total >= TI_WORLD_CALLS))) {
-            s->state = TI_INTRO_DONE; /* switched off, or the world runs already: no intro */
-            return 0;
-        }
+        if (can_draw && (world || total >= TI_WORLD_CALLS))
+            return intro_end(s, NG_INTRO_WORLD_FIRST); /* the world runs already: no intro */
         if (!can_draw)
             return 0;
-        s->state = TI_INTRO_SHOW, s->t0 = ms;
+        s->state = TI_INTRO_LOOK, s->t0 = ms;
+        return 0;
+    }
+    if (s->state == TI_INTRO_LOOK) {
+        /* laid out unseen: the first measurement says whether the game still shows black */
+        if (world)
+            return intro_end(s, NG_INTRO_WORLD_FIRST);
+        if (picture == 1)
+            return intro_end(s, NG_INTRO_PICTURE_FIRST);
+        if (picture != 0)
+            return ms - s->t0 >= TI_LOOK_MS ? intro_end(s, NG_INTRO_UNMEASURED) : 0;
+        s->state = TI_INTRO_SHOW, s->shown_at = ms, s->lit_run = 0;
     }
     if (s->state == TI_INTRO_SHOW) {
-        if (on && !world && ms - s->t0 < (hooked ? TI_INTRO_MS : TI_INTRO_BLIND_MS))
-            return 255;
-        s->state = TI_INTRO_FADE, s->fade_at = ms;
+        const uint32_t up = ms - s->shown_at;
+        s->lit_run = picture == 1 ? s->lit_run + 1 : picture == 0 ? 0 : s->lit_run;
+        const uint32_t end = world ? NG_INTRO_WORLD
+                             : s->lit_run >= TI_LIT_RUNS && up >= TI_INTRO_MIN_MS ? NG_INTRO_PICTURE
+                             : up >= (hooked ? TI_INTRO_MS : TI_INTRO_BLIND_MS) ? (hooked ? NG_INTRO_TIME : NG_INTRO_BLIND)
+                                                                               : NG_INTRO_NOT_YET;
+        const uint32_t a = up < TI_FADE_IN_MS ? up * 255 / TI_FADE_IN_MS : 255;
+        if (end == NG_INTRO_NOT_YET)
+            return a;
+        s->state = TI_INTRO_FADE, s->fade_at = ms, s->from = a, s->end = end, s->shown_ms = up ? up : 1;
     }
     if (s->state == TI_INTRO_FADE) {
         const uint32_t gone = ms - s->fade_at;
-        if (on && gone < TI_FADE_MS)
-            return 255 - gone * 255 / TI_FADE_MS;
+        if (gone < TI_FADE_MS)
+            return s->from - gone * s->from / TI_FADE_MS;
         s->state = TI_INTRO_DONE;
     }
     return 0;

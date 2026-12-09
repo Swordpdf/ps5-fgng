@@ -81,7 +81,7 @@ struct ng_shared {
     uint64_t launch_at;        /* L  struct ng_launch of this game (common/ng_launch.h), or 0: none was taken */
     uint64_t fn_set_flip_rate; /* sceVideoOutSetFlipRate; with the next one: needed for M2c */
     uint64_t fn_wait_vblank;   /* sceVideoOutWaitVblank */
-    uint64_t fn_reserved[1];
+    uint64_t fn_usleep;        /* sceKernelUsleep: Anti-Lag's sleep (core/antilag.c); 0 = no Anti-Lag */
     uint64_t tsc_hz;           /* L  ticks of the processor's counter per second; 0 = not known: no frame rates */
     uint32_t stay;             /* L  1 = extra frames are shown until `stop`; 0 = for a fixed number of frames */
     volatile uint32_t cfg_set; /* L  1 = `cfg` holds the settings; 0 = the core uses the defaults */
@@ -213,6 +213,25 @@ struct ng_shared {
     /* C  its memory (the snapshot's slots and its buffer), apart from LSFG's: base 0 = none. The stub gives it back at
      *    the stop (released bit 5) */
     volatile uint64_t guard_base, guard_phys, guard_bytes;
+    /* C  Anti-Lag (core/antilag.c, core/show.c), copied at each frame the stage shows: enum ng_al_state, the waits before
+     *    the game's controller read (those the GPU bound, those the next flip bound, those the GPU's end cut short),
+     *    flips that found the GPU idle after such a wait, and in microseconds: the average wait, the read to the flip,
+     *    the GPU's frame, the simulation's frame and the margin */
+    volatile uint32_t al_state, al_sleeps, al_gpu_limited, al_fps_limited, al_early_wakes, al_bubbles;
+    volatile uint32_t al_sleep_us, al_ren_cpu_us, al_gpu_dt_us, al_ft_us, al_margin_us;
+    /* C  frames of the game whose hold on the flip queue ran out (PACE_MAX display frames, and still more flips waiting
+     *    than `queue` lets: core/show.c), and of those, frames shown without their added frames (the setting pair_drop,
+     *    ps5-mvfg's queued-pair drop) */
+    volatile uint32_t pace_full, pair_drops;
+};
+
+/* Anti-Lag's state (struct ng_shared al_state) */
+enum ng_al_state {
+    NG_AL_OFF,        /* the setting anti_lag is 0 */
+    NG_AL_ON,         /* on, and the stage shows NG's frames: the controller's reads are paced */
+    NG_AL_WAITING,    /* on, but the stage does not show now (paused, Unlocked, the tests before it): no wait */
+    NG_AL_NO_HOOK,    /* on, but the game's controller read is not hooked (status.txt game_pad= says why) */
+    NG_AL_NO_SLEEP,   /* on, but the system's sleep was not found */
 };
 
 

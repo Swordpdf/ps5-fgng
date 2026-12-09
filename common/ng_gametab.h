@@ -49,6 +49,8 @@ struct ng_gametab_row {
     uint8_t restart;        /* 1 = takes effect at the next game start */
     int32_t min, max;       /* what the row shows */
     const int32_t *values;  /* NULL: the row shows the switch's value; else the switch's value for row value 0, 1, ... */
+    uint32_t list;          /* 0: a number or ON/OFF row; else the game's option list its Stepper borrows (the names
+                             * through NG's text hook, games/<name>/gametab.py BORROWED_LISTS) */
 };
 
 struct ng_gametab {
@@ -64,6 +66,7 @@ struct ng_gametab {
     unsigned pages;
     uint32_t calls_at, tabs_at;    /* u32 counters the code keeps: builds of FGNG's page, tabs added */
     unsigned texts;                /* for the tests: the key list and the text objects */
+    unsigned list_texts;           /* of them the borrowed lists' option names (the game's raw keys) */
     uint32_t keys_at, objects_at;
     /* the second tab "FGNG Graphics" with the game's Graphics page (menu_graphics = 1): the page id; the code's four
      * u32 words {GTAB: the loader's 1 adds the tab, builds of the Graphics page, the page built last, second tabs

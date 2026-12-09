@@ -19,6 +19,10 @@ void ng_hitch_begin(const char *path, const char *prev_path);
  * lower than before is a core started again: a new file, as with ng_hitch_begin */
 void ng_hitch_take(const struct ng_hitch *h, const char *path, const char *prev_path);
 
+/* This game's frames taken so far, the time they took (us), the hitches the core counted, and the slowest frame since
+ * the call before (then 0 again): the report's timeline (loader/timeline.c) */
+void ng_hitch_totals(uint64_t *frames, uint64_t *us, uint32_t *late, uint32_t *worst_us);
+
 /* the summary line for status.txt; returns the length written (< cap) */
 int ng_hitch_status(char *out, size_t cap);
 

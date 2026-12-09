@@ -92,3 +92,40 @@ POOL_MARK = 0x1FFFF              # pool +0x28: the word the pool's maker writes 
 # 0x2BAF356 takes the new count, one stopped after it keeps 80: the loader reads the count before it uses it.
 POOL_GROW = [(0x2BAF356, bytes.fromhex("0f45d8"), bytes.fromhex("8d1c5b"))]
 POOL_GROW_TIMES = 3
+
+# --- named options: a row shows the game's own Stepper widget, "MOTION 1 / 3", instead of a number (work/reports/
+# lists-design.md, route C4). Off until BORROWED_LISTS holds a list: rows without one stay numbers with the names in
+# their description ---
+# The kind attribute (word 0xE799350, record +0x18) is {u8 kind, 3 bytes, u32 id}: the game stores the id at row +0x58
+# before it switches on the kind (0x52CA13A..0x52CA13D), and kind 2 (jump table 0x9D293C0, 0x52CA1F7) makes the widget
+# the Stepper 0xE87016BD, whose id is its option list. Game Steppers carry their range in the int words 0xE5606C8 /
+# 0xE5606D8 (record +0x34 / +0x38 by FIELDS), max = options - 1; NG writes them and the min/max at +0x28 / +0x2C alike.
+KIND_STEPPER = 2
+STEPPER_LIST = 0x1C
+STEPPER_IMIN, STEPPER_IMAX = 0x34, 0x38
+# An option list maps option index -> text key (class vtable 0xA3BB0F0, its lookup 0x52F07F0); the Stepper shows the
+# key's text, which comes through the text lookup NG hooks. So a row may borrow a list no screen of the game shows: NG's
+# text hook answers that list's keys with FGNG's names (and does so wherever the game asks for those keys).
+# The lists are heap data the game loads at run time: not in the dump. Fill this only from the console probe R1..R3
+# (runs/listprobe.py: the registry read, every tab's rows taken away, keys used by one list only), only with lists of
+# 2 to 5 options. {list id: [text key of option 0, option 1, ...]}: the option count is the number of keys. A named row
+# takes the first list (lowest id) of its exact option count no row before it took; USER rows choose first.
+BORROWED_LISTS = {}
+# The rows that may take a list. The first console build borrows for Generator alone (lists-design.md 4.2 step 8: the
+# Stepper shows FGNG's names, stepping it writes the row's value word, no Stepper on the game's tabs shows a changed
+# text); the other named rows are added here only after that check passed
+BORROW_ROWS = ["generator"]
+# Lists the generator refuses to borrow: the game's rows show them. On/off (0x471B54F1) and the slider default
+# (0x0D2A5170), which the game gives rows without a list of their own (0x52CA198..); the two lists of the Graphics page,
+# shown by the second tab "FGNG Graphics" (0xA24F3F28, 0x5921450D); the Steppers of the tab with Aim Response Curve
+# (console pool census of 2026-12-09, work/reports/menu-lists-probe.txt). Then every other list id the game's own row
+# attributes name (the dump's attribute getters, kinds 1..9; runs/listprobe.py STATIC, each id also found in the
+# dump's data). The probe takes away every list of every tab.
+LISTS_TAKEN = [0x471B54F1, 0x0D2A5170, 0xA24F3F28, 0x5921450D, 0x7355673D, 0x79022C54, 0x387FF592, 0xAC589E61,
+               0x2231D56F, 0xA3310B3A, 0x04030996, 0xEA2FC3CD, 0x74E0EBE7, 0xAD763201, 0x1E866758, 0x8459B1FD,
+               0xCCFF35EE, 0x22B4796A, 0x7DA3AB3B, 0xDC45AAB6, 0xD614855D, 0x2A7224DB,
+               0x01F18F0F, 0x022DBDED, 0x0FD5BEC6, 0x1296BFE5, 0x2CC6DC36, 0x2D89E78A, 0x377A0956, 0x3D0FCBA1,
+               0x552216A9, 0x564FFABF, 0x56B259DD, 0x606AE898, 0x67C0FFBB, 0x67DD521E, 0x6BE9B038, 0x722F4266,
+               0x87AFA8A7, 0x9151659D, 0x92C7E766, 0x98D9A5D9, 0x994AABE3, 0x9CCA8E4E, 0xA288166D, 0xA3D5AC32,
+               0xA8A46EE8, 0xADEA1E1F, 0xC1277862, 0xC5D95202, 0xE03A1339, 0xE65683E1, 0xEC119C02, 0xECADC2AA,
+               0xF1F19ADD, 0xF44FCCF6, 0xF68382E6, 0xFE143EC0, 0xFE894D58]

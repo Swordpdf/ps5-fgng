@@ -235,7 +235,7 @@ static int write_status(const char *state, int code)
                       "copy=%u detail=%d wrong=%u first_bad=%u test_flips=%u\n"
                       "tile_test=%u wrong=%u first_bad=%u,%u stray=%u\n"
                       "show_flips=%u skipped=%u done=%u lag_max=%u ring_full=%u peek=%08x %08x %08x %08x\n"
-                      "extra_flips=%u pace_waits=%u queue_before=%u queue_max=%u\n"
+                      "extra_flips=%u pace_waits=%u queue_before=%u queue_max=%u pace_full=%u pair_drops=%u\n"
                       "frame_ms_before=%.3f display_ms=%.3f frame_ms_doubled=%.3f tsc_hz=%llu\n"
                       "flips_shown_in_stage=%llu\n"
                       "game_fps=%.1f shown_fps=%.1f\n"
@@ -263,7 +263,7 @@ static int write_status(const char *state, int code)
                       p->copy, p->copy_detail, p->copy_wrong, p->copy_first_bad, p->copy_test_flips, p->tile_tested, p->tile_wrong,
                       p->tile_first_bad & 0xffff, p->tile_first_bad >> 16, p->tile_stray, p->show_flips,
                       p->show_skipped, p->show_done, p->show_lag_max, p->ring_full, p->show_peek[0], p->show_peek[1], p->show_peek[2],
-                      p->show_peek[3], p->extra_flips, p->pace_waits, p->queue_base, p->queue_max,
+                      p->show_peek[3], p->extra_flips, p->pace_waits, p->queue_base, p->queue_max, p->pace_full, p->pair_drops,
                       (double)p->base_ticks * to_ms, (double)p->vblank_ticks * to_ms, (double)p->double_ticks * to_ms,
                       (unsigned long long)tsc_hz, (unsigned long long)(p->shown_end - p->shown_start),
                       game_fps, shown_fps, p->fps[0], p->fps[1], p->fps[2], p->fps[3], p->warp_frames, p->mix_frames, p->real_frames, p->added_per_frame, p->post_frames, (unsigned long long)p->motion_bytes, p->apply_steps[0], p->apply_steps[1], p->apply_steps[2], p->snaps, p->snap_refused,
@@ -309,6 +309,20 @@ static int write_status(const char *state, int code)
                       "scene_cut_calls=%u fov_read=%u fov_was=%#x fov_limit=%#x\n",
                       p->cfg.scenes, p->scene_cuts, p->scene_cuts_fov, p->scene_stale, p->scene_real, p->scene_mix,
                       r.apply.cuts, r.apply.fov_read, r.apply.fov_was, r.apply.fov_limit);
+    }
+    if (n > 0 && (size_t)n < sizeof text - 512) { /* Anti-Lag (core/antilag.c, core/show.c) on the controller read */
+        static const char *const al_states[] = { "off", "on", "on, waiting for NG's frames (paused, Unlocked or starting)",
+                                                 "on, but the controller read is not hooked (game_pad=)",
+                                                 "on, but the system's sleep was not found" };
+        n += snprintf(text + n, sizeof text - (size_t)n,
+                      "anti_lag=%s\n"
+                      "anti_lag_waits=%u (GPU %u, next flip %u) cut_short_by_the_gpu=%u bubbles=%u avg_wait_us=%u\n"
+                      "anti_lag_us=read_to_flip %u gpu_frame %u game_frame %u margin %u\n"
+                      "game_pad=%s calls=%llu%s%s\n",
+                      p->al_state < 5 ? al_states[p->al_state] : "?", p->al_sleeps, p->al_gpu_limited, p->al_fps_limited,
+                      p->al_early_wakes, p->al_bubbles, p->al_sleep_us, p->al_ren_cpu_us, p->al_gpu_dt_us, p->al_ft_us,
+                      p->al_margin_us, r.pad_hooked ? "hooked" : "not hooked", (unsigned long long)r.pad.calls,
+                      r.pad_why[0] ? ": " : "", r.pad_why);
     }
     if (n > 0 && (size_t)n < sizeof text - 256) /* core/fsr3.c; its memory is motion_memory */
         n += snprintf(text + n, sizeof text - (size_t)n,
@@ -480,7 +494,6 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     boot.firmware = kernel_get_fw_version() >> 16; /* 0x13000000 -> 0x1300 */
     boot.console = NG_CONSOLE_UNKNOWN;
 
-    ng_extras_start(); /* as_base for this start: the model the presets take (loader/extras.c) */
     skipped = load_settings(&boot.cfg);
     NG_LOG(1, &boot.cfg, "loader start, firmware %x, settings: %d lines skipped", boot.firmware, skipped);
     ng_life_quiet(!NG_SW(&boot.cfg, intro));

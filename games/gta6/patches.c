@@ -8,8 +8,6 @@
  *   - "game TAA" on a Pro: PSSR's check answers "no PSSR", the TAA preset (with the Pro's own graphics: without
  *     the PSSR preset's 22 places) and the effect image fix; none of them unless PSSR's check is really off.
  *   - a base PS5: the GPU memory cut, lighter shadows and the effect image fix go on by themselves.
- *   - a Pro acting as a base PS5 (setting as_base, NG's own, for testing on a Pro): a base PS5's rules, and the game's
- *     TAA with the PS5 preset in place of PSSR (rules below).
  *   - the close game fix is always on. One weather patch and one field of view at a time (one setting each).
  *   - the launch render size (setting `render`): two patches made at the start (render_size below).
  * The frame rate patches stay in the table for the XML checks only: NG lifts the frame limit itself (game.c unlock).
@@ -191,7 +189,6 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
     static const char *const up_name[] = { "auto", "PSSR as the game ships it", "PSSR 35 %", "PSSR 50 %", "game TAA" };
     const struct ng_cfg *c = env->cfg;
     const int pro = env->model == NG_MODEL_PRO, base_ps5 = env->model == NG_MODEL_BASE;
-    const int as_base = env->as_base && base_ps5; /* a PS5 Pro acting as a base PS5: model is NG_MODEL_BASE */
     const int fast = NG_SW(c, mode) != 0;
     int up = NG_SW(c, upscaler), gfx = NG_SW(c, graphics);
     const int up_asked = up, gfx_asked = gfx;
@@ -202,22 +199,7 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
     const char *pssr_said = "PSSR: not a PS5 Pro";
     int pssr = PSSR_NO;
 
-    /* A Pro acting as a base PS5 (setting as_base): a base PS5 has no PSSR, and the game picks its graphics by its own
-     * "PS5 Pro" flag (0xe0e7650 in this version). So the game's TAA and the PS5 preset with TAA, whatever upscaler
-     * and graphics say: ps5-preset-taa turns every read of that flag in the game's code (44 by its address, all of
-     * them; the 56 other places that name it set it, none takes its address) to a byte that holds 0, and pssr-off
-     * makes PSSR's check answer "no PSSR". Every patch this start then wants is one the rules below want on a Pro for some setting too
-     * (tests/host/patch_test.c as_base), so none of them is a base PS5's only */
-    if (as_base) {
-        static const char *const ids[] = { "", "", "pssr-35", "pssr-50", "" };
-        if (up_asked >= 2 && up_asked <= 3)
-            refuse(set, p, ids[up_asked], "PS5 Pro acting as a base PS5 (as_base=1): no PSSR");
-        if (gfx_asked == 2)
-            refuse(set, p, "ps5-preset-taa-pro", "PS5 Pro acting as a base PS5 (as_base=1): the PS5 graphics");
-        up = 4, gfx = 1;
-    }
-
-    if (!pro && !as_base) {
+    if (!pro) {
         static const char *const ids[] = { "", "", "pssr-35", "pssr-50", "pssr-off" };
         if (up_asked >= 2 && up_asked <= 4)
             refuse(set, p, ids[up_asked], env->model == NG_MODEL_UNKNOWN ? "the console model is not known" : "not a PS5 Pro");
@@ -251,12 +233,10 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
             }
         }
     } else { /* game TAA: the game's own upscaler, never with PSSR still live */
-        pssr_said = as_base ? "PSSR check: switched off (a base PS5 has no PSSR)" : "PSSR check: switched off for game TAA";
-        want(set, p, "pssr-off", as_base ? "PS5 Pro acting as a base PS5: no PSSR" : "upscaler game TAA");
+        pssr_said = "PSSR check: switched off for game TAA";
+        want(set, p, "pssr-off", "upscaler game TAA");
         want(set, p, gfx == 1 ? "ps5-preset-taa" : "ps5-preset-taa-pro",
-             as_base    ? "PS5 Pro acting as a base PS5: the game reads no PS5 Pro"
-             : gfx == 1 ? "graphics PS5 with game TAA"
-                        : "graphics PS5 Pro with game TAA");
+             gfx == 1 ? "graphics PS5 with game TAA" : "graphics PS5 Pro with game TAA");
         want(set, p, "fx-lifetime", "game TAA: the render is below the output");
         needs(set, p, "ps5-preset-taa", "pssr-off");
         needs(set, p, "ps5-preset-taa-pro", "pssr-off");
@@ -268,20 +248,17 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
     if (env->budget_places)
         want(set, p, "gpumem", "lowered by NG's launch for its memory");
     else if (base_ps5)
-        want(set, p, "gpumem", as_base ? "PS5 Pro acting as a base PS5: as on a base PS5"
-                                       : "base PS5: the game does not start with frame generation without it");
+        want(set, p, "gpumem", "base PS5: the game does not start with frame generation without it");
     else if (pro && up <= 3 && pssr != PSSR_NO)
         want(set, p, "gpumem", "PSSR live on a Pro: its memory and NG's do not both fit otherwise");
     if (base_ps5)
-        want(set, p, "fx-lifetime", as_base ? "PS5 Pro acting as a base PS5: the render can be below the output"
-                                            : "base PS5: the render can be below the output");
+        want(set, p, "fx-lifetime", "base PS5: the render can be below the output");
 
     const int shadows = NG_SW(c, shadows);
     if (shadows == 1)
         want(set, p, "lightgfx", "setting shadows = 1");
     else if (shadows == 0 && base_ps5)
-        want(set, p, "lightgfx", as_base ? "PS5 Pro acting as a base PS5: shadows auto as on a base PS5"
-                                         : "base PS5: GPU time for frame generation");
+        want(set, p, "lightgfx", "base PS5: GPU time for frame generation");
 
     want(set, p, "closefix", "always on");
     if (NG_SW(c, no_blur))
@@ -309,9 +286,8 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
         snprintf(fov_said, sizeof fov_said, "; fov %d is not 110, 120, 130 or 140: none", fov);
 
     snprintf(p->summary, sizeof p->summary, "%s, direct memory %lld MiB; %s; upscaler %s%s; graphics %s%s",
-             as_base ? "PS5 Pro acting as a base PS5 (as_base=1)" : pro ? "PS5 Pro" : base_ps5 ? "base PS5" : "console not known",
-             env->direct_mib, pssr_said, up_name[up], as_base ? " (as_base)" : up_asked ? "" : " (auto)",
-             as_base ? "PS5 (as_base)" : !pro ? "as the game picks" : gfx == 1 ? "PS5" : "PS5 Pro",
+             pro ? "PS5 Pro" : base_ps5 ? "base PS5" : "console not known", env->direct_mib, pssr_said, up_name[up],
+             up_asked ? "" : " (auto)", !pro ? "as the game picks" : gfx == 1 ? "PS5" : "PS5 Pro",
              gfx_asked || !pro ? "" : " (auto)");
     if (rs[0] && strlen(p->summary) + strlen(rs) < sizeof p->summary)
         strcat(p->summary, rs);

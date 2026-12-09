@@ -8,6 +8,7 @@
 #include "../common/ng_inject.h"
 #include "../common/ng_launch.h"
 #include "../common/ng_apply.h"
+#include "../common/ng_pad.h"
 #include "../common/ng_hitch.h"
 #include "../common/ng_ui.h"
 #include "../common/ng_text.h"
@@ -44,6 +45,9 @@ struct ng_inject_result {
     int upscaler_which;
     int apply_hooked;           /* 1 = the upscaler's table entry points at NG's blob (0 again after the end) */
     struct ng_apply apply;      /* the last copy read from the game */
+    int pad_hooked;             /* 1 = the game's controller read points at NG's blob, for Anti-Lag (0 again after the end) */
+    char pad_why[64];           /* why it does not ("" = it does) */
+    struct ng_pad pad;          /* the last copy read from the game */
     unsigned captures;          /* debug build: working pictures written to NG_CAPTURE_PATH so far */
     int ui_on;                  /* 1 = the game has a UI layer and the loader looks for it (loader/uiscan.c) */
     struct ng_ui ui;            /* the last copy read from the game */

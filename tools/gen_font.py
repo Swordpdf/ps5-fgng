@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """gen_font.py - the text layer's font (shaders/text/text.comp, core/text.c), drawn here and made at build time.
 
-  gen_font.py <out.bin> [--preview <out.pgm>]
+  gen_font.py <out.bin> [--preview <out.pgm>] [--logo-preview <out.pgm>]
 
 No font file is read: every glyph is a few pen strokes written below, on a design grid 6 units wide and 10 high
 (0 = the top of a capital), drawn with a round pen and 4 x 4 samples a texel. The text layer's cells are 20 x 32
@@ -10,7 +10,12 @@ look of ps5-mvfg's stats overlay, all capitals). Five more signs sit in the unus
   0x7b left arrow, 0x7c bar, 0x7d dot, 0x7e right arrow, 0x7f degree.
 
 Output: 96 glyphs (codes 32..127), each 20 x 32 texels of 2 bits (coverage 0..3), row after row, packed from the
-low bits of little-endian 32-bit words: 40 words a glyph.
+low bits of little-endian 32-bit words: 40 words a glyph. Then the intro's logo (core/textinfo.c intro, the shader's
+logo): a field of LOGO_W x LOGO_H bytes, row after row, four a word from the low byte. Each byte is the distance from
+the texel's centre to the logo's edge, 128 + 8 a field texel outside, below 128 inside, held at 0 and 255: the shader
+scales the field to any size and keeps the edges sharp, and draws a glow from the distance outside. For now the logo
+is the word FGNG drawn with these glyphs' own strokes and a heavier pen. A real logo of one colour (its colours come
+from the text layer's palette) can take its place: its outline as a mask, made into the same field here.
 """
 import math
 import struct
@@ -18,6 +23,12 @@ import sys
 
 CELL_W, CELL_H = 20, 32
 UNIT = 2.0
+LOGO_W, LOGO_H = 160, 64   # core/text.h TEXT_LOGO_W, TEXT_LOGO_H; shaders/text/text.comp LOGO_W, LOGO_H
+LOGO_WORD = "FGNG"
+LOGO_UNIT = 4.0            # field texels a design unit: the letters 40 field texels high
+LOGO_PEN = 3.6             # pen radius in field texels: bolder than the font's (0.8 of a unit, here 0.9)
+LOGO_GAP = 2.5             # design units between two letters
+LOGO_STEP = 8.0            # the field's steps a field texel
 X0, Y0 = 4.0, 6.0  # where unit (0, 0) is in the cell
 PEN = 1.6          # pen radius in texels
 DOT = 2.1          # radius of a dot
@@ -151,6 +162,25 @@ def raster(strokes):
     return cov
 
 
+def logo_field(g):
+    """the logo's distance field: LOGO_W x LOGO_H bytes, the word centred"""
+    width = len(LOGO_WORD) * 6 + (len(LOGO_WORD) - 1) * LOGO_GAP
+    ox, oy = (LOGO_W - width * LOGO_UNIT) / 2, (LOGO_H - 10 * LOGO_UNIT) / 2
+    segs = []
+    for k, ch in enumerate(LOGO_WORD):
+        x0 = ox + k * (6 + LOGO_GAP) * LOGO_UNIT
+        for s in g[ch]:
+            pts = [(x0 + x * LOGO_UNIT, oy + y * LOGO_UNIT) for x, y in s]
+            segs += [(pts[i], pts[i + 1]) for i in range(len(pts) - 1)]
+    field = bytearray(LOGO_W * LOGO_H)
+    for y in range(LOGO_H):
+        for x in range(LOGO_W):
+            px, py = x + 0.5, y + 0.5
+            d = min(seg_dist(px, py, a[0], a[1], b[0], b[1]) for a, b in segs) - LOGO_PEN
+            field[y * LOGO_W + x] = max(0, min(255, int(round(128 + d * LOGO_STEP))))
+    return field
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -163,8 +193,15 @@ def main():
         for i, c in enumerate(cov):
             bits[(2 * i) // 32] |= c << ((2 * i) % 32)
         words += bits
+    field = logo_field(g)
     with open(sys.argv[1], "wb") as f:
         f.write(struct.pack("<%dI" % len(words), *words))
+        f.write(bytes(field))
+    if "--logo-preview" in sys.argv:  # the logo as the shader draws it at its field's own size: inside white
+        out = sys.argv[sys.argv.index("--logo-preview") + 1]
+        px = bytes(max(0, min(255, int((0.5 - (v - 128) / LOGO_STEP) * 255))) for v in field)
+        with open(out, "wb") as f:
+            f.write(b"P5 %d %d 255\n" % (LOGO_W, LOGO_H) + px)
     if "--preview" in sys.argv:  # all glyphs in a 16 x 6 grid, for a person to look at
         out = sys.argv[sys.argv.index("--preview") + 1]
         w, h = 16 * CELL_W, 6 * CELL_H

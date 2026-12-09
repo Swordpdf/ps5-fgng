@@ -88,9 +88,18 @@ GPU:
    places: while that many of NG's frames are still on the GPU, a frame of the game is shown without NG's work
    (`ring_full` in the status), so no place is written while the GPU reads it. `core/layout.h` asserts that the GPU
    block's regions do not overlap. Pacing holds the game's thread on the flip queue
-   (`queue`). In Unlocked (`mode=3`) the stage does not start: the game's own flips pass at flip rate 0, with the
+   (`queue`), at most 4 display frames a frame; a frame whose hold ran out is counted (`pace_full`), and with the trial
+   switch `pair_drop` it shows the game's frame alone, ps5-mvfg's queued-pair drop. The timing is ps5-mvfg's EARLY one
+   (the added frames and the game's frame k flip at frame k's own flip); his LATE timing is not ported. In Unlocked (`mode=3`) the stage does not start: the game's own flips pass at flip rate 0, with the
    text layer on them, and the game's rate comes back at `enabled=0` and at the stop. The upscaler's table entry (`core/applystub.c`) gives MOTION and FSR3 the game's motion and depth and
    tells NG when the world is shown.
+   Anti-Lag (setting `anti_lag`, off by default as in ps5-mvfg) is ps5-mvfg's pre-input pacer v3 (`core/antilag.c`):
+   the game's import of scePadReadState points at a blob in the code padding (`core/padstub.c`, `common/ng_pad.h`),
+   which calls the core before each read of the controller. While the stage shows, the read waits until just in time
+   for the GPU's end of the frame in flight or for the next flip the flip queue lets go. NG has no thread that waits
+   for the GPU: a frame's end is taken at the last look at the stage's end marker that did not see it yet (at the
+   flip, the queue's waits, the read and the wait's naps), so NG waits less than ps5-mvfg would, never more.
+   `status.txt` `anti_lag=`, `game_pad=`.
 4. **Resident loop** (`loader/main.c` tick, twice a second): settings read again (the preset applied,
    `loader/preset.c`), the pause-menu rows synced both ways, the core's blocks read, `status.txt` every 2 s, the
    hitch ring drained into `hitches.txt`, a report written when asked (`loader/extras.c`). The stop file, a game end
@@ -108,8 +117,9 @@ GPU:
 |---|---|---|
 | 0x000 .. 0x800 | `struct ng_shared` (`common/ng_inject.h`): settings, state, counters, sensors | loader and core |
 | 0x800 .. 0x988 | `struct ng_launch` (`common/ng_launch.h`): memory and display buffers from the launch | launch blob, read by the core |
+| 0x9c0 .. 0x9e8 | `struct ng_pad` (`common/ng_pad.h`): the controller read's blob, for Anti-Lag | loader, blob, core |
 | 0xa00 .. 0xb90 | `struct ng_hitch` (`common/ng_hitch.h`): the hitch ring, 48 entries | core; the loader reads it |
-| 0xc00 .. 0xc70 | `struct ng_text` (`common/ng_text.h`): the text layer's block | core and loader |
+| 0xc00 .. 0xc80 | `struct ng_text` (`common/ng_text.h`): the text layer's block | core and loader |
 | 0xd00 .. 0xdd0 | `struct ng_ui` (`common/ng_ui.h`): the game's UI layer for the UI masks | loader names it, core reads |
 | 0xe00 .. 0xee8 | `struct ng_apply` (`common/ng_apply.h`): the upscaler hook's words | apply stub, core |
 | 0xf00 .. 0xf90 | two game patches' own words (`NG_SPARE_PATCH_LO/HI`): nothing of NG's | the patched game |
@@ -138,6 +148,21 @@ the page is built and reads the rows back only after that, so nothing the game d
 `settings.txt`. The game writes a row's value word as soon as the player steps the row, without X (seen on the console
 2026-12-09 on a number row and an on/off row); the loader takes a change after two equal reads, about a second.
 
+A row with named values is a number with the names in its description, unless it borrows a list. The game's Stepper
+rows show their option by name through an option list: a map from option index to a text key, found by the list id
+in the row's kind attribute (`work/reports/lists-design.md`, route C4). A list that no screen of the game shows can be
+borrowed: the row gets kind 2 (Stepper), the list id and its range, and NG's text hook answers the list's text keys
+with FGNG's option names, as it answers NG's own keys. Nothing more is written into the game. The lists are the game's
+run-time data, so `games/gta6/gametab.py` `BORROWED_LISTS` (list id: the text keys of options 0, 1, ...) is filled
+only from the read-only console probe `runs/listprobe.py` (the registry of lists, every tab's rows taken away, keys
+that only one list uses), with lists of 2 to 5 options; empty, every row is as before. A named row takes the first
+free list of exactly its option count, USER rows first, and only a row `BORROW_ROWS` names: Generator alone until its
+screen check on the console (`lists-design.md` 4.2 step 8). The generator refuses every list id the game's own row
+attributes name in its code and those the console's census saw (`LISTS_TAKEN`), and a key that two lists share or
+that is one of NG's own. NG answers a borrowed key wherever the game
+asks for it, so a key the game also uses outside the lists would show FGNG's name there: the probe cannot see such
+uses. `status.txt` `game_menu_lists=` names the rows that have a list.
+
 With `menu_graphics=1` (off by default) the tab piece also adds a second tab "FGNG Graphics" with the game's own
 Graphics page (a page with no tab on PS5); FGNG's rows stay in the tab "FGNG". Every row of a page is taken from the
 game's row pool (80 rows on the console), and a full pool stops the game. The Settings screen builds one page at a
@@ -149,6 +174,40 @@ without the game's first Graphics structure (80 rows), whose page word it sets t
 Graphics page it reads the pool again and turns the tab off for the game's life when more rows are in use than it
 counted. `status.txt` says which (`game_menu_graphics=`), and whether the pool was made before the launch stop
 (`game_menu_pool_start=`). The page ids, the pool's layout and the patch are in `games/gta6/gametab.py`.
+
+### The intro
+
+With `intro=1` NG shows its logo, for now the word FGNG, large in the middle of the screen while the game shows black
+at its start (the logo movie skipped by `skip_intro`), and fades it in and out (`core/textinfo.c` intro,
+ti_intro_step). The letters are a distance field of 160 x 64 bytes after the glyphs in the font file, drawn at build
+time from the font's own strokes (`tools/gen_font.py`); the text pass scales it to a third of the frame's width with
+sharp edges and a glow, in two palette colours.
+
+When NG can first draw: the loader puts the core in 10 s after the game's first display registration (the launch;
+`debugger_wait` more while a debugger payload runs), the probe and the copy and tile tests take some seconds more
+(the console's blackbox of 2026-12-09: about 7 s from "the core is told to go" to "the core runs and stays"), then
+`MEASURE_FLIPS` frames of the game; the text layer draws from the first frame after that. How long the game stays
+black after the launch is not in any log yet. So the logo never assumes black: from its first frame it is laid out
+unseen (alpha 0) and the pass counts, under the logo, one texel in 8 x 8 of the frame as it was before the pass drew,
+only beyond the logo's glow, where the pass leaves the frame as it is (so a buffer the game shows again without
+drawing it, which still holds NG's logo, is not counted as the game's picture), into binding 4 (a place for each
+target in the frame's ring place; `core/text.c` reads it back when that ring place comes round again). More than 1 in 64 not black is the game's own picture (ti_picture). Black at the first measurement: the
+logo fades in. Not black (the game's picture came before NG could draw), the world already running, or no answer
+within 1 s: no logo. Shown, it stays until three measurements in a row see the game's picture, but 2 s at least;
+until the world runs (the upscaler in each frame for 1.5 s), at once; or until the time limits of before (120 s, 10 s
+without the upscaler's hook). The world's check needs 1.5 s of the upscaler's calls and the fade takes 0.8 s, so the
+logo can sit over the world for up to about 2.3 s, as the small logo before it did. A dark picture (fewer than 1 in 64
+texels above 0.1) counts as black: a dark loading screen keeps the logo until the world or the time limit. In HDR the
+0.1 applies to the encoded 10-bit value and is not calibrated (the deferred HDR test). A buffer the game shows again
+without drawing it gets the logo again over the one before: the glow would build up (the old small logo had the
+same risk). A refusal keeps its line under the logo. `status.txt` `text_intro=` says why it ended (or `not over yet`),
+how long it was up (or `never shown`), how long after NG could draw the game's picture came while the logo was up, and
+the last measurement.
+
+A real logo later: one colour (with the palette's gradient and glow) needs no change but the field: its outline as a
+mask, made into the same field by `tools/gen_font.py` (a larger field fits: the font's place holds 32 KiB, 25 KiB
+used). A logo of several colours needs a texture: an RGBA8 image in NG's GPU block, a sampled image binding of the
+text pass, and the shader reading it in place of the field.
 
 ### Frame times
 
@@ -174,13 +233,6 @@ Each one ends with a test. A console test is asked for only when the PC cannot a
 
 Not yet tested on a console in any milestone: HDR, other output resolutions than 4K, 60 Hz output, the base PS5,
 the single patches (field of view, weather, lighter shadows) and VI-Patch's optional patches (`docs/PATCHES.md`).
-
-A PS5 Pro can stand in for a base PS5 in part (setting `as_base`, read at each game start: `loader/extras.c` for the
-presets, `loader/patch.c` and `games/gta6/patches.c` for the patches, `common/ng_patch.h` `ng_model_as`): every choice
-NG makes by the model takes the base PS5's side, and the game gets PSSR's check off and the PS5 preset with TAA, which
-turns every read of the game's own "PS5 Pro" flag the code holds to "no". Each patch it puts in also goes in on a plain
-Pro for some setting (`tests/host/patch_test.c` as_base). The GPU and the memory stay a Pro's: it tests NG's base PS5
-paths and the game's base graphics, not a base PS5's frame times or its memory room.
 
 ## Budgets (checked in the build once the parts exist)
 

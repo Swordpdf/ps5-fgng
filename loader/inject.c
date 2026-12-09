@@ -56,8 +56,21 @@ int sceKernelGetAppInfo(pid_t pid, app_info_t *info);
 int64_t sceKernelGetDirectMemorySize(void);
 uint64_t sceKernelGetTscFrequency(void);
 
-extern const unsigned char ng_stub_bin[], ng_regstub_bin[], ng_applystub_bin[], ng_core_img[];
-extern const unsigned ng_stub_bin_len, ng_regstub_bin_len, ng_applystub_bin_len, ng_core_img_len;
+extern const unsigned char ng_stub_bin[], ng_regstub_bin[], ng_applystub_bin[], ng_padstub_bin[], ng_core_img[];
+extern const unsigned ng_stub_bin_len, ng_regstub_bin_len, ng_applystub_bin_len, ng_padstub_bin_len, ng_core_img_len;
+
+/* the upscaler's blob and the controller's (core/padstub.c) share one place in the code padding, the controller's on
+ * the next aligned byte: the rows of the game's menu keep clear of both with the search they already make for the
+ * upscaler's (loader/gametab.c) */
+static uint32_t pad_blob_at(void)
+{
+    return (ng_applystub_bin_len + NG_PLACE_ALIGN - 1) / NG_PLACE_ALIGN * NG_PLACE_ALIGN;
+}
+
+static uint32_t apply_room(void)
+{
+    return pad_blob_at() + ng_padstub_bin_len;
+}
 
 static void sleep_ms(unsigned ms)
 {
@@ -537,6 +550,37 @@ static uint64_t symbol(pid_t pid, const char *const *libs, const char *name, con
     return 0;
 }
 
+/* The game's import of the controller read (the profile's pad_stub, pad_slot), checked as the probe checks the flip's:
+ * a "jmp through slot" where the profile says, through that slot, which holds an address outside the game. Returns the
+ * slot's address and its value in *original, or 0 with r->pad_why saying why */
+static uint64_t pad_import(struct ng_inject_result *r, const struct ng_game *game, pid_t pid, uint64_t base,
+                           uint64_t *original)
+{
+    uint8_t jump[6];
+    int32_t rel = 0;
+    snprintf(r->pad_why, sizeof r->pad_why, "%s", game->pad_stub ? "" : "not known for this game");
+    if (!game->pad_stub)
+        return 0;
+    if (rd(pid, base + game->pad_stub, jump, 6) != 0 || jump[0] != 0xff || jump[1] != 0x25) {
+        snprintf(r->pad_why, sizeof r->pad_why, "its import is not where version %s has it", game->version);
+        return 0;
+    }
+    memcpy(&rel, jump + 2, 4);
+    if (base + game->pad_stub + 6 + (int64_t)rel != base + game->pad_slot) {
+        snprintf(r->pad_why, sizeof r->pad_why, "its import uses another slot than version %s", game->version);
+        return 0;
+    }
+    if (rd(pid, base + game->pad_slot, original, 8) != 0 || !*original) {
+        snprintf(r->pad_why, sizeof r->pad_why, "its slot cannot be read or is empty");
+        return 0;
+    }
+    if (*original >= base && *original < base + game->image_end) {
+        snprintf(r->pad_why, sizeof r->pad_why, "it is hooked already (another mod is in this game)");
+        return 0;
+    }
+    return base + game->pad_slot;
+}
+
 static uint64_t fnv(const uint8_t *p, size_t n)
 {
     uint64_t sum = 1469598103934665603ull;
@@ -877,7 +921,7 @@ look:
      * will take (loader/gametab.c) */
     if (ok) {
         ng_bb_nosync("launch: about to write FGNG's rows into the game's Settings menu");
-        ng_gametab_launch(game, &(struct ng_patch_io){ pid, base, rd, wr }, ng_stub_bin_len, ng_applystub_bin_len);
+        ng_gametab_launch(game, &(struct ng_patch_io){ pid, base, rd, wr }, ng_stub_bin_len, apply_room());
     }
     if (ok)
         ng_bb_nosync("launch: about to set the register slot at %#llx (hook in)", (unsigned long long)slot);
@@ -981,6 +1025,11 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     if (original >= base && original < base + game->image_end)
         STOP(NG_INJ_BUSY, "the game's flip is already hooked (another frame generation or mod is in this game)");
 
+    /* 3b: the game's import of the controller read, for Anti-Lag (common/ng_pad.h), as the flip's above. Not as the
+     * profile says: NG runs without Anti-Lag, and status.txt game_pad= says why */
+    uint64_t pad_original = 0;
+    uint64_t pad_slot = pad_import(r, game, pid, base, &pad_original);
+
     /* 4 */
     const uint64_t shared_at = base + game->shared_at;
     if (sizeof(struct ng_shared) > NG_LAUNCH_OFFSET || NG_LAUNCH_OFFSET + sizeof(struct ng_launch) > game->shared_bytes)
@@ -1016,13 +1065,21 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     uint32_t apply_place = 0;
     if (place) {
         memset(pad + (place - game->pad_lo), 0xcc, ng_stub_bin_len); /* taken, for the second search */
-        apply_place = ng_place(game, pad, ng_applystub_bin_len);
+        apply_place = ng_place(game, pad, apply_room());
+        if (!apply_place) { /* the upscaler's blob alone: frame generation keeps its place, Anti-Lag goes */
+            apply_place = ng_place(game, pad, ng_applystub_bin_len);
+            if (apply_place && pad_slot) {
+                pad_slot = 0;
+                snprintf(r->pad_why, sizeof r->pad_why, "no room for its blob in the game's code padding");
+            }
+        }
     }
     free(pad);
     if (!place || !apply_place)
         STOP(NG_INJ_NO_ROOM, "no free place of %u bytes in the game's code padding (other mods use it)",
              place ? ng_applystub_bin_len : ng_stub_bin_len);
     const uint64_t stub_at = base + place, apply_stub_at = base + apply_place, apply_at = shared_at + NG_APPLY_OFFSET;
+    const uint64_t pad_stub_at = apply_stub_at + pad_blob_at(), pad_at = shared_at + NG_PAD_OFFSET;
 
     /* the upscaler in use: read only, for the report (M3 hooks it) */
     r->upscaler_which = -1;
@@ -1124,6 +1181,15 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         s.fn_flip_status = symbol(pid, video_libs, "sceVideoOutGetFlipStatus", NULL); /* these three: optional, for M2c */
         s.fn_set_flip_rate = symbol(pid, video_libs, "sceVideoOutSetFlipRate", NULL);
         s.fn_wait_vblank = symbol(pid, video_libs, "sceVideoOutWaitVblank", NULL);
+        /* Anti-Lag: its sleep, and the controller read the slot must hold (ps5-mvfg: libScePad's NID YndgXqQVV7c) */
+        static const char *const pad_libs[] = { "libScePad.sprx", NULL };
+        s.fn_usleep = symbol(pid, kernel_libs, "sceKernelUsleep", NULL);
+        const uint64_t pad_read = pad_slot ? symbol(pid, pad_libs, "scePadReadState", "YndgXqQVV7c") : 0;
+        if (pad_slot && pad_read != pad_original) {
+            pad_slot = 0;
+            snprintf(r->pad_why, sizeof r->pad_why, "%s", pad_read ? "its slot does not hold the system's scePadReadState"
+                                                                    : "the system's scePadReadState was not found");
+        }
     }
     if (gone(pid)) { /* closed during the lookups (a held stop does not block SIGKILL): nothing written */
         resume(pid);
@@ -1176,6 +1242,30 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         /* the game's UI layer: the core notes where the render thread's words go on, this loader looks there */
         if (r->apply_hooked)
             r->ui_on = ng_ui_begin(game, pid, shared_at + NG_UI_OFFSET, wr);
+    }
+    /* the controller read, for Anti-Lag: its blob only calls the core's function once the core gives one */
+    if (ok && pad_slot && apply_place && ng_padstub_bin_len <= 0x80) {
+        uint8_t blob[0x80];
+        const uint64_t mark = NG_PADSTUB_PLACEHOLDER;
+        int marks = 0;
+        memcpy(blob, ng_padstub_bin, ng_padstub_bin_len);
+        for (unsigned i = 0; i + 8 <= ng_padstub_bin_len; i++)
+            if (!memcmp(blob + i, &mark, 8)) {
+                memcpy(blob + i, &pad_at, 8);
+                marks++;
+            }
+        struct ng_pad p;
+        memset(&p, 0, sizeof p);
+        p.magic = NG_PAD_MAGIC;
+        p.fn_original = pad_original;
+        ng_bb_nosync("probe: about to hook the controller read at %#llx", (unsigned long long)pad_slot);
+        if (marks == 1 && rd(pid, pad_slot, &now, 8) == 0 && now == pad_original && wr(pid, pad_at, &p, sizeof p) == 0 &&
+            wr(pid, pad_stub_at, blob, ng_padstub_bin_len) == 0 && wr(pid, pad_slot, &pad_stub_at, 8) == 0)
+            r->pad_hooked = 1;
+        else
+            snprintf(r->pad_why, sizeof r->pad_why, "a write into the game failed");
+    } else if (ok && pad_slot) {
+        snprintf(r->pad_why, sizeof r->pad_why, "its blob does not fit");
     }
     if (!ok) /* the slot was not changed: the text block goes again, the spare data stays as a later attach takes it */
         ng_text_clear(pid, shared_at, game->shared_bytes, wr);
@@ -1318,6 +1408,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             r->shared = s;
             if (r->apply_hooked)
                 rd(pid, apply_at, &r->apply, sizeof r->apply);
+            if (r->pad_hooked)
+                rd(pid, pad_at, &r->pad, sizeof r->pad);
             if (r->ui_on)
                 ng_ui_poll(game, pid, shared_at + NG_UI_OFFSET, ui_rd, wr, NG_UI_REMEMBER_PATH, &r->ui);
             rd(pid, shared_at + NG_HITCH_OFFSET, &r->hitch, sizeof r->hitch); /* loader/hitch.c */
@@ -1383,6 +1475,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     r->shared = s;
     if (r->apply_hooked)
         rd(pid, apply_at, &r->apply, sizeof r->apply);
+    if (r->pad_hooked)
+        rd(pid, pad_at, &r->pad, sizeof r->pad);
     if (text)
         rd(pid, text_at, &r->text, sizeof r->text);
     if (code == NG_INJ_OK && s.state == NG_ST_FAILED) {
@@ -1434,12 +1528,14 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             if (r->apply_hooked && rd(pid, apply_slot, &cur, 8) == 0 && cur == apply_stub_at &&
                 wr(pid, apply_slot, &apply_original, 8) == 0)
                 r->apply_hooked = 0;
+            if (r->pad_hooked && rd(pid, pad_slot, &cur, 8) == 0 && cur == pad_stub_at && wr(pid, pad_slot, &pad_original, 8) == 0)
+                r->pad_hooked = 0;
         }
-        ng_bb_nosync("probe: about to resume pid %d (flip hook out %d, upscaler hook out %d)", (int)pid, !r->hooked,
-                     !r->apply_hooked);
+        ng_bb_nosync("probe: about to resume pid %d (flip hook out %d, upscaler hook out %d, controller hook out %d)",
+                     (int)pid, !r->hooked, !r->apply_hooked, !r->pad_hooked);
         resume(pid);
     }
-    if (!r->hooked && !r->apply_hooked) {
+    if (!r->hooked && !r->apply_hooked && !r->pad_hooked) {
         sleep_ms(500);
         static const uint8_t zero[0x1000];
         ng_bb("probe: about to stop pid %d to clear NG's pieces", (int)pid);
@@ -1447,6 +1543,9 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             wr(pid, stub_at, zero, ng_stub_bin_len);
             wr(pid, apply_stub_at, zero, ng_applystub_bin_len);
             wr(pid, apply_at, zero, sizeof(struct ng_apply));
+            if (pad_slot)
+                wr(pid, pad_stub_at, zero, ng_padstub_bin_len);
+            wr(pid, pad_at, zero, sizeof(struct ng_pad));
             wr(pid, shared_at + NG_UI_OFFSET, zero, sizeof(struct ng_ui));
             wr(pid, shared_at + NG_HITCH_OFFSET, zero, sizeof(struct ng_hitch));
             wr(pid, shared_at, zero, sizeof s);

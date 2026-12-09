@@ -48,18 +48,10 @@ struct ng_patch_keep {
 
 enum { NG_MODEL_UNKNOWN, NG_MODEL_BASE, NG_MODEL_PRO };
 
-/* The model NG's choices take: a PS5 Pro with the setting as_base = 1 takes the base PS5's side; any other console
- * is what it is (as_base changes nothing on a base PS5 or a console not known) */
-static inline int ng_model_as(int model, int as_base)
-{
-    return model == NG_MODEL_PRO && as_base ? NG_MODEL_BASE : model;
-}
-
 /* what the game's rules may look at */
 struct ng_patch_env {
     const struct ng_cfg *cfg;
-    int model;           /* NG_MODEL_* as NG's choices take it (ng_model_as) */
-    int as_base;         /* 1 = a PS5 Pro acting as a base PS5 (setting as_base): model is NG_MODEL_BASE */
+    int model;           /* NG_MODEL_* */
     long long direct_mib; /* the console's direct memory as the loader reads it */
     int budget_places;   /* NG's launch lowered the game's GPU budget at this many places (0 = not) */
     pid_t pid;

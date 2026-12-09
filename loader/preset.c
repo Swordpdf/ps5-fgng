@@ -317,18 +317,6 @@ static int take(const char *path, const char *text, unsigned n, const struct ng_
     return write_whole(path, out, o) == 0 ? count : -1;
 }
 
-int ng_settings_read(const char *path, struct ng_cfg *cfg)
-{
-    static char text[8192];
-    ng_cfg_defaults(cfg);
-    const int fd = open(path, O_RDONLY);
-    if (fd < 0)
-        return -1;
-    const ssize_t n = read(fd, text, sizeof text);
-    close(fd);
-    return n < 0 ? -1 : ng_cfg_parse(cfg, text, (unsigned)n);
-}
-
 int ng_settings_load(const char *path, struct ng_cfg *cfg, int model)
 {
     static char text[8192];

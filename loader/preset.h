@@ -39,11 +39,6 @@ struct ng_once {
 };
 int ng_settings_once(const char *path, const char *name, struct ng_once *o);
 
-/* The settings file into cfg as it is written: the defaults and the file, no preset, nothing written. For a setting no
- * preset sets that must be known before the presets (as_base: the model they take, loader/extras.c). Returns the lines
- * not understood, or -1 = no file (cfg then holds the defaults) */
-int ng_settings_read(const char *path, struct ng_cfg *cfg);
-
 /* The settings file into cfg: the defaults, the file, the preset (ng_preset_apply). When the preset differs from the
  * one the last call of this run saw, the preset's lines of the file are put behind a # first, except those the same
  * edit changed, so a newly chosen preset decides them. Returns the lines not understood, or -1 = no file (cfg then

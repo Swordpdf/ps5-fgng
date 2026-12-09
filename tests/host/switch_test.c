@@ -95,13 +95,13 @@ int main(void)
 #ifdef NG_DEBUG_BUILD
     EXPECT(ng_switch_count == 43); /* with hud, ui_masks, menu_page, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost,
                                     * fsr3_bits_off, preset, report, auto_launch, debugger_wait, menu_graphics, limit_back,
-                                    * render and as_base */
+                                    * render and pair_drop */
     /* menu_page: where FGNG's rows go in the game's Settings menu, debug build only */
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
     EXPECT(ng_switch_count == 35); /* with hud, ui_masks, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost, preset,
-                                    * report, auto_launch, debugger_wait, menu_graphics, limit_back, render and as_base */
+                                    * report, auto_launch, debugger_wait, menu_graphics, limit_back, render and pair_drop */
     EXPECT(ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == -1 && NG_SW(&cfg, menu_page) == 0); /* debug build only */
 #endif
     /* menu_graphics: the second tab FGNG Graphics, a trial set in settings.txt in every build, off by default */
@@ -113,6 +113,11 @@ int main(void)
     EXPECT(NG_DEF_limit_back == 0 && ng_cfg_set(&cfg, "limit_back", 10, "1", 1) == 0 && NG_SW(&cfg, limit_back) == 1 &&
            ng_cfg_set(&cfg, "limit_back", 10, "2", 1) == -3);
     cfg.limit_back = 0;
+    /* pair_drop: ps5-mvfg's queued-pair drop, a trial set in settings.txt in every build, off by default (NG's reading of
+     * the flip queue is taken at another moment than his: core/show.c) */
+    EXPECT(NG_DEF_pair_drop == 0 && ng_cfg_set(&cfg, "pair_drop", 9, "1", 1) == 0 && NG_SW(&cfg, pair_drop) == 1 &&
+           ng_cfg_set(&cfg, "pair_drop", 9, "2", 1) == -3);
+    cfg.pair_drop = 0;
     /* scene changes: 0 REAL (default), 1 BLEND, 2 MIXED */
     EXPECT(NG_DEF_scenes == 0 && ng_cfg_set(&cfg, "scenes", 6, "2", 1) == 0 && cfg.scenes == 2 &&
            ng_cfg_set(&cfg, "scenes", 6, "3", 1) == -3 && cfg.scenes == 2);

@@ -10,6 +10,7 @@
  *   status.txt     settings.txt  patches.txt  hitches.txt  hitches-prev.txt  debug.txt (debug build)
  *   status-prev.txt  the status of the game before (loader/life.c), its state and why also at the head of report.txt
  *   sensors.txt    the sensor samples of the last minutes, from the loader's memory
+ *   timeline.txt   one line a minute of the last game (loader/timeline.c), from the loader's memory
  * No personal data: no account or user name, no user id, no IP address, no console id. ps5-mvfg's bundle has none
  * either (its loader log is the only free text it takes; NG takes no such log). settings.txt goes in with its setting
  * lines only ("name=number", also behind a #): a player's own comments are free text and stay out. The players' XML
@@ -32,6 +33,7 @@
 
 #include "patch.h"
 #include "report.h"
+#include "timeline.h"
 
 /* --- sensor history and heat --- */
 static struct sample {
@@ -398,6 +400,8 @@ int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
     const unsigned settings_dropped = data[1] ? settings_lines_only(data[1], &len[1]) : 0; /* files[1]: settings.txt */
     static char sensors[NG_REPORT_SAMPLES * 96 + 256];
     const int sensors_len = sensors_text(sensors, sizeof sensors, (long long)now);
+    static char timeline[NG_TL_LINES * 200 + 1024];
+    const int timeline_len = ng_timeline_text(timeline, sizeof timeline);
 
     txt_n = 0, txt[0] = 0;
     stamp(now, when, sizeof when);
@@ -421,6 +425,8 @@ int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
         }
     if (sensors_len > 0)
         add("  sensors.txt (the loader's samples, %u)\n", sample_n < NG_REPORT_SAMPLES ? sample_n : NG_REPORT_SAMPLES);
+    if (timeline_len > 0)
+        add("  timeline.txt (one line a minute of the last game, from the loader's memory)\n");
     add("not there:");
     int none = 1;
     for (int i = 0; i < FILES; i++)
@@ -440,6 +446,8 @@ int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
                 bad = zip_add(fd, files[i], data[i], len[i], mtime[i]);
         if (!bad && sensors_len > 0)
             bad = zip_add(fd, "sensors.txt", (const uint8_t *)sensors, (uint32_t)sensors_len, now);
+        if (!bad && timeline_len > 0)
+            bad = zip_add(fd, "timeline.txt", (const uint8_t *)timeline, (uint32_t)timeline_len, now);
         if (!bad)
             bad = zip_end(fd);
         if (close(fd) != 0)

@@ -1,5 +1,6 @@
 /* extras_test.c - host test of the loader's extras: the hitch recorder's file and summary (loader/hitch.c), the presets
- * (loader/preset.c), the report bundle and the heat warning (loader/report.c). Built twice: release and debug.
+ * (loader/preset.c), the report bundle and the heat warning (loader/report.c), the report's timeline (loader/timeline.c).
+ * Built twice: release and debug.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * argv[1]: an empty folder to write in. The zip it leaves there (report.zip) is checked again by Python's zipfile in the
@@ -19,6 +20,7 @@
 #include "../../loader/preset.h"
 #include "../../loader/report.h"
 #include "../../loader/screen.h"
+#include "../../loader/timeline.h"
 
 static int fails;
 #define EXPECT(cond) \
@@ -233,25 +235,6 @@ static void test_presets(void)
     set(&cfg, t);
     ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO);
     EXPECT(cfg.sharpen == 0 && cfg.mode == 1 && cfg.upscaler == 3 && cfg.graphics == 0);
-    /* a Pro acting as a base PS5 (as_base = 1, loader/extras.c ng_model_as): the base PS5's values, in both models */
-    for (int p = 1; p < NG_PRESET_COUNT; p++) {
-        char text[32];
-        struct ng_cfg as_pro, as_base;
-        snprintf(text, sizeof text, "preset=%d\n", p);
-        set(&as_base, text);
-        ng_preset_apply(&as_base, text, (unsigned)strlen(text), ng_model_as(NG_MODEL_PRO, 1));
-        set(&cfg, text);
-        ng_preset_apply(&cfg, text, (unsigned)strlen(text), NG_MODEL_BASE);
-        EXPECT(!memcmp(&as_base, &cfg, sizeof cfg) && as_base.mode == 0 && as_base.upscaler == 0 && as_base.graphics == 0);
-        set(&as_pro, text);
-        ng_preset_apply(&as_pro, text, (unsigned)strlen(text), ng_model_as(NG_MODEL_PRO, 0));
-        EXPECT(p == NG_PRESET_QUALITY ? as_pro.mode == 0 : as_pro.mode == 1); /* a plain Pro keeps its own */
-    }
-    t = "preset=1\nas_base=1\n";
-    set(&cfg, t);
-    EXPECT(cfg.as_base == 1 && ng_preset_apply(&cfg, t, (unsigned)strlen(t), ng_model_as(NG_MODEL_PRO, cfg.as_base)) == 8 &&
-           cfg.mode == 0);
-    EXPECT(ng_preset_status(line, sizeof line) > 0 && strstr(line, "AUTO for a base PS5: sets mode=0 "));
 
     /* every value of every preset is inside its setting's limits */
     for (int p = 1; p < NG_PRESET_COUNT; p++)
@@ -366,14 +349,6 @@ static void test_presets(void)
     before = (long)strlen(out);
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.generator == 0 && cfg.sharpen == 30);
     EXPECT(file_text("settings.txt", out, sizeof out) == before);
-
-    /* the file as written, no preset (ng_settings_read: as_base before the presets take the model) */
-    put_file("settings.txt", "preset=4\nas_base=1\n#sharpen=3\n");
-    EXPECT(ng_settings_read(path("settings.txt"), &cfg) == 0 && cfg.as_base == 1 && cfg.preset == 4 && cfg.generator == 0 &&
-           cfg.sharpen == 0);
-    EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, "preset=4\nas_base=1\n#sharpen=3\n"));
-    cfg.as_base = 1;
-    EXPECT(ng_settings_read(path("none.txt"), &cfg) == -1 && cfg.as_base == 0 && cfg.preset == 1);
     (void)def;
 }
 
@@ -482,6 +457,72 @@ static void test_report(void)
         unlink(path(name));
     }
     unlink(path("debug.txt"));
+}
+
+/* the report's timeline: one line a minute from the core's counters and the hitch ring, kept in memory, into the zip */
+static void test_timeline(void)
+{
+    static char text[NG_TL_LINES * 200 + 1024], zip[1 << 20], said[200];
+    char hp[512], pp[512];
+    snprintf(hp, sizeof hp, "%s", path("hitches.txt"));
+    snprintf(pp, sizeof pp, "%s", path("hitches-prev.txt"));
+    ng_hitch_begin(hp, pp);
+    ng_timeline_begin();
+    EXPECT(ng_timeline_text(text, sizeof text) == -1); /* no line yet: no timeline.txt */
+    static struct ng_shared sh;
+    memset(&sh, 0, sizeof sh);
+    memset(&ring, 0, sizeof ring);
+    ring.aim_us = 33333;
+    sh.copy = NG_COPY_SHOWING, sh.flip_status[6] = 2ull << 32;
+    const struct ng_sensors sn = { 70, 60, 40, 50, 2230, 180 };
+    /* four minutes of 30 frames of the game a second, taken twice a second as the loader does: the first minute MOTION,
+     * the second with a held queue, a hold that ran out and was dropped, and a frame of 100 ms; the third FSR3; the
+     * fourth paused (nothing moves) */
+    uint32_t at = 0;
+    for (long long t = 0; t <= 4 * 60000; t += 500) {
+        const int minute = (int)((t - 1) / 60000), paused = minute == 3;
+        for (int i = 0; t && !paused && i < 15; i++, at += 33) {
+            const int slow = minute == 1 && t == 90000 && i == 0;
+            core_frame(at, slow ? 100000 : 33333, slow ? NG_HITCH_LATE : 0);
+            sh.show_flips++, sh.extra_flips++, sh.warp_frames++;
+            sh.fsr3_generated += minute == 2;
+        }
+        if (minute == 1 && t == 90000)
+            sh.pace_waits += 5, sh.pace_full++, sh.pair_drops++, sh.ring_full += 2;
+        sh.copy = paused ? NG_COPY_PAUSED : NG_COPY_SHOWING;
+        ng_hitch_take(&ring, hp, pp);
+        ng_timeline_take(&sh, &sn, t);
+    }
+    EXPECT(ng_timeline_text(text, sizeof text) > 0 && count_lines(text, "#") == 2 && count_lines(text, "  ") == 4);
+    EXPECT(strstr(text, "\n  1 min | real  30.0 gen  30.0 | frame  33.3 ms, slowest   33.3 ms | hitches 0 | hold 0 | full 0, "
+                        "dropped 0 | ring 0 | pending 2 | made by MOTION | 60 C 2230 MHz 180 W\n"));
+    EXPECT(strstr(text, "\n  2 min | real  30.0 gen  30.0 | frame  33.4 ms, slowest  100.0 ms | hitches 1 | hold 5 | full 1, "
+                        "dropped 1 | ring 2 | pending 2 | made by MOTION |"));
+    EXPECT(strstr(text, "\n  3 min | real  30.0 gen  30.0 | frame  33.3 ms, slowest   33.3 ms | hitches 0 |") &&
+           strstr(text, "| made by FSR3 |"));
+    EXPECT(strstr(text, "\n  4 min | real   0.0 gen   0.0 | frame  -1.0 ms, slowest   -1.0 ms | hitches 0 |") &&
+           strstr(text, "| made by none, paused |"));
+    /* a core started again (its counters from 0): that minute gives no line, the next one does */
+    memset(&sh, 0, sizeof sh);
+    ng_timeline_take(&sh, &sn, 5 * 60000);
+    sh.show_flips = 600;
+    ng_timeline_take(&sh, &sn, 6 * 60000);
+    EXPECT(ng_timeline_text(text, sizeof text) > 0 && count_lines(text, "  ") == 5 && strstr(text, "\n  6 min | real  10.0 "));
+    /* into the report, from memory */
+    EXPECT(ng_report_write(&(struct ng_report_in){ dir, path("patches"), path("none.xml"), "" }, said, sizeof said) == 0);
+    FILE *z = fopen(path("report.zip"), "rb");
+    const size_t zn = z ? fread(zip, 1, sizeof zip, z) : 0;
+    if (z)
+        fclose(z);
+    EXPECT(has(zip, zn, "  timeline.txt (one line a minute") && has(zip, zn, "timeline.txt# one line a minute") &&
+           has(zip, zn, "\n  2 min | real  30.0 gen  30.0 | frame  33.4 ms"));
+    /* ten hours at most, as ps5-mvfg's: later minutes are not kept */
+    for (int m = 7; m < 700; m++)
+        ng_timeline_take(&sh, &sn, (long long)m * 60000);
+    EXPECT(ng_timeline_text(text, sizeof text) > 0 && count_lines(text, "") == (int)NG_TL_LINES + 3 &&
+           strstr(text, "\n# (600 lines: no more this game)\n") && strstr(text, "\n601 min |") && !strstr(text, "\n602 min |"));
+    if (fails)
+        printf("  timeline:\n%.2000s\n", text);
 }
 
 /* a launch block as the blob leaves it (core/regstub.c): want = hz_want; supported < -1000 = no answer */
@@ -627,6 +668,7 @@ int main(int argc, char **argv)
     test_hitches();
     test_presets();
     test_report();
+    test_timeline();
     test_screen();
     test_step_back();
     printf("%s extras_test (%s)\n", fails ? "FAILED" : "ok",

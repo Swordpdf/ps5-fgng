@@ -15,7 +15,14 @@
 //   32  boxes[16], 8 words: x0 | y0 << 16, x1 | y1 << 16, colour 0, colour 1, radius | gradient along x << 16, border
 //       colour, border width, unused
 //   160 bars[120], 16 bits each, oldest first: height in layout texels | kind << 12 (0 usual, 1 slow, 2 very slow)
+//   220 the intro's logo: x0 | y0 << 16, 221 x1 | y1 << 16 (layout texels, x1 y1 outside; 221 = 0: no logo), 222 palette
+//       indexes: top | bottom << 4 | glow << 8
 //   256 cells, 192 x 68, 16 bits each: code 0..6, shadow 7, palette index 8..11
+// The font (binding 3) holds the glyphs, then the logo: a distance field of LOGO_W x LOGO_H bytes (tools/gen_font.py),
+// scaled over the logo's box with sharp edges at any size. Under the logo the pass also measures the frame as it was
+// before it drew: one texel in 8 x 8 where the logo draws nothing (beyond its glow) counted into binding 4 (samples, not
+// black), which core/text.c reads back once the frame is done (the intro ends when the game's own picture comes,
+// core/textinfo.c ti_picture).
 // NG_HDR=1 (passes.txt): the variant for 10-bit display buffers (core/hdr.c): colours at the UI's paper white, the
 // frame's 2-bit alpha kept. The generators read the game's older frame from a copy taken before this pass drew into it
 // (core/text.c), so they never see this text. The 8-bit pass still sets alpha 255 where it drew, the game's mark for
@@ -30,6 +37,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 1, rgba8) uniform image2D dst;
 layout(set = 0, binding = 2, std430) readonly buffer NgText { uint w[]; } text;
 layout(set = 0, binding = 3, std430) readonly buffer NgFont { uint f[]; } font;
+layout(set = 0, binding = 4, std430) buffer NgSeen { uint n[]; } seen; // this target's own: [0] samples, [1] not black
 
 const int CELL_W = 20;
 const int CELL_H = 32;
@@ -40,6 +48,14 @@ const uint GRAPH_AT = 20u;
 const uint BOXES_AT = 32u;
 const uint BARS_AT = 160u;
 const uint CELLS_AT = 256u;
+const uint LOGO_AT = 220u;
+const uint FONT_LOGO = 3840u; // words: after the 96 glyphs of 40 words
+const int LOGO_W = 160;
+const int LOGO_H = 64;
+const float LOGO_STEP = 8.0;  // the field's steps a field texel; 128 is the edge
+const float GLOW = 8.0;       // field texels the glow reaches out
+const float LIT = 0.1;        // a texel brighter than this is not black (the game's own picture). In the NG_HDR
+                              // variant this is the encoded 10-bit value, not calibrated: the deferred HDR test
 const int BARS = 120;
 const ivec2 SHADOW = ivec2(3, 3); // the text's shadow, down and to the right
 
@@ -87,6 +103,23 @@ float cover(ivec2 lp, out uint cell)
     return float((font.f[(code - 32u) * 40u + bit / 32u] >> (bit & 31u)) & 3u) / 3.0;
 }
 
+float field_at(ivec2 q)
+{
+    uint i = uint(q.y * LOGO_W + q.x);
+    return float((font.f[FONT_LOGO + i / 4u] >> ((i & 3u) * 8u)) & 255u);
+}
+
+// the logo's distance to its edge at q (field texels, bilinear), in field texels, below 0 inside
+float logo_distance(vec2 q)
+{
+    q = clamp(q - 0.5, vec2(0.0), vec2(float(LOGO_W - 1), float(LOGO_H - 1)));
+    ivec2 i = ivec2(q);
+    ivec2 j = min(i + 1, ivec2(LOGO_W - 1, LOGO_H - 1));
+    vec2 f = q - vec2(i);
+    float v = mix(mix(field_at(i), field_at(ivec2(j.x, i.y)), f.x), mix(field_at(ivec2(i.x, j.y)), field_at(j), f.x), f.y);
+    return (v - 128.0) / LOGO_STEP;
+}
+
 void main()
 {
     ivec2 origin = at(text.w[0]), size = at(text.w[1]);
@@ -123,6 +156,26 @@ void main()
             vec4 e = rgba(text.w[o + 5u]);
             col = mix(col, ui(e.rgb), e.a * inside * clamp(dist + bw + 0.5, 0.0, 1.0));
         }
+    }
+
+    // the intro's logo: a soft glow outside it, the letters top to bottom in two colours
+    ivec2 la = at(text.w[LOGO_AT]), lz = at(text.w[LOGO_AT + 1u]);
+    if (lz.x > la.x && all(greaterThanEqual(lp, la)) && all(lessThan(lp, lz))) {
+        uint pals = text.w[LOGO_AT + 2u];
+        float per = float(lz.x - la.x) / float(LOGO_W); // layout texels a field texel
+        vec2 q = (vec2(lp) + 0.5 - vec2(la)) / per;
+        float d = logo_distance(q);
+        // the count only beyond the glow, where the logo leaves the frame as it is: a buffer the game shows again
+        // without drawing it anew still holds NG's logo of before, and that must not count as the game's picture
+        if (((p.x | p.y) & 7) == 0 && d >= GLOW)
+            atomicAdd(seen.n[dot(frame.rgb, vec3(0.2126, 0.7152, 0.0722)) > LIT ? 1 : 0], 1u);
+        vec4 glow = pal(pals >> 8u);
+        float g_a = glow.a * (1.0 - smoothstep(0.0, GLOW, d));
+        col = mix(col, ui(glow.rgb), g_a);
+        float inside = clamp(0.5 - d * per, 0.0, 1.0);
+        vec4 k = mix(pal(pals), pal(pals >> 4u), clamp(q.y / float(LOGO_H), 0.0, 1.0));
+        col = mix(col, ui(k.rgb), k.a * inside);
+        drawn = max(drawn, max(g_a, k.a * inside));
     }
 
     // the frame time graph: a dark backing, lines a display frame apart, a bar a frame of the game, newest right

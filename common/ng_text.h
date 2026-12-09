@@ -41,6 +41,21 @@ enum ng_text_banner {
     NG_BANNER_COUNT
 };
 
+/* why the intro ended (core/textinfo.c ti_intro_step; the loader's status line names them, loader/text.h) */
+enum ng_intro_end {
+    NG_INTRO_NOT_YET,
+    NG_INTRO_OFF,           /* intro=0 */
+    NG_INTRO_WORLD_FIRST,   /* the game's world ran before the logo was shown (NG came in late, or during its first
+                             * look): no logo */
+    NG_INTRO_PICTURE_FIRST, /* the game's own picture was under the logo at the first look: no logo */
+    NG_INTRO_UNMEASURED,    /* no measurement of the picture came back: no logo */
+    NG_INTRO_PICTURE,       /* shown, then the game's own picture came */
+    NG_INTRO_WORLD,         /* shown, then the game's world ran */
+    NG_INTRO_TIME,          /* shown for the time limit */
+    NG_INTRO_BLIND,         /* shown for the short time limit: the upscaler's hook is not in, the world cannot be seen */
+    NG_INTRO_END_COUNT
+};
+
 struct ng_text {
     uint64_t magic;            /* L  NG_TEXT_MAGIC; 0 = no block: the core shows no version and no patch counts */
     char version[32];          /* L  NG's version, ends in 0 */
@@ -53,8 +68,14 @@ struct ng_text {
                                 *    (at most NG_TEXT_HOLD_S), it stops it when this is 0 */
     volatile uint32_t frames;  /* C  frames the text layer was drawn into */
     volatile uint32_t skipped; /* C  frames it was left out of: its tables were still in use */
-    volatile uint32_t intro;   /* C  the intro's state: 0 waits, 1 shown, 2 fading, 3 over */
+    volatile uint32_t intro;   /* C  the intro's state: 0 waits, 1 looks at the picture, 2 shown, 3 fading, 4 over */
     volatile uint32_t banner;  /* C  enum ng_text_banner on screen now */
+    volatile uint32_t intro_end;      /* C  enum ng_intro_end */
+    volatile uint32_t intro_shown_ms; /* C  how long the logo was up before it faded; 0 = never */
+    volatile uint32_t intro_black_ms; /* C  from the first frame the text layer could draw to the first measurement
+                                       *    of the game's own picture while the logo was up; 0 = none seen */
+    volatile uint32_t intro_lit;      /* C  the last measurement under the logo (beyond its glow): texels not
+                                       *    black, per 1000 */
     volatile uint32_t pad;
 };
 

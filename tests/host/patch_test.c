@@ -451,127 +451,6 @@ static void render_size(void)
     EXPECT(taa_blocked && pssr_blocked);
 }
 
-/* --- as_base: a PS5 Pro acting as a base PS5 (games/gta6/patches.c rules) --- */
-
-/* the patches of this start that went in (applied or already), one bit each */
-static uint64_t went_in(void)
-{
-    uint64_t in = 0;
-    for (unsigned i = 0; i < set.count + set.opt_count; i++) {
-        const int r = ng_patch_result((int)i, NULL);
-        if (r == 1 || r == 2)
-            in |= 1ull << i;
-    }
-    return in;
-}
-
-static void as_base(void)
-{
-    struct ng_cfg cfg;
-    _Static_assert(NG_PATCH_MAX <= 64, "one bit per patch");
-
-    /* the model NG's choices take: only a Pro changes */
-    EXPECT(ng_model_as(NG_MODEL_PRO, 1) == NG_MODEL_BASE && ng_model_as(NG_MODEL_PRO, 0) == NG_MODEL_PRO);
-    EXPECT(ng_model_as(NG_MODEL_BASE, 1) == NG_MODEL_BASE && ng_model_as(NG_MODEL_UNKNOWN, 1) == NG_MODEL_UNKNOWN);
-    EXPECT(NG_DEF_as_base == 0);
-
-    /* a Pro acting as a base PS5, the defaults: the base PS5's patches, and PSSR's check off with the PS5 preset with
-     * TAA (no PSSR on a base PS5; every read of the game's "PS5 Pro" flag answers no) */
-    ng_cfg_defaults(&cfg);
-    cfg.as_base = 1;
-    stock();
-    launch(&cfg, PRO, 0);
-    EXPECT(result("gpumem") == 1 && result("lightgfx") == 1 && result("fx-lifetime") == 1 && result("closefix") == 1);
-    EXPECT(result("pssr-off") == 1 && result("ps5-preset-taa") == 1 && holds("ps5-preset-taa", 1));
-    EXPECT(result("pssr-35") == 0 && result("pssr-50") == 0 && result("ps5-preset") == 0 && result("pssr-on") == 0);
-    EXPECT(status_has("patch_plan=PS5 Pro acting as a base PS5 (as_base=1), direct memory 13654 MiB; PSSR check: switched off"));
-    EXPECT(status_has("upscaler game TAA (as_base); graphics PS5 (as_base)"));
-    EXPECT(status_has("patch_lightgfx=applied: PS5 Pro acting as a base PS5"));
-    /* the same in mode 1, and the launch lowered the budget itself */
-    cfg.mode = 1;
-    stock();
-    launch(&cfg, PRO, 10);
-    EXPECT(result("pssr-off") == 1 && result("ps5-preset-taa") == 1 && result("pssr-35") == 0 && result("gpumem") == 1);
-
-    /* PSSR or the Pro's graphics asked for: refused and said why; the base PS5's side all the same */
-    cfg.upscaler = 2, cfg.graphics = 2;
-    stock();
-    launch(&cfg, PRO, 0);
-    EXPECT(result("pssr-35") == 3 && strstr(why("pssr-35"), "acting as a base PS5") && holds("pssr-35", 0));
-    EXPECT(result("ps5-preset-taa-pro") == 3 && strstr(why("ps5-preset-taa-pro"), "acting as a base PS5"));
-    EXPECT(result("ps5-preset-taa") == 1 && result("pssr-off") == 1 && result("pssr-jitter") == 0 && result("pssr-lodbias") == 0);
-    cfg.upscaler = 3;
-    stock();
-    launch(&cfg, PRO, 0);
-    EXPECT(result("pssr-50") == 3 && holds("pssr-50", 0) && result("ps5-preset-taa") == 1);
-    /* shadows: the game's own stays the game's own */
-    ng_cfg_defaults(&cfg);
-    cfg.as_base = 1, cfg.shadows = 2;
-    stock();
-    launch(&cfg, PRO, 0);
-    EXPECT(result("lightgfx") == 0 && holds("lightgfx", 0) && result("ps5-preset-taa") == 1);
-
-    /* PSSR's check holds bytes nobody knows: not switched off, so neither the TAA preset nor the effect fix */
-    ng_cfg_defaults(&cfg);
-    cfg.as_base = 1;
-    stock();
-    mem[0x8f67550] = 0xe9;
-    launch(&cfg, PRO, 0);
-    EXPECT(result("pssr-off") == 3 && result("ps5-preset-taa") == 3 && result("fx-lifetime") == 3);
-    EXPECT(holds("ps5-preset-taa", 0) && holds("fx-lifetime", 0) && result("gpumem") == 1);
-    /* a copy with the check off already (the PS Patch System's): in place, not put back to PSSR */
-    stock();
-    memcpy(mem + 0x8f67550, (const uint8_t[]){ 0x31, 0xc0, 0xc3 }, 3);
-    launch(&cfg, PRO, 0);
-    EXPECT(result("pssr-off") == 2 && result("pssr-on") == 0 && result("ps5-preset-taa") == 1);
-
-    /* a render size: the game's own upscaler's (TAA2U) only, as on a base PS5; PSSR's share is not touched */
-    cfg.render = 35;
-    stock();
-    memcpy(mem + TAA_UPDATE, taa_update, sizeof taa_update);
-    launch(&cfg, PRO, 0);
-    EXPECT(made_result(0, NULL) == 1 && made_result(1, NULL) == 0 && imm32(mem + TAA_UPDATE + 1) == 0x3f155785u);
-
-    /* as_base on a base PS5 or a console not known: nothing changes */
-    for (int k = 0; k < 2; k++) {
-        const long long direct = k ? 4ll << 30 : BASE;
-        ng_cfg_defaults(&cfg);
-        cfg.mode = 1;
-        stock();
-        launch(&cfg, direct, 0);
-        const uint64_t without = went_in();
-        ng_patch_status(status, sizeof status);
-        char plan[256];
-        snprintf(plan, sizeof plan, "%.*s", (int)(strchr(status, '\n') - status), status);
-        cfg.as_base = 1;
-        stock();
-        launch(&cfg, direct, 0);
-        EXPECT(went_in() == without && status_has(plan) && !status_has("acting as a base PS5"));
-        EXPECT(result("pssr-off") == 0 && result("ps5-preset-taa") == 0);
-    }
-
-    /* Not one patch a Pro acting as a base PS5 puts in is a base PS5's only: each one goes in on a plain Pro too, for
-     * some setting. The patches' bytes are the same on both (the table has no model), so what is left to prove is the
-     * pairing, which only the console shows (ARCHITECTURE.md: the base PS5 and the single patches not tested yet) */
-    uint64_t on_pro = 0, on_as_base = 0;
-    for (int mode = 0; mode <= 1; mode++) /* the rules take 2 and 3 as 1 (above 30 FPS) */
-        for (int up = 0; up <= 4; up++)
-            for (int gfx = 0; gfx <= 2; gfx++)
-                for (int sh = 0; sh <= 2; sh++)
-                    for (int budget = 0; budget <= 10; budget += 10)
-                        for (int ab = 0; ab <= 1; ab++) {
-                            ng_cfg_defaults(&cfg);
-                            cfg.mode = mode, cfg.upscaler = up, cfg.graphics = gfx, cfg.shadows = sh, cfg.as_base = ab;
-                            stock();
-                            launch(&cfg, PRO, budget);
-                            *(ab ? &on_as_base : &on_pro) |= went_in();
-                        }
-    EXPECT(on_as_base && (on_as_base & ~on_pro) == 0);
-    /* and a Pro acting as a base PS5 never has PSSR's or the Pro's graphics patches */
-    EXPECT(!(on_as_base >> idx("pssr-35") & 1) && !(on_as_base >> idx("pssr-50") & 1) && !(on_as_base >> idx("ps5-preset") & 1));
-    EXPECT(!(on_as_base >> idx("ps5-preset-taa-pro") & 1) && !(on_as_base >> idx("pssr-on") & 1));
-}
-
 /* --- the optional patches: VI-Patch's (games/gta6/patches_vipatch.c), each by its line patch_<id>=1 --- */
 static char dir[512], ngdir[600], psp[600], logf[600];
 
@@ -1251,7 +1130,6 @@ int main(int argc, char **argv)
     }
     built_in();
     render_size();
-    as_base();
     optional_patches();
     xml_reader();
     xml_apply();

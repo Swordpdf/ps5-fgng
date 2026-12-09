@@ -29,6 +29,8 @@ static struct {
     uint32_t newest_ms;
     uint32_t at[NG_HITCH_MINUTE], us[NG_HITCH_MINUTE];
     uint32_t n;                 /* frames in the minute list, all time (the list keeps the last NG_HITCH_MINUTE) */
+    uint64_t sum_us;            /* the time of all frames taken (the report's timeline, loader/timeline.c) */
+    uint32_t span_worst_us;     /* the slowest frame since ng_hitch_totals was last asked */
 } H;
 
 static void put(const char *path, const char *line, size_t len)
@@ -68,6 +70,9 @@ static void frame(uint32_t at_ms, uint32_t word, const char *path)
     H.frames++;
     H.at[H.n % NG_HITCH_MINUTE] = at_ms, H.us[H.n % NG_HITCH_MINUTE] = us, H.n++;
     H.newest_ms = at_ms;
+    H.sum_us += us;
+    if (us > H.span_worst_us)
+        H.span_worst_us = us;
     /* the lowest FPS: frames in one second of the clock over the time they took. A pause has no entry, so it is not
      * counted as a slow second; a second with less than half a second of frames is too little to tell */
     if (at_ms / 1000 != H.sec) {
@@ -131,6 +136,12 @@ void ng_hitch_take(const struct ng_hitch *h, const char *path, const char *prev_
         last_ms = at;
     }
     H.late = h->late, H.worst_us = h->worst_us;
+}
+
+void ng_hitch_totals(uint64_t *frames, uint64_t *us, uint32_t *late, uint32_t *worst_us)
+{
+    *frames = H.frames, *us = H.sum_us, *late = H.late, *worst_us = H.span_worst_us;
+    H.span_worst_us = 0;
 }
 
 static int slower_first(const void *a, const void *b)

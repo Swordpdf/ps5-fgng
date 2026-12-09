@@ -15,6 +15,7 @@
 
 #include "../common/ng_inject.h"
 #include "../common/ng_apply.h"
+#include "../common/ng_pad.h"
 
 typedef uint64_t (*flip_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 typedef int32_t (*alloc_fn)(int64_t, int64_t, uint64_t, uint64_t, int32_t, int64_t *);
@@ -110,6 +111,20 @@ static inline __attribute__((always_inline)) int apply_out(struct ng_shared *s)
     return a->busy == 0;
 }
 
+/* The controller's blob calls the core no more, and is out of it: 1. Else 0 (a thread of the game is still in
+ * Anti-Lag's wait, core/antilag.c, which looks at the stop at least once a millisecond: the next flip looks again) */
+static inline __attribute__((always_inline)) int pad_out(struct ng_shared *s)
+{
+    struct ng_pad *const p = (struct ng_pad *)((uint8_t *)s + NG_PAD_OFFSET);
+    if (p->magic != NG_PAD_MAGIC)
+        return 1;
+    p->fn_before = 0;
+    __asm__ volatile("mfence" : : : "memory"); /* the store is seen before busy is read, as the blob raises busy first */
+    for (uint32_t i = 0; i < BUSY_SPINS && p->busy; i++)
+        __asm__ volatile("pause");
+    return p->busy == 0;
+}
+
 /* gives one block back to the system: the game needs every byte of its direct memory (the first console runs
  * left it 128 KiB and it ended soon after) */
 static inline __attribute__((always_inline)) void drop(struct ng_shared *s, uint64_t at, uint64_t phys, uint64_t bytes,
@@ -135,8 +150,8 @@ uint64_t ng_stub_flip(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e
     if (s->stop && state != NG_ST_STOPPED && !(state == NG_ST_RUNNING && s->gpu_busy)) {
         /* Nothing of NG is in flight on the GPU. Memory the GPU may still write (a run that never came back)
          * stays; all else goes back. The core is not called again: its code is gone after this. */
-        if (!apply_out(s))
-            return ((flip_fn)s->fn_flip)(a, b, c, d, e, f); /* the render thread is still in the core: next flip */
+        if (!apply_out(s) || !pad_out(s))
+            return ((flip_fn)s->fn_flip)(a, b, c, d, e, f); /* a thread of the game is still in the core: next flip */
         s->core_flip = 0;
         if (!s->gpu_busy && !s->gpu_keep) {
             /* NG's GPU block, the generator's work memory, core/ui.c's buffer, core/guard.c's: one drop in a loop (the

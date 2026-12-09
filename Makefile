@@ -25,7 +25,7 @@ COMMON_C   := common/ng_switch.c
 PATCH_C    := loader/patch.c loader/xml.c games/patch_sets.c games/gta6/patches.c games/gta6/patches_gen.c \
               games/gta6/patches_vipatch.c
 GAMETAB_C  := loader/gametab.c games/gametabs.c games/gta6/gametab_gen.c
-EXTRAS_C   := loader/hitch.c loader/preset.c loader/report.c loader/screen.c
+EXTRAS_C   := loader/hitch.c loader/preset.c loader/report.c loader/screen.c loader/timeline.c
 LIFE_C     := loader/life.c loader/blackbox.c
 LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/lsfg.c loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/game.c $(COMMON_C) $(PATCH_C) \
               $(GAMETAB_C) loader/extras.c $(EXTRAS_C)
@@ -51,7 +51,7 @@ $(BUILD)/debug/gen/ng_switches.glsl: switches/switches.def tools/gen_switches.py
 test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/gpu_test.ok $(BUILD)/host/place_test.ok \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/patch_test.ok) $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/gametab_test.ok) \
       $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
-      $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok
+      $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok
 
 # core/layout.h: the test builds as it is, and fails to build with each region moved into its neighbour, by a static
 # assert (not by any other error)
@@ -97,6 +97,13 @@ $(BUILD)/host/uiscan_test.ok: tests/host/uiscan_test.c loader/uiscan.c loader/ui
 $(BUILD)/host/text_test.ok: tests/host/text_test.c core/textgrid.c core/textinfo.c core/text.h common/ng_text.h common/ng_stats.h
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/text_test.c core/textgrid.c core/textinfo.c
+	$(@:.ok=)
+	@touch $@
+
+# Anti-Lag's pacer (core/antilag.c) against a fake clock, a fake GPU and a fake game
+$(BUILD)/host/antilag_test.ok: tests/host/antilag_test.c core/antilag.c core/antilag.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/antilag_test.c core/antilag.c
 	$(@:.ok=)
 	@touch $@
 
@@ -171,7 +178,7 @@ $(BUILD)/$(1)/host/extras_test.ok: tests/host/extras_test.c $(EXTRAS_C) $(wildca
 	@mkdir -p $$(@D)/extras
 	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/extras_test.c $(EXTRAS_C) $(COMMON_C)
 	$$(@:.ok=) $$(@D)/extras
-	$(PY) -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); n = z.namelist(); assert z.testzip() is None and n == ['report.txt', 'status.txt', 'settings.txt', 'hitches.txt', 'debug.txt', 'status-prev.txt', 'sensors.txt'], n; print('ok report.zip', len(n), 'files')" $$(@D)/extras/report.zip
+	$(PY) -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); n = z.namelist(); assert z.testzip() is None and n == ['report.txt', 'status.txt', 'settings.txt', 'hitches.txt', 'hitches-prev.txt', 'status-prev.txt', 'sensors.txt', 'timeline.txt'], n; print('ok report.zip', len(n), 'files')" $$(@D)/extras/report.zip
 	@touch $$@
 endef
 $(foreach f,$(FLAVOURS),$(eval $(call EXTRAS_TEST,$(f))))
@@ -241,14 +248,16 @@ BLOB_FLAGS := --target=x86_64-unknown-none-elf -O2 -ffreestanding -fno-builtin -
 STUB_MAX   := 0x800
 REGSTUB_MAX := 0x600
 APPLYSTUB_MAX := 0x200
+PADSTUB_MAX := 0x80
 CORE_C     := core/entry.c core/util.c core/probe.c core/show.c core/tests.c core/counter.c core/capture.c \
               core/motion.c core/post.c core/ui.c gpu/ng_gpu_words.c common/ng_switch.c core/scene.c core/hdr.c core/fsr3.c \
-              core/text.c core/textgrid.c core/textinfo.c core/lsfg.c core/guard.c core/hitch.c
+              core/text.c core/textgrid.c core/textinfo.c core/lsfg.c core/guard.c core/hitch.c core/antilag.c
 # FSR3's shaders in the core (core/blobs_fsr3.S): -DNG_FSR3_<NAME>=<its .ngs> for one flavour
 FSR3_BLOBS := luma down search scale of_clear of_scatter of_resolve prep skeys swrite down4 resolve clear up
 fsr3_blob_defs = $(foreach p,$(FSR3_BLOBS),-DNG_FSR3_$(shell echo $(p) | tr a-z A-Z)='"$(BUILD)/$(1)/shaders/fsr3/$(p).ngs"')
 
-core: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/core/stub.bin $(BUILD)/$(f)/core/regstub.bin $(BUILD)/$(f)/core/applystub.bin $(BUILD)/$(f)/core/core.img)
+core: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/core/stub.bin $(BUILD)/$(f)/core/regstub.bin $(BUILD)/$(f)/core/applystub.bin \
+      $(BUILD)/$(f)/core/padstub.bin $(BUILD)/$(f)/core/core.img)
 
 define CORE
 $(BUILD)/$(1)/core/stub.bin: core/stub.c core/stub.ld $(wildcard common/*.h) switches/switches.def tools/check_blob.py
@@ -271,6 +280,19 @@ $(BUILD)/$(1)/core/applystub.bin: core/applystub.c core/stub.ld common/ng_apply.
 	ld.lld -T core/stub.ld -e ng_applystub -o $$(@D)/applystub.elf $$(@D)/applystub.o
 	llvm-objcopy -O binary $$(@D)/applystub.elf $$@
 	$(PY) tools/check_blob.py stub $$(@D)/applystub.elf $$@ $(APPLYSTUB_MAX) 0x5a5a474e3341505a
+
+$(BUILD)/$(1)/core/padstub.bin: core/padstub.c core/stub.ld common/ng_pad.h tools/check_blob.py
+	@mkdir -p $$(@D)
+	$(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIC -mno-red-zone -mgeneral-regs-only -Os -c core/padstub.c -o $$(@D)/padstub.o
+	ld.lld -T core/stub.ld -e ng_padstub -o $$(@D)/padstub.elf $$(@D)/padstub.o
+	llvm-objcopy -O binary $$(@D)/padstub.elf $$@
+	$(PY) tools/check_blob.py stub $$(@D)/padstub.elf $$@ $(PADSTUB_MAX) 0x5a5a474e3344505a
+
+$(BUILD)/$(1)/host/pad_test.ok: tests/host/pad_test.c $(BUILD)/$(1)/core/padstub.bin common/ng_pad.h
+	@mkdir -p $$(@D)
+	$(HOSTCC) -O1 -g $(WARN) -pthread -o $$(@:.ok=) tests/host/pad_test.c
+	$$(@:.ok=) $(BUILD)/$(1)/core/padstub.bin
+	@touch $$@
 
 $(BUILD)/$(1)/host/apply_test.ok: tests/host/apply_test.c $(BUILD)/$(1)/core/applystub.bin common/ng_apply.h
 	@mkdir -p $$(@D)
@@ -320,7 +342,8 @@ endef
 $(foreach f,$(FLAVOURS),$(eval $(call CORE,$(f))))
 
 # the stub and the core run on the PC against a stand-in game and GPU (needs the shader tools, so not in `test`)
-test-inject: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/inject_test.ok $(BUILD)/$(f)/host/launch_test.ok $(BUILD)/$(f)/host/apply_test.ok) \
+test-inject: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/inject_test.ok $(BUILD)/$(f)/host/launch_test.ok $(BUILD)/$(f)/host/apply_test.ok \
+             $(BUILD)/$(f)/host/pad_test.ok) \
              $(BUILD)/host/lsfg_unit_test.ok
 
 # --- the loader (payload ELF) ---
@@ -329,15 +352,17 @@ loader: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/ps5-fg-ng.elf)
 define LOADER
 $(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(wildcard loader/*.h common/*.h) switches/switches.def \
                              $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/regstub.bin $(BUILD)/$(1)/core/applystub.bin \
-                             $(BUILD)/$(1)/core/core.img tools/bin2c.py
+                             $(BUILD)/$(1)/core/padstub.bin $(BUILD)/$(1)/core/core.img tools/bin2c.py
 	@test -n "$$(PS5_PAYLOAD_SDK)" || { echo "set PS5_PAYLOAD_SDK (ps5-payload-dev SDK)"; exit 1; }
 	@mkdir -p $$(@D)
 	$(PY) tools/bin2c.py ng_stub_bin $(BUILD)/$(1)/core/stub.bin $$(@D)/gen/stub_bin.c
 	$(PY) tools/bin2c.py ng_regstub_bin $(BUILD)/$(1)/core/regstub.bin $$(@D)/gen/regstub_bin.c
 	$(PY) tools/bin2c.py ng_applystub_bin $(BUILD)/$(1)/core/applystub.bin $$(@D)/gen/applystub_bin.c
+	$(PY) tools/bin2c.py ng_padstub_bin $(BUILD)/$(1)/core/padstub.bin $$(@D)/gen/padstub_bin.c
 	$(PY) tools/bin2c.py ng_core_img $(BUILD)/$(1)/core/core.img $$(@D)/gen/core_img.c
 	$$(PS5_PAYLOAD_SDK)/bin/prospero-clang $(WARN) -Os -ffunction-sections -fdata-sections -Wl,--gc-sections \
-	    $(DEF_$(1)) -DNG_SWITCH_TEXT -o $$@ $(LOADER_C) $$(@D)/gen/stub_bin.c $$(@D)/gen/regstub_bin.c $$(@D)/gen/applystub_bin.c $$(@D)/gen/core_img.c 2> $$@.log; rc=$$$$?; \
+	    $(DEF_$(1)) -DNG_SWITCH_TEXT -o $$@ $(LOADER_C) $$(@D)/gen/stub_bin.c $$(@D)/gen/regstub_bin.c $$(@D)/gen/applystub_bin.c $$(@D)/gen/padstub_bin.c \
+	    $$(@D)/gen/core_img.c 2> $$@.log; rc=$$$$?; \
 	    grep -v 'no version information' $$@.log; rm -f $$@.log; exit $$$$rc
 	@test -s $$@ || { echo "BUILD FAILED: $$@"; exit 1; }
 	@echo "$$@ $$$$(stat -c %s $$@) bytes"

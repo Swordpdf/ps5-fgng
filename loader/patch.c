@@ -570,6 +570,8 @@ static const char *keep_hit(const struct ng_game *g, uint32_t off, uint32_t n, u
         return "NG's flip hook";
     if (g->register_stub && (overlaps(off, n, g->register_stub, 0x10) || overlaps(off, n, g->register_slot, 8)))
         return "NG's launch hook";
+    if (g->pad_stub && (overlaps(off, n, g->pad_stub, 0x10) || overlaps(off, n, g->pad_slot, 8)))
+        return "NG's controller hook";
     if (stub_bytes && overlaps(off, n, stub_at, stub_bytes))
         return "NG's launch blob";
     if (g->upscaler_active && overlaps(off, n, g->upscaler_active, 8))
@@ -804,11 +806,9 @@ void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, l
         write_log();
         return;
     }
-    const int model = model_of(direct_bytes), as_base = model == NG_MODEL_PRO && NG_SW(&P.cfg, as_base);
     const struct ng_patch_env env = {
         .cfg = &P.cfg,
-        .model = ng_model_as(model, as_base),
-        .as_base = as_base,
+        .model = model_of(direct_bytes),
         .direct_mib = direct_bytes >> 20,
         .budget_places = budget_places,
         .pid = io->pid,

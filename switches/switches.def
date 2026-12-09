@@ -23,9 +23,12 @@
  *   text     the row's description; the values and `when` are added to it
  *   values   ""                  ON/OFF for 0..1, else a number from min to max
  *            "Off|On"            for 0..1: the same ON/OFF row as "" (the game's own Off and On names)
- *            "A|B|C"             a number from min to max, named in the description (the game's named lists are not
- *                                decoded: their names come from data the game loads at run time)
- *            "0:A|110:B|..."     only these values; the row counts 0, 1, 2, ... and the description names them
+ *            "A|B|C"             a number from min to max, named in the description; or, when the game's
+ *                                BORROWED_LISTS (games/<name>/gametab.py) has a list of the game's with as many
+ *                                options, its BORROW_ROWS names the row and min is 0, the game's Stepper showing the
+ *                                names (the description then leaves them out)
+ *            "0:A|110:B|..."     only these values; the row counts 0, 1, 2, ... and the description names them (or a
+ *                                Stepper shows them, as for "A|B|C")
  *   when     LIVE  takes effect at once; START  takes effect at the next game start (the description says so)
  *
  * Rules:
@@ -49,7 +52,7 @@ NG_SWITCH(mode,        USER,  0, 0,   3, 0, "Frame rates: 0 = 30 to 60, 1 = 40 t
 NG_MENU(mode, "Frame Rates", "40 and 60 need a 120 Hz screen. Unlocked: no added frames.", "30 to 60|40 to 120|60 to 120|Unlocked", START)
 NG_SWITCH(fps_counter, USER,  0, 0,   3, 1, "On screen, top left: 0 = nothing, 1 = frame rates (R = the game's frames, G = added frames, T = shown frames, per second), 2 = also the generator, sizes, frame time, NG's delay, temperatures, fan and power, 3 = also a graph of the game's last 120 frame times")
 NG_MENU(fps_counter, "FPS Counter", "Top left. R = the game's frames, G = added frames, T = shown frames, per second.", "Off|Frame rates|Also details|Also a graph", LIVE)
-NG_SWITCH(intro,       USER,  1, 0,   1, 0, "While the game shows its logos and loads: the FGNG logo at the bottom, until the game's world is shown. NG's banners (its version at the start, why a generator did not run) show when this or fps_counter is on: with both 0 NG puts no text on screen")
+NG_SWITCH(intro,       USER,  1, 0,   1, 0, "While the game shows black at its start (its logo movie skipped, skip_intro): NG's logo, FGNG, large in the middle of the screen, fading in and out. Only over black: it ends when the game's own picture comes (it stays 2 s at least) or its world is shown, and it does not come when the game's picture is there before NG can draw (status.txt text_intro= says why it ended). NG's banners (its version at the start, why a generator did not run) show when this or fps_counter is on: with both 0 NG puts no text on screen")
 NG_SWITCH(sharpen,     USER,  0, 0, 100, 1, "Sharpening strength in percent; 0 = off (40 = low, 68 = medium, 92 = high)")
 NG_MENU(sharpen, "Sharpening", "In percent: 0 = off, 40 = low, 68 = medium, 92 = high.", "", LIVE)
 NG_SWITCH(color,       USER,  0, 0,   3, 1, "Colour and contrast: 0 = off, 1 = subtle, 2 = vivid, 3 = cinema")
@@ -82,7 +85,7 @@ NG_MENU(xml_patches, "XML Patches", "Players' patches from /data/ps5-fg-ng/patch
 NG_SWITCH(game_menu,   USER,  1, 0,   1, 0, "FGNG's settings in the game's own Settings menu (pause menu): 1 = added at the game's start, 0 = the game's menu is left as it is")
 /* the loader's extras: presets (loader/preset.c) and the tester's report (loader/report.c). No rows: the 21 rows above
  * fill the game memory proven free (tools/gen_gametab.py refuses a 22nd; reports/int2-ext.json). Set in settings.txt */
-NG_SWITCH(preset,      USER,  1, 0,   4, 0, "Preset, as ps5-mvfg's: 0 = none, 1 = AUTO (the default: the settings for this console), 2 = QUALITY, 3 = BALANCED, 4 = PERFORMANCE. It sets mode (PS5 Pro: 40 to 120, QUALITY 30 to 60; base PS5: 30 to 60; 40 to 120 on a screen without 120 Hz runs as 30 to 60, see mode), generator, sharpen, color, no_blur, hud, ui_masks, scenes, and on a PS5 Pro upscaler and graphics (the values: loader/preset.c). Choosing one while NG runs puts those lines of settings.txt behind a #, except a line changed in the same edit; a line written in settings.txt (or a row changed in the game's menu) wins over the preset afterwards. The mode stays yours")
+NG_SWITCH(preset,      USER,  1, 0,   4, 0, "Preset, as ps5-mvfg's: 0 = none, 1 = AUTO (the default: the settings for this console), 2 = QUALITY, 3 = BALANCED, 4 = PERFORMANCE. It sets mode (PS5 Pro: 40 to 120, QUALITY 30 to 60; base PS5: 30 to 60; 40 to 120 on a screen without 120 Hz runs as 30 to 60, see mode), generator, sharpen, color, no_blur, hud, ui_masks, scenes, and on a PS5 Pro upscaler and graphics (the values: loader/preset.c). Choosing one while NG runs puts those lines of settings.txt behind a #, except a line changed in the same edit; a line written in settings.txt (or a row changed in the game's menu) wins over the preset afterwards, the mode's too")
 NG_SWITCH(report,      USER,  0, 0,   1, 0, "1 = write /data/ps5-fg-ng/report.zip (status, settings, patches, hitches, sensors: what a tester sends back; no personal data), then back to 0. Making the file /data/ps5-fg-ng/report does the same")
 /* ps5-mvfg's Auto-launch OFF (its noauto switch), read at each game start (loader/main.c). No row: the pause menu's 21
  * rows are full (tools/gen_gametab.py refuses a 22nd), so it is set in settings.txt only */
@@ -91,15 +94,21 @@ NG_SWITCH(auto_launch, USER,  1, 0,   1, 0, "1 = NG goes into each start of the 
  * sizes profile-s<NN>), games/gta6/patches.c. No row: the pause menu's 21 rows are full (tools/gen_gametab.py refuses a
  * 22nd), so it is set in settings.txt only */
 NG_SWITCH(render,      USER,  0, 0,  40, 0, "The game's render size, set at the game's start: 0 = as the game ships it (2560 x 1440 at 4K), else NN/60 of 4K for NN 27 to 40: 35 = 2240 x 1260, 33 = 2112 x 1188, 31 = 1984 x 1116 (ps5-mvfg's Balanced, Fast and Perf). Less GPU time per game frame: room for 60 to 120 and for a base PS5. The display stays 4K. A PS5 Pro whose PSSR runs at 35 % or 50 % (upscaler) keeps that; with PSSR as the game ships it, PSSR's share is set too. 1 to 26: none")
-/* A tester's switch for a PS5 Pro (loader/extras.c, games/gta6/patches.c). No row: the pause menu's 21 rows are full
- * (tools/gen_gametab.py refuses a 22nd), so it is set in settings.txt only */
-NG_SWITCH(as_base,     USER,  0, 0,   1, 0, "1 = a PS5 Pro acts as a base PS5, for testing: every choice NG makes by the console model takes the base PS5's side (the presets' base PS5 values; GPU memory, lighter shadows with shadows=0 and the effect image fix as on a base PS5), and the game runs as on a base PS5 as far as patches reach: PSSR's check off, the game's TAA and the PS5 graphics preset, with which every read of the game's own PS5 Pro flag answers no (upscaler and graphics are not used then). It cannot make the GPU slower or take memory away: the Pro keeps its faster GPU and about 1.2 GiB more memory, so frame times are not a base PS5's. status.txt says so (console=PS5 Pro acting as a base PS5). Nothing on a base PS5. Read when the game starts")
 
 /* --- tuning --- */
-NG_SWITCH(pacing,      TUNE,  1, 0,   1, 0, "Even out the time between shown frames")
-NG_MENU(pacing, "Even Pacing", "Even time between shown frames.", "", LIVE)
+/* ps5-mvfg's Anti-Lag (its Tuning > Anti-Lag, the switch antilag: off by default, live), its pre-input pacer v3
+ * (native/m3b3/antilag.inc): core/antilag.c, on the game's controller read (core/padstub.c). It has the row the setting
+ * pacing ("Even Pacing") had: nothing read that setting, and ps5-mvfg has no such setting (its even pacing is
+ * automatic; noevenpace and noflipspace are its test switches, for a screen with a variable refresh rate) */
+NG_SWITCH(anti_lag,    TUNE,  0, 0,   1, 0, "Anti-Lag, ps5-mvfg's pre-input pacer: 1 = the game's read of the controller waits until just in time for the frame it starts (the GPU's end of the frame before, or the next flip NG's pacing lets go), so that frame shows a newer input. ps5-mvfg measured on a base PS5 (30 to 60, FSR3, HDR) 11 ms less from the controller to the GPU and no frame rate lost. Only while NG adds frames: not in Unlocked, not while paused. status.txt anti_lag= says what it does. Not yet tried on the console with NG")
+NG_MENU(anti_lag, "Anti-Lag", "Reads the controller just in time for each frame: less delay.", "", LIVE)
 NG_SWITCH(queue,       TUNE,  2, 1,   4, 0, "Frames that may wait to be shown before the game is held: lower = less delay, higher = fewer repeats")
 NG_MENU(queue, "Frame Queue", "Lower = less delay, higher = fewer repeats.", "", LIVE)
+/* ps5-mvfg's queued-pair drop (his nodrop / nolatedrop switches undo it; on there): core/show.c. NG's hold on the flip
+ * queue bounds the pile at every frame, so NG's rule takes only what the hold could not drain; whether that happens in
+ * play is not known (status.txt pace_full=). A console trial, off by default; no row (the 21 rows are full), set in
+ * settings.txt */
+NG_SWITCH(pair_drop,   TUNE,  0, 0,   1, 0, "1 = a frame of the game whose hold on the flip queue ran out (4 display frames, and still more flips waiting than queue lets: flips piled up behind the screen) shows the game's frame only, once, without its added frames, so the pile goes down and nothing holds the game for it (ps5-mvfg's queued-pair drop). status.txt pace_full= counts such frames, pair_drops= the frames dropped. Live")
 NG_SWITCH(hdr,         TUNE,  0, 0,   2, 0, "HDR (10-bit) output: 0 = found by itself (the game must register 10-bit and its frames must look it), 1 = always 10-bit, 2 = always 8-bit")
 NG_MENU(hdr, "HDR Output", "", "Found by itself|Always 10-bit|Always 8-bit", LIVE)
 /* pan_fix and fsr3_cost are engineering switches, TUNE (so settings.txt sets them in the release build too) only until

@@ -26,6 +26,7 @@
 #include "../../common/ng_inject.h"
 #include "../../common/ng_launch.h"
 #include "../../common/ng_apply.h"
+#include "../../common/ng_pad.h"
 #include "../../common/ng_hitch.h"
 #include "../../loader/uiscan.h"
 #include <sys/uio.h>
@@ -182,6 +183,13 @@ static int32_t fake_map(void **at, uint64_t bytes, int32_t prot, int32_t flags, 
     mem_log[mem_n % 256].at = (uint64_t)(uintptr_t)p, mem_log[mem_n % 256].unmapped_at = -1;
     mem_n++;
     return 0;
+}
+
+static int usleep_calls;
+static int32_t fake_usleep(uint32_t us)
+{
+    usleep_calls++;
+    return usleep(us);
 }
 
 static int unmap_calls, release_calls;
@@ -1383,7 +1391,9 @@ int main(int argc, char **argv)
         }
         uint8_t *want = malloc(BLOCK);
         int shown = 0, wrong_index = 0, wrong_bytes = 0;
-        for (int round = 0; round < 3; round++) { /* 0: all right; 1: stopped half way; 2: the second flip refused */
+        /* 0: all right; 1: stopped half way; 2: the second flip refused; 3: as 0 with pair_drop (ps5-mvfg's queued-pair
+         * drop): the frame whose hold runs out shows the game's frame alone, and the next takes the NG buffer it left */
+        for (int round = 0; round < 4; round++) {
             gpu_mode = GPU_RIGHT, copies = blends = overlays = tile_copies = 0;
             tile_fault = round == 1; /* round 1: the display's layout is not what NG thinks, so nothing may draw into it */
             flip_rate = 1, rate_calls = vblank_waits = queue_now = 0;
@@ -1392,16 +1402,17 @@ int main(int argc, char **argv)
             t.s->launch_at = (uint64_t)(uintptr_t)&l;
             /* the counter is off by default: this run checks its numbers */
             t.s->cfg.enabled = 1, t.s->cfg.queue = 2, t.s->cfg.guard = 1, t.s->cfg.fps_counter = 1;
+            t.s->cfg.pair_drop = round == 3;
             t.s->cfg_set = 1;
             t.s->tsc_hz = 3000000; /* a second is short here: the counter's numbers change often */
             shown = wrong_index = wrong_bytes = 0;
-            int rate_wrong = 0;
+            int rate_wrong = 0, alone = 0, alone_at = -1; /* alone: frames of the stage with the game's flip only */
             for (int i = 0; i < 2000; i++) {
                 const uint64_t index = (uint64_t)(i & 1);
                 memset(game[index], i & 0xff, BLOCK);
                 game[index][5] = (uint8_t)(i >> 8);
-                if (round == 0 && i == 900)
-                    queue_now = 9; /* flips pile up once: the game's thread waits them out */
+                if ((round == 0 || round == 3) && i == 900)
+                    queue_now = 9; /* flips pile up once: the game's thread waits them out, four display frames at most */
                 if (round == 1 && t.s->show_flips == 300)
                     t.s->stop = 1;
                 t.dcb = (struct cb_head){ t.dcb_words, t.dcb_words + 4096, t.dcb_words, t.dcb_words + 4096 };
@@ -1425,6 +1436,8 @@ int main(int argc, char **argv)
                     wrong_bytes += memcmp((void *)(uintptr_t)l.block_at[flip_log[0] - 2], want, BLOCK) != 0;
                 } else {
                     wrong_index += flip_n != 1;
+                    if (t.s->copy == NG_COPY_SHOWING && t.s->show_flips)
+                        alone++, alone_at = i;
                 }
             }
             EXPECT(t.s->probe_pass == 100 && t.s->copy_wrong == 0 && t.s->copy_detail == 0 && copies == 1);
@@ -1443,6 +1456,8 @@ int main(int argc, char **argv)
                 EXPECT(t.s->extra_flips == 1200 && blends == 1200 && rate_calls == 2 && t.s->gpu_busy == 0);
                 EXPECT(t.s->shown_end - t.s->shown_start == 2400 + 1 && t.s->base_ticks && t.s->double_ticks);
                 EXPECT(t.s->pace_waits == 7 && vblank_waits == 3 + 7 && t.s->queue_max == 5); /* 9: four waits in that frame, three in the next */
+                /* the hold ran out once (5 still waiting, 2 let); without pair_drop that frame keeps its added frame */
+                EXPECT(t.s->pace_full == 1 && t.s->pair_drops == 0 && alone == 0);
                 { /* the hitch ring (core/hitch.c): an entry for each shown frame after the first, the mix's, in order */
                     const struct ng_hitch *h = (const struct ng_hitch *)((const uint8_t *)t.s + NG_HITCH_OFFSET);
                     const volatile struct ng_hitch_entry *e = &h->e[(h->count - 1) % NG_HITCH_RING], *e0 = &h->e[(h->count - 2) % NG_HITCH_RING];
@@ -1452,6 +1467,18 @@ int main(int argc, char **argv)
                         printf("  hitch: count %u late %u worst %u aim %u last %#x at %u\n", h->count, h->late, h->worst_us,
                                h->aim_us, e->word, e->at_ms);
                 }
+                t.s->stop = 1;
+                frame(&t, argv[2]);
+            } else if (round == 3) {
+                /* the frame at 900 shows the game's frame alone (its mix ran: blends stay one a frame), once: the next
+                 * frame's hold drains the rest (three waits) and it has its added frame again, in the NG buffer the
+                 * dropped one left (wrong_index above checks the turn) */
+                EXPECT(t.s->pace_full == 1 && t.s->pair_drops == 1 && alone == 1 && alone_at == 900);
+                EXPECT(t.s->copy == NG_COPY_DONE && shown == 1199 && t.s->show_flips == 1200 && t.s->extra_flips == 1199);
+                EXPECT(blends == 1200 && t.s->pace_waits == 7 && vblank_waits == 3 + 7);
+                if (fails)
+                    printf("  pair_drop: full %u drops %u alone %d at %d shown %d extra %u blends %d\n", t.s->pace_full,
+                           t.s->pair_drops, alone, alone_at, shown, t.s->extra_flips, blends);
                 t.s->stop = 1;
                 frame(&t, argv[2]);
             } else if (round == 1) { /* the stub left the core in until the flip rate was back */
@@ -1485,6 +1512,16 @@ int main(int argc, char **argv)
         t.s->cfg_set = 1;
         flip_rate = 1, rate_calls = queue_now = 0;
         int doubles = 0, paused_doubles = 0;
+        /* and the controller's blob is in the game (common/ng_pad.h): the core gives it Anti-Lag's function when the
+         * stage can run, the game's simulation calls it before each read (here on the same thread, before each flip);
+         * the setting anti_lag goes on at frame 1000 */
+        struct ng_pad *pad = (struct ng_pad *)((uint8_t *)t.s + NG_PAD_OFFSET);
+        pad->magic = NG_PAD_MAGIC;
+        t.s->fn_usleep = (uint64_t)(uintptr_t)fake_usleep;
+        t.s->cfg.anti_lag = 0;
+        const uint64_t tsc_hz = t.s->tsc_hz;
+        t.s->tsc_hz = 1000000000ull; /* Anti-Lag needs the clock's rate (no rate: it never waits) */
+        int al_off = 0, al_on = 0, al_waiting = 0, pad_reads = 0;
         /* and the upscaler's blob is in the game: from frame 1500 on it reports a call per frame and a motion image,
          * so the added frames come from shaders/motion/warp; from 3500 on the upscaler rests (a menu): the mix again */
         struct ng_apply *apply = (struct ng_apply *)((uint8_t *)t.s + NG_APPLY_OFFSET);
@@ -1520,6 +1557,15 @@ int main(int argc, char **argv)
                 motion_words[0]++;
                 memcpy((void *)apply->words[NG_APPLY_MOTION], motion_words, 32);
             }
+            if (pad->fn_before) { /* the game's read of the controller */
+                ((void (*)(struct ng_pad *, int32_t))(uintptr_t)pad->fn_before)(pad, 1);
+                pad_reads++;
+            }
+            if (i == 1000)
+                t.s->cfg.anti_lag = 1;
+            al_off += i > 10 && i < 1000 && t.s->copy == NG_COPY_SHOWING && t.s->al_state == NG_AL_OFF;
+            al_on += i > 1001 && t.s->copy == NG_COPY_SHOWING && t.s->al_state == NG_AL_ON;
+            al_waiting += i > 2502 && i < 3000 && t.s->al_state == NG_AL_WAITING;
             if (i == 2500)
                 t.s->cfg.enabled = 0;
             if (i == 3000) {
@@ -1540,6 +1586,14 @@ int main(int argc, char **argv)
         }
         EXPECT(t.s->copy == NG_COPY_SHOWING && flip_rate == 0 && rate_calls == 3 && paused_doubles == 0);
         EXPECT(doubles > 3000 && t.s->show_flips == (uint32_t)doubles && t.s->gpu_busy == 1);
+        /* Anti-Lag: off, then on while the stage shows, waiting while paused; the stand-in GPU is done with each frame
+         * before the next read, so nothing is in flight and no flip is due: no wait */
+        EXPECT(pad->fn_before && pad_reads > 3900 && pad->busy == 0);
+        EXPECT(al_off > 500 && al_on > 1400 && al_waiting > 450 && t.s->al_sleeps == 0 && usleep_calls == 0);
+        EXPECT(t.s->al_margin_us == 3000 && t.s->al_bubbles == 0); /* (its measures here are the stand-in's own times) */
+        if (fails)
+            printf("  anti-lag: off %d on %d waiting %d sleeps %u usleeps %d state %u ren %u gpu %u ft %u\n", al_off, al_on,
+                   al_waiting, t.s->al_sleeps, usleep_calls, t.s->al_state, t.s->al_ren_cpu_us, t.s->al_gpu_dt_us, t.s->al_ft_us);
         EXPECT(snaps > 1480 && t.s->snaps == (uint32_t)snaps && t.s->snap_refused == 0 && apply->fn_after);
         /* the resolve ran for every added frame once MOTION had its memory: from motion while the upscaler ran, the
          * game's frame as it is while it rested; before that the mix. 3 + 9 + 9 passes before each resolve from motion,
@@ -1563,6 +1617,8 @@ int main(int argc, char **argv)
             frame(&t, argv[2]);
         EXPECT(stop_frames > 12 && stop_frames < 20 && snaps <= snaps_at_stop + 1);
         EXPECT(t.s->state == NG_ST_STOPPED && t.s->released == 11 && flip_rate == t.s->rate_restore && rate_calls == 4);
+        EXPECT(pad->fn_before == 0 && pad->busy == 0); /* the stub took the core out of the controller's blob */
+        t.s->tsc_hz = tsc_hz;
         if (fails)
             printf("  stay: copy %u doubles %d paused %d rate %d calls %d state %u\n", t.s->copy, doubles, paused_doubles,
                    flip_rate, rate_calls, t.s->state);

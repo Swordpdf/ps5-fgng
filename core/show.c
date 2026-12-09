@@ -4,6 +4,8 @@
  * The tests this stage passes first (the copy, the tile test, the frame time) are in tests.c.
  */
 #include "core.h"
+#include "antilag.h"
+#include "../common/ng_pad.h"
 
 /* --- M2b and M2c: NG's own frames on screen ---
  * NG's launch blocks: 0, 1, 4 and 5 are registered scan-out buffers, 2 and 3 are plain memory.
@@ -34,6 +36,7 @@ static uint32_t show_hold; /* vblanks each flip is held by the flip rate show_ra
 static uint32_t turn; /* flips of NG's buffers so far: they take turns */
 uint64_t show_t0;
 static uint64_t show_t1;
+static void antilag_start(void); /* Anti-Lag, below */
 
 /* a block as plain rows of COPY_WIDTH texels: every byte of it, whatever layout the bytes really have */
 struct ng_image block_rows(uint64_t address)
@@ -178,6 +181,7 @@ void copy_setup(struct ng_shared *s)
                      o->code_bytes <= OFF_IMAGE - OFF_CODE4 && o->address32_hi == shader->address32_hi;
     }
     tables_refresh();
+    antilag_start();
     s->copy = NG_COPY_NONE;
     s->copy_detail = 0;
 }
@@ -266,6 +270,90 @@ static void show_end(uint64_t handle, uint32_t how)
     g->copy = how;
 }
 
+/* --- Anti-Lag: ps5-mvfg's pre-input pacer v3 (core/antilag.c) on the game's controller read ---
+ * ps5-mvfg runs it in its hook of the game's scePadReadState (menu_pad_hook), before the read, and feeds it from its
+ * flip hook (the flip's entry, before its frame limit) and from its worker's wait for each frame's end. NG's places:
+ * the controller's blob (core/padstub.c) calls antilag_before; show() is the flip's entry, before NG's pacing; the
+ * stage's end marker (OFF_DONE2, mix n carries n + mix_base) is ps5-mvfg's label, and the stage's frames shown so
+ * far (show_flips) its g_flip_seq. ps5-mvfg's frame limit is a grid of the mode's frame time; NG's is the wait on the
+ * flip queue below: the next flip may go one frame time of the mode after the last one went (al_last_flip, al_period).
+ * Only while the stage shows NG's frames: not in Unlocked, not paused, not before the tests passed */
+typedef int32_t (*usleep_fn)(uint32_t);
+static struct ng_al al;
+static volatile uint64_t al_last_flip, al_period;
+
+static struct ng_pad *pad_block(void)
+{
+    struct ng_pad *const p = (struct ng_pad *)((uint8_t *)g + NG_PAD_OFFSET);
+    return p->magic == NG_PAD_MAGIC ? p : 0;
+}
+
+static int al_active(void)
+{
+    return g->state == NG_ST_RUNNING && !g->stop && g->copy == NG_COPY_SHOWING && !unlocked && g->fn_usleep && g->tsc_hz;
+}
+
+static uint64_t al_now(void *ctx)
+{
+    (void)ctx;
+    return ticks();
+}
+
+static uint32_t al_label(void *ctx)
+{
+    (void)ctx;
+    flush(gpu + OFF_DONE2, 4);
+    return *(volatile uint32_t *)(gpu + OFF_DONE2) - mix_base;
+}
+
+static void al_nap(void *ctx, uint32_t us)
+{
+    (void)ctx;
+    if (us)
+        ((usleep_fn)g->fn_usleep)(us);
+    else
+        __asm__ volatile("pause");
+}
+
+static int al_go_on(void *ctx)
+{
+    (void)ctx;
+    return al_active();
+}
+
+/* on the game's thread that reads the controller, before the read (core/padstub.c) */
+static void antilag_before(struct ng_pad *p, int32_t handle)
+{
+    (void)p, (void)handle;
+    const struct ng_al_env env = { 0, al_now, al_label, al_nap, al_go_on };
+    ng_al_pad_pre(&al, &env, al_active(), g->show_flips, al_last_flip, al_period);
+}
+
+/* once, when the stage can run: the controller's blob calls the core from here on (the stub takes it out at the stop) */
+static void antilag_start(void)
+{
+    ng_al_init(&al, g->tsc_hz);
+    struct ng_pad *const p = pad_block();
+    if (p)
+        p->fn_before = (uint64_t)(uintptr_t)antilag_before;
+}
+
+/* the setting, and what it does now, for status.txt */
+static void antilag_status(void)
+{
+    const int on = NG_SW(&cfg, anti_lag) != 0;
+    ng_al_set(&al, on);
+    g->al_state = !on ? NG_AL_OFF : !pad_block() ? NG_AL_NO_HOOK : !g->fn_usleep ? NG_AL_NO_SLEEP
+                  : al_active() ? NG_AL_ON : NG_AL_WAITING;
+    g->al_sleeps = (uint32_t)al.sleeps, g->al_gpu_limited = (uint32_t)al.gpu_limited;
+    g->al_fps_limited = (uint32_t)al.fps_limited, g->al_early_wakes = (uint32_t)al.early_wakes;
+    g->al_bubbles = (uint32_t)al.bubbles;
+    g->al_sleep_us = al.sleeps ? (uint32_t)(al.sleep_ns / 1000u / al.sleeps) : 0;
+    g->al_ren_cpu_us = (uint32_t)(al.ren_cpu_ns / 1000u), g->al_gpu_dt_us = (uint32_t)(al.gpu_dt_ns / 1000u);
+    g->al_ft_us = (uint32_t)(al.ft_ns / 1000u);
+    g->al_margin_us = (uint32_t)((NG_AL_BASE_MARGIN_NS + al.extra_ns) / 1000u);
+}
+
 /* --- the generator of the added frames: MOTION, FSR3, LSFG, or none (the mix) --- */
 
 int32_t generator_setting(void)
@@ -346,10 +434,12 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
 {
     struct cb_head *const cb = (struct cb_head *)(uintptr_t)a;
     const uint32_t words = (uint32_t)(launch->block_bytes / 4);
+    const uint64_t entry_t = ticks(); /* the flip's entry, for Anti-Lag */
     flush(gpu + OFF_DONE2, 4);
     const uint32_t done = *(volatile uint32_t *)(gpu + OFF_DONE2);
     if (g->cfg_set)
         copy(&cfg, (const void *)&g->cfg, sizeof cfg); /* the loader may have written new settings */
+    antilag_status();
 
     if (g->copy == NG_COPY_NONE) {
         copy_test_send(cb, words, now);
@@ -391,6 +481,9 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
 
     /* showing: the tests took the values up to mix_base, mix n carries n + mix_base */
     const uint32_t sent = g->show_flips, finished = done - mix_base;
+    /* Anti-Lag: the frame finished so far, and this flip's entry (ps5-mvfg: before its frame limit) */
+    ng_al_look(&al, finished, entry_t);
+    ng_al_flip_entry(&al, entry_t, sent, finished, al_last_flip ? al_last_flip + al_period : 0);
     if (finished != g->show_done) {
         g->show_done = finished;
         copy_progress_at = now;
@@ -448,14 +541,27 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         g->ring_full++;
         return;
     }
+    const uint32_t queue_limit = g->queue_base + (uint32_t)NG_SW(&cfg, queue);
     uint32_t waiting = flip_status(handle);
-    for (uint32_t i = 0; i < PACE_MAX && waiting > g->queue_base + (uint32_t)NG_SW(&cfg, queue); i++) {
+    for (uint32_t i = 0; i < PACE_MAX && waiting > queue_limit; i++) {
         ((wait_fn)g->fn_wait_vblank)((int32_t)handle);
         g->pace_waits++;
         waiting = flip_status(handle);
+        ng_al_look(&al, al_label(0), ticks());
     }
+    const uint64_t released = ticks(); /* the game's frame goes on from here: Anti-Lag's last flip */
     if (waiting > g->queue_max)
         g->queue_max = waiting;
+    /* The hold ran out: PACE_MAX display frames, and still more flips wait than `queue` lets (pace_full). ps5-mvfg's
+     * queued-pair drop (m3b3/loop_label_inline.inc present_now, on unless his nodrop): a frame that finds more queued
+     * behind the screen than the display should still hold shows the game's frame only, once, so the pile goes down
+     * by its added frames and nothing holds the game for it. His reading is taken when the frame is done on the GPU;
+     * NG reads at the flip, before the game's frame is on the GPU, where the hold (`queue`) already bounds the pile at
+     * every frame: NG's rule takes only what the hold could not drain. The setting pair_drop, off until the console
+     * shows pace_full rising in play (status.txt, the report's timeline.txt) */
+    const int pace_full = waiting > queue_limit;
+    const int drop = pace_full && NG_SW(&cfg, pair_drop);
+    g->pace_full += (uint32_t)pace_full;
     /* NG's buffers take turns. With four of them and 120 Hz output, the mode "40 to 120" adds two frames to each
      * of the game's; anything else adds one. A buffer comes round again after two frames of the game at the
      * earliest, so it is not written while it is on screen */
@@ -501,12 +607,19 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         counter_update(show_t1);
     if (!sent)
         show_t0 = show_t1;
-    for (uint32_t j = 0; j < (motion ? added : 1) && !refused; j++) {
+    /* a dropped frame (pair_drop): its passes ran, its NG buffers are not flipped, so the turn stays and the next frame
+     * writes the same ones (none of them on screen) */
+    for (uint32_t j = 0; j < (drop ? 0 : motion ? added : 1) && !refused; j++) {
         if (((flip_fn)g->fn_flip)(a, handle, (uint64_t)launch->first_index + (motion ? buffer[j] : k), d, e, f))
             g->extra_flips++, turn++;
         else
             refused = 1; /* the passes still run; the stage ends when their marker is back */
     }
+    g->pair_drops += (uint32_t)drop;
     g->added_per_frame = motion ? added : 1;
+    /* Anti-Lag: this frame went at `released`; the next may go one frame time of the mode later (its flips, each held
+     * show_hold display frames) */
+    al_period = g->vblank_ticks * show_hold * (g->added_per_frame + 1);
+    al_last_flip = released;
     hitch_note(show_t1, motion ? gen : GEN_MIX, sent - finished, show_hold); /* core/hitch.c */
 }

@@ -16,6 +16,12 @@ const struct ng_game ng_game_gta6 = {
     .flip_slot = 0xa3eb6c0,
     .image_end = 0xe7c8000,
 
+    /* ps5-mvfg's (native/m3b3/menu.inc MENU_PAD_GOT: libScePad's scePadReadState, NID YndgXqQVV7c). The stub that jumps
+     * through it is in the dump (the only one); the slot held a library address there. The loader also checks that the
+     * slot holds what the system names scePadReadState before it changes it */
+    .pad_stub = 0x8f67390,
+    .pad_slot = 0xa3ea780,
+
     .register_stub = 0x8f678e0,
     .register_slot = 0xa3eaa28,
     .display_bytes = 33423360, /* 3840 x 2176 x 4 */
