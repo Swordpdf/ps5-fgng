@@ -271,7 +271,7 @@ With `intro=1` NG shows its logo, for now the word FGNG, large in the middle of 
 at its start (the logo movie skipped by `skip_intro`), and fades it in and out (`core/textinfo.c` intro,
 ti_intro_step). The letters are a distance field of 160 x 64 bytes after the glyphs in the font file, drawn at build
 time from the font's own strokes (`tools/gen_font.py`); the text pass scales it to a third of the frame's width with
-sharp edges and a glow, in two palette colours.
+sharp edges, plain white (the two palette colours and the glow stay in the pass; the glow has alpha 0).
 
 When NG can first draw: without the logo the loader puts the core in 10 s after the game's first display
 registration (the launch; `debugger_wait` more while a debugger payload runs), the probe and the copy and tile tests

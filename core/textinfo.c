@@ -159,9 +159,9 @@ static void palette(struct text_draft *d, const struct text_view *v)
     tg_palette(d, PAL_PINK, RGBA(255, 120, 230, 255));
     tg_palette(d, PAL_GREEN, RGBA(120, 230, 160, 255));
     tg_palette(d, PAL_LINE, RGBA(255, 255, 255, 255));
-    tg_palette(d, PAL_LOGO_TOP, fade(RGBA(255, 120, 230, 255), v->intro_alpha));
-    tg_palette(d, PAL_LOGO_BOTTOM, fade(RGBA(150, 96, 255, 255), v->intro_alpha));
-    tg_palette(d, PAL_LOGO_GLOW, fade(RGBA(255, 80, 200, 96), v->intro_alpha));
+    tg_palette(d, PAL_LOGO_TOP, fade(RGBA(255, 255, 255, 255), v->intro_alpha)); /* plain white, no glow: the owner's choice */
+    tg_palette(d, PAL_LOGO_BOTTOM, fade(RGBA(255, 255, 255, 255), v->intro_alpha));
+    tg_palette(d, PAL_LOGO_GLOW, fade(RGBA(255, 255, 255, 0), v->intro_alpha));
     tg_palette(d, PAL_INTRO_WARN, fade(RGBA(255, 196, 96, 255), v->intro_alpha));
     tg_palette(d, PAL_BANNER_TITLE, fade(RGBA(255, 120, 230, 255), v->banner_alpha));
     tg_palette(d, PAL_BANNER_TEXT, fade(RGBA(176, 182, 204, 255), v->banner_alpha));
@@ -300,8 +300,8 @@ static void banner(struct text_draft *d, const struct text_view *v)
 
 /* the centre: the logo, for now the word FGNG alone (owner's decision 2026-12-09; version, state and patches are in
  * status.txt and in the FGNG tab), in place of the game's black screen at its start, a third of the frame wide. The letters
- * are the font file's field (tools/gen_font.py), so they keep sharp edges at this size, top to bottom in two colours
- * with a soft glow. A refusal still gets its line under it: the player must see that NG is not doing its job */
+ * are the font file's field (tools/gen_font.py), so they keep sharp edges at this size, plain white now
+ * (the two palette colours and the glow are still there for a later logo, the glow at alpha 0). A refusal still gets its line under it: the player must see that NG is not doing its job */
 static void intro(struct text_draft *d, const struct text_view *v)
 {
     const uint32_t w = d->layout_w / 3 / TEXT_LOGO_W * TEXT_LOGO_W, h = w * TEXT_LOGO_H / TEXT_LOGO_W;

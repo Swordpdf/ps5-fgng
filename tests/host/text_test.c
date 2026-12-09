@@ -243,7 +243,7 @@ static void banner_intro_tests(void)
            h->logo_pal == (PAL_LOGO_TOP | PAL_LOGO_BOTTOM << 4 | PAL_LOGO_GLOW << 8));
     EXPECT(h->boxes == 0 && d.rows_lo == TEXT_ROWS && !row_has(2, "PS5 FGNG") && !row_has(0, "FGNG"));
     EXPECT((uint8_t)(h->palette[PAL_LOGO_TOP] >> 24) == 200 && (uint8_t)(h->palette[PAL_LOGO_BOTTOM] >> 24) == 200 &&
-           (uint8_t)(h->palette[PAL_LOGO_GLOW] >> 24) == (96 * 200 + 127) / 255);
+           (uint8_t)(h->palette[PAL_LOGO_GLOW] >> 24) == 0 && (h->palette[PAL_LOGO_TOP] & 0xffffffu) == 0xffffffu);
     /* the logo's field keeps its shape: 8 layout texels a field texel at 4K */
     EXPECT((h->logo_z & 0xffff) - (h->logo_a & 0xffff) == 8 * TEXT_LOGO_W && (h->logo_z >> 16) - (h->logo_a >> 16) == 8 * TEXT_LOGO_H);
     tg_finish(&d, 3840, 2160);
