@@ -144,6 +144,10 @@ NG_SWITCH(xml_unblock, DEBUG, 0, 0,   1, 0, "XML entries on the places NG sets i
  * rows, a pool of 240, no crash): in the release build this is the constant 1. The loader's own refusals stay (the row
  * pool's room, the Settings menu closed; loader/gametab.c, docs/ARCHITECTURE.md) */
 NG_SWITCH(menu_graphics, DEBUG, 1, 0, 1, 0, "A second tab, FGNG Graphics, in the game's Settings menu with the game's own Graphics settings (a page with no tab on PS5); 0 only to compare. The loader adds it while the game runs, only while the Settings menu is closed and the game's row pool has room (status.txt, game_menu_graphics=); it comes or goes at the next opening of the Settings menu. The whole page needs a larger pool, which NG asks for at the game's start (game_menu_pool_start=); with the game's own pool the tab leaves out the game's first Graphics structure (80 rows). menu_page=1 wins over it")
+/* The tab FGNG Graphics shows only the game's Graphics rows that are of use on a PS5, each with a range (the owner's
+ * decision of 2026-12-09; games/gta6/graphics_titles.py, docs/GRAPHICS_TITLES.md). This brings every row back for
+ * console probes */
+NG_SWITCH(menu_graphics_all, DEBUG, 0, 0, 1, 0, "1 = the tab FGNG Graphics shows every row of the game's Graphics page again, also the ones NG hides because they do nothing on a PS5, have no title or no range (for console probes; a hidden row steps as the game ships it, some without end). Taken while the Settings menu is closed: from the next opening on")
 
 /* --- FGNG's rows in the game's Settings menu: the tab "FGNG Settings" (tools/gen_gametab.py) ---
  * In this order, under these section headers. The first rows (games/<name>/gametab.py BASE_ROWS) live in the game's

@@ -1,10 +1,132 @@
-# Titles of the tab "FGNG Graphics"
+# The tab "FGNG Graphics": its rows, titles and ranges
 
-The tab "FGNG Graphics" shows the game's own Graphics page, which has no tab on PS5. On the console (2026-12-09) all
-76 rows came up with a blank title: the game's PS5 text data has no text under their title keys. NG's text hook
-answers those keys with English titles, from `games/gta6/graphics_titles.py`.
+The tab "FGNG Graphics" shows the game's own Graphics page, which has no tab on PS5. That page is the PC page: 76 rows
+on the console (2026-12-09), every one with a blank title at first, some of them PC-only (Graphics Adapter, Output
+Monitor, V-Sync), and five that stepped without end. The owner's decision of 2026-12-09: the tab shows only the rows
+that are of use on a PS5, each with a sane range, and stays always on.
 
-## How NG answers them
+So the tab now shows 55 rows. The other 21 leave the page (the game itself hides one more, Imposter Quality). Every
+row shown has a title and steps only inside its range. The table at the end of this file lists every row: shown or
+hidden, why, and its range.
+
+## Which rows show, and why
+
+- No code in the dump was found that reads any of these settings: the settings live on the heap, and no member name
+  or member record is named by the game's code. So for every row, "the PS5 build uses it" is not proven.
+- What is proven from the dump and the console: each row's member, type and attributes (bounds, list, page, section,
+  visibility), and that the game ships every kept row on PS5 with a bound of its own.
+- Rows kept: renderer settings with a bound the game ships (levels, on/off rows, the level of detail sliders).
+- Rows hidden, with the reason in the table:
+  - PC only: Graphics Adapter and Output Monitor (no bound; a PS5 has one of each).
+  - frame pacing: Target Frame Rate (the PS5 holds 30, the game's own frame target), V-Sync (the PS5 holds 2, likely
+    half rate), Triple Buffering and Asynchronous Compute (the PS5 holds 1, on). These are the PS5's own pacing and GPU
+    work order, not picture settings; a change would work against NG's frame pacing.
+  - "hidden, unproven": Quality Preset Level (the slider that sets the other rows together).
+  - no title: the seven rows with title key 0 (they would show blank; see "Rows NG cannot name"). Two of them, the
+    water reflection resolutions, also step 0 to 4096 one at a time.
+  - "hidden, unproven": the upscaler's rows (FSR Quality, FSR Sharpening, Resolution Scale Mode) and the four rows whose
+    name is a guess. They may be of use on a PS5; a console check may bring them back. A short tab that works is
+    better than a long one that does nothing.
+
+## Why five rows stepped without end
+
+Each row fills its range when the page is built (row +0x6C min, +0x70 max, +0x74 step, +0x7C the Stepper's last
+index), from attribute words its member answers:
+
+| Row type | Its init | Words it reads (min / max / step) | When a word is missing |
+|---|---|---|---|
+| u32 (type 6) | 0x52EAD30 | 0xE5606E8 / 0xE5606F8 / 0xE560708 | 0 / 0xFFFFFFFF / 1 |
+| int (type 5) | 0x52E99B0 | 0xE5606C8 / 0xE5606D8 / 0xE560718 | 0x80000000 / 0x7FFFFFFF / 1 |
+| level (type 14) | 0x52ED220 | the int words | |
+| float (type 7) | 0x52EC0C0 | 0xE75A7F0 / 0xE75A800 / 0xE7C4668 | |
+| on/off | 0x52EC880 | none: 0 and 1 | |
+
+Anisotropic Filtering, Target Frame Rate, Graphics Adapter, Output Monitor and V-Sync are u32 rows, but their members
+answer only the int words (or none). The u32 init finds no bound, so the maximum is 0xFFFFFFFF, and the Graphics
+Adapter's value 0xFFFFFFFF shows as -1: the "negative" steps. The game sets the last index to max(maximum, value) -
+minimum, so Volumetrics Quality (PS5 value 4, bound 3) and Water Quality (value 4, bound 2) could step to 4 once, and
+after one step down never again.
+
+## How NG hides a row and gives one a range
+
+`games/gta6/graphics_titles.py` lists each row as shown (with its range) or hidden (with its reason), and how. From
+that, `tools/gen_gametab.py` makes 21 words of the game's own data (route `NG_GT_PRUNE`, `common/ng_gametab.h`). The
+loader writes them each time it turns the tab on, whole page or not, while the Settings menu is closed, and only where
+it reads the game's bytes or NG's (`loader/gametab.c`).
+
+- The member add (0x52C0010) asks a member for its page (attribute word 0xE799360). When the member has one and neither
+  of its two words is the page being built, it takes no row (0x52C00E8 jumps to 0x52C2F02). NG uses a page id no page
+  has (joaat of `fgng_no_page`) where the game has the Graphics page.
+- Page words: the `video` structure's page word 0xAB99520 (four rows), and the own page words of Target Frame Rate,
+  FSR Quality and Quality Preset Level (0xAB98B34, 0xAB98B8C, 0xAB98BEC). Each is read only by its attribute getter.
+  These four words change the page answer for every reader of it: the member add, and the settings descriptor at
+  0x2CA3820, which keeps a setting's page at +0x14 (what it is used for was not traced).
+- The 14 hidden rows of the `advancedGraphics` structure have no page word. Each member record holds at its first 8
+  bytes the pointer to its attribute object (the member add reads it through the visit entry: [entry] -> [+8] ->
+  [record]). NG points it at an attribute object of its own, one per row (code `ovr_has`, `ovr_get`, `ovr_count` in
+  `games/gta6/gametab_caves.S`). That object passes every question on to the game's own object for the row, with
+  every argument as it came, except one: the member add's page question (the call at 0x52C00BD, which returns to
+  0x52C00C0) gets the page id no page has. So the row leaves the page, and every other reader gets the game's own
+  answers. This matters: the game's settings code asks these objects more than the page. The visitors at 0x8D4B090
+  and 0x8D4B110 look for the word 0xE79938C, and the descriptor at 0x2CA3820 and the menu's clamp at 0x52B5F60 read the
+  word 0xE799354 and the bounds. An object that answered all of them with 0 could stop a hidden setting from being
+  saved, kept or reset as the game ships it. The pointer writes are not aligned, but none crosses a cache line. The
+  game's own pointer goes back with the DEBUG switch below.
+- Bounds: the int bound of Volumetrics Quality (0xAB98DA0) and Water Quality (0xAB98DC8) goes from 3 and 2 to 4, so the
+  PS5's level 4 stays in range. Outside the attribute getters, only the menu's row inits read these bounds.
+- Anisotropic Filtering gets an object of NG's of the same kind (record 0xAB75826). It answers the three u32 bound
+  words (0 to 4, step 1) for every caller, and passes every other question on to the game's object 0xAB754B0. So the
+  row keeps its page, section, title, list, int bound and the word 0xE799354 as the game ships them.
+- The generator refuses a slot shown and hidden, a hidden row with no way off the page or with two, a hidden row that
+  also gets a bound, a shown row with title key 0, a range of more than 100 steps, a bound of NG's without its word, an
+  answer of NG's that is not the row's range, a page answer for every caller, two words in one place, and a pointer
+  that crosses a cache line.
+- The loader refuses the tab when one of these words holds neither the game's bytes nor NG's (another mod). A write
+  that fails puts the game's bytes back and refuses the tab (status.txt `game_menu_graphics=` says which word).
+- The DEBUG switch `menu_graphics_all` (settings.txt only, default 0) writes the game's bytes back instead: the tab
+  shows all 76 rows again, as the game ships them, for console probes. A change is taken while the Settings menu is
+  closed.
+- The page now takes 56 rows of the pool (the 55 shown and the one the game hides), down from 77. `GRAPHICS_ROWS` and
+  `GRAPHICS_ROWS_FULL` stay as upper bounds.
+- The code grew by 95 bytes, to 699 (the three functions of NG's objects). It goes into the game's code padding, at a
+  place the loader finds at each start, as before.
+
+## What is not proven, and the console checks that would prove it
+
+1. Whether a kept row does anything on PS5. With the tab open, read each kept row's value pointer (pool row +0x50).
+   In the world, set a data watchpoint for reads on it (if ps5debug-NG has data watchpoints), or step the row with the
+   kit and compare a screenshot and the frame time. A row that is never read goes to `GRAPHICS_HIDDEN`.
+2. The record pointer. With the tab open and `menu_graphics_all=1`, read the u64 at [pool row +0x40] + 8 for the
+   Asynchronous Compute row (slot 19) and the Anisotropic Filtering row (slot 1): it must be the game's base plus
+   0xAB7620B and 0xAB75826. Then set `menu_graphics_all=0`, close and open the Settings menu: the tab must show 55 rows
+   (pool +0x10 right after the build: 56, with the row the game hides), none of the hidden titles, and Anisotropic
+   Filtering must step 0 to 4 and stop.
+3. Hidden settings keep their values. Read the value words (pool row +0x50, with `menu_graphics_all=1`) of the hidden
+   rows, for example the water reflection resolutions (slots 63 and 64, 512 and 256 on PS5) and Asynchronous Compute
+   (slot 19). Set `menu_graphics_all=0`, change a shown row, leave the menu, start the game again, and read them again:
+   they must not change. The code says they cannot (NG's objects give the game's own answers to every reader but the
+   page build), but the console has not shown it.
+4. Anisotropic Filtering takes effect. Step it in the world and look for a change in the far textures; then start the
+   game again and see that the value stayed.
+5. Volumetrics Quality and Water Quality step 0 to 4 and stop, and come back to 4. Water Quality level 3 is a level the
+   PS5 does not use (the game's own bound is 2 and the PS5 holds 4): step Water Quality to 3 in the world and look for
+   a crash or broken water. If it fails, the row goes back to the game's bound or is hidden.
+6. Option names that may show blank (known blanks): the names of options 0 to 4 of list 0xA24F3F28 (Anisotropic
+   Filtering) and of option 4 of list 0xFF1C2A78 are not known. Volumetrics Quality and Water Quality hold option 4 on
+   PS5, so they show a blank value name at the PS5's own setting (the console saw "5 / 5" with no name). These stay
+   until the list probe fills them (see "Option names").
+7. Values above the PS5's own (Texture Quality 3, Ray Tracing Quality 3, the level 4 rows) may go over the PS5's memory
+   or GPU budget: stutter, or a crash. The game saves these values itself, so a bad choice stays after a restart.
+8. The upscaler rows (FSR Quality, FSR Sharpening): the game's own visibility check lets FSR Quality pass on PS5, so
+   the PS5 may use it. Only a console step test can say; then slots 4 and 26 may come back.
+9. The page words of the `video` structure and of slots 2, 4 and 6 change the page answer for every reader, not only
+   the page build (see above). Nothing seen depends on it; the console check is the same as in point 3, for slot 2's
+   value (30 on PS5).
+10. The loader writes each 8-byte pointer while the game runs, with the Settings menu closed. Whether the console's
+    debug write is one store is not known. If it is not, a reader in the same moment could see half of the pointer.
+    Only the settings code reads these pointers outside the page build, and the loader writes them once per game start.
+
+## How NG answers the titles
 
 - Each row of the page holds its title key (row +0x1C, filled from the member's title attribute). The keys were read
   from the game's row pool on the console with the tab open; the names behind them were found by reversing their
@@ -12,7 +134,8 @@ answers those keys with English titles, from `games/gta6/graphics_titles.py`.
   field table in `games/gta6/gametab_vipatch.py`, and NG's own rows show their titles through it).
 - `tools/gen_gametab.py` puts these titles into the same text data as FGNG's own texts, in the game's free image
   data. The text piece checks every key the game asks for before the game's own lookup, so NG answers only the
-  keys of the table and passes every other key on, unchanged.
+  keys of the table and passes every other key on, unchanged. The titles of the hidden rows stay in, so the DEBUG
+  view with every row shows them named.
 - The generator refuses a title key twice, a key 0, and a key equal to any other key NG answers (FGNG's own, a
   borrowed list's, the menu block's run). It does not answer the rows' description keys: they were not seen blank.
 - The cost per text lookup of the game: the image's keys (FGNG's and these, 119) are one list, lowest key first,
@@ -20,35 +143,36 @@ answers those keys with English titles, from `games/gta6/graphics_titles.py`.
   instructions before the game's own lookup, one of NG's at most 30. Before this change the piece scanned FGNG's 50
   keys one at a time (5 instructions a key, about 264 for a key that is not NG's); a scan of all 119 would take
   about 610. The test `tests/host/gametab_gen_test.py` runs the piece on its own bytes and counts them.
-- Room: the image places keep 1524 bytes free after this change (4, 224 and 1296 in the three places). More texts
-  (option names) go into NG's menu block if they do not fit.
+- Room: the image places keep 996 bytes free (all in the third place) after the second tab's attribute objects
+  and their answers (528 bytes) went in. More texts (option names) go into NG's menu block if they do
+  not fit.
 
 ## Guessed titles
 
 Six rows have no name proven by a hash. Their titles are guesses from the neighbouring members (which are nearly in
-alphabetical order), the type, the range and the RDR2 PC settings of the same family. NG shows them anyway (a guess
-is better than a blank row), except where the key is 0:
+alphabetical order), the type, the range and the RDR2 PC settings of the same family. All six are hidden now
+(a guessed name is thin proof); the titles stay for the DEBUG view:
 
-| Row | Slot | Title | Basis |
+| Row (all) | Slot | Title | Basis |
 |---|---|---|---|
 | 26 | 25 | DLSS Sharpness | a float 0..1 between deepsurfaceQuality and fsrSharpen; weak: PS5 has no DLSS |
 | 30 | 29 | Hair Shading Quality | a level 0..3 between grassLod and hairSimulationQuality |
-| 34 | 33 | Sample Count | an int 0..8 (2 on PS5) beside textureStreamingQuality; key 0, not shown |
-| 38 | 37 | Player Max Texture Quality | a level 0..3 after pedMaxTextureQuality; key 0, not shown |
+| 34 | 33 | Sample Count | an int 0..8 (2 on PS5) beside textureStreamingQuality; key 0 |
+| 38 | 37 | Player Max Texture Quality | a level 0..3 after pedMaxTextureQuality; key 0 |
 | 47 | 46 | Contact Shadows | an on/off among the shadow members, before shadowGrassShadows |
 | 61 | 61 | Unlocked Volumetric Raymarch Resolution | an on/off after volumetricsRaymarchQuality (the RDR2 name there) |
 
-Row 26's title is the weakest. The way to prove any of them on the console: step the row and watch what changes on
+The way to prove any of them on the console: with `menu_graphics_all=1`, step the row and watch what changes on
 screen.
 
 ## Rows NG cannot name
 
-Seven rows on screen have title key 0 (their members have no title attribute): rows 33, 34, 37, 38, 52, 63 and 64
-(slots 32, 33, 36, 37, 51, 63, 64). Key 0 is what the game asks for every empty text, so NG cannot answer it: these
-rows stay blank. Not built (nothing proves it shows, and it writes the game's heap while the page is on screen):
-writing a key of NG's into row +0x1C after each build of the Graphics page. The console probe that would decide it:
-with the tab open, write a known key (for example the key of row 1's title) into one blank row's +0x1C and see whether
-the title appears, at once or after the page is built again.
+Seven rows have title key 0 (their members have no title attribute): slots 32, 33, 36, 37, 51, 63 and 64. Key 0 is
+what the game asks for every empty text, so NG cannot answer it. These rows are hidden now. Not built (nothing proves
+it shows, and it writes the game's heap while the page is on screen): writing a key of NG's into row +0x1C after each
+build of the Graphics page. The console probe that would decide it: with the tab open and `menu_graphics_all=1`, write
+a known key (for example the key of row 1's title) into one blank row's +0x1C and see whether the title appears, at
+once or after the page is built again.
 
 ## Option names
 
@@ -61,86 +185,88 @@ key against the game's text. Only keys with no text of the game's go in.
 
 ## Every row
 
-On-screen order is the pool's order less the hidden row (a strong guess: the page build was not traced). "proven" is
-a name found by its hash; the title key's own string was found too for most of them (for example
-`gfx_amblightingq`).
+"Row (all)" is the row on the whole page, as `menu_graphics_all=1` shows it; "On the tab" is the row on the tab as it
+ships. The order on screen is the pool's order less the hidden rows (a strong guess: the page build was not traced).
+"proven" is a name found by its hash; the title key's own string was found too for most of them (for example
+`gfx_amblightingq`). A range is the game's own unless it says "NG's bound". "hidden, unproven" marks a row hidden
+because its proof is thin: a console check may bring it back.
 
-| Row | Slot | Title | Basis | Member | Title key | NG shows it |
-|---|---|---|---|---|---|---|
-| 1 | 0 | Ambient Lighting Quality | proven | ambientLightingQuality | 0x6896de76 | yes |
-| 2 | 1 | Anisotropic Filtering | proven | anisotropicFiltering | 0x19c1ad65 | yes |
-| 3 | 2 | Target Frame Rate | proven | desiredFPS | 0x1861e5a6 | yes |
-| 4 | 3 | Shadow Quality | proven | directionalShadowQuality | 0x89163eb1 | yes |
-| 5 | 4 | FSR Quality | proven | fsrQuality | 0x0b25dfcf | yes |
-| 6 | 5 | Global Illumination Quality | proven | globalIlluminationQuality | 0x588b587f | yes |
-| 7 | 6 | Quality Preset Level | proven | graphicsQualityPreset | 0x727fc65c | yes |
-| 8 | 7 | Hair Quality | proven | hairQuality | 0x3e8c994e | yes |
-| 9 | 8 | Lighting Quality | proven | lightingQuality | 0x3fd45547 | yes |
-| 10 | 9 | Local Shadow Quality | proven | localShadowQuality | 0x82cba269 | yes |
-| 11 | 10 | Mirror Quality | proven | mirrorQuality | 0xb96bda6d | yes |
-| 12 | 11 | Particle Quality | proven | particleQuality | 0x544b440f | yes |
-| 13 | 12 | Reflection Quality | proven | reflectionQuality | 0xcd676af6 | yes |
-| 14 | 13 | Subsurface Scattering Quality | proven | subsurfaceScatterQuality | 0xfa0f3db5 | yes |
-| 15 | 14 | TAA | proven | taa | 0x949a6d1e | yes |
-| 16 | 15 | Tessellation Quality | proven | tessellation | 0x0f986bb4 | yes |
-| 17 | 16 | Texture Quality | proven | textureQuality | 0x78f76acc | yes |
-| 18 | 17 | Volumetrics Quality | proven | volumetricsQuality | 0x893e9ed3 | yes |
-| 19 | 18 | Water Quality | proven | waterQuality | 0xc43d3b9f | yes |
-| 20 | 19 | Asynchronous Compute | proven | asyncComputeEnabled | 0xd1ccb6de | yes |
-| 21 | 20 | Alpha Transmission Quality | proven | alphaTransmission | 0x21ea1218 | yes |
-| 22 | 21 | Ray Tracing Quality | proven | bvhQuality | 0x328dc9f4 | yes |
-| 23 | 22 | Damage Models | proven | damageModelsEnabled | 0x29cb2e71 | yes |
-| 24 | 23 | Decal Quality | proven | decalQuality | 0xc527c1e7 | yes |
-| 25 | 24 | Deep Surface Quality | proven | deepsurfaceQuality | 0x32acbb73 | yes |
-| 26 | 25 | DLSS Sharpness | GUESS | ? | 0x053f8e3b | yes |
-| 27 | 26 | FSR Sharpening | proven | fsrSharpen | 0x1e97cf85 | yes |
-| 28 | 27 | Fur Quality | proven | furDisplayQuality | 0x79fb2767 | yes |
-| 29 | 28 | Grass Level of Detail | proven | grassLod | 0x2aa5adda | yes |
-| 30 | 29 | Hair Shading Quality | GUESS | ? | 0xf77d32f9 | yes |
-| 31 | 30 | Hair Physics Quality | proven | hairSimulationQuality | 0x8df88222 | yes |
-| 32 | 31 | Geometry Level of Detail | proven | lodScale | 0xb95fc799 | yes |
-| 33 | 32 | Texture Streaming Quality | proven | textureStreamingQuality | 0x00000000 | no (key 0) |
-| 34 | 33 | Sample Count | GUESS | ? | 0x00000000 | no (key 0) |
-| 35 | 34 | Motion Blur | proven | motionBlur | 0xd6ce6581 | yes |
-| 36 | 35 | Particle Lighting Quality | proven | particleLightingQuality | 0x4d021b51 | yes |
-| 37 | 36 | Character Max Texture Quality | proven | pedMaxTextureQuality | 0x00000000 | no (key 0) |
-| 38 | 37 | Player Max Texture Quality | GUESS | ? | 0x00000000 | no (key 0) |
-| 39 | 38 | Parallax Occlusion Mapping Quality | proven | POMQuality | 0x601b87d8 | yes |
-| 40 | 39 | Ray-Traced Sun Shadows | proven | rtDirectionalShadows | 0x1501c237 | yes |
-| 41 | 40 | Ray-Traced Local Shadows | proven | rtLocalShadows | 0x24e6fd43 | yes |
-| 42 | 41 | Ray-Traced LOD Light Shadows | proven | rtLODLightShadows | 0x7eb728dd | yes |
-| 43 | 42 | Ray-Traced Dynamic Shadows | proven | rtDynamicShadows | 0x8ef0e277 | yes |
-| 44 | 43 | Resolution Scale Mode | proven | scalingMode | 0x0bf61c5c | yes |
-| 45 | 44 | Scattering Volume Quality | proven | scatteringVolumeQuality | 0x75c70485 | yes |
-| 46 | 45 | Alpha Shadow Quality | proven | shadowAlphaShadowQuality | 0xe0b5f504 | yes |
-| 47 | 46 | Contact Shadows | GUESS | ? | 0xe79c3f8f | yes |
-| 48 | 47 | Grass Shadows | proven | shadowGrassShadows | 0x2282abf1 | yes |
-| 49 | 48 | Long Shadows | proven | shadowLongShadows | 0xe0fd16f8 | yes |
-| 50 | 49 | Particle Shadows | proven | shadowParticleShadows | 0x6834d987 | yes |
-| 51 | 50 | Soft Shadows | proven | shadowSoftShadows | 0x73c258a0 | yes |
-| 52 | 51 | Sharpening | proven | sharpenEnabled | 0x00000000 | no (key 0) |
-| 53 | 52 | TAA Sharpening | proven | sharpenIntensity | 0x9fc86f40 | yes |
-| 54 | 53 | Terrain Quality | proven | terrainQuality | 0x9c47ea42 | yes |
-| 55 | 54 | Terrain Shadow Quality | proven | terrainShadowQuality | 0x0a002f12 | yes |
-| 56 | 55 | Tree Quality | proven | treeQuality | 0xba2b2657 | yes |
-| 57 | 56 | Tree Tessellation | proven | treeTessellationEnabled | 0xa1783cb0 | yes |
-| hidden | 57 | Imposter Quality | proven | imposterQuality | 0x00000000 | hidden by the game |
-| 58 | 58 | Vehicle LOD Bias | proven | vehicleLodBias | 0x479c9364 | yes |
-| 59 | 59 | Volumetric Lighting Quality | proven | volumetricsLightingQuality | 0xaadb87cf | yes |
-| 60 | 60 | Volumetric Raymarch Quality | proven | volumetricsRaymarchQuality | 0x8a446cc3 | yes |
-| 61 | 61 | Unlocked Volumetric Raymarch Resolution | GUESS | ? | 0xdaf15de8 | yes |
-| 62 | 62 | Water Lighting Quality | proven | waterLightingQuality | 0x0bd3a384 | yes |
-| 63 | 63 | Water Reflection Resolution X | proven | waterReflectionResX | 0x00000000 | no (key 0) |
-| 64 | 64 | Water Reflection Resolution Y | proven | waterReflectionResY | 0x00000000 | no (key 0) |
-| 65 | 65 | Water Screen-Space Reflections | proven | waterReflectionSSR | 0x5e402366 | yes |
-| 66 | 66 | Water Reflection Quality | proven | waterReflectionQuality | 0x24cb1f6c | yes |
-| 67 | 67 | Water Refraction Quality | proven | waterRefractionQuality | 0x3df56743 | yes |
-| 68 | 68 | Water Physics Quality | proven | waterSimulationQuality | 0xd5c4a187 | yes |
-| 69 | 69 | Water Surface Simulation | proven | waterSurfaceWaveSimQuality | 0x4b91c0f1 | yes |
-| 70 | 70 | Water Tessellation Quality | proven | waterTessellationQuality | 0xca83aa05 | yes |
-| 71 | 71 | World Height Shadow Quality | proven | worldHeightShadowQuality | 0xac7dca88 | yes |
-| 72 | 72 | Map MSAA | proven | mapMSAA | 0x978155a1 | yes |
-| 73 | 73 | Graphics Adapter | proven | adapterIndex | 0xff7f05de | yes |
-| 74 | 74 | Output Monitor | proven | outputIndex | 0x51b058b3 | yes |
-| 75 | 75 | Triple Buffering | proven | tripleBuffered | 0x43998925 | yes |
-| 76 | 76 | V-Sync | proven | vSync | 0xfb0e70c2 | yes |
+| Row (all) | Slot | Title | Basis | Member | Title key | On the tab | Range, or why hidden |
+|---|---|---|---|---|---|---|---|
+| 1 | 0 | Ambient Lighting Quality | proven | ambientLightingQuality | 0x6896de76 | 1 | 0 to 3 |
+| 2 | 1 | Anisotropic Filtering | proven | anisotropicFiltering | 0x19c1ad65 | 2 | 0 to 4 (NG's bound) |
+| 3 | 2 | Target Frame Rate | proven | desiredFPS | 0x1861e5a6 | hidden | frame pacing: the PS5 holds 30, the game's own frame target; no bound, and a change would work against NG's frame pacing |
+| 4 | 3 | Shadow Quality | proven | directionalShadowQuality | 0x89163eb1 | 3 | 0 to 3 |
+| 5 | 4 | FSR Quality | proven | fsrQuality | 0x0b25dfcf | hidden, unproven | unproven: the upscaler's quality; whether the PS5 build reads it is not known |
+| 6 | 5 | Global Illumination Quality | proven | globalIlluminationQuality | 0x588b587f | 4 | 0 to 3 |
+| 7 | 6 | Quality Preset Level | proven | graphicsQualityPreset | 0x727fc65c | hidden, unproven | unproven: the preset slider that sets the other rows together; whether the PS5 build reads it is not known |
+| 8 | 7 | Hair Quality | proven | hairQuality | 0x3e8c994e | 5 | 0 to 3 |
+| 9 | 8 | Lighting Quality | proven | lightingQuality | 0x3fd45547 | 6 | 0 to 3 |
+| 10 | 9 | Local Shadow Quality | proven | localShadowQuality | 0x82cba269 | 7 | 0 to 3 |
+| 11 | 10 | Mirror Quality | proven | mirrorQuality | 0xb96bda6d | 8 | 0 to 3 |
+| 12 | 11 | Particle Quality | proven | particleQuality | 0x544b440f | 9 | 0 to 3 |
+| 13 | 12 | Reflection Quality | proven | reflectionQuality | 0xcd676af6 | 10 | 0 to 3 |
+| 14 | 13 | Subsurface Scattering Quality | proven | subsurfaceScatterQuality | 0xfa0f3db5 | 11 | 0 to 2 |
+| 15 | 14 | TAA | proven | taa | 0x949a6d1e | 12 | 0 to 2 |
+| 16 | 15 | Tessellation Quality | proven | tessellation | 0x0f986bb4 | 13 | 0 to 3 |
+| 17 | 16 | Texture Quality | proven | textureQuality | 0x78f76acc | 14 | 0 to 3 |
+| 18 | 17 | Volumetrics Quality | proven | volumetricsQuality | 0x893e9ed3 | 15 | 0 to 4 (NG's bound) |
+| 19 | 18 | Water Quality | proven | waterQuality | 0xc43d3b9f | 16 | 0 to 4 (NG's bound) |
+| 20 | 19 | Asynchronous Compute | proven | asyncComputeEnabled | 0xd1ccb6de | hidden | frame pacing: the PS5 holds 1 (on); the GPU's work order, not a picture setting, and a change may cost frame time |
+| 21 | 20 | Alpha Transmission Quality | proven | alphaTransmission | 0x21ea1218 | 17 | 0 to 3 |
+| 22 | 21 | Ray Tracing Quality | proven | bvhQuality | 0x328dc9f4 | 18 | 0 to 3 |
+| 23 | 22 | Damage Models | proven | damageModelsEnabled | 0x29cb2e71 | 19 | Off / On |
+| 24 | 23 | Decal Quality | proven | decalQuality | 0xc527c1e7 | 20 | 0 to 3 |
+| 25 | 24 | Deep Surface Quality | proven | deepsurfaceQuality | 0x32acbb73 | 21 | 0 to 3 |
+| 26 | 25 | DLSS Sharpness | GUESS | ? | 0x053f8e3b | hidden, unproven | unproven: the name is a guess (a sharpness for an upscaler the PS5 does not have) |
+| 27 | 26 | FSR Sharpening | proven | fsrSharpen | 0x1e97cf85 | hidden, unproven | unproven: the upscaler's sharpening; whether the PS5 build reads it is not known |
+| 28 | 27 | Fur Quality | proven | furDisplayQuality | 0x79fb2767 | 22 | 1 to 2 |
+| 29 | 28 | Grass Level of Detail | proven | grassLod | 0x2aa5adda | 23 | 0.5 to 1.4, step 0.1 |
+| 30 | 29 | Hair Shading Quality | GUESS | ? | 0xf77d32f9 | hidden, unproven | unproven: the name is a guess |
+| 31 | 30 | Hair Physics Quality | proven | hairSimulationQuality | 0x8df88222 | 24 | 0 to 3 |
+| 32 | 31 | Geometry Level of Detail | proven | lodScale | 0xb95fc799 | 25 | 0.75 to 1.0, step 0.05 |
+| 33 | 32 | Texture Streaming Quality | proven | textureStreamingQuality | 0x00000000 | hidden | no title (title key 0) |
+| 34 | 33 | Sample Count | GUESS | ? | 0x00000000 | hidden | no title (title key 0), and the name is a guess |
+| 35 | 34 | Motion Blur | proven | motionBlur | 0xd6ce6581 | 26 | Off / On |
+| 36 | 35 | Particle Lighting Quality | proven | particleLightingQuality | 0x4d021b51 | 27 | 0 to 3 |
+| 37 | 36 | Character Max Texture Quality | proven | pedMaxTextureQuality | 0x00000000 | hidden | no title (title key 0) |
+| 38 | 37 | Player Max Texture Quality | GUESS | ? | 0x00000000 | hidden | no title (title key 0), and the name is a guess |
+| 39 | 38 | Parallax Occlusion Mapping Quality | proven | POMQuality | 0x601b87d8 | 28 | 0 to 3 |
+| 40 | 39 | Ray-Traced Sun Shadows | proven | rtDirectionalShadows | 0x1501c237 | 29 | 0 to 3 |
+| 41 | 40 | Ray-Traced Local Shadows | proven | rtLocalShadows | 0x24e6fd43 | 30 | 0 to 3 |
+| 42 | 41 | Ray-Traced LOD Light Shadows | proven | rtLODLightShadows | 0x7eb728dd | 31 | Off / On |
+| 43 | 42 | Ray-Traced Dynamic Shadows | proven | rtDynamicShadows | 0x8ef0e277 | 32 | Off / On |
+| 44 | 43 | Resolution Scale Mode | proven | scalingMode | 0x0bf61c5c | hidden, unproven | unproven: the upscaler's mode, 16 options with no names |
+| 45 | 44 | Scattering Volume Quality | proven | scatteringVolumeQuality | 0x75c70485 | 33 | 0 to 3 |
+| 46 | 45 | Alpha Shadow Quality | proven | shadowAlphaShadowQuality | 0xe0b5f504 | 34 | 0 to 2 |
+| 47 | 46 | Contact Shadows | GUESS | ? | 0xe79c3f8f | hidden, unproven | unproven: the name is a guess |
+| 48 | 47 | Grass Shadows | proven | shadowGrassShadows | 0x2282abf1 | 35 | 0 to 2 |
+| 49 | 48 | Long Shadows | proven | shadowLongShadows | 0xe0fd16f8 | 36 | Off / On |
+| 50 | 49 | Particle Shadows | proven | shadowParticleShadows | 0x6834d987 | 37 | Off / On |
+| 51 | 50 | Soft Shadows | proven | shadowSoftShadows | 0x73c258a0 | 38 | 0 to 3 |
+| 52 | 51 | Sharpening | proven | sharpenEnabled | 0x00000000 | hidden | no title (title key 0) |
+| 53 | 52 | TAA Sharpening | proven | sharpenIntensity | 0x9fc86f40 | 39 | 0.0 to 4.0, step 0.05 |
+| 54 | 53 | Terrain Quality | proven | terrainQuality | 0x9c47ea42 | 40 | 0 to 3 |
+| 55 | 54 | Terrain Shadow Quality | proven | terrainShadowQuality | 0x0a002f12 | 41 | 0 to 3 |
+| 56 | 55 | Tree Quality | proven | treeQuality | 0xba2b2657 | 42 | 0 to 3 |
+| 57 | 56 | Tree Tessellation | proven | treeTessellationEnabled | 0xa1783cb0 | 43 | Off / On |
+| - | 57 | Imposter Quality | proven | imposterQuality | 0x00000000 | hidden by the game | the game's own visibility rule hides it on PS5 |
+| 58 | 58 | Vehicle LOD Bias | proven | vehicleLodBias | 0x479c9364 | 44 | 0.0 to 1.0, step 0.1 |
+| 59 | 59 | Volumetric Lighting Quality | proven | volumetricsLightingQuality | 0xaadb87cf | 45 | 0 to 3 |
+| 60 | 60 | Volumetric Raymarch Quality | proven | volumetricsRaymarchQuality | 0x8a446cc3 | 46 | 0 to 3 |
+| 61 | 61 | Unlocked Volumetric Raymarch Resolution | GUESS | ? | 0xdaf15de8 | hidden, unproven | unproven: the name is a guess |
+| 62 | 62 | Water Lighting Quality | proven | waterLightingQuality | 0x0bd3a384 | 47 | 0 to 3 |
+| 63 | 63 | Water Reflection Resolution X | proven | waterReflectionResX | 0x00000000 | hidden | no title (title key 0), and 4097 steps |
+| 64 | 64 | Water Reflection Resolution Y | proven | waterReflectionResY | 0x00000000 | hidden | no title (title key 0), and 4097 steps |
+| 65 | 65 | Water Screen-Space Reflections | proven | waterReflectionSSR | 0x5e402366 | 48 | Off / On |
+| 66 | 66 | Water Reflection Quality | proven | waterReflectionQuality | 0x24cb1f6c | 49 | 0 to 2 |
+| 67 | 67 | Water Refraction Quality | proven | waterRefractionQuality | 0x3df56743 | 50 | 0 to 2 |
+| 68 | 68 | Water Physics Quality | proven | waterSimulationQuality | 0xd5c4a187 | 51 | 0 to 3 |
+| 69 | 69 | Water Surface Simulation | proven | waterSurfaceWaveSimQuality | 0x4b91c0f1 | 52 | 1 to 2 |
+| 70 | 70 | Water Tessellation Quality | proven | waterTessellationQuality | 0xca83aa05 | 53 | 0 to 2 |
+| 71 | 71 | World Height Shadow Quality | proven | worldHeightShadowQuality | 0xac7dca88 | 54 | 0.0 to 1.0, step 0.1 |
+| 72 | 72 | Map MSAA | proven | mapMSAA | 0x978155a1 | 55 | Off / On |
+| 73 | 73 | Graphics Adapter | proven | adapterIndex | 0xff7f05de | hidden | PC only: the graphics card, no bound |
+| 74 | 74 | Output Monitor | proven | outputIndex | 0x51b058b3 | hidden | PC only: the monitor, no bound |
+| 75 | 75 | Triple Buffering | proven | tripleBuffered | 0x43998925 | hidden | frame pacing: triple buffering, how frames wait for the output; a change would work against NG's frame pacing |
+| 76 | 76 | V-Sync | proven | vSync | 0xfb0e70c2 | hidden | frame pacing: V-Sync, the PS5 holds 2 (likely half rate); no bound, and a change would work against NG's frame pacing |

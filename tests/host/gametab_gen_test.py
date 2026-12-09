@@ -24,6 +24,10 @@
     the text piece run on its bytes (a small reader of objdump's lines): every key of the list gets its object, a
     key not in it goes on to the game's code, the menu block's keys only while MENU is set; the instructions it
     takes per lookup counted; with GRAPHICS_TITLES_JSON=<work/reports/graphics-titles.json>: the table is the JSON's
+  - which rows that tab shows: only the allowed ones (ALLOWED_SHOWN, none of NEVER_SHOWN), each with a title and a
+    range of few steps; the hidden rows leave the page by the game's words of route PRUNE, each where graphics_titles.py
+    has it; NG's attribute objects (one per row hidden or bounded) as the member add reads them, and run on the PC:
+    NG's answer only where it is given, every other question to the game's object; what the plan refuses
   - with VIPATCH_DIR=<VI-Patch tree>: the same reader decodes VI-Patch's own tab from its src/patches.h (array
     g_names) - the layouts NG writes are the ones VI-Patch's working tab has (that part is marked as derived from it)
 
@@ -58,18 +62,19 @@ def parse_c(path):
     chunks = []
     body = s[s.index("chunks[] = {"):]
     body = body[:body.index("};")]
-    chunk = r"\{ (0x[0-9a-f]+), (\d+), NG_GT_(\w+), NG_GT_(\w+), (\d+), (\d+), (\d+), (\w+), (\w+), (\w+), (\w+), (\w+), (\w+), (\d+), (\w+) \}"
+    chunk = r"\{ (0x[0-9a-f]+), (\d+), NG_GT_(\w+), NG_GT_(\w+), (\d+), (\d+), (\d+), (\w+), (\w+), (\w+), (\w+), (\w+), (\w+), (\d+), (\w+)(?:, (\d+), (\w+))? \}"
     for m in re.finditer(chunk, body):
-        at, n, kind, route, _, _, _, was, now, ptrs, cptrs, rels, other, _, mptrs = m.groups()
+        at, n, kind, route, np, _, _, was, now, ptrs, cptrs, rels, other, _, mptrs, nw, wptrs = m.groups()
         chunks.append(dict(at=int(at, 16), bytes=int(n), kind=kind, route=route, was=arrays.get(was), now=arrays[now],
                            ptrs=arrays.get(ptrs, []), cptrs=arrays.get(cptrs, []), rels=arrays.get(rels, []),
-                           other=arrays.get(other), mptrs=arrays.get(mptrs, [])))
+                           other=arrays.get(other), mptrs=arrays.get(mptrs, []), wptrs=arrays.get(wptrs, [])))
+        expect(len(chunks[-1]["ptrs"]) == int(np) and len(chunks[-1]["wptrs"]) == int(nw or 0), f"chunk {at}: pointer counts")
     menu_chunks = []
     if "menu_chunks[] = {" in s:
         body = s[s.index("menu_chunks[] = {"):]
         body = body[:body.index("};")]
         for m in re.finditer(chunk, body):
-            at, n, kind, route, _, _, _, was, now, ptrs, cptrs, rels, other, _, mptrs = m.groups()
+            at, n, kind, route, _, _, _, was, now, ptrs, cptrs, rels, other, _, mptrs, _, _ = m.groups()
             menu_chunks.append(dict(at=int(at, 16), bytes=int(n), kind=kind, route=route, was=arrays.get(was),
                                     now=arrays[now], ptrs=arrays.get(ptrs, []), cptrs=arrays.get(cptrs, []),
                                     rels=arrays.get(rels, []), mptrs=arrays.get(mptrs, [])))
@@ -244,7 +249,7 @@ def main():
 
     # the second tab (menu_graphics = 1): the game's words, each written only where the game's bytes are read: one data
     # word while the game runs (the first Graphics structure off the page), one code patch at the launch stop (the pool)
-    game_words = [c for c in chunks if c["kind"] == "GAME"]
+    game_words = [c for c in chunks if c["kind"] == "GAME" and c["route"] != "PRUNE"]
     expect([(c["at"], c["was"], c["now"], c["route"]) for c in game_words] ==
            [(a, was, now, "GRAPHICS") for a, was, now in game["GRAPHICS_OFF"]] +
            [(a, was, now, "CAPACITY") for a, was, now in game["POOL_GROW"]], "the game's words as gametab.py has them")
@@ -252,9 +257,9 @@ def main():
            [(0xAB99510, bytes.fromhex("2dca627a"), bytes(4), "GRAPHICS"),
             (0x2BAF356, bytes.fromhex("0f45d8"), bytes.fromhex("8d1c5b"), "CAPACITY")],
            "the first Graphics structure's page word, Graphics to 0; the pool maker's cmovne ebx,eax to lea ebx,[rbx+rbx*2]")
-    expect(all(c["route"] not in ("GRAPHICS", "CAPACITY") or c["kind"] == "GAME" for c in chunks),
+    expect(all(c["route"] not in ("GRAPHICS", "CAPACITY", "PRUNE") or c["kind"] == "GAME" for c in chunks),
            "only the game's words wait for the second tab")
-    for c in game_words:
+    for c in [c for c in chunks if c["kind"] == "GAME"]:
         lo, hi = c["at"], c["at"] + c["bytes"]
         expect(not any(a < hi and lo < b for a, b in places), f"game word {lo:#x} outside NG's places")
         expect((c["route"] == "CAPACITY") == (hi <= 0x8F69300), f"game word {lo:#x}: the pool's patch is in the code")
@@ -481,6 +486,7 @@ def main():
     check_refusals(tool, table, gamedir, game)
     check_borrowed(tool, toolpath, table, gamedir, game, vi)
     check_graphics(tool, table, gamedir, gt, want_texts, want_gtexts, want_rows, game)
+    check_prune(tool, table, gamedir, gt, game, vi, chunks, mem, cave)
 
     vdir = os.environ.get("VIPATCH_DIR")
     if vdir:
@@ -513,7 +519,7 @@ def text_piece_lines(code, at):
         op, _, args = text.strip().partition(" ")
         args = [a.strip() for a in args.strip().split(",")] if args.strip() else []
         target = int(note.split()[0], 16) if note.strip() else None
-        if op.startswith("j") and args:
+        if op.startswith("j") and args and re.fullmatch(r"(0x)?[0-9a-f]+", args[0]):  # not a jump through memory
             target = int(args[0], 16)
         found.append((int(m.group(1), 16), op, args, target))
     return {a: (op, args, t, found[i + 1][0] if i + 1 < len(found) else None) for i, (a, op, args, t) in enumerate(found)}
@@ -639,6 +645,28 @@ def check_text_piece(mem, at, code, th, keys, consts, vi, want_table):
             f"(a scan of the list one key at a time: about {5 * len(keys) + 14})")
 
 
+def range_text(rng):
+    """a shown row's range as docs/GRAPHICS_TITLES.md writes it"""
+    widget, lo, hi, step, who = rng
+    t = "Off / On" if widget == "toggle" else f"{lo} to {hi}" + (f", step {step}" if widget == "float" else "")
+    return t + (" (NG's bound)" if who == "ng" else "")
+
+
+def doc_line(r, plan):
+    """the line of docs/GRAPHICS_TITLES.md's table "Every row" for the row r of GRAPHICS_TITLES"""
+    shown = {s: (row, rng) for s, row, _, rng in plan["shown"]}
+    hidden = {s: why for s, _, why in plan["hidden"]}
+    s = r[1]
+    if s in shown:
+        tab, what = str(shown[s][0]), range_text(shown[s][1])
+    elif s in hidden:
+        tab, what = "hidden, unproven" if hidden[s].startswith("unproven") else "hidden", hidden[s]
+    else:
+        tab, what = "hidden by the game", "the game's own visibility rule hides it on PS5"
+    return (f"| {r[0] if r[0] is not None else '-'} | {s} | {r[3]} | {'GUESS' if not r[4] else 'proven'} | "
+            f"{r[5] or '?'} | {r[2]:#010x} | {tab} | {what} |")
+
+
 def check_graphics(tool, table, gamedir, gt, want_texts, want_gtexts, want_rows, game):
     """the titles of the tab "FGNG Graphics": the table, its texts, what the generator refuses"""
     joaat, text_key = tool["joaat"], tool["text_key"]
@@ -662,9 +690,9 @@ def check_graphics(tool, table, gamedir, gt, want_texts, want_gtexts, want_rows,
     # the docs name every guess
     doc = os.path.join(gamedir, "../../docs/GRAPHICS_TITLES.md")
     text = open(doc).read() if os.path.exists(doc) else ""
+    plan = tool["graphics_plan"](gt, game, runpy.run_path(os.path.join(gamedir, "gametab_vipatch.py")), joaat(game["PAGE_KEY"]))
     for r in G:
-        expect(f"| {r[0] if r[0] is not None else 'hidden'} | {r[1]} | {r[3]} | {'GUESS' if not r[4] else 'proven'} |" in text,
-               f"docs/GRAPHICS_TITLES.md: slot {r[1]} as the table has it")
+        expect(doc_line(r, plan) in text, f"docs/GRAPHICS_TITLES.md: slot {r[1]} as the table has it: {doc_line(r, plan)}")
     # what the generator does with made-up tables
     gt_of = lambda titles, options=None: dict(GRAPHICS_TITLES=titles, GRAPHICS_OPTION_TEXTS=options or {})
     f = tool["graphics_texts_of"]
@@ -702,6 +730,214 @@ def check_graphics(tool, table, gamedir, gt, want_texts, want_gtexts, want_rows,
                  j["member_name"]) for j in J]
         expect(want == [tuple(r) for r in G], "graphics titles: the table is the JSON's, row by row")
         print(f"note: graphics titles checked against {os.path.basename(jp)} ({len(J)} rows)")
+
+
+# The rows the tab "FGNG Graphics" may show: renderer settings the game ships on PS5 with a bound (the owner's decision
+# of 2026-12-09: only rows of use on a PS5, each with a sane range). Any other row on the tab fails this test.
+ALLOWED_SHOWN = {
+    "ambientLightingQuality", "anisotropicFiltering", "directionalShadowQuality", "globalIlluminationQuality",
+    "hairQuality", "lightingQuality", "localShadowQuality", "mirrorQuality", "particleQuality", "reflectionQuality",
+    "subsurfaceScatterQuality", "taa", "tessellation", "textureQuality", "volumetricsQuality", "waterQuality",
+    "alphaTransmission", "bvhQuality", "damageModelsEnabled", "decalQuality", "deepsurfaceQuality", "furDisplayQuality",
+    "grassLod", "hairSimulationQuality", "lodScale", "motionBlur", "particleLightingQuality", "POMQuality",
+    "rtDirectionalShadows", "rtLocalShadows", "rtLODLightShadows", "rtDynamicShadows", "scatteringVolumeQuality",
+    "shadowAlphaShadowQuality", "shadowGrassShadows", "shadowLongShadows", "shadowParticleShadows", "shadowSoftShadows",
+    "sharpenIntensity", "terrainQuality", "terrainShadowQuality", "treeQuality", "treeTessellationEnabled",
+    "vehicleLodBias", "volumetricsLightingQuality", "volumetricsRaymarchQuality", "waterLightingQuality",
+    "waterReflectionSSR", "waterReflectionQuality", "waterRefractionQuality", "waterSimulationQuality",
+    "waterSurfaceWaveSimQuality", "waterTessellationQuality", "worldHeightShadowQuality", "mapMSAA",
+}
+# Rows that must never show on a PS5: PC only, upscaler choices, no bound of their own
+NEVER_SHOWN = {"adapterIndex", "outputIndex", "tripleBuffered", "vSync", "desiredFPS", "graphicsQualityPreset",
+               "asyncComputeEnabled", "fsrQuality", "fsrSharpen", "scalingMode", "waterReflectionResX", "waterReflectionResY"}
+
+
+def check_prune(tool, table, gamedir, gt, game, vi, chunks, mem, cave):
+    """the tab "FGNG Graphics" shows only the allowed rows, each with a range; the hidden rows leave the page by the
+    game's own words (route PRUNE), and NG's objects answer as the game's member add reads them and pass every other
+    question on to the game's object (the code run on the PC when it may be)"""
+    joaat = tool["joaat"]
+    G = {r[1]: r for r in gt["GRAPHICS_TITLES"]}
+    plan = tool["graphics_plan"](gt, game, vi, joaat(game["PAGE_KEY"]))
+    shown = {s: rng for s, _, _, rng in plan["shown"]}
+    hidden = {s for s, _, _ in plan["hidden"]}
+    names = {G[s][5] for s in shown}
+    expect(names <= ALLOWED_SHOWN and len(shown) == len(names) == 55, "graphics rows: only the allowed rows are shown, 55")
+    expect(not names & NEVER_SHOWN, "graphics rows: no PC-only, upscaler or unbounded row shown")
+    expect(all(G[s][2] and G[s][4] for s in shown), "graphics rows: every row shown has a title key and a proven name")
+    expect(sorted(list(shown) + list(hidden) + [57]) == list(range(77)), "graphics rows: every slot shown, hidden or the game's")
+    expect([row for _, row, _, _ in plan["shown"]] == list(range(1, 56)) and
+           [s for s, _, _, _ in plan["shown"]] == sorted(shown), "graphics rows: numbered on the tab in the pool's order")
+    for s, (widget, lo, hi, step, who) in shown.items():
+        n = round((hi - lo) / step)
+        expect(lo < hi and step > 0 and 1 <= n <= gt["RANGE_STEPS_MAX"], f"graphics row {s}: a bounded range")
+        expect(widget != "toggle" or (lo, hi, step) == (0, 1, 1), f"graphics row {s}: a toggle is Off / On")
+    # the rows the console saw without a bound (pool +0x70 = 0xFFFFFFFF) or with a value above it: hidden, or NG's bound
+    for s in (1, 2, 73, 74, 76):
+        expect(s in hidden or shown[s][4] == "ng", f"graphics row {s}: unbounded on the console, so hidden or bounded by NG")
+    expect(shown[17][1:3] == (0, 4) and shown[18][1:3] == (0, 4) and shown[1][1:3] == (0, 4),
+           "graphics rows: volumetrics and water reach the PS5's level 4; anisotropic filtering 0 to 4")
+    # the words: as graphics_titles.py has them, each written only where the game's bytes are read
+    pr = [c for c in chunks if c["route"] == "PRUNE"]
+    expect(len(pr) == len(plan["words"]) == 21 and all(c["kind"] == "GAME" for c in pr), "graphics rows: 21 words")
+    nobody = plan["nobody"]
+    expect(nobody == joaat(gt["NOBODY_PAGE_KEY"]) and nobody and nobody not in game["GAME_PAGES"] and
+           nobody != vi["VIPATCH_PAGE"] and nobody != joaat(game["PAGE_KEY"]), "graphics rows: a page id no page has")
+    gp = struct.pack("<I", game["GRAPHICS_PAGE"])
+    pages = [c for c in pr if c["bytes"] == 4 and c["was"] == gp]
+    expect(sorted(c["at"] for c in pages) == [0xAB98B34, 0xAB98B8C, 0xAB98BEC, 0xAB99520] and
+           all(c["now"] == struct.pack("<I", nobody) and not c["ptrs"] and not c["wptrs"] for c in pages),
+           "graphics rows: four page words, the Graphics page to a page no page has")
+    imax = sorted((c["at"], c["was"], c["now"]) for c in pr if c["bytes"] == 4 and c["was"] != gp)
+    expect(imax == [(0xAB98DA0, struct.pack("<I", 3), struct.pack("<I", 4)), (0xAB98DC8, struct.pack("<I", 2), struct.pack("<I", 4))],
+           "graphics rows: two level bounds, 3 and 2 to 4")
+    swaps = [c for c in pr if c["bytes"] == 8]
+    expect(len(swaps) == 15 and all(c["ptrs"] == [0] for c in swaps), "graphics rows: 15 attribute pointers, NG's into its data")
+    lines = [c["at"] % 64 for c in swaps]
+    expect(all(o <= 56 for o in lines), "graphics rows: no pointer write crosses a cache line")
+    by_d = {d: (s, obj) for s, (d, obj) in gt["GRAPHICS_ATTR"].items()}
+    by_d.update({d: (s, obj) for s, (d, obj, _) in gt["GRAPHICS_ANSWERS"].items()})
+    words = gt["ATTRIBUTE_WORDS"]
+    ask = BASE + gt["GRAPHICS_PAGE_ASK_RET"]
+    expect(gt["GRAPHICS_PAGE_ASK_RET"] == 0x52C00C0, "graphics rows: the member add's page question returns to 0x52C00C0")
+    vts, lists = set(), {}
+    for c in swaps:
+        s, obj = by_d.get(c["at"], (None, None))
+        expect(s is not None and c["was"] == struct.pack("<Q", obj) and c["wptrs"] == ([0] if obj else []),
+               f"graphics rows: pointer {c['at']:#x}: the game's object, with the base added unless 0")
+        o = struct.unpack("<Q", c["now"])[0]  # NG's object, an offset from the base (the image here is kept by offset)
+        vts.add(mem.q(o) - BASE)
+        expect(mem.q(o + 8) == (BASE + obj if obj else 0), f"graphics rows: {c['at']:#x}: NG's object names the game's")
+        said, e = [], mem.q(o + 16) - BASE
+        while mem.q(e) and len(said) < 8:
+            said.append((mem.u32(mem.q(e) - BASE), mem.q(e) - BASE, mem.rd(mem.q(e + 8) - BASE, 8), mem.q(e + 16)))
+            e += 24
+        lists.setdefault(mem.q(o + 16), said)
+        if s in hidden:
+            expect(said == [(0, words["page"], struct.pack("<II", nobody, nobody), ask)],
+                   f"graphics row {s}: NG answers only the member add's page question, with a page no page has")
+        else:
+            expect(s == 1 and s in shown, "graphics rows: NG's own answers only for anisotropic filtering")
+            expect(said == [(0, words[n], struct.pack("<II", v, 0), 0) for n, v in (("umin", 0), ("umax", 4), ("ustep", 1))],
+                   "graphics rows: anisotropic filtering: NG answers the u32 bound 0 to 4, step 1, for every caller")
+    expect(len(lists) == 2, "graphics rows: the hidden rows share one list of answers")
+    expect(len(vts) == 1, "graphics rows: one table of functions for NG's objects")
+    vt = vts.pop() if len(vts) == 1 else 0
+    entry = [mem.q(vt + 8 * j) - BASE for j in range(3)]
+    expect(all(cave[0] <= x < cave[1] for x in entry), "graphics rows: NG's objects' table: has, get, count in the code")
+    if all(cave[0] <= x < cave[1] for x in entry):
+        run_objects(mem.rd(cave[0], cave[1] - cave[0]), [x - cave[0] for x in entry])
+    # what the plan refuses, with the real table changed
+    def plan_of(**changes):
+        g = dict(gt)
+        g.update(changes)
+        return lambda: tool["graphics_plan"](g, game, vi, joaat(game["PAGE_KEY"]))
+    sh, hi_ = dict(gt["GRAPHICS_SHOWN"]), dict(gt["GRAPHICS_HIDDEN"])
+    expect(not refused(plan_of()), "graphics rows: the real table taken")
+    for what, ch in (("a slot shown and hidden", dict(GRAPHICS_SHOWN=sh | {2: ("level", 0, 3, 1, "game")})),
+                     ("a slot in neither", dict(GRAPHICS_SHOWN={k: v for k, v in sh.items() if k != 0})),
+                     ("a row of title key 0 shown", dict(GRAPHICS_SHOWN=sh | {32: ("level", 0, 3, 1, "game")},
+                                                         GRAPHICS_HIDDEN={k: v for k, v in hi_.items() if k != 32},
+                                                         GRAPHICS_ATTR={k: v for k, v in gt["GRAPHICS_ATTR"].items() if k != 32})),
+                     ("4096 steps", dict(GRAPHICS_SHOWN=sh | {0: ("level", 0, 4096, 1, "game")})),
+                     ("a range that is none", dict(GRAPHICS_SHOWN=sh | {0: ("level", 3, 3, 1, "game")})),
+                     ("NG's bound without NG's word", dict(GRAPHICS_SHOWN=sh | {0: ("level", 0, 4, 1, "ng")})),
+                     ("the game's bound with NG's word", dict(GRAPHICS_IMAX=gt["GRAPHICS_IMAX"] | {0: (0xAB98000, 3, 3)})),
+                     ("a hidden row with no way off the page", dict(GRAPHICS_ATTR={k: v for k, v in gt["GRAPHICS_ATTR"].items() if k != 19})),
+                     ("a hidden row with two ways off", dict(GRAPHICS_OWN_PAGE=gt["GRAPHICS_OWN_PAGE"] | {19: 0xAB98000})),
+                     ("a hidden row also bounded", dict(GRAPHICS_IMAX=gt["GRAPHICS_IMAX"] | {2: (0xAB98000, 3, 4)})),
+                     ("NG's page answer for every caller",
+                      dict(GRAPHICS_ANSWERS={1: (0xAB75826, 0xAB754B0, gt["GRAPHICS_ANSWERS"][1][2] | {"page": 0})})),
+                     ("answers whose bound is not the row's", dict(GRAPHICS_ANSWERS={1: (0xAB75826, 0xAB754B0, gt["GRAPHICS_ANSWERS"][1][2] | {"umax": 9})})),
+                     ("answers for a member with no object of the game's", dict(GRAPHICS_ANSWERS={1: (0xAB75826, 0, gt["GRAPHICS_ANSWERS"][1][2])})),
+                     ("a hidden row with no return address for the page question", dict(GRAPHICS_PAGE_ASK_RET=None)),
+                     ("a pointer across a cache line", dict(GRAPHICS_ATTR=gt["GRAPHICS_ATTR"] | {19: (0xAB7623B, 0xAB75C68)})),
+                     ("a page id of the game's", dict(NOBODY_PAGE_KEY="Graphics"))):
+        expect(refused(plan_of(**ch)), f"graphics rows: refused: {what}")
+    # the whole build refuses two words in one place
+    if all(shutil.which(t) for t in ("clang", "ld.lld", "llvm-objcopy", "llvm-nm")):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("gametab.py", "gametab_vipatch.py", "gametab_caves.S", "graphics_titles.py"):
+                shutil.copy(os.path.join(gamedir, name), d)
+            with open(os.path.join(d, "graphics_titles.py"), "a") as fh:
+                fh.write("\nGRAPHICS_ATTR = {**GRAPHICS_ATTR, 25: (0xAB7620F, 0xAB75CA0)}\n")
+            expect(refused(lambda: tool["build"](table, d)), "graphics rows: the build refuses two words in one place")
+
+
+def run_objects(code, entry):
+    """NG's attribute objects (code ovr_has, ovr_get, ovr_count) run on the PC, on made-up objects: NG's answer only for
+    its attribute (and, for an answer with a return address, only for a call that returns there); every other question
+    goes to the game's object with this = the game's object and every argument register as it came; no game object:
+    nothing answered. Only on an x86-64 PC that lets the test run code"""
+    import ctypes
+    import mmap
+    import platform
+    if platform.machine() not in ("x86_64", "AMD64"):
+        print("note: not an x86-64 PC: NG's attribute objects are not run")
+        return
+    try:
+        buf = mmap.mmap(-1, len(code) + 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
+    except (OSError, ValueError, AttributeError):
+        print("note: no page that may run code: NG's attribute objects are not run")
+        return
+    has_at, get_at, count_at = entry
+    # after the code: a ret, then two pieces that call has or get so that it returns to that ret (the "member add")
+    land = len(code)
+    thunk = bytearray(code) + b"\xc3"
+    pieces = {}
+    for name, to in (("has", has_at), ("get", get_at)):
+        pieces[name] = len(thunk)
+        here = len(thunk)
+        thunk += b"\x48\x8d\x05" + struct.pack("<i", land - (here + 7)) + b"\x50"  # lea rax, [rip + ret]; push rax
+        thunk += b"\xe9" + struct.pack("<i", to - (len(thunk) + 5))                     # jmp to has or get
+    buf.write(bytes(thunk))
+    base = ctypes.addressof(ctypes.c_char.from_buffer(buf))
+    F = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint64,
+                         ctypes.c_uint64, ctypes.c_uint64)
+    fn = {n: F(base + a) for n, a in (("has", has_at), ("get", get_at), ("count", count_at))}
+    fn["has_member_add"], fn["get_member_add"] = F(base + pieces["has"]), F(base + pieces["get"])
+    seen = []
+
+    def game_fn(what, answer):
+        def f(this, name, a3, a4, a5, a6):
+            seen.append((what, this, name, a3, a4, a5, a6))
+            return answer
+        return F(f)
+    game_fns = [game_fn("has", 0x01), game_fn("get", 0xA11), game_fn("count", 9)]
+    game_vt = (ctypes.c_uint64 * 3)(*[ctypes.cast(f, ctypes.c_void_p).value for f in game_fns])
+    game_obj = (ctypes.c_uint64 * 1)(ctypes.addressof(game_vt))
+    names = (ctypes.c_uint32 * 2)(0x1234, 0x5678)
+    answer = (ctypes.c_uint32 * 2)(0xCAFE, 0xCAFE)
+    land_at = base + land
+    keep = []
+
+    def ng_obj(game, ret):
+        said = (ctypes.c_uint64 * 4)(ctypes.addressof(names), ctypes.addressof(answer), ret, 0)
+        o = (ctypes.c_uint64 * 3)(0, game, ctypes.addressof(said))
+        keep.append((said, o))
+        return ctypes.addressof(o)
+    args = (0x3333, 0x4444, 0x5555, 0x6666)
+    for game, ret in ((ctypes.addressof(game_obj), land_at), (ctypes.addressof(game_obj), 0), (0, land_at)):
+        o = ng_obj(game, ret)
+        other = ctypes.addressof(names) + 4
+        for call, name, want_ng in (("get", 0x1234, not ret), ("get_member_add", 0x1234, True), ("has", 0x1234, not ret),
+                                    ("has_member_add", 0x1234, True), ("get", 0x5678, False), ("has", 0x5678, False),
+                                    ("get_member_add", 0x5678, False), ("count", 0, False)):
+            del seen[:]
+            got = fn[call](o, name, *args)
+            what = call.split("_")[0]
+            if want_ng:
+                expect(not seen and got & (0xFF if what == "has" else ~0) == (1 if what == "has" else ctypes.addressof(answer)),
+                       f"NG's attribute object: {call} {name:#x} (return address {'set' if ret else 'none'}): NG's answer")
+            elif game:
+                expect(seen == [(what, game, name & 0xFFFFFFFF, *args)] and got == dict(has=1, get=0xA11, count=9)[what],
+                       f"NG's attribute object: {call} {name:#x}: the game's object, with every register as it came")
+            else:
+                expect(not seen and got & (0xFF if what == "has" else ~0) == 0,
+                       f"NG's attribute object: {call} {name:#x} with no game object: nothing")
+        del other
+    del fn, game_fns
+    buf.close()
 
 
 def check_order(table, rows, want_rows, consts, game):

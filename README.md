@@ -195,7 +195,14 @@ found: `game_menu_pool=` (how many rows the pool holds, how many are in use, and
 and `game_menu_graphics=` (off, waiting and why, on with the whole page or without the larger structure, refused and
 why, or turned off and why; how often the page was built and how many rows it took).
 The game's PS5 text data has no titles for that page's rows: NG gives them English titles (`docs/GRAPHICS_TITLES.md`
-lists them and which ones are guesses; seven rows whose title key is 0 stay blank).
+lists them and which ones are guesses).
+The tab shows only the 55 rows of that page that are of use on a PS5, each with a range it stops at (the owner's
+decision of 2026-12-09). The other 21 leave the page each time the loader turns the tab on: PC-only rows (Graphics
+Adapter, Output Monitor), the PS5's own frame pacing (Target Frame Rate, V-Sync, Triple Buffering, Asynchronous
+Compute), Quality Preset Level, the seven rows with no title, the upscaler's rows and the rows whose name is a guess.
+A hidden setting keeps the value the game gives it; only the page leaves it out. Anisotropic Filtering, Volumetrics
+Quality and Water Quality get a range of 0 to 4 from NG. `docs/GRAPHICS_TITLES.md` lists every row, shown or hidden,
+why, and its range. The debug build's switch `menu_graphics_all=1` brings every row back for console probes.
 
 The loader adds the rows at the game's start, all or none. It adds nothing, and `status.txt` (`game_menu=`) says why,
 when a place is not as the game ships it: VI-Patch's "Unlock hidden settings" is in (it and NG cannot run together),

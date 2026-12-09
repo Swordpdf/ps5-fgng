@@ -262,6 +262,112 @@ def graphics_titles(gamedir):
     return runpy.run_path(p) if os.path.exists(p) else {}
 
 
+def graphics_plan(gt, game, vi, ng_page):
+    """which rows of the tab "FGNG Graphics" show and with what range, which leave the page, and the game's words that
+    do it (games/<game>/graphics_titles.py GRAPHICS_SHOWN, GRAPHICS_HIDDEN and the route tables). Returns dict(
+    shown=[(slot, row on the tab, title, range)], hidden=[(slot, title, why)], words=[dict(slot, at, was, wptrs, now,
+    to)], objects=[(slot, the game's object or 0, [(attribute word, u32 answer, return address or None)])], nobody=page
+    id). A word's `now` is bytes, or None when it is a pointer to NG's object `to` (placed later; `gobj<slot>`). An
+    empty plan when the table has no GRAPHICS_SHOWN"""
+    out = dict(shown=[], hidden=[], words=[], objects=[], nobody=0)
+    if "GRAPHICS_SHOWN" not in gt:
+        return out
+    G = {r[1]: r for r in gt["GRAPHICS_TITLES"]}
+    shown, hidden = gt["GRAPHICS_SHOWN"], gt["GRAPHICS_HIDDEN"]
+    by_game = {s for s, r in G.items() if r[0] is None}
+    steps_max = gt["RANGE_STEPS_MAX"]
+    for s in set(shown) | set(hidden):
+        if s not in G:
+            sys.exit(f"graphics rows: slot {s!r} is not a row of GRAPHICS_TITLES")
+    for s in sorted(G):
+        if (s in shown) + (s in hidden) + (s in by_game) != 1:
+            sys.exit(f"graphics rows: slot {s} must be in exactly one of GRAPHICS_SHOWN, GRAPHICS_HIDDEN or hidden by the game")
+    struct_page = {s: a for a, slots in gt.get("GRAPHICS_STRUCT_PAGE", []) for s in slots}
+    own_page, attr = dict(gt.get("GRAPHICS_OWN_PAGE", {})), dict(gt.get("GRAPHICS_ATTR", {}))
+    imax, answers = dict(gt.get("GRAPHICS_IMAX", {})), dict(gt.get("GRAPHICS_ANSWERS", {}))
+    page_slots = set(gt.get("GRAPHICS_OWN_PAGE_SLOTS", []))
+    gpage = game["GRAPHICS_PAGE"]
+    nobody = joaat(gt["NOBODY_PAGE_KEY"])
+    if not nobody or nobody in game["GAME_PAGES"] or nobody in (ng_page, vi["VIPATCH_PAGE"]):
+        sys.exit("NOBODY_PAGE_KEY: its page id is 0 or a page the game, NG or VI-Patch has")
+    out["nobody"] = nobody
+    # the rows shown: each with a title key and a range of few steps; NG's bound only with NG's word for it
+    row = 0
+    for s in sorted(shown):
+        r, spec = G[s], shown[s]
+        if len(spec) != 5:
+            sys.exit(f"GRAPHICS_SHOWN {s}: (widget, lowest, highest, step, who bounds it)")
+        widget, lo, hi, step, who = spec
+        if not r[2]:
+            sys.exit(f"GRAPHICS_SHOWN {s}: a row with title key 0 would show blank")
+        if widget not in ("level", "list", "toggle", "float") or who not in ("game", "ng"):
+            sys.exit(f"GRAPHICS_SHOWN {s}: widget {widget!r} or bound {who!r} unknown")
+        if widget != "float" and not all(isinstance(x, int) for x in (lo, hi, step)) or widget == "toggle" and \
+                (lo, hi, step) != (0, 1, 1) or not step > 0 or not lo < hi:
+            sys.exit(f"GRAPHICS_SHOWN {s}: {lo}..{hi} step {step} is not a range")
+        if round((hi - lo) / step) > steps_max:
+            sys.exit(f"GRAPHICS_SHOWN {s}: {lo}..{hi} step {step} has more than {steps_max} steps")
+        fix = [x for x in (imax.get(s), answers.get(s)) if x]
+        if who == "ng" and len(fix) != 1 or who == "game" and fix:
+            sys.exit(f"GRAPHICS_SHOWN {s}: a bound of NG's needs one word of NG's for it, the game's bound none")
+        if s in imax and (imax[s][2] != hi or not 0 <= imax[s][1] < imax[s][2]):
+            sys.exit(f"GRAPHICS_IMAX {s}: NG's bound must be the row's highest {hi} and above the game's")
+        if s in answers:
+            v = answers[s][2]
+            if set(v) != {"umin", "umax", "ustep"} or (v["umin"], v["umax"], v["ustep"]) != (lo, hi, step):
+                sys.exit(f"GRAPHICS_ANSWERS {s}: NG answers the u32 bound, and it must be the row's {lo}..{hi} step {step}")
+        row += 1
+        out["shown"].append((s, row, r[3], (widget, lo, hi, step, who)))
+    # the rows hidden: each by exactly one route; none of them also bounded
+    for s in sorted(hidden):
+        routes = (s in struct_page) + (s in own_page) + (s in attr)
+        if routes != 1 or s in imax or s in answers:
+            sys.exit(f"GRAPHICS_HIDDEN {s}: needs exactly one way off the page and no bound of NG's")
+        if not isinstance(hidden[s], str) or not hidden[s]:
+            sys.exit(f"GRAPHICS_HIDDEN {s}: no reason given")
+        if s in own_page and s not in page_slots:
+            sys.exit(f"GRAPHICS_OWN_PAGE {s}: the member has no page word of its own")
+        out["hidden"].append((s, G[s][3], hidden[s]))
+    for s in list(struct_page) + list(own_page) + list(attr) + list(imax) + list(answers):
+        if s not in G or (s in hidden) == (s in imax or s in answers):
+            sys.exit(f"graphics rows: slot {s}: a way off the page is for a hidden row, a bound for a shown one")
+    W = out["words"]
+    for a in sorted(set(struct_page.values())) + sorted(own_page.values()):
+        W.append(dict(slot=None, at=a, was=struct.pack("<I", gpage), wptrs=[], now=struct.pack("<I", nobody), to=None))
+    for s, (a, was, now) in sorted(imax.items()):
+        W.append(dict(slot=s, at=a, was=struct.pack("<I", was), wptrs=[], now=struct.pack("<I", now), to=None))
+    # NG's objects: each passes every question on to the game's object, but for NG's answers. A hidden row's only
+    # answer is its page, a page no page has, and only to the member add's page question (GRAPHICS_PAGE_ASK_RET)
+    ask = gt.get("GRAPHICS_PAGE_ASK_RET")
+    if attr and (not isinstance(ask, int) or not 0 < ask < game["CODE_ORIGIN"]):
+        sys.exit("GRAPHICS_PAGE_ASK_RET: the member add's return address in the game's code is needed to hide a row")
+    for s, (d, obj) in sorted(attr.items()):
+        W.append(dict(slot=s, at=d, was=struct.pack("<Q", obj), wptrs=[0] if obj else [], now=None, to=f"gobj{s}"))
+        out["objects"].append((s, obj, [(vi["PAGE_WORD"], nobody, ask)]))
+    for s, (d, obj, v) in sorted(answers.items()):
+        if not obj:
+            sys.exit(f"GRAPHICS_ANSWERS {s}: the member has no attribute object of the game's")
+        W.append(dict(slot=s, at=d, was=struct.pack("<Q", obj), wptrs=[0], now=None, to=f"gobj{s}"))
+        said = []
+        for name, value in sorted(v.items(), key=lambda x: gt["ATTRIBUTE_WORDS"].get(x[0], 0)):
+            w = gt["ATTRIBUTE_WORDS"].get(name)
+            if not w or name == "page":
+                sys.exit(f"GRAPHICS_ANSWERS {s}: attribute {name!r} is not one NG may answer for every caller")
+            if not isinstance(value, int) or not 0 <= value <= 0xFFFFFFFF:
+                sys.exit(f"GRAPHICS_ANSWERS {s}: attribute {name!r}: one u32")
+            said.append((w, value, None))
+        out["objects"].append((s, obj, said))
+    for w in W:  # an 8-byte pointer stays inside one cache line: the game never reads half of NG's write
+        if w["now"] is None and w["at"] % 64 > 56:
+            sys.exit(f"graphics rows: the pointer at {w['at']:#x} crosses a cache line")
+    return out
+
+
+def answers_name(said):
+    """the data name of one list of NG's answers (graphics_plan objects): rows with the same answers share it"""
+    return "gans_" + "_".join(f"{w:x}_{v:x}_{r or 0:x}" for w, v, r in said)
+
+
 def key_table(texts, gtexts):
     """every text of the image as (u32 key, text), lowest key first: the list the text piece bisects"""
     return sorted([(text_key(k), t) for k, t in texts] + list(gtexts))
@@ -418,7 +524,8 @@ def build(table, gamedir):
     if game["BASE_ROWS"] < 1:
         sys.exit("BASE_ROWS: at least one row in the game's image")
     texts = texts_of(rows, game)
-    gtexts = graphics_texts_of(graphics_titles(gamedir), [text_key(x) for x, _ in texts])
+    gt = graphics_titles(gamedir)
+    gtexts = graphics_texts_of(gt, [text_key(x) for x, _ in texts])
     table = key_table(texts, gtexts)
     sections = sections_of(rows)
     n, k = base_rows(rows, game), len(table)  # n: the rows in the game's image; k: the texts there
@@ -443,6 +550,7 @@ def build(table, gamedir):
     R = vi["ROWREC"]
     if (vi["PAGE_WORD"], R["page"]) not in vi["FIELDS"] or not page:
         sys.exit("internal: the rows' page is not in the field table")
+    plan = graphics_plan(gt, game, vi, page)
 
     # --- the writable places: counters, then the context with its stacks; the values; the row blocks ---
     # the menu block's rows go through the same context; like the image's they carry a page, so the game pushes
@@ -470,6 +578,15 @@ def build(table, gamedir):
              ("text_vt", 8 * vi["TEXT_VTABLE_SLOTS"], 8), ("keys", 4 * keys_p2, 8), ("objects", 16 * k, 8),
              ("strings", len(strings), 8), ("page", 4, 4)]
     items += [(f"rec{i}", vi["ROWREC_BYTES"], 8) for i in range(n)]
+    # the second tab's attribute objects, one per row NG hides or bounds: {NG's table, the game's object, NG's answers};
+    # the answers {word, answer, return address or 0} end with a 0 word, each answer is 8 bytes. Rows with the same
+    # answers share them
+    if plan["objects"]:
+        items += [("ovr_vt", 24, 8)]
+    for said in sorted({tuple(a) for _, _, a in plan["objects"]}, key=answers_name):
+        items += [(answers_name(said), 24 * len(said) + 8, 8), (answers_name(said) + "_v", 8 * len(said), 8)]
+    for slot, _, _ in plan["objects"]:
+        items += [(f"gobj{slot}", 24, 8)]
     at = place_data(items, game["DATA"])
 
     # --- NG's menu block: its layout, as offsets from its start (the loader fills it once the blob has taken it) ---
@@ -583,6 +700,30 @@ def build(table, gamedir):
     img.ptr(at["attr_vt"] + 16, g["attr_slot2"])
     for j in range(vi["TEXT_VTABLE_SLOTS"]):
         img.cptr(at["text_vt"] + 8 * j, origin + (sym["text_get"] if j == vi["TEXT_GET_SLOT"] else sym["text_none"]))
+    # the second tab's objects (code ovr_has, ovr_get, ovr_count): every question NG does not answer goes on to the
+    # game's object. A page answer holds the page id in both u32 (the member add compares both with the page built)
+    if plan["objects"]:
+        for j, f in enumerate(("ovr_has", "ovr_get", "ovr_count")):
+            img.cptr(at["ovr_vt"] + 8 * j, origin + sym[f])
+    for said in sorted({tuple(a) for _, _, a in plan["objects"]}, key=answers_name):
+        lst, val = at[answers_name(said)], at[answers_name(said) + "_v"]
+        for j, (w, value, ret) in enumerate(said):
+            img.ptr(lst + 24 * j, w)
+            img.ptr(lst + 24 * j + 8, val + 8 * j)
+            if ret is None:
+                img.put(lst + 24 * j + 16, bytes(8))
+            else:
+                img.ptr(lst + 24 * j + 16, ret)
+            img.put(val + 8 * j, struct.pack("<II", value, value if w == vi["PAGE_WORD"] else 0))
+        img.put(lst + 24 * len(said), bytes(8))
+    for slot, obj, said in plan["objects"]:
+        o = at[f"gobj{slot}"]
+        img.ptr(o, at["ovr_vt"])
+        if obj:
+            img.ptr(o + 8, obj)
+        else:
+            img.put(o + 8, bytes(8))
+        img.ptr(o + 16, at[answers_name(tuple(said))])
     img.put(at["keys"], b"".join(struct.pack("<I", key) for key, _ in table) + b"\xff" * (4 * (keys_p2 - k)))
     for j in range(k):
         img.ptr(at["objects"] + 16 * j, at["text_vt"])
@@ -655,6 +796,20 @@ def build(table, gamedir):
                 sys.exit(f"game word {a:#x}: the pool's patch is code, the Graphics words are data")
             chunks.append(dict(kind="GAME", at=a, now=now, was=was, ptrs=[], cptrs=[], rels=[], route=route))
             ours.append((a, a + len(now)))
+    # the rows the tab hides and the bounds NG gives (PRUNE): written each time the loader turns the tab on, whole page
+    # or not; a pointer word's `was` holds the game's pointer (wptrs: the loader adds the base, 0 stays 0)
+    for w in plan["words"]:
+        a = w["at"]
+        now = w["now"] if w["now"] is not None else struct.pack("<Q", at[w["to"]])
+        if len(w["was"]) != len(now) or w["was"] == now:
+            sys.exit(f"game word {a:#x}: the game's bytes and NG's must differ and be as long")
+        if any(lo < a + len(now) and a < hi for lo, hi in list(game["DATA"]) + list(game["BSS"]) + ours):
+            sys.exit(f"game word {a:#x}: inside NG's own places or another word of NG's")
+        if a < game["CODE_ORIGIN"]:
+            sys.exit(f"game word {a:#x}: the Graphics words are data")
+        chunks.append(dict(kind="GAME", at=a, now=now, was=w["was"], ptrs=[0] if w["now"] is None else [], cptrs=[],
+                           rels=[], route="PRUNE", wptrs=w["wptrs"]))
+        ours.append((a, a + len(now)))
     if not 0 < game["GRAPHICS_ROWS"] < game["GRAPHICS_ROWS_FULL"] or game["GRAPHICS_MARGIN"] < 0:
         sys.exit("GRAPHICS_ROWS must be above 0 and below GRAPHICS_ROWS_FULL, GRAPHICS_MARGIN not below 0")
     if game["POOL_GROW_TIMES"] < 2:
@@ -670,7 +825,7 @@ def build(table, gamedir):
                                 ptrs=sorted(p - a0 for p in mimg.ptrs if a0 <= p < a1),
                                 mptrs=sorted(p - a0 for p in mimg.mptrs if a0 <= p < a1), cptrs=[], rels=[], was=None,
                                 route="OWN_TAB"))
-    return dict(rows=rows, texts=texts, gtexts=gtexts, table=table, keys_p2=keys_p2, chunks=chunks, game=game, page=page, values=values, calls=calls, tabs=tabs,
+    return dict(rows=rows, texts=texts, gtexts=gtexts, table=table, keys_p2=keys_p2, chunks=chunks, game=game, page=page, plan=plan, values=values, calls=calls, tabs=tabs,
                 gwords=gwords, mwords=mwords, base=n, sections=sections, mtexts=mtexts, menu_chunks=menu_chunks,
                 menu=dict(content=mcontent, rows=m, key0=k0, values=mvalues, blocks=mblocks, recs=mrecs, objects=mobjects,
                           strings=mstrings),
@@ -714,16 +869,17 @@ def emit(m, out, gamedir):
             L += c_bytes(f"was{i}", c["was"])
         if c.get("vipatch") is not None:
             L += c_bytes(f"vip{i}", c["vipatch"])
-        for what in ("ptrs", "cptrs", "rels"):
-            if c[what]:
+        for what in ("ptrs", "cptrs", "rels", "wptrs"):
+            if c.get(what):
                 L.append(f"static const uint16_t {what[:-1]}{i}[{len(c[what])}] = {{ " + ", ".join(str(p) for p in c[what]) + " };")
     L.append("")
     L.append("static const struct ng_gametab_chunk chunks[] = {")
     for i, c in enumerate(m["chunks"]):
-        arr = lambda what: f"{what[:-1]}{i}" if c[what] else "NULL"
+        arr = lambda what: f"{what[:-1]}{i}" if c.get(what) else "NULL"
         L.append(f"    {{ {c['at']:#x}, {len(c['now'])}, NG_GT_{c['kind']}, NG_GT_{c['route']}, {len(c['ptrs'])}, "
                  f"{len(c['cptrs'])}, {len(c['rels'])}, {'was%d' % i if c['was'] is not None else 'NULL'}, now{i}, "
-                 f"{arr('ptrs')}, {arr('cptrs')}, {arr('rels')}, {'vip%d' % i if c.get('vipatch') is not None else 'NULL'}, 0, NULL }},")
+                 f"{arr('ptrs')}, {arr('cptrs')}, {arr('rels')}, {'vip%d' % i if c.get('vipatch') is not None else 'NULL'}, 0, NULL, "
+                 f"{len(c.get('wptrs', []))}, {arr('wptrs')} }},")
     L.append("};")
     L.append("")
     for i, c in enumerate(m["menu_chunks"]):
@@ -738,7 +894,7 @@ def emit(m, out, gamedir):
         for i, c in enumerate(m["menu_chunks"]):
             arr = lambda what: f"m{what[:-1]}{i}" if c[what] else "NULL"
             L.append(f"    {{ {c['at']:#x}, {len(c['now'])}, NG_GT_MENU, NG_GT_OWN_TAB, {len(c['ptrs'])}, 0, 0, NULL, mnow{i}, "
-                     f"{arr('ptrs')}, NULL, NULL, NULL, {len(c['mptrs'])}, {arr('mptrs')} }},")
+                     f"{arr('ptrs')}, NULL, NULL, NULL, {len(c['mptrs'])}, {arr('mptrs')}, 0, NULL }},")
         L.append("};")
         L.append("")
     for i, r in enumerate(m["rows"]):
@@ -763,6 +919,17 @@ def emit(m, out, gamedir):
     for key, t in m["mtexts"]:
         L.append(f" *   {key:#010x} (the menu block's): {t}".replace("*/", "* /"))
     L.append(" */")
+    if m["plan"]["shown"]:
+        L.append(f"/* the tab \"{game['GRAPHICS_TAB_TITLE']}\" shows these rows of the game's Graphics page (the PRUNE words take the")
+        L.append(" * others off the page and give some rows their range; games/gta6/graphics_titles.py):")
+        for s, row, title, (widget, lo, hi, step, who) in m["plan"]["shown"]:
+            what = "Off / On" if widget == "toggle" else f"{widget} {lo} to {hi}, step {step}"
+            L.append(f" *   {row:2d} (slot {s:2d}) {title}: {what}{', NG' + chr(39) + 's bound' if who == 'ng' else ''}"
+                     .replace("*/", "* /"))
+        L.append(" * hidden:")
+        for s, title, why in m["plan"]["hidden"]:
+            L.append(f" *   slot {s:2d} {title}: {why}".replace("*/", "* /"))
+        L.append(" */")
     L.append(f"const struct ng_gametab ng_gametab_{gid} = {{")
     L.append(f"    .title_id = {c_str(game['TITLE_ID'])},")
     L.append(f"    .version = {c_str(game['VERSION'])},")
@@ -819,9 +986,13 @@ def main():
         game = runpy.run_path(os.path.join(sys.argv[3], "gametab.py"))
         rows = rows_of(switches, menus, game)
         texts = texts_of(rows, game)
-        gtexts = graphics_texts_of(graphics_titles(sys.argv[3]), [text_key(k) for k, _ in texts])
+        gt = graphics_titles(sys.argv[3])
+        gtexts = graphics_texts_of(gt, [text_key(k) for k, _ in texts])
+        plan = graphics_plan(gt, game, runpy.run_path(os.path.join(sys.argv[3], "gametab_vipatch.py")),
+                             joaat(game["PAGE_KEY"]))
         print(json.dumps(dict(rows=rows, texts=texts, graphics_texts=gtexts,
-                              menu_texts=menu_texts_of(rows, game, [k for k, _ in key_table(texts, gtexts)]))))
+                              menu_texts=menu_texts_of(rows, game, [k for k, _ in key_table(texts, gtexts)]),
+                              graphics_shown=plan["shown"], graphics_hidden=plan["hidden"])))
         return
     if len(sys.argv) != 4:
         sys.exit(__doc__)
@@ -829,7 +1000,8 @@ def main():
     emit(m, sys.argv[3], sys.argv[2])
     print(f"{sys.argv[3]}: {len(m['rows'])} rows ({m['base']} in the image, {len(m['rows']) - m['base']} in the menu block of "
           f"{m['menu']['content']} bytes; {sum(r['kind'] == 'stepper' for r in m['rows'])} on borrowed lists), "
-          f"{len(m['sections'])} sections, {len(m['table'])} texts in the image ({len(m['gtexts'])} of them the second tab's), code {len(m['code'])} bytes "
+          f"{len(m['sections'])} sections, {len(m['table'])} texts in the image ({len(m['gtexts'])} of them the second tab's), "
+          f"the second tab shows {len(m['plan']['shown'])} of the Graphics rows and hides {len(m['plan']['hidden'])}, code {len(m['code'])} bytes "
           f"({len(m['rels'])} rel32 fields move with it), context {m['ctx']:#x}")
 
 

@@ -105,6 +105,53 @@ attr_get:
     add     rax, qword ptr [rcx + 8]
     ret
 
+/* NG's own, not in VI-Patch's caves. The attribute object NG puts in place of the game's on a row of the tab "FGNG
+ * Graphics": {this table, the game's object or 0, NG's answers}. NG's answers are a list of {the game's word with the
+ * attribute's name, the answer, 0 or the one return address the answer is for}, ended by a 0 word. A question NG
+ * answers gets NG's answer; every other question goes on to the game's own object, with every argument register as it
+ * came (only rax, r10 and r11 change). So every reader sees the row as the game ships it, except for NG's answers. An
+ * answer with a return address is given only to a call that returns there (the page question of the member add): no
+ * other reader sees it. The game's table: 0 has, 8 get, 16 how many attributes. */
+    .globl ovr_has
+ovr_has:
+    xor     eax, eax                        /* the entry of the game's table: 0 has */
+    jmp     1f
+    .globl ovr_get
+ovr_get:
+    mov     eax, 8                          /* 8 get */
+1:  mov     r10, qword ptr [rdi + 16]
+2:  mov     r11, qword ptr [r10]
+    test    r11, r11
+    jz      5f
+    cmp     esi, dword ptr [r11]
+    jne     3f
+    mov     r11, qword ptr [r10 + 16]
+    test    r11, r11
+    jz      4f
+    cmp     r11, qword ptr [rsp]
+    je      4f
+3:  add     r10, 24
+    jmp     2b
+4:  test    eax, eax                        /* NG's answer: get gives it, has says 1 */
+    mov     rax, qword ptr [r10 + 8]
+    jnz     6f
+    mov     eax, 1
+6:  ret
+5:  mov     rdi, qword ptr [rdi + 8]        /* not NG's: the game's object, or none */
+    test    rdi, rdi
+    jz      7f
+    mov     r10, qword ptr [rdi]
+    jmp     qword ptr [r10 + rax]
+7:  xor     eax, eax
+    ret
+    .globl ovr_count
+ovr_count:
+    mov     rdi, qword ptr [rdi + 8]
+    test    rdi, rdi
+    jz      7b
+    mov     rax, qword ptr [rdi]
+    jmp     qword ptr [rax + 16]
+
 /* Where the Settings tab list is built (called in place of mov rax,[r13]; mov rdi,r13, which it does at its end):
  * one tab object more, made as the game makes its own, and a second one, "FGNG Graphics" with the game's Graphics
  * page, while the loader has set GTAB. Only with FGNG's own tab (the loader leaves the site alone otherwise). */

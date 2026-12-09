@@ -6,7 +6,9 @@
  * MENU. With the DEBUG switch menu_page = 1 the image's rows at the top of the game's Display tab instead, no tab hook
  * and no menu block (a console trial). The tab piece also adds a second tab "FGNG Graphics" with the game's own
  * Graphics page (menu_graphics: a DEBUG switch with default 1, so always in the release build); the loader turns it on
- * while the game runs, only after it has read the game's row pool and found room.
+ * while the game runs, only after it has read the game's row pool and found room, and only after the game's words
+ * that take the rows of no use on a PS5 off that page and give some rows their range are in (route NG_GT_PRUNE; the
+ * DEBUG switch menu_graphics_all = 1 puts the game's bytes back: every row).
  *
  * Order in the loader:
  *   1. ng_gametab_prepare (main, before the launch): the settings the rows start with

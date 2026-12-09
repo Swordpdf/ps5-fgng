@@ -252,7 +252,15 @@ counted. `status.txt` says which (`game_menu_graphics=`), and whether the pool w
 (`game_menu_pool_start=`). The page ids, the pool's layout and the patch are in `games/gta6/gametab.py`.
 
 The game's PS5 text data has no titles for the Graphics page's rows, so NG's text hook answers their title keys with
-English titles (`games/gta6/graphics_titles.py`, `docs/GRAPHICS_TITLES.md`; rows whose key is 0 stay blank). The
+English titles (`games/gta6/graphics_titles.py`, `docs/GRAPHICS_TITLES.md`). The tab shows only the 55 rows of use on
+a PS5, each with a range (the owner's decision of 2026-12-09): each time the loader turns the tab on it writes 21 words
+of the game's own data (route `NG_GT_PRUNE`): page words set to a page id no page has, member records pointed at an
+attribute object of NG's per row, two level bounds raised to the PS5's level 4, and an object of NG's with a u32 bound
+for Anisotropic Filtering. NG's objects (code `ovr_get` in `games/gta6/gametab_caves.S`) pass every question on to
+the game's own object; a hidden row's object gives the page id no page has only to the member add's page question,
+so the game's settings code sees the row as it ships. Each word is written only where the game's bytes or NG's are read; a write
+that fails puts the game's bytes back and refuses the tab. The DEBUG switch `menu_graphics_all` writes the game's
+bytes back (every row). The
 image's texts, FGNG's own and these, are one key list, lowest key first and padded with 0xFFFFFFFF to a power of
 two; the text piece finds a key by bisection (at most 34 instructions for a key that is not NG's, then the menu
 block's range compare). The generator refuses a title key twice or one that is any other key NG answers.

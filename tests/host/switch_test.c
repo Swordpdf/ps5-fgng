@@ -93,8 +93,9 @@ int main(void)
     EXPECT(cfg.hdr == 0 && ng_cfg_set(&cfg, "hdr", 3, "2", 1) == 0 && cfg.hdr == 2 && ng_cfg_set(&cfg, "hdr", 3, "3", 1) == -3);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 63); /* with hud, ui_masks, menu_page, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost,
-                                    * fsr3_bits_off, preset, report, auto_launch, debugger_wait, menu_graphics, limit_back,
+    EXPECT(ng_switch_count == 64); /* with hud, ui_masks, menu_page, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost,
+                                    * fsr3_bits_off, preset, report, auto_launch, debugger_wait, menu_graphics,
+                                    * menu_graphics_all, limit_back,
                                     * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep,
                                     * haze_fix and the 14 vi_* of VI-Patch's patches */
     /* menu_page: where FGNG's rows go in the game's Settings menu, debug build only */
@@ -120,6 +121,15 @@ int main(void)
     EXPECT(NG_SW(&cfg, menu_graphics) == 1 && ng_cfg_set(&cfg, "menu_graphics", 13, "0", 1) == -1);
 #endif
     cfg.menu_graphics = 1;
+    /* menu_graphics_all: every row of the tab FGNG Graphics again, for console probes; debug build only, default 0 */
+    EXPECT(NG_DEF_menu_graphics_all == 0 && NG_SW(&cfg, menu_graphics_all) == 0);
+#ifdef NG_DEBUG_BUILD
+    EXPECT(ng_cfg_set(&cfg, "menu_graphics_all", 17, "1", 1) == 0 && NG_SW(&cfg, menu_graphics_all) == 1 &&
+           ng_cfg_set(&cfg, "menu_graphics_all", 17, "2", 1) == -3);
+    cfg.menu_graphics_all = 0;
+#else
+    EXPECT(ng_cfg_set(&cfg, "menu_graphics_all", 17, "1", 1) == -1 && NG_SW(&cfg, menu_graphics_all) == 0);
+#endif
     /* the 14 vi_* settings of VI-Patch's patches: off by default, each 0..1 but Ultrawide 0..2 and Dismemberment 0..3;
      * weather 3 is VI-Patch's Weather fix Classic */
     EXPECT(NG_DEF_vi_no_bloom == 0 && NG_DEF_vi_ultrawide == 0 && NG_DEF_vi_dismember == 0 &&

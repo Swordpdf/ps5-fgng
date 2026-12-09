@@ -31,6 +31,10 @@ enum {
                      * pool too small for the whole Graphics page (menu_graphics = 1) */
     NG_GT_CAPACITY, /* not with the rest: written at the launch stop on its own, only with menu_graphics = 1 and only
                      * while the game has not made its row pool yet (a larger pool for the whole Graphics page) */
+    NG_GT_PRUNE,    /* not at the launch: written while the game runs, each time the loader turns the second tab on
+                     * (whole page or not): the Graphics rows that are of no use on a PS5 leave the page, and rows with
+                     * no bound of the game's get one (games/<name>/graphics_titles.py). The DEBUG switch
+                     * menu_graphics_all = 1 writes the game's bytes back */
 };
 
 struct ng_gametab_chunk {
@@ -48,6 +52,9 @@ struct ng_gametab_chunk {
     uint16_t mptr_count;   /* NG_GT_MENU: 8-byte pointers into the block (offsets from its start): the loader adds the
                             * block's address */
     const uint16_t *mptrs;
+    uint16_t wptr_count;   /* NG_GT_GAME: 8-byte pointers in `was` (the game's own, offsets from its base): the loader
+                            * adds the base. A pointer the game holds as 0 is not listed and stays 0 */
+    const uint16_t *wptrs;
 };
 
 struct ng_gametab_row {

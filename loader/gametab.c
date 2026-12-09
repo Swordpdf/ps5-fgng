@@ -41,6 +41,12 @@
  * waits or refuses. After each build of the Graphics page it reads the pool again (status.txt says how many rows the
  * page took): when more rows are in use than it counted, it turns the tab off again (GTAB = 2, kept for the game's
  * life). The tab comes and goes at the next opening of the Settings menu, when the game builds its tab list.
+ *
+ * Each time it turns the tab on, whole page or not, the loader first writes the game's words of route NG_GT_PRUNE: the
+ * Graphics rows that are of no use on a PS5 (PC only, no title, a guessed name) leave the page, and the rows the game
+ * gives no bound get one (games/gta6/graphics_titles.py). Every such word must hold the game's bytes or NG's, or the tab
+ * is refused; a write that fails puts the game's bytes back and refuses the tab. The DEBUG switch menu_graphics_all = 1
+ * writes the game's bytes instead (every row, for console probes); a change of it is taken while the menu is closed.
  */
 #include <fcntl.h>
 #include <stdio.h>
@@ -55,7 +61,7 @@
 #include "place.h"
 
 #define NG_GT_ROWS 64
-#define NG_GT_CHUNKS 32
+#define NG_GT_CHUNKS 64
 #define NG_GT_BUF (24u << 10) /* every piece's bytes for this base */
 
 static struct {
@@ -80,6 +86,8 @@ static struct {
     /* the second tab "FGNG Graphics" (menu_graphics = 1) */
     int graphics; /* NG_GR_* */
     int graphics_whole; /* with the whole Graphics page (the pool is large enough), else without its first structure */
+    int graphics_all; /* the PRUNE words as last written or read: 0 NG's (the rows of use on a PS5), 1 the game's (every
+                       * row, menu_graphics_all = 1), -1 not known */
     char graphics_why[240];
     uint32_t gcalls, gtabs; /* the code's counts at the last look: builds of the Graphics page, second tabs added */
     uint32_t graphics_used; /* the most rows of the pool seen in use right after a build of the Graphics page; ~0 none */
@@ -114,6 +122,7 @@ enum { GW_TAB, GW_CALLS, GW_LAST, GW_TABS, GW_WORDS };
 #define GTAB_TURNED_OFF 2u
 
 static uint8_t buf[NG_GT_BUF], zero[4096], have[4096], mbuf[4096];
+static int prune_read(const struct ng_gametab *t);
 
 void ng_gametab_reset(void)
 {
@@ -221,7 +230,7 @@ const char *ng_gametab_other_mod(const struct ng_game *game, const struct ng_pat
  * on its own) */
 static int at_launch(const struct ng_gametab_chunk *c, int route)
 {
-    if (c->route == NG_GT_GRAPHICS || c->route == NG_GT_CAPACITY)
+    if (c->route == NG_GT_GRAPHICS || c->route == NG_GT_CAPACITY || c->route == NG_GT_PRUNE)
         return 0;
     return !(c->route == NG_GT_OWN_TAB && route == 1);
 }
@@ -632,8 +641,10 @@ void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io)
                                                     !memcmp(have, c->now, c->bytes)))
                     S.graphics_whole = 0;
             }
-            snprintf(S.graphics_why, sizeof S.graphics_why, "on: an earlier run of the loader turned the tab \"%s\" on (%s)",
-                     t->graphics_tab_title, S.graphics_whole ? "the whole Graphics page" : "without the game's first Graphics structure");
+            S.graphics_all = prune_read(t);
+            snprintf(S.graphics_why, sizeof S.graphics_why, "on: an earlier run of the loader turned the tab \"%s\" on (%s, %s)",
+                     t->graphics_tab_title, S.graphics_whole ? "the whole Graphics page" : "without the game's first Graphics structure",
+                     S.graphics_all == 0 ? "only the rows of use on a PS5" : S.graphics_all == 1 ? "every row" : "some rows hidden");
         } else if (w[GW_TAB] == GTAB_TURNED_OFF) {
             S.graphics = NG_GR_TURNED_OFF;
             snprintf(S.graphics_why, sizeof S.graphics_why, "turned off by an earlier run of the loader (a build of the "
@@ -998,31 +1009,130 @@ static int gtab_set(const struct ng_gametab *t, uint32_t v)
                : -1;
 }
 
-/* the Settings menu is closed and the pool has room. Without room for the whole page the game's first Graphics
- * structure leaves the page first (with room, it is put back if an earlier run of the loader had taken it off: no
- * Graphics page is alive while GTAB is not 1 and the menu is closed). Then GTAB = 1. Every game word is read first and
- * must hold the game's bytes or NG's; a game that stops answering in between leaves everything for a later tick */
-static void graphics_on(const struct ng_gametab *t, int whole)
+/* A game word of the second tab as the game ships it (ng = 0) or as NG writes it (ng = 1), with the game's base added
+ * to its pointers: the game's own (wptrs) or the ones into NG's data (ptrs). c->bytes is at most 16 (checked first) */
+static void game_word(const struct ng_gametab_chunk *c, int ng, uint8_t *out)
 {
-    uint8_t now[16];
-    int ok = 1, any = 0;
+    const uint16_t *at = ng ? c->ptrs : c->wptrs;
+    const unsigned n = ng ? c->ptr_count : c->wptr_count;
+    memcpy(out, ng ? c->now : c->was, c->bytes);
+    for (unsigned k = 0; k < n; k++) {
+        uint64_t v;
+        if (at[k] + 8u > c->bytes)
+            continue;
+        memcpy(&v, out + at[k], 8);
+        v += S.io.base;
+        memcpy(out + at[k], &v, 8);
+    }
+}
+
+/* the second tab's words written while the game runs: the first Graphics structure's, and the rows hidden or bounded */
+static int second_tab_word(const struct ng_gametab_chunk *c)
+{
+    return c->route == NG_GT_GRAPHICS || c->route == NG_GT_PRUNE;
+}
+
+/* Every game word of `route` to NG's bytes (ng = 1) or the game's (ng = 0), each read back. Returns 0, or -1 at the
+ * first that could not be written (its place in *bad) */
+static int words_set(const struct ng_gametab *t, int route, int ng, uint32_t *bad)
+{
+    uint8_t want[16], now[16];
     for (unsigned i = 0; i < t->chunks; i++) {
         const struct ng_gametab_chunk *c = &t->chunk[i];
-        if (c->route != NG_GT_GRAPHICS)
+        if (c->route != route || c->kind != NG_GT_GAME || !c->was || c->bytes > sizeof want)
+            continue;
+        game_word(c, ng, want);
+        memset(now, 0, sizeof now);
+        if (S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) == 0 && !memcmp(now, want, c->bytes))
+            continue; /* already so */
+        memset(now, 0, sizeof now);
+        if (S.io.wr(S.io.pid, S.io.base + c->at, want, c->bytes) != 0 ||
+            S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) != 0 || memcmp(now, want, c->bytes)) {
+            *bad = c->at;
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* The PRUNE words for menu_graphics_all = `all`: 1 the game's bytes (every row), 0 NG's (only the rows of use on a
+ * PS5, with their ranges). Only while no Graphics page is alive (the Settings menu closed). A write that fails puts
+ * the game's bytes back: the page is then as the game ships it. Returns 0, or -1 (the word's place in *bad) */
+static int prune_set(const struct ng_gametab *t, int all, uint32_t *bad)
+{
+    if (words_set(t, NG_GT_PRUNE, !all, bad) == 0) {
+        S.graphics_all = all;
+        return 0;
+    }
+    uint32_t again = 0;
+    S.graphics_all = words_set(t, NG_GT_PRUNE, 0, &again) == 0 ? 1 : -1;
+    return -1;
+}
+
+/* the PRUNE words as the game holds them: 0 all NG's, 1 all the game's, -1 neither or not read */
+static int prune_read(const struct ng_gametab *t)
+{
+    uint8_t now[16], want[16];
+    int ng = 1, game = 1;
+    for (unsigned i = 0; i < t->chunks; i++) {
+        const struct ng_gametab_chunk *c = &t->chunk[i];
+        if (c->route != NG_GT_PRUNE)
+            continue;
+        memset(now, 0, sizeof now);
+        if (c->kind != NG_GT_GAME || !c->was || c->bytes > sizeof now || S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) != 0)
+            return -1;
+        game_word(c, 1, want);
+        ng &= !memcmp(now, want, c->bytes);
+        game_word(c, 0, want);
+        game &= !memcmp(now, want, c->bytes);
+    }
+    return ng ? 0 : game ? 1 : -1;
+}
+
+/* the Settings menu is closed and the pool has room. The rows of no use on a PS5 leave the page first and some rows
+ * get their range (the PRUNE words; every row with menu_graphics_all = 1). Without room for the whole page the game's
+ * first Graphics structure leaves the page too (with room, it is put back if an earlier run of the loader had taken it
+ * off: no Graphics page is alive while GTAB is not 1 and the menu is closed). Then GTAB = 1. Every game word is read
+ * first and must hold the game's bytes or NG's; a game that stops answering in between leaves everything for a later
+ * tick */
+static void graphics_on(const struct ng_gametab *t, int whole)
+{
+    uint8_t now[16], was[16], ng[16];
+    int any = 0;
+    const struct ng_gametab_chunk *odd = NULL;
+    for (unsigned i = 0; i < t->chunks; i++) {
+        const struct ng_gametab_chunk *c = &t->chunk[i];
+        if (!second_tab_word(c))
             continue;
         memset(now, 0, sizeof now);
         if (c->kind != NG_GT_GAME || !c->was || c->bytes > sizeof now || S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) != 0)
             return;
-        ok &= !memcmp(now, c->was, c->bytes) || !memcmp(now, c->now, c->bytes);
-        any = 1;
+        game_word(c, 0, was);
+        game_word(c, 1, ng);
+        if (!odd && memcmp(now, was, c->bytes) && memcmp(now, ng, c->bytes))
+            odd = c;
+        any |= c->route == NG_GT_GRAPHICS;
     }
     if (!hook_answers(t))
         return; /* the reads may be an empty copy */
-    if (!any || !ok) {
+    if (!any || odd) {
         S.graphics = NG_GR_REFUSED;
-        GR_WHY("refused: %s", any ? "the game's word that takes its first Graphics structure off the page holds neither "
-                                    "the game's bytes nor NG's (another mod?)"
-                                  : "this game's table has no word for the game's first Graphics structure");
+        if (!any)
+            GR_WHY("refused: this game's table has no word for the game's first Graphics structure");
+        else if (odd->route == NG_GT_GRAPHICS)
+            GR_WHY("refused: the game's word that takes its first Graphics structure off the page holds neither the game's "
+                   "bytes nor NG's (another mod?)");
+        else
+            GR_WHY("refused: the game's word at %#x that hides a Graphics row or gives it its range holds neither the "
+                   "game's bytes nor NG's (another mod?)", odd->at);
+        return;
+    }
+    const int all = NG_SW(&S.cfg, menu_graphics_all) != 0;
+    uint32_t bad = 0;
+    if (prune_set(t, all, &bad) != 0) {
+        S.graphics = NG_GR_REFUSED;
+        GR_WHY("refused: the game's word at %#x that hides a Graphics row or gives it its range could not be written "
+               "(the game's bytes %s)", bad, S.graphics_all == 1 ? "were put back" : "could not all be put back");
         return;
     }
     for (unsigned i = 0; i < t->chunks; i++) {
@@ -1051,14 +1161,16 @@ static void graphics_on(const struct ng_gametab *t, int whole)
     S.graphics = NG_GR_ON;
     S.graphics_whole = whole;
     S.graphics_used = ~0u;
+    const char *rows = all ? "every row (menu_graphics_all=1)" : "only the rows of use on a PS5";
     if (whole)
-        GR_WHY("on: the tab \"%s\" shows the whole Graphics page from the next opening of the Settings menu (the game's "
-               "row pool holds %u rows; the page takes %u at most)", t->graphics_tab_title, S.pool_rows, t->graphics_rows_full);
+        GR_WHY("on: the tab \"%s\" shows the whole Graphics page, %s, from the next opening of the Settings menu (the "
+               "game's row pool holds %u rows; the page takes %u at most)", t->graphics_tab_title, rows, S.pool_rows,
+               t->graphics_rows_full);
     else
-        GR_WHY("on: the tab \"%s\" shows the Graphics page without the game's first Graphics structure from the next "
-               "opening of the Settings menu (the game's row pool holds %u rows, the whole page needs %u; without it the "
-               "page takes %u at most)", t->graphics_tab_title, S.pool_rows, t->graphics_rows_full + t->graphics_margin,
-               t->graphics_rows);
+        GR_WHY("on: the tab \"%s\" shows the Graphics page without the game's first Graphics structure, %s, from the "
+               "next opening of the Settings menu (the game's row pool holds %u rows, the whole page needs %u; without "
+               "it the page takes %u at most)", t->graphics_tab_title, rows, S.pool_rows,
+               t->graphics_rows_full + t->graphics_margin, t->graphics_rows);
 }
 
 /* Once a tick, after a poll that found the game alive: the pool for status.txt; the second tab turned on when the
@@ -1093,6 +1205,22 @@ static void graphics_step(const struct ng_gametab *t)
                              : "waiting: the game's row pool was not read yet");
     }
     if (S.graphics == NG_GR_ON) {
+        /* menu_graphics_all changed in settings.txt (or an earlier run left the rows otherwise): taken while the
+         * Settings menu is closed, so no Graphics page is alive */
+        const int all = NG_SW(&S.cfg, menu_graphics_all) != 0;
+        uint32_t bad = 0;
+        if (all != S.graphics_all && gw && S.pool_state == 2 && !S.pool_used) {
+            if (prune_set(t, all, &bad) == 0)
+                GR_WHY("on: the tab \"%s\" shows %s from the next opening of the Settings menu", t->graphics_tab_title,
+                       all ? "every row of the Graphics page (menu_graphics_all=1)" : "only the Graphics rows of use on a PS5");
+            else if (gtab_set(t, GTAB_TURNED_OFF) == 0) {
+                S.graphics = NG_GR_TURNED_OFF;
+                GR_WHY("turned off: the game's word at %#x that hides a Graphics row or gives it its range could not be "
+                       "written: the tab \"%s\" goes at the next opening of the Settings menu and stays off until the game "
+                       "starts again", bad, t->graphics_tab_title);
+            }
+            return;
+        }
         if (!gw || S.pool_state != 2 || w1[GW_LAST] != t->page_graphics || !w1[GW_CALLS] || !S.pool_used)
             return;
         /* the Graphics page was built last and is alive: every row in use is its own */
