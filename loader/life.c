@@ -1,0 +1,459 @@
+/* life.c - the resident loader's life between game starts (see life.h).
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "../common/ng_switch.h"
+#include "blackbox.h"
+#include "inject.h"
+#include "life.h"
+
+static struct {
+    char dir[160], mvfg_dir[160];
+    const struct ng_life_os *os;
+    pid_t self;
+    long long self_start;
+    const char *version;
+    char instance[200]; /* status: one loader */
+    char start[260];    /* status: this game start */
+    char skip[260];     /* status: what the next start does */
+    int quiet, good_said, healthy_now, debugger;
+    int marker_unsynced; /* the skip marker is written but maybe not on the disk yet (ng_life_sync) */
+    unsigned sent, held;
+    char last[200];
+    struct {
+        long long t;
+        uint32_t sum;
+    } recent[8];        /* texts shown, for NG_NOTE_REPEAT_S */
+    unsigned recent_n;
+    long long burst[NG_NOTE_BURST]; /* when the last NG_NOTE_BURST were shown */
+    unsigned burst_n;
+} L;
+
+static void path(char *out, size_t cap, const char *name)
+{
+    snprintf(out, cap, "%s/%s", L.dir, name);
+}
+
+static int read_text(const char *p, char *buf, size_t cap)
+{
+    const int fd = open(p, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    const ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n < 0)
+        return -1;
+    buf[n] = 0;
+    return (int)n;
+}
+
+/* the file p and the rename that made it on the disk: fsync of the file, then of its directory. 0 = both done */
+static int sync_file(const char *p)
+{
+    char dir[200];
+    snprintf(dir, sizeof dir, "%s", p);
+    char *slash = strrchr(dir, '/');
+    if (slash)
+        *slash = 0;
+    int ok = 1;
+    int fd = open(p, O_RDONLY);
+    ok = fd >= 0 && fsync(fd) == 0 && ok;
+    if (fd >= 0)
+        close(fd);
+    fd = open(slash ? dir : ".", O_RDONLY);
+    ok = fd >= 0 && fsync(fd) == 0 && ok;
+    if (fd >= 0)
+        close(fd);
+    return ok ? 0 : -1;
+}
+
+/* sync: the file and its rename are on the disk before it returns (sync_file) */
+static int write_text_sync(const char *p, const char *text, int sync)
+{
+    char tmp[200];
+    snprintf(tmp, sizeof tmp, "%s.tmp", p);
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0)
+        return -1;
+    const size_t len = strlen(text);
+    const int ok = write(fd, text, len) == (ssize_t)len && (!sync || fsync(fd) == 0);
+    close(fd);
+    if (!ok || rename(tmp, p) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    return sync ? sync_file(p) : 0;
+}
+
+static int write_text(const char *p, const char *text)
+{
+    return write_text_sync(p, text, 0);
+}
+
+void ng_life_reset(void)
+{
+    memset(&L, 0, sizeof L);
+}
+
+void ng_life_init(const char *dir, const char *mvfg_dir, const struct ng_life_os *os, pid_t self, const char *version)
+{
+    ng_life_reset();
+    snprintf(L.dir, sizeof L.dir, "%s", dir);
+    snprintf(L.mvfg_dir, sizeof L.mvfg_dir, "%s", mvfg_dir ? mvfg_dir : "");
+    L.os = os, L.self = self, L.version = version ? version : "";
+    os->rights(); /* first: every look at a process below and in ng_life_take needs them (life.h) */
+    L.self_start = os->proc_start(self);
+    L.debugger = -1;
+    char p[200];
+    path(p, sizeof p, "state");
+    mkdir(p, 0777);
+    char why[200];
+    path(p, sizeof p, NG_LIFE_UNHEALTHY);
+    if (read_text(p, why, sizeof why) >= 0) /* left by a loader that went down with its start, or by the last start */
+        snprintf(L.skip, sizeof L.skip, "left alone: %.200s", why);
+    snprintf(L.instance, sizeof L.instance, "starting");
+}
+
+/* --- one loader: ps5-mvfg's locks.inc. A lock is "<pid> <start>"; it counts only while that pid runs and started
+ * at that time (pids are reused after a restart; the lock file is not removed by one) --- */
+static pid_t lock_owner(const char *p, int need_start)
+{
+    char b[64];
+    if (read_text(p, b, sizeof b) <= 0)
+        return 0;
+    long long pid = 0, start = -1;
+    const int n = sscanf(b, "%lld %lld", &pid, &start);
+    if (n < 1 || pid <= 0)
+        return 0;
+    const long long s = L.os->proc_start((pid_t)pid);
+    if (s < 0 || (n >= 2 && s != start) || (need_start && n < 2))
+        return 0;
+    return (pid_t)pid;
+}
+
+static int lock_write(const char *p)
+{
+    char line[64];
+    snprintf(line, sizeof line, "%d %lld\n", (int)L.self, L.self_start);
+    return write_text(p, line);
+}
+
+/* A loader built before int3 keeps no lock file and gives itself no name in the list, so neither finds it. It ends on
+ * the stop file, which it looks for about once a second while it waits for a game, while its core runs in one, and
+ * while a game it took is open. So the stop file is made: when somebody else removes it, such a loader is there and
+ * ends now (from a running game it first takes its core out, a few seconds), and this one waits NG_LIFE_OLD_END_MS
+ * before it goes on. When nobody removes it in NG_LIFE_OLD_WAIT_MS (NG_LIFE_OLD_GAME_WAIT_MS with a game running: an
+ * older loader in the middle of a game start looks for the file only after that start) it is taken away again.
+ * The limit (README): an older loader that is longer than that in a game start does not see it. 1 = one ended */
+static int older_ended(void)
+{
+    char stop[200];
+    path(stop, sizeof stop, NG_LIFE_STOP);
+    unlink(stop); /* one made before this loader was sent is not for it */
+    const unsigned wait = L.os->game() > 0 ? NG_LIFE_OLD_GAME_WAIT_MS : NG_LIFE_OLD_WAIT_MS;
+    ng_bb("about to make the stop file for a loader built before int3 (it has no lock and no name); waiting up to %u ms",
+          wait);
+    if (write_text(stop, "") != 0)
+        return 0;
+    int taken = 0;
+    for (unsigned t = 0; t < wait && !taken; t += 250) {
+        L.os->nap(250);
+        taken = access(stop, F_OK) != 0;
+    }
+    if (!taken && unlink(stop) == 0) { /* still there: nobody looks for it */
+        ng_bb("nobody took the stop file: no older loader");
+        return 0;
+    }
+    ng_bb("an older loader took the stop file and ends: about to wait %u ms for it", NG_LIFE_OLD_END_MS);
+    for (unsigned t = 0; t < NG_LIFE_OLD_END_MS; t += 500)
+        L.os->nap(500);
+    return 1;
+}
+
+int ng_life_take(void)
+{
+    char lock[200], before[64];
+    path(lock, sizeof lock, NG_LIFE_LOCK);
+    const pid_t old = lock_owner(lock, 0);
+    const int others = L.os->named(NG_PROC_NAME, 0);
+    if ((old <= 0 || old == L.self) && !others) {
+        lock_write(lock); /* first: a loader sent after this one finds it while it waits below */
+        if (older_ended())
+            snprintf(L.instance, sizeof L.instance, "replaced a loader built before int3 (it took the stop file)");
+        else
+            snprintf(L.instance, sizeof L.instance, "the only one");
+        return 1;
+    }
+    /* with a game running the older one may be in it: it stays (ps5-mvfg refuses a send while the game runs) */
+    if (L.os->game() > 0) {
+        snprintf(L.instance, sizeof L.instance, "refused: another NG loader (pid %d) is with the running game", (int)old);
+        ng_note(NG_NOTE_ALWAYS, "another loader is with the running game, so this one ends. To replace it, close the "
+                                "game and send this one again.");
+        return 0;
+    }
+    const int had = read_text(lock, before, sizeof before);
+    lock_write(lock); /* the older one sees a lock that is not its own and ends (ng_life_replaced) */
+    for (int i = 0; old > 0 && old != L.self && i < 12 && L.os->proc_start(old) >= 0; i++)
+        L.os->nap(500);
+    if (old > 0 && old != L.self && L.os->proc_start(old) >= 0) {
+        if (L.os->game() > 0) { /* a game started meanwhile: the older one may be hooking it */
+            if (had > 0)
+                write_text(lock, before);
+            snprintf(L.instance, sizeof L.instance, "refused: the older loader (pid %d) took a game that started", (int)old);
+            ng_note(NG_NOTE_ALWAYS, "a game started while the loader before was being replaced: that one stays, this one "
+                                    "ends.");
+            return 0;
+        }
+        L.os->end(old);
+        L.os->nap(300);
+    }
+    /* one by name: its lock lost or overwritten. With no game running it only waits (ps5-mvfg kill_named) */
+    if (L.os->game() <= 0)
+        L.os->named(NG_PROC_NAME, 1);
+    if (old > 0 && old != L.self)
+        snprintf(L.instance, sizeof L.instance, "replaced the loader sent before (pid %d)", (int)old);
+    else
+        snprintf(L.instance, sizeof L.instance, "replaced a loader found by its name");
+    return 1;
+}
+
+int ng_life_replaced(void)
+{
+    char lock[200];
+    path(lock, sizeof lock, NG_LIFE_LOCK);
+    const pid_t p = lock_owner(lock, 0);
+    return p > 0 && p != L.self;
+}
+
+void ng_life_drop(void)
+{
+    char lock[200];
+    path(lock, sizeof lock, NG_LIFE_LOCK);
+    if (lock_owner(lock, 0) == L.self)
+        unlink(lock);
+}
+
+/* --- game starts --- */
+int ng_life_mvfg_running(void)
+{
+    int n = L.os->named(NG_MVFG_NAME, 0) + L.os->named(NG_MVFG_AUTO_NAME, 0);
+    static const char *const locks[] = { "state/auto.pid", "state/armed.pid" }; /* its launcher, its armed payload */
+    char p[240];
+    for (unsigned i = 0; L.mvfg_dir[0] && i < sizeof locks / sizeof locks[0]; i++) {
+        snprintf(p, sizeof p, "%s/%s", L.mvfg_dir, locks[i]);
+        n += lock_owner(p, 1) > 0; /* with its start time only: an old lock may name a pid in use again */
+    }
+    return n;
+}
+
+int ng_life_start(const struct ng_cfg *cfg, char *why, size_t cap)
+{
+    char marker[200], was[200];
+    path(marker, sizeof marker, NG_LIFE_UNHEALTHY);
+    int go = NG_LIFE_GO;
+    why[0] = 0;
+    if (!NG_SW(cfg, auto_launch)) {
+        go = NG_LIFE_LEFT_SETTING;
+        snprintf(why, cap, "auto_launch=0 in settings.txt: this game start runs without NG (1 again: the next start)");
+    } else if (ng_life_mvfg_running()) {
+        go = NG_LIFE_LEFT_MVFG;
+        snprintf(why, cap, "ps5-mvfg is running and hooks the same game start: this one runs without NG. Remove "
+                           "ps5-mvfg (and its autoload entry), then start the game again");
+    } else if (read_text(marker, was, sizeof was) >= 0 && unlink(marker) == 0) {
+        go = NG_LIFE_LEFT_SKIP;
+        snprintf(why, cap, "NG did not run properly last time (%.160s): this game start runs without it, the next one "
+                           "tries again", was[0] ? was : "no reason kept");
+    }
+    if (go != NG_LIFE_GO) {
+        snprintf(L.start, sizeof L.start, "left as it is: %.230s", why);
+        if (go == NG_LIFE_LEFT_SKIP)
+            L.skip[0] = 0;
+        ng_note(NG_NOTE_ALWAYS, "%s.", why);
+        return go;
+    }
+    /* before the first write: a loader or console that goes down with this start leaves it for the next start. Put on
+     * the disk by ng_life_sync, inside the launch's stop: here the game races to its first register call */
+    L.marker_unsynced = write_text(marker, "the loader or the console went down while NG was in the game") == 0;
+    L.healthy_now = 0;
+    snprintf(L.start, sizeof L.start, "NG goes in");
+    return go;
+}
+
+int ng_life_sync(void)
+{
+    if (!L.marker_unsynced)
+        return 0;
+    char marker[200];
+    path(marker, sizeof marker, NG_LIFE_UNHEALTHY);
+    if (sync_file(marker) != 0)
+        return -1;
+    L.marker_unsynced = 0;
+    return 1;
+}
+
+int ng_life_core_may_go(int launch_code)
+{
+    return launch_code == NG_INJ_OK;
+}
+
+void ng_life_shown(unsigned long long show_flips, unsigned long long game_flips, const struct ng_cfg *cfg)
+{
+    const int off = !NG_SW(cfg, enabled); /* generation switched off: the game's frames count (life.h) */
+    if ((off ? game_flips : show_flips) < NG_HEALTHY_FLIPS || L.healthy_now)
+        return;
+    char marker[200];
+    path(marker, sizeof marker, NG_LIFE_UNHEALTHY);
+    unlink(marker);
+    L.healthy_now = 1;
+    if (L.good_said++)
+        return;
+    static const char *const gen[] = { "MOTION", "FSR3", "LSFG" };
+    static const char *const mode[] = { "30 to 60", "40 to 120", "60 to 120" };
+    const int g = NG_SW(cfg, generator), m = NG_SW(cfg, mode);
+    if (off)
+        ng_note(NG_NOTE_INFO, "NG is in the game; frame generation is switched off (enabled=0).");
+    else if (m == 3) /* Unlocked: no added frames (core/show.c unlocked_flip) */
+        ng_note(NG_NOTE_INFO, "the game's frame rate is unlocked (no added frames).");
+    else
+        ng_note(NG_NOTE_INFO, "frame generation is on (%s, %s FPS).", g >= 0 && g < 3 ? gen[g] : "?", m >= 0 && m < 3 ? mode[m] : "?");
+}
+
+int ng_life_unhealthy(int core_in, int core_failed, unsigned long long show_flips, int stop_asked, int stopped_clean,
+                      int launch_wrote, int game_ended)
+{
+    /* without the core: only the launch pieces went in, or nothing. They forward to the game, but a launch patch that
+     * brings the game down must not be written again at every start: a game that ended before the core went in, in a
+     * start where NG wrote, is a start that went wrong (int3-verify) */
+    if (!core_in)
+        return launch_wrote && game_ended;
+    if (core_failed)
+        return 1;
+    if (stop_asked)
+        return !stopped_clean;
+    return show_flips < NG_HEALTHY_FLIPS && !L.healthy_now; /* found good while it ran: also with generation off */
+}
+
+void ng_life_end(int unhealthy, const char *why)
+{
+    char marker[200];
+    path(marker, sizeof marker, NG_LIFE_UNHEALTHY);
+    if (!unhealthy) {
+        unlink(marker);
+        L.skip[0] = 0;
+        return;
+    }
+    write_text_sync(marker, why && why[0] ? why : "the start went wrong", 1); /* the game is over: no race to keep */
+    L.marker_unsynced = 0;
+    snprintf(L.skip, sizeof L.skip, "left alone: %.200s", why && why[0] ? why : "the start went wrong");
+}
+
+const char *ng_life_mark(const struct ng_game *game, pid_t pid, uint64_t base,
+                         int (*rd)(pid_t pid, uint64_t at, void *buf, size_t n))
+{
+    for (unsigned i = 0; i < sizeof game->marks / sizeof game->marks[0] && game->marks[i].mod; i++) {
+        uint64_t v = 0;
+        if (rd(pid, base + game->marks[i].at, &v, 8) == 0 && (game->marks[i].magic ? v == game->marks[i].magic : v != 0))
+            return game->marks[i].mod;
+    }
+    return NULL;
+}
+
+/* --- notifications --- */
+void ng_life_quiet(int quiet)
+{
+    L.quiet = quiet;
+}
+
+void ng_note(int kind, const char *fmt, ...)
+{
+    if (!L.os || (kind == NG_NOTE_INFO && L.quiet))
+        return;
+    char text[512];
+    const int k = snprintf(text, sizeof text, "PS5 FGNG: ");
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text + k, sizeof text - (size_t)k, fmt, ap);
+    va_end(ap);
+    uint32_t sum = 2166136261u;
+    for (const char *c = text; *c; c++)
+        sum = (sum ^ (uint8_t)*c) * 16777619u;
+    const long long now = L.os->now();
+    for (unsigned i = 0; i < sizeof L.recent / sizeof L.recent[0] && i < L.recent_n; i++)
+        if (L.recent[i].sum == sum && now - L.recent[i].t < NG_NOTE_REPEAT_S) {
+            L.held++;
+            return;
+        }
+    if (L.burst_n >= NG_NOTE_BURST && now - L.burst[L.burst_n % NG_NOTE_BURST] < NG_NOTE_WINDOW_S) {
+        L.held++; /* the oldest of the last NG_NOTE_BURST is younger than the window */
+        return;
+    }
+    L.recent[L.recent_n % (sizeof L.recent / sizeof L.recent[0])].t = now;
+    L.recent[L.recent_n % (sizeof L.recent / sizeof L.recent[0])].sum = sum;
+    L.recent_n++;
+    L.burst[L.burst_n % NG_NOTE_BURST] = now;
+    L.burst_n++;
+    L.sent++;
+    snprintf(L.last, sizeof L.last, "%s", text + k);
+    L.os->send(text);
+}
+
+/* --- status --- */
+int ng_life_keep_prev(void)
+{
+    char st[200], prev[200], b[1024];
+    path(st, sizeof st, "status.txt");
+    path(prev, sizeof prev, "status-prev.txt");
+    if (read_text(st, b, sizeof b) <= 0)
+        return 0;
+    /* a status of no game, or of a start left alone, is not kept: the game before it stays in status-prev.txt */
+    if (strstr(b, "\nstate=waiting-for-game\n") || strstr(b, "\nstate=left-alone\n"))
+        return 0;
+    return rename(st, prev) == 0;
+}
+
+int ng_life_port_taken(int port)
+{
+    const int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0)
+        return 0;
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)port);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    const int r = bind(s, (const struct sockaddr *)&a, sizeof a);
+    const int e = errno;
+    close(s);
+    return r != 0 && e == EADDRINUSE;
+}
+
+void ng_life_debugger(int waited_s)
+{
+    L.debugger = waited_s;
+}
+
+int ng_life_status(char *out, size_t cap)
+{
+    char dbg[64] = "none seen at the core's start";
+    if (L.debugger >= 0)
+        snprintf(dbg, sizeof dbg, "port %d taken: NG waited %d s", NG_DEBUGGER_PORT, L.debugger);
+    const int n = snprintf(out, cap,
+                           "loader=pid %d, %s\n"
+                           "loader_start=%s\n"
+                           "next_start=%s\n"
+                           "debugger=%s\n"
+                           "notifications=%u shown, %u held back (the same text within %d s, or more than %d in %d s)%s%s\n",
+                           (int)L.self, L.instance, L.start[0] ? L.start : "no game start yet",
+                           L.skip[0] ? L.skip : "NG goes in", dbg, L.sent, L.held, NG_NOTE_REPEAT_S, NG_NOTE_BURST,
+                           NG_NOTE_WINDOW_S, L.last[0] ? "; last: " : "", L.last);
+    return n > 0 && (size_t)n < cap ? n : 0;
+}

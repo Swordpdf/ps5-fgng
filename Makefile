@@ -1,0 +1,348 @@
+# ps5-framegen-ng - build
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+#   make test            host tests, release and debug flavour
+#   make gen             generated files: shader switch block, docs/SWITCHES.md
+#   make core test-inject  the in-game stub and core, and their run on the PC against a stand-in game and GPU
+#   make shaders         every .comp -> SPIR-V -> PS5 GPU code (needs glslangValidator, spirv-opt, PSBC_DIR)
+#   make loader          the payload ELF, both flavours (needs PS5_PAYLOAD_SDK)
+#   make check-release   proves that no debug text is inside a release file
+#   make all             everything above
+#
+# Two flavours of everything, in build/release and build/debug. The debug flavour defines NG_DEBUG_BUILD;
+# nothing else differs in the build.
+
+BUILD   ?= build
+HOSTCC  ?= cc
+PY      ?= python3 -I
+WARN    := -Wall -Wextra -Werror
+FLAVOURS := release debug
+DEF_release :=
+DEF_debug   := -DNG_DEBUG_BUILD
+
+SWITCH_SRC := switches/switches.def common/ng_switch.h common/ng_switch.c
+COMMON_C   := common/ng_switch.c
+PATCH_C    := loader/patch.c loader/xml.c games/patch_sets.c games/gta6/patches.c games/gta6/patches_gen.c
+GAMETAB_C  := loader/gametab.c games/gametabs.c games/gta6/gametab_gen.c
+EXTRAS_C   := loader/hitch.c loader/preset.c loader/report.c
+LIFE_C     := loader/life.c loader/blackbox.c
+LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/lsfg.c loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/game.c $(COMMON_C) $(PATCH_C) \
+              $(GAMETAB_C) loader/extras.c $(EXTRAS_C)
+
+.PHONY: all test test-inject gen ngsc shaders core loader check-release clean gen-patches gen-gametab
+all: gen test shaders core test-inject loader check-release
+
+# --- generated files ---
+gen: docs/SWITCHES.md $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/gen/ng_switches.glsl)
+
+docs/SWITCHES.md: switches/switches.def tools/gen_switches.py
+	$(PY) tools/gen_switches.py docs $< $@
+
+$(BUILD)/release/gen/ng_switches.glsl: switches/switches.def tools/gen_switches.py
+	@mkdir -p $(@D)
+	$(PY) tools/gen_switches.py glsl $< $@
+
+$(BUILD)/debug/gen/ng_switches.glsl: switches/switches.def tools/gen_switches.py
+	@mkdir -p $(@D)
+	$(PY) tools/gen_switches.py glsl $< $@ --debug
+
+# --- host tests ---
+test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/gpu_test.ok $(BUILD)/host/place_test.ok \
+      $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/patch_test.ok) $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/gametab_test.ok) \
+      $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
+      $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok
+
+# core/layout.h: the test builds as it is, and fails to build with each region moved into its neighbour, by a static
+# assert (not by any other error)
+LAYOUT_BREAKS := 1 2 3 4 5 6
+$(BUILD)/host/layout_test.ok: tests/host/layout_test.c $(wildcard core/*.h common/*.h gpu/*.h)
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/layout_test.c
+	$(@:.ok=)
+	@for b in $(LAYOUT_BREAKS); do \
+	    if $(HOSTCC) -fsyntax-only -DBREAK=$$b tests/host/layout_test.c 2>/dev/null; then \
+	        echo "FAILED layout_test: BREAK=$$b compiled (an assert of core/layout.h is missing)"; exit 1; fi; \
+	    out=$$($(HOSTCC) -fsyntax-only -DBREAK=$$b tests/host/layout_test.c 2>&1); \
+	    all=$$(printf '%s\n' "$$out" | grep -c 'error:'); asserts=$$(printf '%s\n' "$$out" | grep -c 'error: static assertion failed'); \
+	    if [ "$$asserts" -eq 0 ] || [ "$$all" -ne "$$asserts" ]; then \
+	        echo "FAILED layout_test: BREAK=$$b failed for another reason than a static assert"; exit 1; fi; done
+	@echo "ok layout_test: $(words $(LAYOUT_BREAKS)) moved regions refused"
+	@touch $@
+
+# no write into a game that is on its way out (loader/fence.h); reads and writes only by the system's call, the raw
+# way only into a stopped game, short copies seen (loader/access.h)
+$(BUILD)/host/fence_test.ok: tests/host/fence_test.c loader/fence.h loader/access.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/fence_test.c
+	$(@:.ok=)
+	@touch $@
+
+# the log that survives a console crash (loader/blackbox.c): its lines, its two clocks, its size limit. The test writes
+# into $(BUILD)/host/blackbox and replaces its files on each run
+$(BUILD)/host/blackbox_test.ok: tests/host/blackbox_test.c loader/blackbox.c loader/blackbox.h
+	@mkdir -p $(@D)/blackbox
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/blackbox_test.c loader/blackbox.c
+	$(@:.ok=) $(@D)/blackbox
+	@touch $@
+
+# the UI layer's search leaves a game alone that has none: walks slow down, counters written on change (loader/uiscan.c)
+$(BUILD)/host/uiscan_test.ok: tests/host/uiscan_test.c loader/uiscan.c loader/uiscan.h common/ng_ui.h common/ng_game.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/uiscan_test.c loader/uiscan.c
+	$(@:.ok=)
+	@touch $@
+
+# the text layer's grid, upload choice, stats lines, graph, banner and intro clocks (core/textgrid.c, core/textinfo.c)
+$(BUILD)/host/text_test.ok: tests/host/text_test.c core/textgrid.c core/textinfo.c core/text.h common/ng_text.h common/ng_stats.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/text_test.c core/textgrid.c core/textinfo.c
+	$(@:.ok=)
+	@touch $@
+
+# the text layer's font, drawn at build time (no font file)
+$(BUILD)/text_font.bin: tools/gen_font.py
+	@mkdir -p $(@D)
+	$(PY) tools/gen_font.py $@
+
+$(BUILD)/host/place_test.ok: tests/host/place_test.c loader/place.c loader/place.h games/gta6/game.c common/ng_game.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/place_test.c loader/place.c games/gta6/game.c
+	$(@:.ok=)
+	@touch $@
+
+$(BUILD)/host/gpu_test.ok: tests/host/gpu_test.c gpu/ng_gpu_words.c gpu/ng_gpu.h common/ng_shader_file.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/gpu_test.c gpu/ng_gpu_words.c
+	$(@:.ok=)
+	@touch $@
+
+define HOST_TEST
+$(BUILD)/$(1)/host/switch_test.ok: tests/host/switch_test.c $(SWITCH_SRC) common/ng_launch.h
+	@mkdir -p $$(@D)
+	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/switch_test.c $(COMMON_C)
+	$$(@:.ok=)
+	@touch $$@
+endef
+$(foreach f,$(FLAVOURS),$(eval $(call HOST_TEST,$(f))))
+
+# the game patches: the applier and the XML reader against a stand-in game in memory
+define PATCH_TEST
+$(BUILD)/$(1)/host/patch_test.ok: tests/host/patch_test.c $(PATCH_C) loader/place.c games/gta6/game.c $(SWITCH_SRC) \
+                                  $(wildcard loader/*.h common/*.h games/gta6/*.h)
+	@mkdir -p $$(@D)
+	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/patch_test.c $(filter-out games/patch_sets.c,$(PATCH_C)) \
+	    loader/place.c games/gta6/game.c $(COMMON_C)
+	$$(@:.ok=) $$(@D)/patch_test.d
+	@touch $$@
+endef
+$(foreach f,$(FLAVOURS),$(eval $(call PATCH_TEST,$(f))))
+
+# FGNG's rows in the game's Settings menu: the loader side against a stand-in game
+define GAMETAB_TEST
+$(BUILD)/$(1)/host/gametab_test.ok: tests/host/gametab_test.c $(GAMETAB_C) $(PATCH_C) loader/place.c games/gta6/game.c $(SWITCH_SRC) \
+                                    $(wildcard loader/*.h common/*.h)
+	@mkdir -p $$(@D)
+	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/gametab_test.c $(GAMETAB_C) $(PATCH_C) loader/place.c \
+	    games/gta6/game.c $(COMMON_C)
+	$$(@:.ok=) $$(@D)/gametab_test.d
+	@touch $$@
+endef
+$(foreach f,$(FLAVOURS),$(eval $(call GAMETAB_TEST,$(f))))
+
+# the generated file decoded again: its records as the game reads them, and current with switches.def (made
+# again and compared when the generator's tools are on PATH)
+# (VIPATCH_DIR=<VI-Patch tree> also decodes VI-Patch's own tab with the same reader)
+$(BUILD)/host/gametab_gen_test.ok: tests/host/gametab_gen_test.py tools/gen_gametab.py games/gta6/gametab_gen.c \
+                                   games/gta6/gametab.py games/gta6/gametab_vipatch.py games/gta6/gametab_caves.S \
+                                   games/gta6/patches_gen.c switches/switches.def
+	@mkdir -p $(@D)
+	$(PY) tests/host/gametab_gen_test.py switches/switches.def games/gta6 games/gta6/gametab_gen.c
+	@touch $@
+
+# games/gta6/gametab_gen.c again (needs clang, ld.lld, llvm-objcopy, llvm-nm); the file is kept in this tree
+gen-gametab:
+	$(PY) tools/gen_gametab.py switches/switches.def games/gta6 games/gta6/gametab_gen.c
+
+# the loader's extras: hitches.txt, the presets, the report bundle (its zip checked again by Python's zipfile).
+# The test writes its files into $(BUILD)/<flavour>/host/extras and replaces them on each run
+define EXTRAS_TEST
+$(BUILD)/$(1)/host/extras_test.ok: tests/host/extras_test.c $(EXTRAS_C) $(wildcard loader/*.h) common/ng_hitch.h $(SWITCH_SRC)
+	@mkdir -p $$(@D)/extras
+	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/extras_test.c $(EXTRAS_C) $(COMMON_C)
+	$$(@:.ok=) $$(@D)/extras
+	$(PY) -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); n = z.namelist(); assert z.testzip() is None and n == ['report.txt', 'status.txt', 'settings.txt', 'hitches.txt', 'debug.txt', 'status-prev.txt', 'sensors.txt'], n; print('ok report.zip', len(n), 'files')" $$(@D)/extras/report.zip
+	@touch $$@
+endef
+$(foreach f,$(FLAVOURS),$(eval $(call EXTRAS_TEST,$(f))))
+
+# the resident loader's life (loader/life.c): one loader, the starts left alone, the skip, the notifications, against a
+# stand-in system. The test writes its files into $(BUILD)/<flavour>/host/life and replaces them on each run
+define LIFE_TEST
+$(BUILD)/$(1)/host/life_test.ok: tests/host/life_test.c $(LIFE_C) loader/life.h loader/inject.h games/gta6/game.c \
+                                 $(wildcard common/*.h) $(SWITCH_SRC)
+	@mkdir -p $$(@D)/life
+	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/life_test.c $(LIFE_C) games/gta6/game.c $(COMMON_C)
+	$$(@:.ok=) $$(@D)/life
+	@touch $$@
+endef
+$(foreach f,$(FLAVOURS),$(eval $(call LIFE_TEST,$(f))))
+
+# games/gta6/patches_gen.c again from ps5-mvfg's tree (SWORD_DIR = its main); the file is kept in this tree
+gen-patches:
+	@test -n "$(SWORD_DIR)" || { echo "set SWORD_DIR (ps5-mvfg's tree)"; exit 1; }
+	$(PY) tools/gen_patches.py $(SWORD_DIR)/native/one/game_patches.h $(SWORD_DIR)/patches/PPSA38500.xml \
+	    games/gta6/patches_gen.c tools/patch_sites.txt $(if $(wildcard games/gta6/patch_stock.txt),--stock games/gta6/patch_stock.txt)
+
+# --- shaders ---
+# PSBC_DIR = the built opengnm-psbc tree (docs/TOOLCHAIN.md): it holds libpsbc.a and libpsbc/psbc_compile.h
+NGSC := $(BUILD)/host/ngsc
+# the compiler library is built with gcc and g++; link the tool with the same family
+NGSC_CC ?= gcc
+ngsc: $(NGSC)
+$(NGSC): tools/ngsc.c common/ng_shader_file.h
+	@test -n "$(PSBC_DIR)" || { echo "set PSBC_DIR (the built opengnm-psbc tree, docs/TOOLCHAIN.md)"; exit 1; }
+	@mkdir -p $(@D)
+	$(NGSC_CC) -O1 -g $(WARN) -I$(PSBC_DIR)/libpsbc -o $@ tools/ngsc.c $(PSBC_DIR)/libpsbc.a -lstdc++ -lm -pthread
+
+# LSFG's importer on a synthetic Lossless.dll (no real one is used anywhere); it writes the stand-in lsfg_test.ngp
+$(BUILD)/host/lsfg_import_test.ok: tests/host/lsfg_import_test.py tools/lsfg_import.py $(NGSC)
+	@mkdir -p $(@D)
+	$(PY) tests/host/lsfg_import_test.py $(NGSC) $(@D)
+	@touch $@
+
+# core/lsfg.c alone against stand-ins of the core's helpers: the GPU sees what it wrote (flush), its memory switches
+$(BUILD)/host/lsfg_unit_test.ok: tests/host/lsfg_unit_test.c core/lsfg.c gpu/ng_gpu_words.c $(wildcard core/*.h common/*.h gpu/*.h) \
+                                 switches/switches.def $(BUILD)/host/lsfg_import_test.ok
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -DLSFG_READ_STEP=4096u -o $(@:.ok=) tests/host/lsfg_unit_test.c core/lsfg.c gpu/ng_gpu_words.c
+	$(@:.ok=) $(BUILD)/host/lsfg_test.ngp
+	@touch $@
+
+SHADER_SRC := $(wildcard shaders/*/* shaders/common/*) tools/build_shaders.sh
+shaders: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/shaders/.ok)
+$(foreach f,$(FLAVOURS),$(BUILD)/$(f)/shaders/.ok) &: $(SHADER_SRC) $(NGSC) $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/gen/ng_switches.glsl)
+	NGSC=$(NGSC) tools/build_shaders.sh $(BUILD)
+	@touch $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/shaders/.ok)
+
+# --- the stub and the core (code that runs inside the game) ---
+# Freestanding, flat, no imports. Built with the host clang for a bare x86-64 target.
+BLOB_CC    ?= clang
+BLOB_FLAGS := --target=x86_64-unknown-none-elf -O2 -ffreestanding -fno-builtin -fno-stack-protector \
+              -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-jump-tables $(WARN)
+.DELETE_ON_ERROR:
+STUB_MAX   := 0x800
+REGSTUB_MAX := 0x600
+APPLYSTUB_MAX := 0x200
+CORE_C     := core/entry.c core/util.c core/probe.c core/show.c core/tests.c core/counter.c core/capture.c \
+              core/motion.c core/post.c core/ui.c gpu/ng_gpu_words.c common/ng_switch.c core/scene.c core/hdr.c core/fsr3.c \
+              core/text.c core/textgrid.c core/textinfo.c core/lsfg.c core/guard.c core/hitch.c
+# FSR3's shaders in the core (core/blobs_fsr3.S): -DNG_FSR3_<NAME>=<its .ngs> for one flavour
+FSR3_BLOBS := luma down search scale of_clear of_scatter of_resolve prep skeys swrite down4 resolve clear up
+fsr3_blob_defs = $(foreach p,$(FSR3_BLOBS),-DNG_FSR3_$(shell echo $(p) | tr a-z A-Z)='"$(BUILD)/$(1)/shaders/fsr3/$(p).ngs"')
+
+core: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/core/stub.bin $(BUILD)/$(f)/core/regstub.bin $(BUILD)/$(f)/core/applystub.bin $(BUILD)/$(f)/core/core.img)
+
+define CORE
+$(BUILD)/$(1)/core/stub.bin: core/stub.c core/stub.ld $(wildcard common/*.h) switches/switches.def tools/check_blob.py
+	@mkdir -p $$(@D)
+	$(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIC -mno-red-zone -mgeneral-regs-only -c core/stub.c -o $$(@D)/stub.o
+	ld.lld -T core/stub.ld -e ng_stub_flip -o $$(@D)/stub.elf $$(@D)/stub.o
+	llvm-objcopy -O binary $$(@D)/stub.elf $$@
+	$(PY) tools/check_blob.py stub $$(@D)/stub.elf $$@ $(STUB_MAX)
+
+$(BUILD)/$(1)/core/regstub.bin: core/regstub.c core/stub.ld common/ng_launch.h tools/check_blob.py
+	@mkdir -p $$(@D)
+	$(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIC -mno-red-zone -mgeneral-regs-only -Os -c core/regstub.c -o $$(@D)/regstub.o
+	ld.lld -T core/stub.ld -e ng_regstub -o $$(@D)/regstub.elf $$(@D)/regstub.o
+	llvm-objcopy -O binary $$(@D)/regstub.elf $$@
+	$(PY) tools/check_blob.py stub $$(@D)/regstub.elf $$@ $(REGSTUB_MAX) 0x5a5a474e3247525a
+
+$(BUILD)/$(1)/core/applystub.bin: core/applystub.c core/stub.ld common/ng_apply.h tools/check_blob.py
+	@mkdir -p $$(@D)
+	$(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIC -mno-red-zone -mgeneral-regs-only -Os -c core/applystub.c -o $$(@D)/applystub.o
+	ld.lld -T core/stub.ld -e ng_applystub -o $$(@D)/applystub.elf $$(@D)/applystub.o
+	llvm-objcopy -O binary $$(@D)/applystub.elf $$@
+	$(PY) tools/check_blob.py stub $$(@D)/applystub.elf $$@ $(APPLYSTUB_MAX) 0x5a5a474e3341505a
+
+$(BUILD)/$(1)/host/apply_test.ok: tests/host/apply_test.c $(BUILD)/$(1)/core/applystub.bin common/ng_apply.h
+	@mkdir -p $$(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $$(@:.ok=) tests/host/apply_test.c
+	$$(@:.ok=) $(BUILD)/$(1)/core/applystub.bin
+	@touch $$@
+
+$(BUILD)/$(1)/host/launch_test.ok: tests/host/launch_test.c $(BUILD)/$(1)/core/regstub.bin common/ng_launch.h
+	@mkdir -p $$(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $$(@:.ok=) tests/host/launch_test.c
+	$$(@:.ok=) $(BUILD)/$(1)/core/regstub.bin
+	@touch $$@
+
+$(BUILD)/$(1)/core/core.img: $(CORE_C) core/blobs.S core/blobs_fsr3.S core/core.ld $(wildcard core/*.h common/*.h gpu/*.h) switches/switches.def \
+                             tools/check_blob.py $(BUILD)/$(1)/shaders/.ok $(BUILD)/text_font.bin
+	@mkdir -p $$(@D)
+	for f in $(CORE_C); do $(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIE -fvisibility=hidden -c $$$$f \
+	    -o $$(@D)/$$$$(basename $$$$f .c).o || exit 1; done
+	$(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIE -DNG_PROBE_VIEW='"$(BUILD)/$(1)/shaders/probe/view.ngs"' -DNG_POST_SHARPEN='"$(BUILD)/$(1)/shaders/post/sharpen.ngs"' -DNG_MOTION_RESOLVE='"$(BUILD)/$(1)/shaders/motion/resolve.ngs"' -DNG_MOTION_SNAP='"$(BUILD)/$(1)/shaders/motion/snap.ngs"' -DNG_MOTION_CLEAR='"$(BUILD)/$(1)/shaders/motion/clear.ngs"' -DNG_MOTION_KEYS='"$(BUILD)/$(1)/shaders/motion/keys.ngs"' -DNG_MOTION_WRITE='"$(BUILD)/$(1)/shaders/motion/write.ngs"' -DNG_MOTION_DOWN='"$(BUILD)/$(1)/shaders/motion/down.ngs"' -DNG_MOTION_UP='"$(BUILD)/$(1)/shaders/motion/up.ngs"' -DNG_MOTION_HOLES='"$(BUILD)/$(1)/shaders/motion/holes.ngs"' -DNG_MOTION_GUARD_REF='"$(BUILD)/$(1)/shaders/motion/guard_ref.ngs"' -DNG_MOTION_GUARD_MASK='"$(BUILD)/$(1)/shaders/motion/guard_mask.ngs"' -DNG_MOTION_GUARD_GROW='"$(BUILD)/$(1)/shaders/motion/guard_grow.ngs"' -DNG_MOTION_GUARD_REC='"$(BUILD)/$(1)/shaders/motion/guard_rec.ngs"' -DNG_MOTION_GUARD_APPLY='"$(BUILD)/$(1)/shaders/motion/guard_apply.ngs"' -DNG_MOTION_GUARD_HEAD='"$(BUILD)/$(1)/shaders/motion/guard_head.ngs"' -DNG_PROBE_FILL='"$(BUILD)/$(1)/shaders/probe/fill.ngs"' \
+	    -DNG_PROBE_COPY='"$(BUILD)/$(1)/shaders/probe/copy.ngs"' \
+	    -DNG_PROBE_BLEND='"$(BUILD)/$(1)/shaders/probe/blend.ngs"' \
+	    -DNG_MOTION_UI_MASK='"$(BUILD)/$(1)/shaders/motion/ui_mask.ngs"' \
+	    -DNG_MOTION_UI_CHECK='"$(BUILD)/$(1)/shaders/motion/ui_check.ngs"' \
+	    -DNG_MOTION_UI_HUD0='"$(BUILD)/$(1)/shaders/motion/ui_hud0.ngs"' \
+	    -DNG_MOTION_UI_HUD1='"$(BUILD)/$(1)/shaders/motion/ui_hud1.ngs"' \
+	    -DNG_MOTION_UI_MOTION0='"$(BUILD)/$(1)/shaders/motion/ui_motion0.ngs"' \
+	    -DNG_MOTION_UI_MOTION1='"$(BUILD)/$(1)/shaders/motion/ui_motion1.ngs"' \
+	    -DNG_PROBE_OVERLAY='"$(BUILD)/$(1)/shaders/probe/overlay.ngs"' $(call fsr3_blob_defs,$(1)) \
+	    -DNG_MOTION_RESOLVE_HDR='"$(BUILD)/$(1)/shaders/motion/resolve_hdr.ngs"' \
+	    -DNG_POST_SHARPEN_HDR='"$(BUILD)/$(1)/shaders/post/sharpen_hdr.ngs"' \
+	    -DNG_PROBE_OVERLAY_HDR='"$(BUILD)/$(1)/shaders/probe/overlay_hdr.ngs"' \
+	    -DNG_TEXT_TEXT='"$(BUILD)/$(1)/shaders/text/text.ngs"' -DNG_TEXT_TEXT_HDR='"$(BUILD)/$(1)/shaders/text/text_hdr.ngs"' \
+	    -DNG_TEXT_FONT='"$(BUILD)/text_font.bin"' -c core/blobs.S -o $$(@D)/blobs.o
+	ld.lld -pie --no-dynamic-linker -z norelro -z notext --apply-dynamic-relocs -e ng_core_entry -T core/core.ld \
+	    -o $$(@D)/core.elf $$(patsubst %.c,$$(@D)/%.o,$$(notdir $(CORE_C))) $$(@D)/blobs.o
+	llvm-objcopy -O binary $$(@D)/core.elf $$(@D)/core.whole
+	$(PY) tools/check_blob.py cut $$(@D)/core.whole $$@
+	$(PY) tools/check_blob.py core $$(@D)/core.elf $$@
+
+$(BUILD)/$(1)/host/inject_test.ok: tests/host/inject_test.c $(wildcard tests/host/*.h) $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/core.img loader/uiscan.c \
+                                    loader/lsfg.c loader/lsfg.h $(BUILD)/host/lsfg_import_test.ok
+	@mkdir -p $$(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $$(@:.ok=) tests/host/inject_test.c gpu/ng_gpu_words.c loader/uiscan.c loader/lsfg.c games/games.c games/gta6/game.c
+	$$(@:.ok=) $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/core.img $(BUILD)/host/lsfg_test.ngp $(BUILD)/host/lsfg_test_perf.ngp
+	@touch $$@
+endef
+$(foreach f,$(FLAVOURS),$(eval $(call CORE,$(f))))
+
+# the stub and the core run on the PC against a stand-in game and GPU (needs the shader tools, so not in `test`)
+test-inject: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/inject_test.ok $(BUILD)/$(f)/host/launch_test.ok $(BUILD)/$(f)/host/apply_test.ok) \
+             $(BUILD)/host/lsfg_unit_test.ok
+
+# --- the loader (payload ELF) ---
+loader: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/ps5-fg-ng.elf)
+
+define LOADER
+$(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(wildcard loader/*.h common/*.h) switches/switches.def \
+                             $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/regstub.bin $(BUILD)/$(1)/core/applystub.bin \
+                             $(BUILD)/$(1)/core/core.img tools/bin2c.py
+	@test -n "$$(PS5_PAYLOAD_SDK)" || { echo "set PS5_PAYLOAD_SDK (ps5-payload-dev SDK)"; exit 1; }
+	@mkdir -p $$(@D)
+	$(PY) tools/bin2c.py ng_stub_bin $(BUILD)/$(1)/core/stub.bin $$(@D)/gen/stub_bin.c
+	$(PY) tools/bin2c.py ng_regstub_bin $(BUILD)/$(1)/core/regstub.bin $$(@D)/gen/regstub_bin.c
+	$(PY) tools/bin2c.py ng_applystub_bin $(BUILD)/$(1)/core/applystub.bin $$(@D)/gen/applystub_bin.c
+	$(PY) tools/bin2c.py ng_core_img $(BUILD)/$(1)/core/core.img $$(@D)/gen/core_img.c
+	$$(PS5_PAYLOAD_SDK)/bin/prospero-clang $(WARN) -Os -ffunction-sections -fdata-sections -Wl,--gc-sections \
+	    $(DEF_$(1)) -DNG_SWITCH_TEXT -o $$@ $(LOADER_C) $$(@D)/gen/stub_bin.c $$(@D)/gen/regstub_bin.c $$(@D)/gen/applystub_bin.c $$(@D)/gen/core_img.c 2> $$@.log; rc=$$$$?; \
+	    grep -v 'no version information' $$@.log; rm -f $$@.log; exit $$$$rc
+	@test -s $$@ || { echo "BUILD FAILED: $$@"; exit 1; }
+	@echo "$$@ $$$$(stat -c %s $$@) bytes"
+endef
+$(foreach f,$(FLAVOURS),$(eval $(call LOADER,$(f))))
+
+# --- release must not carry debug text ---
+# every debug format string starts with NGDBG (common/ng_debug.h); debug switch names must be absent too
+check-release: loader
+	@if grep -c -a -E 'NGDBG|log_level|debug_view' $(BUILD)/release/ps5-fg-ng.elf >/dev/null; then \
+	    echo "check-release FAILED: debug text inside the release loader"; exit 1; fi
+	@grep -q -a NGDBG $(BUILD)/debug/ps5-fg-ng.elf || { echo "check-release FAILED: the debug loader has no debug text, the check is blind"; exit 1; }
+	@echo "check-release ok"
+
+clean:
+	rm -rf $(BUILD)

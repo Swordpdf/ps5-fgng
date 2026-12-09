@@ -1,0 +1,431 @@
+/* textinfo.c - what the text layer shows: the frame rates, the stats, the frame time graph, the banner, the intro.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * The layout follows ps5-mvfg's stats overlay and banner (menu_draw.h md_render_stats, md_ft_graph, by Sword):
+ *   top left   R n  G n  T n: frames of the game, added frames, shown frames per second (setting fps_counter 1),
+ *              then the generator and the sizes, the frame time and NG's delay, CPU, GPU, fan, power (2), then a
+ *              bar a frame of the game for the last 120 (3): cyan as usual, amber over 1.25 x, red over 1.75 x the
+ *              usual one, lines a display frame apart, the longest and the spikes (over 1.5 x) below
+ *   top right  the banner: NG's version and frame rates at the start, or why something did not run, in plain words
+ *   bottom     the intro, while the game shows its logos and loads
+ * Nothing here knows the game: core/text.c hands everything in through struct text_view. No libc.
+ */
+#include "text.h"
+
+#include "../common/ng_text.h"
+
+#define RGBA(r, g, b, a) ((uint32_t)(r) | (uint32_t)(g) << 8 | (uint32_t)(b) << 16 | (uint32_t)(a) << 24)
+
+/* a line built in place, at most 63 characters */
+struct line {
+    char s[64];
+    uint32_t n;
+};
+
+static void l_start(struct line *l)
+{
+    l->n = 0, l->s[0] = 0;
+}
+
+static void l_add(struct line *l, const char *t)
+{
+    while (t && *t && l->n < sizeof l->s - 1)
+        l->s[l->n++] = *t++;
+    l->s[l->n] = 0;
+}
+
+static void l_num(struct line *l, int32_t v)
+{
+    if (v < 0) {
+        l_add(l, "--");
+        return;
+    }
+    char tmp[12];
+    uint32_t k = 0, u = (uint32_t)v;
+    do
+        tmp[k++] = (char)('0' + u % 10), u /= 10;
+    while (u && k < sizeof tmp);
+    while (k && l->n < sizeof l->s - 1)
+        l->s[l->n++] = tmp[--k];
+    l->s[l->n] = 0;
+}
+
+/* hundredths of a ms as "33.3" */
+static void l_ms(struct line *l, uint32_t v)
+{
+    v = (v + 5) / 10;
+    l_num(l, (int32_t)(v / 10));
+    char tail[3] = { '.', (char)('0' + v % 10), 0 };
+    l_add(l, tail);
+}
+
+static uint32_t put_num(struct text_draft *d, uint32_t col, uint32_t row, int32_t v, const char *unit, uint32_t colour)
+{
+    struct line l;
+    l_start(&l);
+    l_num(&l, v);
+    if (v >= 0)
+        l_add(&l, unit);
+    return tg_put(d, col, row, l.s, v < 0 ? PAL_LABEL : colour, 1);
+}
+
+static uint32_t level_colour(int32_t v, int32_t warm, int32_t hot)
+{
+    return v >= hot ? PAL_RED : v >= warm ? PAL_AMBER : PAL_VALUE;
+}
+
+static uint32_t fade(uint32_t rgba, uint32_t alpha)
+{
+    return (rgba & 0xffffffu) | ((rgba >> 24) * alpha + 127) / 255 << 24;
+}
+
+const char *ti_mode_text(uint32_t mode)
+{
+    return mode == 1 ? "40 TO 120 FPS" : mode == 2 ? "60 TO 120 FPS" : mode == 3 ? "UNLOCKED" : "30 TO 60 FPS";
+}
+
+const char *ti_banner_text(uint32_t banner)
+{
+    switch (banner) {
+    case NG_BANNER_FSR3_MEMORY: return "FSR3 GOT TOO LITTLE MEMORY: MOTION IS USED";
+    case NG_BANNER_FSR3_4K: return "FSR3 NEEDS A 4K OUTPUT: MOTION IS USED";
+    case NG_BANNER_FSR3_UNUSABLE: return "FSR3 CANNOT RUN HERE: MOTION IS USED";
+    case NG_BANNER_FSR3_HDR: return "FSR3 HAS NO HDR PATH YET: MOTION IS USED";
+    case NG_BANNER_LSFG: return "LSFG CANNOT RUN HERE: MOTION IS USED";
+    case NG_BANNER_NO_MOTION: return "THE GAME'S MOTION IS NOT REACHABLE: FRAMES ARE ONLY MIXED";
+    case NG_BANNER_NO_120HZ: return "THE OUTPUT IS NOT 120 HZ: IT RUNS AS 30 TO 60 FPS";
+    case NG_BANNER_REFUSED: return "THE SYSTEM TOOK NO ADDED FRAME: FRAME GEN STOPPED";
+    case NG_BANNER_RATE: return "THE SYSTEM REFUSED THE FRAME RATE: FRAME GEN DID NOT START";
+    default: return "";
+    }
+}
+
+static const char *gen_name(uint32_t gen)
+{
+    return gen == TI_GEN_MOTION ? "MOTION" : gen == TI_GEN_FSR3 ? "FSR3" : gen == TI_GEN_LSFG ? "LSFG" : gen == TI_GEN_MIX ? "MIX" : "OFF";
+}
+
+static const char *generator_name(uint32_t generator)
+{
+    return generator == 1 ? "FSR3" : generator == 2 ? "LSFG" : "MOTION";
+}
+
+/* --- frame times --- */
+void ti_time(struct ti_times *t, uint64_t ticks, uint64_t tsc_hz)
+{
+    if (t->last && tsc_hz && ticks > t->last) {
+        uint64_t v = (ticks - t->last) * 100000u / tsc_hz;
+        t->t[t->next] = (uint16_t)(v > 65535u ? 65535u : v);
+        t->next = (t->next + 1) % TEXT_BARS;
+        t->n += t->n < TEXT_BARS;
+    }
+    t->last = ticks;
+}
+
+uint32_t ti_time_at(const struct ti_times *t, uint32_t i)
+{
+    return t->t[(t->next + TEXT_BARS - t->n + i) % TEXT_BARS];
+}
+
+void ti_times_sum(const struct ti_times *t, struct ti_times_sum *out)
+{
+    enum { BINS = 201 }; /* 0.5 ms steps to 100 ms */
+    uint16_t hist[BINS];
+    for (uint32_t b = 0; b < BINS; b++)
+        ((volatile uint16_t *)hist)[b] = 0;
+    uint32_t max = 0, mode = 0;
+    uint64_t mean = 0;
+    for (uint32_t i = 0; i < t->n; i++) {
+        const uint32_t v = ti_time_at(t, i), b = v / 50;
+        hist[b < BINS - 1 ? b : BINS - 1]++;
+        max = v > max ? v : max;
+        if (i + 30 >= t->n)
+            mean += v;
+    }
+    for (uint32_t b = 1; b < BINS - 1; b++)
+        mode = hist[b] > hist[mode] ? b : mode;
+    out->n = t->n;
+    out->usual = t->n ? mode * 50 + 25 : 0;
+    out->max = max;
+    out->mean = t->n ? (uint32_t)(mean / (t->n < 30 ? t->n : 30)) : 0;
+    out->spikes = 0;
+    for (uint32_t i = 0; i < t->n; i++)
+        out->spikes += ti_time_at(t, i) * 2 > out->usual * 3;
+}
+
+/* --- the parts of the picture --- */
+static void palette(struct text_draft *d, const struct text_view *v)
+{
+    tg_palette(d, PAL_VALUE, RGBA(242, 244, 250, 255));
+    tg_palette(d, PAL_LABEL, RGBA(176, 182, 204, 255));
+    tg_palette(d, PAL_CYAN, RGBA(110, 220, 255, 255));
+    tg_palette(d, PAL_AMBER, RGBA(255, 196, 96, 255));
+    tg_palette(d, PAL_RED, RGBA(255, 92, 110, 255));
+    tg_palette(d, PAL_PINK, RGBA(255, 120, 230, 255));
+    tg_palette(d, PAL_GREEN, RGBA(120, 230, 160, 255));
+    tg_palette(d, PAL_LINE, RGBA(255, 255, 255, 255));
+    tg_palette(d, PAL_INTRO_TITLE, fade(RGBA(255, 120, 230, 255), v->intro_alpha));
+    tg_palette(d, PAL_INTRO_TEXT, fade(RGBA(242, 244, 250, 255), v->intro_alpha));
+    tg_palette(d, PAL_INTRO_DIM, fade(RGBA(176, 182, 204, 255), v->intro_alpha));
+    tg_palette(d, PAL_INTRO_WARN, fade(RGBA(255, 196, 96, 255), v->intro_alpha));
+    tg_palette(d, PAL_BANNER_TITLE, fade(RGBA(255, 120, 230, 255), v->banner_alpha));
+    tg_palette(d, PAL_BANNER_TEXT, fade(RGBA(176, 182, 204, 255), v->banner_alpha));
+    tg_palette(d, PAL_BANNER_WARN, fade(RGBA(255, 196, 96, 255), v->banner_alpha));
+}
+
+static void graph(struct text_draft *d, const struct text_view *v, uint32_t col, uint32_t row, uint32_t *right)
+{
+    const uint32_t x0 = col * TEXT_CELL_W, y0 = row * TEXT_CELL_H + 4, x1 = x0 + TEXT_BARS * 4,
+                   y1 = (row + 5) * TEXT_CELL_H - 4, h = y1 - y0;
+    const uint32_t slot = v->slot > 200 && v->slot < 5000 ? v->slot : 1667; /* hundredths of a ms */
+    const uint32_t lines[3] = { h / 4, h / 2, h * 3 / 4 }; /* the graph is 4 display frames tall */
+    struct ti_times_sum s;
+    ti_times_sum(v->times, &s);
+    tg_graph(d, x0, y0, x1, y1, PAL_CYAN | PAL_AMBER << 4 | PAL_RED << 8 | PAL_LINE << 12, lines);
+    for (uint32_t i = 0; i < s.n; i++) {
+        const uint32_t t = ti_time_at(v->times, i);
+        uint32_t bar = (uint32_t)((uint64_t)t * h / (4u * slot));
+        bar = bar < 2 ? 2 : bar > h ? h : bar;
+        tg_bar(d, bar, t * 4 > s.usual * 7 ? 2 : t * 4 > s.usual * 5 ? 1 : 0);
+    }
+    struct line l;
+    uint32_t x = tg_put(d, col, row + 5, "MAX ", PAL_LABEL, 1);
+    l_start(&l);
+    if (s.n) {
+        l_num(&l, (int32_t)((s.max + 50) / 100));
+        l_add(&l, " MS");
+    } else {
+        l_add(&l, "--");
+    }
+    x = tg_put(d, x, row + 5, l.s, !s.n ? PAL_LABEL : s.max * 2 > s.usual * 3 ? PAL_RED : PAL_VALUE, 1);
+    x = tg_put(d, x + 2, row + 5, "SPIKES ", PAL_LABEL, 1);
+    x = put_num(d, x, row + 5, s.n ? (int32_t)s.spikes : -1, "", s.spikes ? PAL_RED : PAL_VALUE);
+    x = x > (x1 + TEXT_CELL_W - 1) / TEXT_CELL_W ? x : (x1 + TEXT_CELL_W - 1) / TEXT_CELL_W;
+    *right = x > *right ? x : *right;
+}
+
+/* top left: the rates (level 1), the stats (2), the graph (3) */
+static void rates(struct text_draft *d, const struct text_view *v)
+{
+    const uint32_t shift = d->grid.head.shift;
+    const uint32_t col = ((64u << shift) + TEXT_CELL_W - 1) / TEXT_CELL_W, row = (64u << shift) / TEXT_CELL_H;
+    uint32_t x = col, right, last = row;
+    if (!v->running)
+        x = tg_put(d, x, row, "FG OFF  ", PAL_AMBER, 1);
+    x = tg_put(d, x, row, "R ", PAL_LABEL, 1);
+    x = put_num(d, x, row, v->fps[0], "", PAL_VALUE);
+    if (v->running) {
+        x = tg_put(d, x + 2, row, "G ", PAL_LABEL, 1);
+        x = put_num(d, x, row, v->fps[1], "", PAL_VALUE);
+        x = tg_put(d, x + 2, row, "T ", PAL_LABEL, 1);
+        x = put_num(d, x, row, v->fps[2], "", PAL_VALUE);
+    }
+    right = x;
+    if (v->level >= 2) {
+        const struct ng_stats *st = v->stats && v->stats->seq ? v->stats : 0;
+        struct line l;
+        /* MOTION  2560X1440 > 3840X2160 */
+        uint32_t r = row + 1;
+        x = tg_put(d, col, r, gen_name(v->gen), v->gen == TI_GEN_MIX || v->gen == TI_GEN_OFF ? PAL_AMBER : PAL_CYAN, 1);
+        l_start(&l);
+        if (v->render_w) {
+            l_num(&l, (int32_t)v->render_w), l_add(&l, "X"), l_num(&l, (int32_t)v->render_h), l_add(&l, " > ");
+        }
+        l_num(&l, (int32_t)v->shown_w), l_add(&l, "X"), l_num(&l, (int32_t)v->shown_h);
+        if (v->hdr)
+            l_add(&l, " HDR");
+        x = tg_put(d, x + 2, r, l.s, PAL_VALUE, 1);
+        right = x > right ? x : right;
+        /* FRAME 33.3 MS  LAG 50 MS */
+        r++;
+        struct ti_times_sum s;
+        ti_times_sum(v->times, &s);
+        x = tg_put(d, col, r, "FRAME ", PAL_LABEL, 1);
+        l_start(&l);
+        if (s.n)
+            l_ms(&l, s.mean), l_add(&l, " MS");
+        else
+            l_add(&l, "--");
+        x = tg_put(d, x, r, l.s, s.n ? PAL_VALUE : PAL_LABEL, 1);
+        x = tg_put(d, x + 2, r, "LAG ", PAL_LABEL, 1);
+        x = put_num(d, x, r, v->lag_ms, " MS", PAL_VALUE);
+        right = x > right ? x : right;
+        /* CPU 63°C 41%   GPU 71°C 2230 MHZ   FAN 38%   POWER 212 W (the degree sign is the font's 0x7f) */
+        const int32_t cpu_c = st ? st->cpu_c : -1, soc_c = st ? st->soc_c : -1, fan = st ? st->fan_pct : -1;
+        const int32_t use = st ? st->cpu_pct : -1, mhz = st ? st->gpu_mhz : -1, watts = st ? st->power_w : -1;
+        r++;
+        tg_put(d, col, r, "CPU", PAL_LABEL, 1);
+        put_num(d, col + 5, r, cpu_c, "\x7f" "C", level_colour(cpu_c, NG_STATS_TEMP_WARM, NG_STATS_TEMP_HOT));
+        x = put_num(d, col + 11, r, use, "%", PAL_VALUE);
+        right = x > right ? x : right;
+        r++;
+        tg_put(d, col, r, "GPU", PAL_LABEL, 1);
+        put_num(d, col + 5, r, soc_c, "\x7f" "C", level_colour(soc_c, NG_STATS_TEMP_WARM, NG_STATS_TEMP_HOT));
+        x = put_num(d, col + 11, r, mhz, " MHZ", PAL_VALUE);
+        right = x > right ? x : right;
+        r++;
+        tg_put(d, col, r, "FAN", PAL_LABEL, 1);
+        put_num(d, col + 5, r, fan, "%", level_colour(fan, NG_STATS_FAN_WARM, NG_STATS_FAN_HOT));
+        tg_put(d, col + 11, r, "POWER ", PAL_LABEL, 1);
+        x = put_num(d, col + 17, r, watts, " W", PAL_VALUE);
+        right = x > right ? x : right;
+        last = r;
+        if (v->level >= 3 && v->times) {
+            graph(d, v, col, r + 1, &right);
+            last = r + 6;
+        }
+    }
+    /* a dark backing, so the text reads over a bright picture */
+    tg_box(d, (int32_t)(col * TEXT_CELL_W) - 16, (int32_t)(row * TEXT_CELL_H) - 8, (int32_t)(right * TEXT_CELL_W) + 16,
+           (int32_t)((last + 1) * TEXT_CELL_H) + 10, RGBA(10, 10, 20, 150), RGBA(10, 10, 20, 110), 14, 0, 0, 0);
+}
+
+/* top right: two lines, right-aligned */
+static void banner(struct text_draft *d, const struct text_view *v)
+{
+    struct line a, b;
+    l_start(&a);
+    l_add(&a, "PS5 FGNG ");
+    l_add(&a, v->version);
+    l_add(&a, " - ");
+    l_add(&a, ti_mode_text(v->mode));
+    l_start(&b);
+    if (v->banner == NG_BANNER_START) {
+        l_add(&b, "FRAME GEN ON: ");
+        l_add(&b, gen_name(v->gen == TI_GEN_OFF ? TI_GEN_MIX : v->gen));
+        if (v->hdr)
+            l_add(&b, ", 10-BIT HDR");
+    } else {
+        l_add(&b, ti_banner_text(v->banner));
+    }
+    const uint32_t cols = d->layout_w / TEXT_CELL_W, row = ((64u << d->grid.head.shift) / TEXT_CELL_H);
+    tg_put(d, cols - 3 - a.n, row, a.s, PAL_BANNER_TITLE, 1);
+    tg_put(d, cols - 3 - b.n, row + 1, b.s, v->banner == NG_BANNER_START ? PAL_BANNER_TEXT : PAL_BANNER_WARN, 1);
+}
+
+/* bottom centre: the name, the version and rates, the state, what was applied at the start */
+static void intro(struct text_draft *d, const struct text_view *v)
+{
+    struct line t[5];
+    uint32_t colour[5] = { PAL_INTRO_TITLE, PAL_INTRO_TEXT, PAL_INTRO_TEXT, PAL_INTRO_DIM, PAL_INTRO_WARN }, n = 0;
+    l_start(&t[n]);
+    l_add(&t[n++], "FrameGen NextGeneration");
+    l_start(&t[n]);
+    l_add(&t[n], "PS5 FGNG ");
+    l_add(&t[n], v->version);
+    l_add(&t[n], " - ");
+    l_add(&t[n++], ti_mode_text(v->mode));
+    l_start(&t[n]);
+    if (v->running) {
+        l_add(&t[n], "GAME LOADING - FRAME GEN READY: ");
+        l_add(&t[n], v->generator != 0 && v->gen == TI_GEN_MOTION ? "MOTION" : generator_name(v->generator));
+    } else {
+        l_add(&t[n], "GAME LOADING - FRAME GEN IS OFF IN THE SETTINGS");
+    }
+    n++;
+    l_start(&t[n]);
+    l_add(&t[n], "GAME PATCHES IN: ");
+    l_num(&t[n], (int32_t)v->patches_on);
+    if (v->patches_refused)
+        l_add(&t[n], "  REFUSED: "), l_num(&t[n], (int32_t)v->patches_refused);
+    if (v->xml_on || v->xml_refused) {
+        l_add(&t[n], "  XML: "), l_num(&t[n], (int32_t)v->xml_on);
+        if (v->xml_refused)
+            l_add(&t[n], " ("), l_num(&t[n], (int32_t)v->xml_refused), l_add(&t[n], " REFUSED)");
+    }
+    n++;
+    if (v->refusal) {
+        l_start(&t[n]);
+        l_add(&t[n++], ti_banner_text(v->refusal));
+    }
+    uint32_t w = 0;
+    for (uint32_t i = 0; i < n; i++)
+        w = t[i].n > w ? t[i].n : w;
+    const uint32_t cols = d->layout_w / TEXT_CELL_W, rows = d->layout_h / TEXT_CELL_H;
+    const uint32_t col = (cols - w) / 2, row = rows - 4 - n - 1; /* title, a gap, the rest */
+    const uint32_t a = v->intro_alpha;
+    tg_box(d, (int32_t)((col - 2) * TEXT_CELL_W), (int32_t)(row * TEXT_CELL_H) - 20, (int32_t)((col + w + 2) * TEXT_CELL_W),
+           (int32_t)((row + n + 1) * TEXT_CELL_H) + 20, fade(RGBA(58, 28, 96, 230), a), fade(RGBA(14, 12, 34, 230), a), 24, 0,
+           fade(RGBA(255, 80, 200, 200), a), 3);
+    for (uint32_t i = 0; i < n; i++)
+        tg_put(d, (cols - t[i].n) / 2, row + i + (i > 0), t[i].s, colour[i], 1);
+}
+
+int ti_compose(struct text_draft *d, const struct text_view *v)
+{
+    tg_clear(d);
+    palette(d, v);
+    if (v->level)
+        rates(d, v);
+    if (v->banner && v->banner_alpha)
+        banner(d, v);
+    if (v->intro_alpha)
+        intro(d, v);
+    return d->x1 != 0;
+}
+
+/* --- the intro's and the banner's clocks --- */
+uint32_t ti_intro_step(struct ti_intro *s, uint32_t ms, int can_draw, uint32_t calls, uint64_t total, int on, int hooked)
+{
+    if (calls) {
+        s->miss = 0;
+        if (!s->world_at)
+            s->world_at = ms + 1; /* 0 = no run of the world */
+    } else if (++s->miss >= 2) { /* one flip without a call may be timing (core/scene.c) */
+        s->world_at = 0;
+    }
+    const int world = s->world_at && ms + 1 - s->world_at >= TI_WORLD_MS;
+    if (s->state == TI_INTRO_WAIT) {
+        if (!on || (can_draw && (world || total >= TI_WORLD_CALLS))) {
+            s->state = TI_INTRO_DONE; /* switched off, or the world runs already: no intro */
+            return 0;
+        }
+        if (!can_draw)
+            return 0;
+        s->state = TI_INTRO_SHOW, s->t0 = ms;
+    }
+    if (s->state == TI_INTRO_SHOW) {
+        if (on && !world && ms - s->t0 < (hooked ? TI_INTRO_MS : TI_INTRO_BLIND_MS))
+            return 255;
+        s->state = TI_INTRO_FADE, s->fade_at = ms;
+    }
+    if (s->state == TI_INTRO_FADE) {
+        const uint32_t gone = ms - s->fade_at;
+        if (on && gone < TI_FADE_MS)
+            return 255 - gone * 255 / TI_FADE_MS;
+        s->state = TI_INTRO_DONE;
+    }
+    return 0;
+}
+
+static int ends_stage(uint32_t r)
+{
+    return r == NG_BANNER_REFUSED || r == NG_BANNER_RATE;
+}
+
+uint32_t ti_banner_step(struct ti_banner *b, uint32_t ms, uint32_t want, int intro, uint32_t *alpha)
+{
+    *alpha = 0;
+    want &= ~b->done & ~1u;
+    uint32_t urgent = 0; /* a stage that ended goes before everything else */
+    for (uint32_t r = 1; r < NG_BANNER_COUNT; r++)
+        urgent |= ends_stage(r) ? want & 1u << r : 0;
+    if (b->now) {
+        const uint32_t len = b->now == NG_BANNER_START ? TI_BANNER_MS : TI_REFUSAL_MS, t = ms - b->since;
+        if (t < len && (ends_stage(b->now) || !urgent)) {
+            *alpha = len - t < TI_BANNER_FADE_MS ? (len - t) * 255 / TI_BANNER_FADE_MS : 255;
+            return b->now;
+        }
+        b->done |= 1u << b->now;
+        want &= ~(1u << b->now), urgent &= ~(1u << b->now);
+        b->now = 0;
+    }
+    uint32_t next = 0;
+    for (uint32_t r = 1; r < NG_BANNER_COUNT && !next; r++)
+        next = (urgent || !intro) && want >> r & 1 && (!urgent || ends_stage(r)) ? r : 0;
+    if (!next)
+        return 0;
+    b->now = next, b->since = ms;
+    *alpha = 255;
+    return next;
+}

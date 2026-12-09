@@ -1,0 +1,148 @@
+/* tests.c - what the stage of NG's own frames proves before it shows any: the copy, the tile test, the frame time.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * show.c calls one of these per frame of the game while g->copy names its step; each one sets the next step.
+ */
+#include "core.h"
+
+static uint32_t measured, copy_sent_at;
+
+static uint32_t pattern(uint32_t i)
+{
+    return i * 2654435761u ^ 0x4e473262u;
+}
+
+/* NG_COPY_NONE: a pattern into block 2, and its copy into block 3 on the GPU */
+void copy_test_send(struct cb_head *cb, uint32_t words, uint32_t now)
+{
+    if (g->stop)
+        return;
+    volatile uint32_t *src = (volatile uint32_t *)(uintptr_t)launch->block_at[2];
+    for (uint32_t i = 0; i < words; i++)
+        src[i] = pattern(i);
+    flush((const void *)(uintptr_t)launch->block_at[2], launch->block_bytes);
+    if (stage_emit(cb, copy_shader, OFF_CODE2, 0, 1, COPY_WIDTH, copy_height) != 0)
+        return;
+    copy_sent_at = now;
+    g->gpu_busy = 1;
+    g->copy = NG_COPY_TEST_SENT;
+}
+
+/* NG_COPY_TEST_SENT: every word of the copy compared, then the tile test sent */
+void copy_test_check(struct cb_head *cb, uint32_t words, uint32_t done, uint32_t now)
+{
+    if (done < 1) {
+        if (now - copy_sent_at > COPY_TIMEOUT) {
+            g->gpu_keep = 1;
+            g->gpu_busy = 0;
+            g->copy = NG_COPY_STALLED;
+        }
+        return;
+    }
+    g->copy_test_flips = now - copy_sent_at;
+    flush((const void *)(uintptr_t)launch->block_at[3], launch->block_bytes);
+    const volatile uint32_t *dst = (const volatile uint32_t *)(uintptr_t)launch->block_at[3];
+    uint32_t wrong = 0, first = 0;
+    for (uint32_t i = 0; i < words; i++)
+        if (dst[i] != pattern(i) && !wrong++)
+            first = i;
+    g->copy_wrong = wrong;
+    g->copy_first_bad = first;
+    g->gpu_busy = 0;
+    g->copy = wrong ? NG_COPY_TEST_WRONG : NG_COPY_MEASURE;
+    measured = 0;
+    mix_base = 1;
+    /* the tile test follows in the same frame; its result is reported and stops nothing yet */
+    if (!wrong && shown_w && !g->stop && stage_emit(cb, copy_shader, OFF_CODE2, TABLE_TILE, 2, shown_w, shown_h) == 0) {
+        copy_sent_at = now;
+        mix_base = 2;
+        g->gpu_busy = 1;
+        g->copy = NG_COPY_TILE_SENT;
+    }
+}
+
+/* NG_COPY_TILE_SENT: the tile test's result */
+void tile_test_check(uint32_t words, uint32_t done, uint32_t now)
+{
+    if (done < 2) {
+        if (now - copy_sent_at > COPY_TIMEOUT) {
+            g->gpu_keep = 1;
+            g->gpu_busy = 0;
+            g->copy = NG_COPY_STALLED;
+        }
+        return;
+    }
+    /* block 3 held pattern(i) in every word. Now texel (x, y) of the tiled image must hold what the source
+     * has at (x, y) of its rows, and no other word may have changed */
+    flush((const void *)(uintptr_t)launch->block_at[3], launch->block_bytes);
+    const volatile uint32_t *dst = (const volatile uint32_t *)(uintptr_t)launch->block_at[3];
+    uint32_t wrong = 0, first = 0, changed = 0, explained = 0;
+    for (uint32_t i = 0; i < words; i++)
+        changed += dst[i] != pattern(i);
+    for (uint32_t y = 0; y < shown_h; y++)
+        for (uint32_t x = 0; x < shown_w; x++) {
+            const uint32_t at = (uint32_t)(ng_tiled_offset(shown_w, x, y) / 4), want = pattern(y * shown_w + x);
+            if (dst[at] != want) {
+                if (!wrong++)
+                    first = x | y << 16;
+            } else {
+                explained += want != pattern(at);
+            }
+        }
+    g->tile_wrong = wrong;
+    g->tile_first_bad = first;
+    g->tile_stray = changed - explained;
+    g->tile_tested = 1;
+    if (!wrong && !g->tile_stray && overlay_ok) { /* the display's layout is what NG thinks: it may draw into it */
+        overlay_shader = (const struct ngs_header *)ng_probe_overlay;
+        copy(gpu + OFF_CODE4, (const uint8_t *)overlay_shader + overlay_shader->header_bytes, overlay_shader->code_bytes);
+        flush(gpu + OFF_CODE4, overlay_shader->code_bytes);
+        for (uint32_t i = 0; i < 16; i++)
+            gpu[OFF_OVERLAY + i] = 0; /* until the first numbers are there */
+        flush(gpu + OFF_OVERLAY, 16);
+        tables_refresh();
+    }
+    g->gpu_busy = 0;
+    g->copy = NG_COPY_MEASURE;
+}
+
+/* NG_COPY_MEASURE */
+void frame_time_measure(uint64_t handle, uint32_t now, int ours)
+{
+    /* the game's frame time over MEASURE_FLIPS frames, then the display's over two of its own */
+    if (!ours)
+        return;
+    const uint32_t waiting = flip_status(handle);
+    if (waiting > g->queue_base)
+        g->queue_base = waiting;
+    const uint64_t t = ticks();
+    if (!measured++) {
+        show_t0 = t;
+        return;
+    }
+    if (measured <= MEASURE_FLIPS)
+        return;
+    g->base_ticks = (t - show_t0) / MEASURE_FLIPS;
+    ((wait_fn)g->fn_wait_vblank)((int32_t)handle);
+    const uint64_t v0 = ticks();
+    ((wait_fn)g->fn_wait_vblank)((int32_t)handle);
+    ((wait_fn)g->fn_wait_vblank)((int32_t)handle);
+    const uint64_t vblank = (ticks() - v0) / 2;
+    g->vblank_ticks = vblank;
+    /* what the game's rate was, for the end: display frames per frame of the game, less one; the system knows 0..2 */
+    const uint64_t per = vblank ? (g->base_ticks + vblank / 2) / vblank : 2;
+    g->rate_restore = per > 3 ? 2 : per ? (int32_t)per - 1 : 0;
+    g->rate_rc = ((rate_fn)g->fn_set_flip_rate)((int32_t)handle, show_first_rate(handle));
+    if (g->rate_rc != 0) {
+        g->copy_detail = -111;
+        g->copy = NG_COPY_UNFIT;
+        return;
+    }
+    rate_set = 1;
+    flip_status(handle);
+    g->shown_start = g->flip_status[0];
+    copy_progress_at = now;
+    g->gpu_busy = 1; /* from here to show_end(): the stub must leave the core in, it has the flip rate to set back */
+    /* Unlocked: no stage; the game's own flips at NG's flip rate 0 (show.c unlocked_flip), shown as paused */
+    g->copy = show_unlocked() ? NG_COPY_PAUSED : NG_COPY_SHOWING;
+}

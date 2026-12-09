@@ -1,0 +1,556 @@
+/* inject_text.h - the text layer (core/text.c) in inject_test: the stand-in GPU's part for its pass, and its sessions.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Included by inject_test.c before main(). The stand-in does not draw: it checks each text dispatch's table where a
+ * mistake would show on the console as a GPU fault or text in a wrong frame (the frame's descriptor: address, display
+ * layout, 8-bit or 10-bit; the grid and the font in NG's GPU block; the dispatch covering the grid's rectangle), notes
+ * which frame it went into, and how many resolves ran before it in the same flip.
+ *
+ * Sessions on a 1920 x 1080 display with MOTION:
+ *   the intro over the game's logos (no upscaler), the world (its upscaler each frame): the intro fades, the
+ *   version banner follows, then with nothing to show no text pass runs;
+ *   the stats and the graph through camera cuts and a menu, one and two added frames: the text goes after the
+ *   resolves into each added frame and the game's;
+ *   paused: into the game's frame alone, the GPU marked busy while a pass is out, the stop clean;
+ *   the system refuses the added frames: the reason in the game's frames while the loader waits (hold);
+ *   10-bit output (hdr = 1): the 10-bit variant with 10-bit descriptors.
+ * FSR3 sessions (fsr3_test.h) draw the rates too: text after its resolve, into its frames.
+ *
+ * The review's findings: the stand-in pass leaves a mark in each frame it draws into, and every generator's stand-in
+ * (MOTION's resolve, 8-bit and 10-bit, the mix, FSR3's resolve) counts a mark in either of its two frames: the older
+ * frame's text carried into an added frame and drawn again there (text_in_inputs, 0 in every session). fps_counter 0
+ * with intro 0: no text pass at all, no banner. No upscaler hook: the intro ends soon and the banner says why. No
+ * loader block: the core leaves the game's spare data alone. The loader's helpers for the block and its status line.
+ */
+#include <time.h>
+
+#include "../../common/ng_text.h"
+#include "../../core/text.h"
+#include "../../loader/text.h"
+
+#define TEXT_MARK 0x7e5a3c1eu /* no byte the same: the stand-in game fills its frames with one byte value */
+static uint64_t text_mark_off[8];
+static int text_marks;
+
+/* the stand-in pass's mark: one pixel at the corner of what it covers, in the display's layout */
+static void text_mark(uint64_t frame, uint32_t width, uint32_t x, uint32_t y)
+{
+    const uint64_t off = ng_tiled_offset(width, x, y);
+    int i = 0;
+    while (i < text_marks && text_mark_off[i] != off)
+        i++;
+    if (i == text_marks && text_marks < 8)
+        text_mark_off[text_marks++] = off;
+    *(uint32_t *)(uintptr_t)(frame + off) = TEXT_MARK;
+}
+
+static int text_seen(uint64_t frame)
+{
+    for (int i = 0; i < text_marks && frame; i++)
+        if (*(const uint32_t *)(uintptr_t)(frame + text_mark_off[i]) == TEXT_MARK)
+            return 1;
+    return 0;
+}
+
+static void text_game_draws(uint64_t frame)
+{
+    for (int i = 0; i < text_marks && frame; i++)
+        *(uint32_t *)(uintptr_t)(frame + text_mark_off[i]) = 0;
+}
+
+static uint64_t t_image_at(const uint32_t *e) { return (uint64_t)e[0] << 8 | (uint64_t)(e[1] & 0xff) << 40; }
+static uint64_t t_buffer_at(const uint32_t *e) { return e[0] | (uint64_t)(e[1] & 0xffff) << 32; }
+
+static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups, const uint32_t *threads)
+{
+    const struct { uint32_t ubo[4], dst[8], grid[4], font[4]; } *t = (void *)(uintptr_t)(0x200000000ull | user[2]);
+    const int hdr = (code & 0x1fffff) == 0xb2000;
+    const uint64_t ubo = t_buffer_at(t->ubo), grid = t_buffer_at(t->grid), font = t_buffer_at(t->font), to = t_image_at(t->dst);
+    /* the frame block sits in the ring at 0xb4100 + n * 0x500 of the 64 KiB-aligned GPU block */
+    if ((ubo & 0xffff) < 0x4100 || ((ubo & 0xffff) - 0x4100) % 0x500 || ((ubo & 0xffff) - 0x4100) / 0x500 >= 4)
+        return -60;
+    const uint64_t base = ubo - 0xb4100 - ((ubo & 0xffff) - 0x4100);
+    if (code != base + (hdr ? 0xb2000 : 0xb0000) || font != base + 0xb8000 || (grid != base + 0xc0000 && grid != base + 0xc8000))
+        return -61;
+    if ((t->dst[3] & 0x01f00000) != 0x01b00000 || format_of(t->dst) != (hdr ? 50u : 56u) || !to || t->dst[4])
+        return -62; /* the display's tiled layout, the frame's format */
+    const int32_t *block = (const int32_t *)(uintptr_t)ubo;
+    const uint32_t w = ((t->dst[2] & 0x3fff) << 2 | t->dst[1] >> 30) + 1, h = (t->dst[2] >> 14 & 0x3fff) + 1;
+    if ((uint32_t)block[2] != w || (uint32_t)block[3] != h)
+        return -63;
+    const uint32_t *head = (const uint32_t *)(uintptr_t)grid;
+    const uint32_t ox = head[0] & 0xffff, oy = head[0] >> 16, sw = head[1] & 0xffff, sh = head[1] >> 16;
+    if (!sw || !sh || ox + sw > w || oy + sh > h || threads[0] != 8 || threads[1] != 8 || groups[0] * 8 < sw ||
+        groups[1] * 8 < sh || groups[0] * 8 >= sw + 8 || groups[1] * 8 >= sh + 8 || groups[2] != 1)
+        return -64;
+    text_mark(to, w, ox, oy);
+    if (text_n < 4)
+        text_into[text_n] = to, text_resolves[text_n] = resolve_n;
+    text_n++;
+    text_grid = head;
+    text_passes += !hdr;
+    text_hdr_passes += hdr;
+    fsr3_note('t');
+    return 0;
+}
+
+/* row r of the grid the GPU read last, as text */
+static const char *text_row(uint32_t r)
+{
+    static char s[193];
+    uint32_t n = 0;
+    const uint16_t *cells = (const uint16_t *)(text_grid + 256);
+    for (uint32_t c = 0; c < 192 && text_grid; c++) {
+        const uint32_t code = cells[r * 192 + c] & 127u;
+        s[n++] = code ? (char)code : ' ';
+    }
+    while (n && s[n - 1] == ' ')
+        n--;
+    s[n] = 0;
+    return s;
+}
+
+static int text_grid_has(const char *what)
+{
+    for (uint32_t r = 0; r < 68; r++)
+        if (strstr(text_row(r), what))
+            return 1;
+    return 0;
+}
+
+static double text_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+/* a 1920 x 1080 display with six blocks: NG's four scan-out buffers and two plain ones */
+static struct ng_launch text_l;
+static uint8_t *text_mem[8];
+static void text_launch(uint64_t format)
+{
+    memset(&text_l, 0, sizeof text_l);
+    struct ng_image tiled;
+    ng_image_tiled(&tiled, NG_FMT_RGBA8, 1920, 1080);
+    const uint64_t bytes = (tiled.bytes + 4096 * 4 - 1) / (4096 * 4) * (4096 * 4);
+    text_l.magic = NG_LAUNCH_MAGIC;
+    text_l.block_bytes = bytes;
+    text_l.blocks = 6, text_l.display_want = 4;
+    text_l.expanded = 1, text_l.expand_calls = 1;
+    text_l.game_count = 2, text_l.first_index = 2, text_l.handle = 2;
+    text_l.attribute[1] = 1920ull << 32, text_l.attribute[2] = 1080;
+    text_l.attribute[4] = format;
+    for (int i = 0; i < 8; i++) {
+        if (!text_mem[i])
+            text_mem[i] = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (i < 6)
+            text_l.block_at[i] = (uint64_t)(uintptr_t)text_mem[i];
+        else
+            text_l.game_buffer[i - 6] = (uint64_t)(uintptr_t)text_mem[i];
+    }
+}
+
+/* a session as scene_session starts it, with the loader's text block. calls: the upscaler runs from the start */
+static void text_start(struct session *t, const char *stub, const char *core, struct scene_run *r, uint32_t added,
+                       int32_t level, int32_t hdr)
+{
+    vblank_spin = 0, gpu_mode = GPU_RIGHT, tile_fault = 0, refuse_extra = 0;
+    start(t, stub, core);
+    t->s->launch_at = (uint64_t)(uintptr_t)&text_l;
+    t->s->stay = 1;
+    t->s->tsc_hz = 300000000ull; /* the core's clock runs about ten times fast here: its seconds pass in a test */
+    t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = added == 2 ? 1 : 0;
+    t->s->cfg.fps_counter = level, t->s->cfg.intro = 1, t->s->cfg.hdr = hdr;
+    t->s->cfg_set = 1;
+    flip_rate = 1, rate_calls = queue_now = 0;
+    struct ng_text *tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
+    tx->magic = NG_TEXT_MAGIC;
+    snprintf(tx->version, sizeof tx->version, "ng-test");
+    tx->patches_on = 3, tx->xml_on = 1;
+    tx->stats = (struct ng_stats){ 1, 55, 61, 33, 20, 2230, 180 };
+    *r = (struct scene_run){ t, &text_l, core, (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET), 1, added, 1.0f, 0 };
+    struct ng_apply *a = r->apply;
+    a->magic = NG_APPLY_MAGIC;
+    a->words_at[NG_APPLY_MOTION] = 1;
+    for (int i = 0; i < 8; i++)
+        a->words[NG_APPLY_MOTION][i] = 0x77770000u + (uint32_t)i;
+    a->words[NG_APPLY_MOTION][1] = 0xc1d00000u, a->words[NG_APPLY_MOTION][2] = 23u | 63u << 14; /* 96 x 64 */
+    a->words_at[NG_APPLY_DEPTH] = 1;
+    a->words[NG_APPLY_DEPTH][0] = 0x88880000u;
+}
+
+static void text_stop(struct session *t, const char *core)
+{
+    t->s->stop = 1;
+    for (int i = 0; i < 60 && t->s->state != NG_ST_STOPPED; i++)
+        frame(t, core);
+    EXPECT(t->s->state == NG_ST_STOPPED && (t->s->released & 3) == 3 && t->s->gpu_keep == 0);
+}
+
+/* one flip; the text passes of it checked: after the resolves, into each frame flipped, then the game's */
+static int text_step(struct scene_run *r, int calls, int cut, float fov, int expect, int want_text)
+{
+    text_n = 0;
+    const uint32_t index = r->frame & 1u;
+    scene_step(r, calls, cut, fov, expect);
+    if (!want_text)
+        return text_n == 0;
+    int bad = text_n != flip_n;
+    for (int j = 0; j < flip_n - 1 && j < 3 && !bad; j++) {
+        const uint32_t shown = (uint32_t)flip_log[j] - text_l.first_index;
+        bad += shown >= 4 || text_into[j] != text_l.block_at[ng_launch_shown(shown)];
+        bad += expect >= 0 && text_resolves[j] != (int)r->added; /* after the resolves */
+    }
+    if (!bad)
+        bad += text_into[flip_n - 1] != text_l.game_buffer[index];
+    return !bad;
+}
+
+static void text_intro_session(struct session *t, const char *stub, const char *core)
+{
+    struct scene_run r;
+    struct ng_text *tx;
+    text_launch(0x8000000022000000ull);
+    text_start(t, stub, core, &r, 1, 0, 0);
+    tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
+    text_in_inputs = 0;
+    /* the logos: no upscaler. Nothing before the tile test; then the intro, over the mixed frames */
+    int early = 0, intro_frames = 0, bad = 0;
+    for (int i = 0; i < 800; i++) {
+        text_n = 0;
+        scene_step(&r, 0, 0, 0, -1);
+        early += text_n && !t->s->tile_tested;
+        if (t->s->copy == NG_COPY_SHOWING && text_n) {
+            intro_frames++;
+            bad += text_n != 2 || text_into[1] != text_l.game_buffer[(r.frame - 1) & 1] || tx->intro != TI_INTRO_SHOW;
+        }
+    }
+    EXPECT(early == 0 && bad == 0 && intro_frames > 300 && tx->intro == TI_INTRO_SHOW);
+    EXPECT(text_grid_has("FRAMEGEN NEXTGENERATION") && text_grid_has("PS5 FGNG NG-TEST - 30 TO 60 FPS") &&
+           text_grid_has("GAME LOADING - FRAME GEN READY: MOTION") && text_grid_has("GAME PATCHES IN: 3  XML: 1"));
+    EXPECT(!text_grid_has("R ") && tx->banner == 0); /* fps_counter 0; the version banner waits for the intro */
+    if (fails)
+        printf("  intro: early %d frames %d bad %d state %u mix %u real %u\n", early, intro_frames, bad, tx->intro,
+               t->s->mix_frames, t->s->real_frames);
+    /* the world: the upscaler each frame. The intro fades, the banner follows, then nothing */
+    int fading = 0, banner = 0, after = 0, steps = 0;
+    const double t0 = text_now();
+    while (text_now() - t0 < 20.0 && (tx->intro != TI_INTRO_DONE || tx->banner)) {
+        text_n = 0;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        fading += tx->intro == TI_INTRO_FADE;
+        banner += tx->banner == NG_BANNER_START && text_n == 2;
+        steps++;
+    }
+    for (int i = 0; i < 30; i++) {
+        text_n = 0;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        after += text_n;
+    }
+    EXPECT(tx->intro == TI_INTRO_DONE && fading > 0 && banner > 0 && after == 0 && t->s->warp_frames > 8);
+    /* the logos' added frames (the nearer game frame as it is, no snapshot yet) and MOTION's read no frame with NG's text */
+    EXPECT(text_in_inputs == 0 && t->s->real_frames > 300);
+    EXPECT(text_grid_has("PS5 FGNG NG-TEST - 30 TO 60 FPS") && text_grid_has("FRAME GEN ON: MOTION"));
+    if (fails)
+        printf("  world: steps %d fading %d banner %d after %d intro %u banner %u warps %u real %u text read %d\n", steps,
+               fading, banner, after, tx->intro, tx->banner, t->s->warp_frames, t->s->real_frames, text_in_inputs);
+    text_stop(t, core);
+}
+
+static void text_stats_session(struct session *t, const char *stub, const char *core, uint32_t added)
+{
+    struct scene_run r;
+    text_launch(0x8000000022000000ull);
+    text_start(t, stub, core, &r, added, 3, 0);
+    text_in_inputs = 0;
+    for (int i = 0; i < 3000 && t->s->warp_frames < 8; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    EXPECT(t->s->warp_frames >= 8 && t->s->added_per_frame == added);
+    int ok = 0, n = 0;
+    for (int i = 0; i < 40; i++, n++)
+        ok += text_step(&r, 1, 0, 1.0f, EXP_WARP, 1);
+    /* scene changes: the text is in the added frames whatever they are made of */
+    ok += text_step(&r, 1, 1, 1.0f, EXP_REAL, 1), n++;
+    ok += text_step(&r, 1, 0, 1.0f, EXP_WARP, 1), n++;
+    ok += text_step(&r, 1, 0, 1.5f, EXP_REAL, 1), n++;
+    ok += text_step(&r, 1, 0, 1.5f, EXP_WARP, 1), n++;
+    for (int i = 0; i < 4; i++, n++)
+        ok += text_step(&r, 0, 0, 0, EXP_REAL, 1);
+    ok += text_step(&r, 1, 0, 1.5f, EXP_REAL, 1), n++;
+    for (int i = 0; i < 4; i++, n++)
+        ok += text_step(&r, 1, 0, 1.5f, EXP_WARP, 1);
+    EXPECT(ok == n && r.bad == 0);
+    /* MOTION's frames, the cuts' and the menu's (the nearer frame, scene.glsl): none had the text of the frame before */
+    EXPECT(text_in_inputs == 0 && t->s->real_frames > 0);
+    if (fails)
+        printf("  stats: added %u text read by a resolve %d real %u\n", added, text_in_inputs, t->s->real_frames);
+    /* what it shows: the counter's place (64, 64 on the frame: row 4 at half size), the stats, the graph */
+    EXPECT(!strncmp(text_row(4), "       R ", 9) && strstr(text_row(4), "  G ") && strstr(text_row(4), "  T "));
+    EXPECT(!strncmp(text_row(5), "       MOTION  1920X1080", 24) && strstr(text_row(6), "FRAME ") && strstr(text_row(6), " MS  LAG "));
+    EXPECT(!strcmp(text_row(7), "       CPU  55\x7f" "C  20%") && !strcmp(text_row(8), "       GPU  61\x7f" "C  2230 MHZ"));
+    EXPECT(!strcmp(text_row(9), "       FAN  33%   POWER 180 W") && !strncmp(text_row(15), "       MAX ", 11));
+    EXPECT(text_grid && text_grid[22] > 20 && text_grid[22] <= 120 && text_passes > 0 && text_hdr_passes == 0);
+    if (fails)
+        for (uint32_t row = 3; row < 17; row++)
+            printf("  row %u: %s\n", row, text_row(row));
+
+    /* paused: the game's frames alone, the GPU busy while a pass is out; then the stop */
+    t->s->cfg.enabled = 0;
+    for (int i = 0; i < 40 && t->s->copy != NG_COPY_PAUSED; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    EXPECT(t->s->copy == NG_COPY_PAUSED);
+    int paused_ok = 0, busy = 0;
+    for (int i = 0; i < 20; i++) {
+        text_n = 0;
+        const uint32_t index = r.frame & 1u;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        paused_ok += text_n == 1 && flip_n == 1 && text_into[0] == text_l.game_buffer[index];
+        busy += t->s->gpu_busy == 1;
+    }
+    EXPECT(paused_ok == 20 && busy == 20 && strstr(text_row(4), "FG OFF  R "));
+    if (fails)
+        printf("  paused: ok %d busy %d row %s\n", paused_ok, busy, text_row(4));
+    /* on again: the first added frames read the copy the paused frames left, not their text */
+    t->s->cfg.enabled = 1;
+    const uint32_t warps0 = t->s->warp_frames + t->s->mix_frames;
+    for (int i = 0; i < 40; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    EXPECT(t->s->copy == NG_COPY_SHOWING && t->s->warp_frames + t->s->mix_frames > warps0 && text_in_inputs == 0);
+    text_stop(t, core);
+}
+
+/* the system takes no second flip: the stage ends, the reason stays on the game's frames while the loader holds */
+static void text_refused_session(struct session *t, const char *stub, const char *core)
+{
+    struct scene_run r;
+    text_launch(0x8000000022000000ull);
+    text_start(t, stub, core, &r, 1, 1, 0);
+    struct ng_text *tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
+    for (int i = 0; i < 3000 && t->s->copy != NG_COPY_SHOWING; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    refuse_extra = 1;
+    int held = 0, drawn = 0;
+    for (int i = 0; i < 60; i++) {
+        text_n = 0;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        held += tx->hold == 1;
+        drawn += t->s->copy == NG_COPY_REFUSED && text_n == 1 && text_into[0] == text_l.game_buffer[(r.frame - 1) & 1];
+    }
+    EXPECT(t->s->copy == NG_COPY_REFUSED && held > 40 && drawn > 40 && tx->banner == NG_BANNER_REFUSED);
+    EXPECT(text_grid_has("THE SYSTEM TOOK NO ADDED FRAME: FRAME GEN STOPPED") && text_grid_has("FG OFF  R "));
+    if (fails)
+        printf("  refused: copy %u held %d drawn %d banner %u\n", t->s->copy, held, drawn, tx->banner);
+    refuse_extra = 0;
+    text_stop(t, core);
+    EXPECT(tx->hold == 0 || t->s->state == NG_ST_STOPPED);
+}
+
+/* 10-bit output, forced: the 10-bit variant with 10-bit descriptors, nothing 8-bit */
+static void text_hdr_session(struct session *t, const char *stub, const char *core)
+{
+    struct scene_run r;
+    text_launch(0x8100000022000000ull);
+    text_start(t, stub, core, &r, 1, 2, 1);
+    text_in_inputs = 0;
+    const int sdr0 = text_passes;
+    text_hdr_passes = 0;
+    for (int i = 0; i < 3000 && t->s->copy != NG_COPY_SHOWING; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    for (int i = 0; i < 300; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    EXPECT(t->s->hdr_on == 1 && text_hdr_passes > 200 && text_passes == sdr0 && text_grid_has("1920X1080 HDR"));
+    EXPECT(text_in_inputs == 0 && warps_hdr > 100); /* the 10-bit resolve read no frame with NG's text */
+    if (fails)
+        printf("  10-bit: on %u passes %d / 8-bit %d\n", t->s->hdr_on, text_hdr_passes, text_passes - sdr0);
+    text_stop(t, core);
+
+    /* verify finding: paused, the game registers buffers of the other depth (core/hdr.c's decision, made only while
+     * showing, is stale then). hdr = 0 (found by itself; the stand-in frames do not pass the buffer test, so the 10-bit
+     * decision of the last showing frame is set by hand): an 8-bit registration takes the 8-bit pass at once, and the
+     * registration the decision was made for takes it again. hdr = 1 forced: 10-bit whatever is registered, as hdr_poll */
+    for (int32_t forced = 0; forced < 2; forced++) {
+        text_launch(0x8100000022000000ull);
+        text_start(t, stub, core, &r, 1, 1, forced);
+        for (int i = 0; i < 3000 && (t->s->copy != NG_COPY_SHOWING || !t->s->hdr_on); i++)
+            scene_step(&r, 1, 0, 1.0f, -1);
+        t->s->cfg.enabled = 0;
+        for (int i = 0; i < 40 && t->s->copy != NG_COPY_PAUSED; i++)
+            scene_step(&r, 1, 0, 1.0f, -1);
+        t->s->hdr_on = 1; /* the decision at the last showing frame: 10-bit (core/hdr.c writes it only while showing) */
+        int ten = 0, eight = 0, none = 0, ok = t->s->copy == NG_COPY_PAUSED;
+        for (int phase = 0; phase < 3; phase++) {
+            if (phase) { /* the same size, the other depth, then back */
+                text_l.attribute[4] = phase == 1 ? 0x8000000022000000ull : 0x8100000022000000ull;
+                text_l.expand_calls++;
+            }
+            const int s0 = text_passes, h0 = text_hdr_passes;
+            for (int i = 0; i < 20; i++)
+                scene_step(&r, 1, 0, 1.0f, -1);
+            const int sdr = text_passes - s0, hdr = text_hdr_passes - h0;
+            ten += sdr == 0 && hdr >= 10, eight += hdr == 0 && sdr >= 10, none += sdr == 0 && hdr == 0;
+            ok += phase == 1 && !forced ? hdr == 0 && sdr >= 10 : sdr == 0 && hdr >= 10;
+        }
+        EXPECT(ok == 4 && t->s->copy == NG_COPY_PAUSED);
+        if (fails)
+            printf("  paused, registered anew (hdr %d): ok %d, 10-bit %d, 8-bit %d, none %d\n", forced, ok, ten, eight, none);
+        text_stop(t, core);
+    }
+}
+
+/* review: the banners follow the settings. fps_counter 0 and intro 0: no text pass at all, though there are reasons
+ * for banners (the version at the start, FSR3 asked for on a display that is not 4K), showing and paused */
+static void text_off_session(struct session *t, const char *stub, const char *core)
+{
+    struct scene_run r;
+    text_launch(0x8000000022000000ull);
+    text_start(t, stub, core, &r, 1, 0, 0);
+    struct ng_text *tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
+    t->s->cfg.intro = 0, t->s->cfg.generator = 1;
+    int passes = 0;
+    for (int i = 0; i < 600; i++) {
+        text_n = 0;
+        scene_step(&r, i > 100, 0, 1.0f, -1);
+        passes += text_n;
+    }
+    const uint32_t shown = t->s->warp_frames + t->s->mix_frames;
+    t->s->cfg.enabled = 0;
+    for (int i = 0; i < 100; i++) {
+        text_n = 0;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        passes += text_n;
+    }
+    EXPECT(passes == 0 && tx->frames == 0 && tx->banner == 0 && tx->hold == 0 && shown > 100 &&
+           t->s->copy == NG_COPY_PAUSED);
+    if (fails)
+        printf("  off: passes %d frames %u banner %u shown %u copy %u\n", passes, tx->frames, tx->banner, shown, t->s->copy);
+    text_stop(t, core);
+}
+
+/* review: without the upscaler's hook the world is never seen: the intro ends after a short time (not 120 s over the
+ * game), and the banner that says why follows it */
+static void text_unhooked_session(struct session *t, const char *stub, const char *core)
+{
+    struct scene_run r;
+    text_launch(0x8000000022000000ull);
+    text_start(t, stub, core, &r, 1, 1, 0);
+    struct ng_text *tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
+    r.apply->magic = 0;
+    text_in_inputs = 0;
+    int shown = 0, why = 0;
+    const double t0 = text_now();
+    while (text_now() - t0 < 8.0 && !(why && tx->intro == TI_INTRO_DONE)) {
+        scene_step(&r, 0, 0, 0, -1);
+        shown += tx->intro == TI_INTRO_SHOW;
+        why += tx->banner == NG_BANNER_NO_MOTION && tx->intro == TI_INTRO_DONE;
+    }
+    EXPECT(shown > 0 && tx->intro == TI_INTRO_DONE && why > 0 && text_grid_has("THE GAME'S MOTION IS NOT REACHABLE"));
+    EXPECT(t->s->mix_frames > 100 && text_in_inputs == 0); /* the mix read no frame with NG's text */
+    if (fails)
+        printf("  unhooked: shown %d intro %u banner %u after %.1f s mixes %u text read %d\n", shown, tx->intro, tx->banner,
+               text_now() - t0, t->s->mix_frames, text_in_inputs);
+    text_stop(t, core);
+}
+
+/* review: no block from the loader (the profile has no room, or the write failed): the text still shows, and the core
+ * writes nothing into the game's spare data there */
+static void text_unwritten_session(struct session *t, const char *stub, const char *core)
+{
+    struct scene_run r;
+    text_launch(0x8000000022000000ull);
+    text_start(t, stub, core, &r, 1, 1, 0);
+    uint8_t *const at = (uint8_t *)t->s + NG_TEXT_OFFSET;
+    memset(at, 0, sizeof(struct ng_text));
+    int passes = 0;
+    for (int i = 0; i < 800; i++) {
+        text_n = 0;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        passes += text_n;
+    }
+    int written = 0;
+    for (size_t i = 0; i < sizeof(struct ng_text); i++)
+        written += at[i] != 0;
+    EXPECT(passes > 100 && written == 0 && text_grid_has("R "));
+    if (fails)
+        printf("  unwritten: passes %d bytes written %d\n", passes, written);
+    text_stop(t, core);
+}
+
+/* the loader's helpers (loader/text.h): the block's place cleared whether or not it went in, only where it fits; the
+ * status line fits its room in the status file */
+static void text_loader_tests(void)
+{
+    static uint8_t spare[0x1000];
+    memset(spare, 0xaa, sizeof spare);
+    EXPECT(ng_text_clear(getpid(), (uint64_t)(uintptr_t)spare, 0x1000, self_wr) == 0);
+    int left = 0, other = 0;
+    for (size_t i = 0; i < sizeof spare; i++) {
+        const int in = i >= NG_TEXT_OFFSET && i < NG_TEXT_OFFSET + sizeof(struct ng_text);
+        left += in && spare[i];
+        other += !in && spare[i] != 0xaa;
+    }
+    EXPECT(left == 0 && other == 0);
+    memset(spare, 0xaa, sizeof spare);
+    EXPECT(!ng_text_fits(NG_TEXT_OFFSET + sizeof(struct ng_text) - 1) && ng_text_fits(0x1000));
+    ng_text_clear(getpid(), (uint64_t)(uintptr_t)spare, NG_TEXT_OFFSET + sizeof(struct ng_text) - 1, self_wr);
+    EXPECT(spare[NG_TEXT_OFFSET] == 0xaa); /* no room in the profile: not touched */
+    struct ng_text most;
+    memset(&most, 0xff, sizeof most);
+    most.magic = NG_TEXT_MAGIC;
+    char line[512];
+    const int n = ng_text_status(line, sizeof line, &most);
+    most.magic = 0;
+    const int none = ng_text_status(line + 256, 256, &most);
+    EXPECT(n > 0 && n < NG_TEXT_STATUS_MAX && none > 0 && none < NG_TEXT_STATUS_MAX);
+}
+
+/* Unlocked (mode 3): the game's frames with the counter on them. A finished text pass leaves the GPU marked busy while
+ * NG holds flip rate 0, so the stop goes through the core and the game gets its own rate back */
+static void text_unlocked_session(struct session *t, const char *stub, const char *core)
+{
+    struct scene_run r;
+    text_launch(0x8000000022000000ull);
+    text_start(t, stub, core, &r, 1, 1, 0);
+    t->s->cfg.mode = 3;
+    int drawn = 0, busy = 0;
+    for (int i = 0; i < 600; i++) {
+        text_n = 0;
+        const uint32_t index = r.frame & 1u;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        if (i >= 400) {
+            drawn += text_n == 1 && flip_n == 1 && text_into[0] == text_l.game_buffer[index];
+            busy += t->s->gpu_busy == 1;
+        }
+    }
+    EXPECT(t->s->copy == NG_COPY_PAUSED && flip_rate == 0 && drawn == 200 && busy == 200 && t->s->extra_flips == 0);
+    if (fails)
+        printf("  unlocked text: copy %u rate %d drawn %d busy %d\n", t->s->copy, flip_rate, drawn, busy);
+    /* the counter off: the last pass ends, no next one; NG's flip rate 0 still keeps the GPU marked busy */
+    t->s->cfg.fps_counter = 0, t->s->cfg.intro = 0;
+    int quiet = 0;
+    for (int i = 0; i < 60; i++) {
+        text_n = 0;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        quiet += i >= 30 && text_n == 0 && t->s->gpu_busy == 1;
+    }
+    EXPECT(quiet == 30 && flip_rate == 0);
+    t->s->rate_restore = 1; /* the game's own rate as on the console at 60 Hz (the stand-in measures 0) */
+    text_stop(t, core);
+    EXPECT(flip_rate == 1);
+}
+
+static void text_tests(struct session *t, const char *stub, const char *core)
+{
+    text_loader_tests();
+    text_off_session(t, stub, core);
+    text_unhooked_session(t, stub, core);
+    text_unwritten_session(t, stub, core);
+    text_intro_session(t, stub, core);
+    text_stats_session(t, stub, core, 1);
+    text_stats_session(t, stub, core, 2);
+    text_refused_session(t, stub, core);
+    text_hdr_session(t, stub, core);
+    text_unlocked_session(t, stub, core);
+    for (int i = 0; i < 8; i++)
+        munmap(text_mem[i], text_l.block_bytes), text_mem[i] = 0;
+}

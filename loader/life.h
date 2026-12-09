@@ -1,0 +1,128 @@
+/* life.h - the resident loader's life between game starts: one loader at a time, which starts it leaves alone, the
+ * skip after a start that went wrong, the system's notifications, the status of the game before.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * ps5-mvfg's methods (Sword: native/one/ps5fg.c and locks.inc, native/auto/ps5fg_auto.c), in one place:
+ *   one loader         the lock "<pid> <start time>" (a pid counts only while it runs and started then) and the process
+ *                      name. A newer loader replaces an older one while no game runs (the older one sees a lock that
+ *                      is not its own and ends; a verified one that does not is ended); with a game running it refuses.
+ *                      A loader built before int3 has neither: with no lock and no name found, the stop file is made
+ *                      once and waited on (not ps5-mvfg's; life.c older_ended)
+ *   left alone         auto_launch = 0 (ps5-mvfg's Auto-launch OFF), ps5-mvfg running (it hooks the same start),
+ *                      and the one start after a start that went wrong (ps5-mvfg's GUARD): nothing is written
+ *   skip marker        state/unhealthy: made before NG writes into a start, removed once NG_HEALTHY_FLIPS frames
+ *                      were shown or the start ended well; still there at the next start (the loader or the console
+ *                      went down meanwhile, or the start went wrong) = that start is left alone, the next one tries
+ *   notifications      the system's pop-up, as ps5-mvfg sends them; a text already shown within NG_NOTE_REPEAT_S is
+ *                      not shown again, and at most NG_NOTE_BURST within NG_NOTE_WINDOW_S
+ *   status-prev.txt    status.txt of the game before, kept when a new game's status begins
+ * The system calls come through struct ng_life_os (loader/main.c), so tests/host/life_test.c runs all of it on the PC.
+ */
+#ifndef NG_LOADER_LIFE_H
+#define NG_LOADER_LIFE_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#include "../common/ng_game.h"
+
+struct ng_cfg;
+
+#define NG_PROC_NAME      "ps5-fg-ng.elf"  /* this loader's name in the system's list (a payload manager shows it) */
+#define NG_LIFE_LOCK      "state/loader.pid"
+#define NG_LIFE_UNHEALTHY "state/unhealthy"
+#define NG_LIFE_STOP      "stop"           /* the stop file: every loader ends on it, also one built before int3 */
+#define NG_LIFE_OLD_WAIT_MS      8000u     /* how long a loader built before int3 gets to take the stop file (it sleeps 5 s after a game) */
+#define NG_LIFE_OLD_GAME_WAIT_MS 60000u    /* the same with a game running (it may be in that game's start) */
+#define NG_LIFE_OLD_END_MS       10000u    /* then: its core out of a running game, its files written */
+#define NG_HEALTHY_FLIPS  300u             /* frames shown that make a start a good one (ps5-mvfg HEALTHY_GEN) */
+#define NG_DEBUGGER_PORT  744              /* ps5debug's port (ps5-mvfg DBG_PORT) */
+#define NG_NOTE_REPEAT_S  300
+#define NG_NOTE_WINDOW_S  30
+#define NG_NOTE_BURST     3
+/* ps5-mvfg's own processes and lock files (its folder given to ng_life_init) */
+#define NG_MVFG_NAME      "ps5-mvfg.elf"
+#define NG_MVFG_AUTO_NAME "auto-ps5-mvfg.elf"
+
+struct ng_life_os {
+    long long (*now)(void);                       /* seconds, on a clock that does not go back */
+    void (*nap)(unsigned ms);
+    long long (*proc_start)(pid_t pid);           /* when the process started, -1 = no such process */
+    int (*named)(const char *name, int end_them); /* other processes of this name (16 characters), ended when asked */
+    int (*end)(pid_t pid);                        /* end a process; 0 = done */
+    pid_t (*game)(void);                          /* a supported game's process, 0 = none */
+    void (*send)(const char *text);               /* the system's notification */
+    /* the loader's rights (the debugger's authid and caps, loader/inject.c), taken by ng_life_init before any look at
+     * another process: ps5-mvfg raises them before its find_game, kill_named and locks (ps5fg.c raise_rights). Without
+     * them the game's process may not be seen, and an older loader that is in a running game would be ended */
+    void (*rights)(void);
+};
+
+/* dir: NG's folder (it makes dir/state); mvfg_dir: ps5-mvfg's folder, for its lock files; version for the texts */
+void ng_life_init(const char *dir, const char *mvfg_dir, const struct ng_life_os *os, pid_t self, const char *version);
+
+/* --- one loader --- */
+/* At the loader's start: 1 = this loader is the one (an older one replaced, if any), 0 = refused (notified). With no
+ * lock and no loader by name, the stop file is made once for a loader built before int3 (life.c older_ended) */
+int ng_life_take(void);
+/* 1 when a newer loader took the lock: this one ends (asked while it waits) */
+int ng_life_replaced(void);
+/* at the end: the lock goes when it is this loader's */
+void ng_life_drop(void);
+
+/* --- game starts --- */
+enum ng_life_go {
+    NG_LIFE_GO,           /* NG goes in; the skip marker is made */
+    NG_LIFE_LEFT_SETTING, /* auto_launch = 0 */
+    NG_LIFE_LEFT_MVFG,    /* ps5-mvfg runs */
+    NG_LIFE_LEFT_SKIP,    /* the start before went wrong: this one is left alone, the marker removed */
+};
+/* A game is starting and nothing is written yet: what to do. Each "left" is notified; `why` gets the sentence */
+int ng_life_start(const struct ng_cfg *cfg, char *why, size_t cap);
+/* The core goes into the game only after NG's own launch: a fresh start, or NG's launch block an earlier loader left
+ * (launch_code NG_INJ_OK). A game past its start (NG_INJ_TOO_LATE), a start left alone or refused gets nothing
+ * written: without NG's launch block the core cannot show a frame of its own anyway */
+int ng_life_core_may_go(int launch_code);
+/* while the core stays: the frames NG showed so far (show_flips), and the game's frames that passed the core
+ * (game_flips). At NG_HEALTHY_FLIPS the marker goes; the first good start of this loader's life is notified. With frame
+ * generation switched off (enabled = 0) NG shows no frame of its own, so the game's frames count: ps5-mvfg's launcher
+ * judges such a session by real frames (ps5fg_auto.c: run_flips with gens0), not as a start that went wrong */
+void ng_life_shown(unsigned long long show_flips, unsigned long long game_flips, const struct ng_cfg *cfg);
+/* 1 = a start that went wrong (the next one is left alone): the core went in and failed (core_failed), or was stopped
+ * not cleanly, or the game ended before NG_HEALTHY_FLIPS shown frames (and before ng_life_shown found it good); or,
+ * without the core, the game ended (game_ended) in a start where NG's launch writes went in (launch_wrote) */
+int ng_life_unhealthy(int core_in, int core_failed, unsigned long long show_flips, int stop_asked, int stopped_clean,
+                      int launch_wrote, int game_ended);
+/* the skip marker ng_life_start made, and its rename, put on the disk (fsync of it and of its directory). Called by
+ * the launch with the game held stopped, before its first write: a console lost in that stop or after it keeps the
+ * marker. 1 = synced now, 0 = nothing to do, -1 = it failed */
+int ng_life_sync(void);
+/* the start is over: the marker made again (with why) when it went wrong, else removed; on the disk before it returns */
+void ng_life_end(int unhealthy, const char *why);
+
+/* --- the other mods --- */
+/* other processes of ps5-mvfg, by name or by a live lock of its own; 0 = none */
+int ng_life_mvfg_running(void);
+/* the first of the game's marks (struct ng_game marks) that its memory holds: the mod's name, or NULL */
+const char *ng_life_mark(const struct ng_game *game, pid_t pid, uint64_t base,
+                         int (*rd)(pid_t pid, uint64_t at, void *buf, size_t n));
+
+/* --- notifications --- */
+enum { NG_NOTE_INFO, NG_NOTE_ALWAYS }; /* INFO: not shown with ng_life_quiet(1) (intro = 0); refusals are ALWAYS */
+void ng_note(int kind, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void ng_life_quiet(int quiet);
+
+/* --- status --- */
+/* status.txt is moved to status-prev.txt unless it is only a waiting status. 1 = moved */
+int ng_life_keep_prev(void);
+/* port taken by another process (tested by binding it, as ps5-mvfg: the debugger never sees NG) */
+int ng_life_port_taken(int port);
+void ng_life_debugger(int waited_s); /* for the status: NG waited this long for a debugger's tool (-1: no debugger) */
+/* the loader's lines for status.txt; returns the length written (< cap) */
+int ng_life_status(char *out, size_t cap);
+
+/* host tests */
+void ng_life_reset(void);
+
+#endif

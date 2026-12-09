@@ -1,0 +1,105 @@
+/* inject.h - see inject.c. SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef NG_LOADER_INJECT_H
+#define NG_LOADER_INJECT_H
+
+#include <sys/types.h>
+
+#include "../common/ng_game.h"
+#include "../common/ng_inject.h"
+#include "../common/ng_launch.h"
+#include "../common/ng_apply.h"
+#include "../common/ng_hitch.h"
+#include "../common/ng_ui.h"
+#include "../common/ng_text.h"
+
+#define NG_CAPTURE_PATH "/data/ps5-fg-ng/capture.raw"
+
+enum ng_inject_code {
+    NG_INJ_OK,            /* the core ran; the probe's numbers are in `shared` */
+    NG_INJ_NO_GAME,       /* nothing was touched */
+    NG_INJ_OTHER_VERSION, /* nothing was touched */
+    NG_INJ_BUSY,          /* nothing was touched */
+    NG_INJ_NO_ROOM,       /* nothing was touched */
+    NG_INJ_NO_SYMBOL,     /* nothing was touched */
+    NG_INJ_INTERNAL,      /* nothing was touched */
+    NG_INJ_WRITE,         /* a write failed; the flip slot was not changed */
+    NG_INJ_CORE,          /* the stub or the core stopped; the hook was taken out */
+    NG_INJ_GAME_GONE,     /* the game ended meanwhile */
+    NG_INJ_TOO_LATE,      /* launch only: the game was already running (nothing was touched), or registered before the
+                           * hook was in */
+    NG_INJ_LEFT,          /* launch only: the loader chose to leave this start alone (loader/life.c); nothing was touched */
+};
+
+struct ng_inject_result {
+    const struct ng_game *game; /* the profile that matched, or NULL */
+    char why[160];              /* one sentence for the status file when the code is not OK */
+    int stopped_clean;          /* 1 = the stub answered the stop request */
+    int hooked;                 /* 1 = the flip slot still points at the stub (taking it out failed) */
+    int core_in;                /* 1 = the flip slot was set: NG's core went into the game (stays 1 after the end) */
+    uint64_t stub_at;
+    struct ng_shared shared;    /* the last copy read from the game */
+    /* the game's upscaler as found, addresses from the game's base: the object in use, its table, the table's
+     * apply entry; which = index into the profile's upscalers when all three are as the profile says, else -1 */
+    uint64_t upscaler_object, upscaler_table, upscaler_apply;
+    int upscaler_which;
+    int apply_hooked;           /* 1 = the upscaler's table entry points at NG's blob (0 again after the end) */
+    struct ng_apply apply;      /* the last copy read from the game */
+    unsigned captures;          /* debug build: working pictures written to NG_CAPTURE_PATH so far */
+    int ui_on;                  /* 1 = the game has a UI layer and the loader looks for it (loader/uiscan.c) */
+    struct ng_ui ui;            /* the last copy read from the game */
+    struct ng_text text;        /* the last copy of the text layer's block read from the game (magic 0: none) */
+    struct ng_hitch hitch;      /* the last copy read from the game (loader/hitch.c) */
+};
+
+struct ng_launch_result {
+    const struct ng_game *game;
+    char why[160];
+    int hooked;                 /* 1 = the game's register import points at NG's blob (it stays for the game's life) */
+    int already;                /* 1 = it was in this game from an earlier run of the loader */
+    pid_t pid;                  /* the game's process (0 = none was found), and when it started (-1 = not known) */
+    long long pid_start;
+    int wrote;                  /* 1 = the game was stopped for NG's launch writes: some of them may be in it */
+    uint64_t stub_at;
+    int budget_places;          /* places where the game's memory budget was lowered (0 = none: no memory taken) */
+    unsigned waited_ms;         /* from the game's process being there to the hook being in */
+    int unlock;                 /* the game's frame limit: 0 = not asked, 1 = lifted, -1 = its places are not as expected */
+    struct ng_launch launch;    /* the last copy read from the game */
+};
+
+/* Wait up to `wait_seconds` for a supported game to start, put the launch blob on its register import before
+ * the game registers its scan-out buffers, and wait for that call. With a game already running: reads the
+ * launch block NG left there, if any, and writes nothing. `waiting` is called about once a second while no game
+ * runs; when it returns non-zero the wait ends with NG_INJ_NO_GAME. `starting` is called once a game has started,
+ * before anything is written into it; when it returns 0 the start is left alone (NG_INJ_LEFT). mode: the setting
+ * `mode`; ng_mode_lifts and ng_mode_asks_120hz (common/ng_launch.h) say whether the game's frame limit is lifted and
+ * 120 Hz output asked for. */
+int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*waiting)(void), int (*starting)(void),
+                     int mode);
+
+/* Put the core into the running game, wait for the probe's 100 runs and the stage after it, take the hook out
+ * again. With `tick`: the core stays and shows extra frames; `tick` is called twice a second with the last copy
+ * of the shared block in `r` and may change `cfg` (the game gets it); it returns 1 to end. */
+int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct ng_cfg *cfg,
+                    int (*tick)(struct ng_inject_result *r, struct ng_cfg *cfg));
+
+/* the system's side for loader/life.c and main.c: a supported game's process (0 = none; a game that is closing is
+ * none); when a process started (-1 =
+ * no such process); other processes by name, their first 16 characters (ended with end_them); this loader's name */
+pid_t ng_inject_game(void);
+/* 1 = this process is gone, or on its way out (a zombie, or exiting), as every access into the game asks it */
+int ng_inject_gone(pid_t pid);
+long long ng_inject_proc_start(pid_t pid);
+/* 1 = the kernel's record of this process is stale for this loader (NG_INJ_INTERNAL "...stale..."): no later try in
+ * this game can change that, only a new loader */
+int ng_inject_stale(pid_t pid);
+int ng_inject_named(const char *name, int end_them);
+void ng_inject_set_name(const char *name);
+/* the loader's rights (the debugger's authid and caps), as the launch takes them: at the loader's start, before
+ * loader/life.c looks at other processes (ps5-mvfg raise_rights) */
+void ng_inject_rights(void);
+
+/* the status file's lines about the reads and writes into the game: the fence's (loader/fence.h, none without a
+ * fence) and game_access= (loader/access.h); returns the length written */
+int ng_inject_access_status(char *out, size_t cap);
+
+#endif

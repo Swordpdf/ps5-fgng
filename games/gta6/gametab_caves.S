@@ -1,0 +1,161 @@
+/* games/gta6/gametab_caves.S - NG's code for FGNG's rows in GTA VI's Settings menu (01.002.001).
+ *
+ * DERIVED FROM VI-Patch by ZiZc3 (no licence file): what these pieces do, and the game functions and registers they
+ * use, follow VI-Patch's caves at 0x8F6B880, 0x8F6B8D0, 0x8F6B954 and 0x8F6954C (src/patches.h, array g_names).
+ * Written again for NG; not published before VI-Patch's author agrees. tools/gen_gametab.py puts the numbers in front
+ * of this file (.set lines), links it with the addresses, and writes the bytes into games/gta6/gametab_gen.c. The
+ * loader moves the bytes to the place it finds in the game's code padding: every address outside this file is
+ * reached rip-relative or by rel32, so only those fields change (the generator lists them and proves it).
+ *
+ * Differences from VI-Patch's caves: the texts are NG's static data (nothing is allocated for them; the only
+ * allocation is the tab object's, in the tab piece, as VI-Patch and the game's own tab code make it); the register
+ * piece adds the rows only to FGNG's own page (the page being built is [r12 + 0x22c]) and counts those builds, and
+ * keeps the original call's rax; the tab piece keeps the argument registers, calls the allocator as the game's own
+ * tab code does (edi = 0x40, nothing else set) and clears the object's first 0x18 bytes before the constructor as
+ * it does; NG's rows sit in one run of blocks, so no pointer table.
+ */
+    .intel_syntax noprefix
+    .text
+
+/* The game's text lookup, entered by a jump at its first byte; esi = the key. NG's keys get NG's text object; every
+ * other key goes to the game's own code. */
+    .globl text_hook
+text_hook:
+    lea     r10, [rip + TEXT_KEYS]
+    xor     r11d, r11d
+1:  cmp     esi, dword ptr [r10 + r11 * 4]
+    je      2f
+    inc     r11d
+    cmp     r11d, NKEYS
+    jb      1b
+    push    rbp                             /* the game's first 8 bytes, then on in the game */
+    mov     rbp, rsp
+    push    r15
+    push    r14
+    jmp     GAME_TEXT_BACK
+2:  shl     r11d, 4
+    lea     rax, [rip + TEXT_OBJECTS]
+    add     rax, r11
+    ret
+
+/* the text objects' functions: entry 2 hands the text over, the other seven answer 0 */
+    .globl text_get
+text_get:
+    mov     rax, qword ptr [rdi + 8]
+    mov     qword ptr [rdx + 0x18], rax
+    mov     eax, 1
+    ret
+    .globl text_none
+text_none:
+    xor     eax, eax
+    ret
+
+/* the attribute object {table, row record}: has(this, esi = name) and get(this, esi = name) -> the field */
+    .globl attr_has
+attr_has:
+    call    attr_get
+    test    rax, rax
+    setne   al
+    ret
+    .globl attr_get
+attr_get:
+    lea     rcx, [rip + FIELDS]
+1:  mov     rdx, qword ptr [rcx]
+    test    rdx, rdx
+    jz      2f
+    cmp     esi, dword ptr [rdx]
+    je      3f
+    add     rcx, 16
+    jmp     1b
+2:  xor     eax, eax
+    ret
+3:  mov     rax, qword ptr [rdi + 8]
+    add     rax, qword ptr [rcx + 8]
+    ret
+
+/* Where the Settings tab list is built (called in place of mov rax,[r13]; mov rdi,r13, which it does at its end):
+ * one tab object more, made as the game makes its own. Only with FGNG's own tab (the loader leaves the site alone
+ * otherwise). */
+    .globl tab_hook
+tab_hook:
+    push    rbx
+    push    r12
+    push    r15
+    push    rsi
+    push    rdx
+    push    rcx
+    push    r8
+    push    r9
+    push    r10
+    push    r11
+    sub     rsp, 8                          /* 16-byte stack for the calls */
+    mov     r15d, dword ptr [r13 + TAB_LIST_CURRENT]
+    mov     rax, qword ptr [rbp + TAB_FRAME_REMEMBERED]
+    mov     ebx, dword ptr [rax]
+    mov     edi, TAB_OBJECT_BYTES
+    call    GAME_ALLOC
+    test    rax, rax
+    jz      9f
+    mov     r12, rax
+    xor     ecx, ecx                        /* +0x00..+0x18 zero before the constructor, as the game's own tab code */
+    mov     qword ptr [rax], rcx
+    mov     qword ptr [rax + 8], rcx
+    mov     qword ptr [rax + 0x10], rcx
+    mov     rdi, rax
+    call    GAME_TAB_CTOR
+    lea     rax, [rip + GAME_TAB_VTABLE]
+    mov     qword ptr [r12], rax
+    lea     rsi, [rip + TABDEF]             /* the definition into the object at +0x10 */
+    lea     rdi, [r12 + 0x10]
+    mov     ecx, TABDEF_BYTES / 8
+    cld
+    rep movsq
+    cmp     ebx, r15d
+    sete    byte ptr [r12 + 0x38]
+    mov     rdi, r13
+    mov     rsi, r12
+    call    GAME_TAB_APPEND
+    inc     dword ptr [rip + TABS]
+9:  add     rsp, 8
+    pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rcx
+    pop     rdx
+    pop     rsi
+    pop     r15
+    pop     r12
+    pop     rbx
+    mov     rax, qword ptr [r13]
+    mov     rdi, r13
+    ret
+
+/* Where a settings page takes its members (called in place of the game's call there, which it makes first): when
+ * the page being built is FGNG's, FGNG's rows go in too, and the build is counted. */
+    .globl reg_hook
+reg_hook:
+    push    rbx
+    push    r14
+    push    r15
+    call    GAME_SETTINGS_INIT
+    mov     r15, rax                        /* the original call's answer, given back at the end */
+    mov     eax, dword ptr [r12 + CTX_R12_WORD]
+    cmp     eax, dword ptr [rip + PAGE]
+    jne     2f
+    mov     dword ptr [rip + CTX + 0x10], eax
+    mov     qword ptr [rip + CTX + 0x18], r12
+    lea     rbx, [rip + BLOCKS]
+    mov     r14d, NROWS
+1:  lea     rdi, [rip + CTX]
+    mov     rsi, rbx
+    call    GAME_MEMBER_ADD
+    add     rbx, BLOCK_BYTES
+    dec     r14d
+    jnz     1b
+    inc     dword ptr [rip + CALLS]
+2:  mov     rax, r15
+    pop     r15
+    pop     r14
+    pop     rbx
+    ret

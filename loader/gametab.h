@@ -1,0 +1,67 @@
+/* gametab.h - FGNG's rows in the game's own Settings menu (pause menu > Settings): put in at the game's start, then
+ * kept in step with settings.txt. SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Where: one section "FGNG Settings" in a tab "FGNG" of its own; with the DEBUG switch menu_page = 1 the same section
+ * at the top of the game's Display tab instead, and no tab hook (a console trial).
+ *
+ * Order in the loader:
+ *   1. ng_gametab_prepare (main, before the launch): the settings the rows start with
+ *   2. ng_gametab_launch (inject, the game stopped, after the game's patches): every piece all or none through the
+ *      patch applier: the texts and records (static data), the row blocks and their values, the code at a place found
+ *      in the code padding that leaves NG's own pieces their places, the hooks last. If anything is not as expected
+ *      nothing is written and status.txt says why
+ *   3. ng_gametab_poll (often, from the launch on): until the game has built FGNG's page, and right after each build,
+ *      the rows get the settings and nothing is read from them; they are written only when FGNG's hook still jumps
+ *      to its code on a read before and a read after the rows' reads (a game whose memory is going reads as zeros)
+ *   4. ng_gametab_tick (main's tick): a row changed in the menu (the same new value on two ticks in a row; a tick
+ *      where more than 2 rows changed since the tick before is left) -> the settings and settings.txt; settings.txt
+ *      changed from outside -> the row
+ *   5. ng_gametab_status (main): lines for status.txt
+ */
+#ifndef NG_LOADER_GAMETAB_H
+#define NG_LOADER_GAMETAB_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "../common/ng_game.h"
+#include "../common/ng_gametab.h"
+#include "patch.h"
+
+struct ng_cfg;
+
+void ng_gametab_prepare(const struct ng_cfg *cfg, const char *settings_path);
+
+/* stub_bytes, apply_bytes: NG's two pieces the probe places in the code padding later (inject.c); the rows' code
+ * leaves them their places */
+void ng_gametab_launch(const struct ng_game *game, const struct ng_patch_io *io, uint32_t stub_bytes, uint32_t apply_bytes);
+
+/* the loader was sent again while the game runs: takes the rows over when an earlier run put them in */
+void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io);
+
+/* another mod's settings tab at NG's places (VI-Patch's "Unlock hidden settings"): a sentence for the user, or NULL */
+const char *ng_gametab_other_mod(const struct ng_game *game, const struct ng_patch_io *io);
+
+/* what ng_gametab_poll found. ng_gametab_tick reads the rows only after NG_GT_POLL_BUILT and returns at once
+ * after anything else */
+enum ng_gametab_poll_result {
+    NG_GT_POLL_OFF,      /* no rows in this game */
+    NG_GT_POLL_REFUSED,  /* the counter could not be read or dropped, or FGNG's hook did not answer: the game is
+                          * closing, nothing written */
+    NG_GT_POLL_SETTINGS, /* not built yet, or built again: the rows got the settings (or already showed them) */
+    NG_GT_POLL_BUILT,    /* built, and not again since the last look: the rows may hold the player's changes */
+};
+
+enum ng_gametab_poll_result ng_gametab_poll(void);
+
+/* returns 1 when a row changed in the menu changed cfg */
+int ng_gametab_tick(struct ng_cfg *cfg);
+
+int ng_gametab_status(char *out, size_t cap);
+
+/* host tests */
+void ng_gametab_reset(void);
+int ng_gametab_added(void);
+uint32_t ng_gametab_code_at(void);
+
+#endif

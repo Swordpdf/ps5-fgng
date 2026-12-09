@@ -1,0 +1,882 @@
+/* patch_test.c - host test of the game patches: the applier (loader/patch.c), the game's rules (games/gta6/patches.c),
+ * the generated table and the XML reader (loader/xml.c), against a stand-in game in memory.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ *   patch_test <scratch dir>
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "../../common/ng_switch.h"
+#include "../../loader/patch.h"
+#include "../../loader/place.h"
+#include "../../loader/xml.h"
+
+static int fails;
+#define EXPECT(cond) \
+    do { \
+        if (!(cond)) { \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            fails++; \
+        } \
+    } while (0)
+
+extern const struct ng_game ng_game_gta6;
+extern const struct ng_patch_set ng_patch_set_gta6;
+
+/* the set under test: the game's own, with the fingerprint and the rules exchangeable */
+static struct ng_patch_set set;
+const struct ng_patch_set *const ng_patch_sets[] = { &set };
+const unsigned ng_patch_set_count = 1;
+
+/* --- the stand-in game --- */
+#define GAME_BASE 0x800000000ull
+static uint8_t *mem;
+static uint32_t mem_bytes;
+static uint32_t fail_lo, fail_hi;   /* writes touching [lo, hi) fail, the first byte flipped */
+static int fail_left;               /* how many of them fail: -1 = all */
+static unsigned writes;
+
+static int rd(pid_t pid, uint64_t at, void *buf, size_t n)
+{
+    (void)pid;
+    if (at < GAME_BASE || at - GAME_BASE + n > mem_bytes)
+        return -1;
+    memcpy(buf, mem + (at - GAME_BASE), n);
+    return 0;
+}
+
+static int wr(pid_t pid, uint64_t at, const void *buf, size_t n)
+{
+    (void)pid;
+    if (at < GAME_BASE || at - GAME_BASE + n > mem_bytes)
+        return -1;
+    const uint32_t off = (uint32_t)(at - GAME_BASE);
+    writes++;
+    if (fail_hi && fail_left && off < fail_hi && fail_lo < off + n) {
+        if (fail_left > 0)
+            fail_left--;
+        mem[off] ^= 0xff; /* a write that went half in */
+        return -1;
+    }
+    memcpy(mem + off, buf, n);
+    return 0;
+}
+
+static const struct ng_patch_io io = { 1, GAME_BASE, rd, wr };
+
+static const uint8_t pssr_stock[16] = { 0xff, 0x25, 0x0a, 0x33, 0x48, 0x01, 0x68, 0x06,
+                                        0x01, 0x00, 0x00, 0xe9, 0x80, 0xef, 0xff, 0xff };
+
+static int idx(const char *id)
+{
+    const int i = ng_patch_find(&set, id);
+    if (i < 0)
+        printf("FAIL: no patch %s\n", id), fails++;
+    return i;
+}
+
+/* the game as it ships: every line's shipped bytes, the PSSR check's stub */
+static void stock(void)
+{
+    memset(mem, 0, mem_bytes);
+    for (unsigned i = 0; i < set.count; i++) {
+        if (!strcmp(set.patch[i].id, "pssr-on"))
+            continue;
+        for (unsigned j = 0; j < set.patch[i].lines; j++)
+            memcpy(mem + set.patch[i].line[j].at, set.patch[i].line[j].was, set.patch[i].line[j].bytes);
+    }
+    memcpy(mem + 0x8f67550, pssr_stock, 16);
+}
+
+static int holds(const char *id, int now)
+{
+    const struct ng_patch_def *d = &set.patch[idx(id)];
+    for (unsigned j = 0; j < d->lines; j++)
+        if (memcmp(mem + d->line[j].at, now ? d->line[j].now : d->line[j].was, d->line[j].bytes))
+            return 0;
+    return 1;
+}
+
+static int result(const char *id)
+{
+    return ng_patch_result(idx(id), NULL);
+}
+
+static const char *why(const char *id)
+{
+    const char *w = "";
+    ng_patch_result(idx(id), &w);
+    return w;
+}
+
+#define PRO  (13654ll << 20)
+#define BASE (12438ll << 20)
+
+static void launch(struct ng_cfg *cfg, long long direct, int budget)
+{
+    ng_patch_prepare(cfg, NULL, NULL, NULL, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, direct, budget, 0x8f69300, 1164);
+}
+
+static char status[16384];
+
+static int status_has(const char *line)
+{
+    ng_patch_status(status, sizeof status);
+    return strstr(status, line) != NULL;
+}
+
+/* --- rules for the group test: two of one kind asked for --- */
+static void two_of_a_kind(const struct ng_patch_set *s, const struct ng_patch_env *env, struct ng_patch_plan *p)
+{
+    (void)env;
+    static const char *const ids[] = { "fov-110", "fov-120", "weather-story", "weather", "ps5-preset", "ps5-preset-taa" };
+    for (unsigned i = 0; i < sizeof ids / sizeof ids[0]; i++) {
+        const int k = ng_patch_find(s, ids[i]);
+        p->want[k] = 1;
+    }
+    snprintf(p->summary, sizeof p->summary, "test");
+}
+
+static void built_in(void)
+{
+    struct ng_cfg cfg;
+
+    /* the table: what the generator made */
+    EXPECT(set.count == 25);
+    for (unsigned i = 0; i < set.count; i++) {
+        EXPECT(set.patch[i].stock_known && set.patch[i].credit && set.patch[i].credit[0]);
+        for (unsigned j = 0; j < set.patch[i].lines; j++)
+            EXPECT(set.patch[i].line[j].at + set.patch[i].line[j].bytes <= ng_game_gta6.image_end);
+    }
+    /* NG's frame limit lift (game.c unlock) is ps5-mvfg's "60 FPS", less 0x400000 */
+    for (int j = 0; j < 3; j++) {
+        const struct ng_patch_line *l = &set.patch[idx("fps-unlock")].line[j];
+        EXPECT(l->at == ng_game_gta6.unlock[j].at && !memcmp(l->was, ng_game_gta6.unlock[j].was, l->bytes) &&
+               !memcmp(l->now, ng_game_gta6.unlock[j].now, l->bytes));
+    }
+    /* the GPU memory patch is NG's budget cut */
+    for (int j = 0; j < 10; j++) {
+        const struct ng_patch_line *l = &set.patch[idx("gpumem")].line[j];
+        uint64_t was, now;
+        memcpy(&was, l->was, 8), memcpy(&now, l->now, 8);
+        EXPECT(l->at == ng_game_gta6.budget_at[j] && was == ng_game_gta6.budget_value && now == ng_game_gta6.budget_lowered);
+    }
+    /* the FPS counter's routine moved out of NG's stub stretch: its call and its load still reach what they did */
+    {
+        const struct ng_patch_def *d = &set.patch[idx("fpscounter")];
+        const struct ng_patch_line *cave = &d->line[3], *call = &d->line[4];
+        int32_t r;
+        EXPECT(cave->at == 0x8f6bf40 && cave->bytes == 36 && call->now[0] == 0xe8);
+        memcpy(&r, call->now + 1, 4);
+        EXPECT(call->at + 5 + r == cave->at);
+        memcpy(&r, cave->now + 4, 4);
+        EXPECT(cave->at + 8 + r == 0x8f69488u + 0x02043cc8u); /* ps5-mvfg's routine at 0x8f69480: lea rax, [rip + ...] */
+        EXPECT(cave->at + 36 + NG_PLACE_MARGIN <= 0x8f6bfa8); /* clear of VI-Patch's field of view piece */
+    }
+
+    /* a Pro in mode 1 with the defaults: ps5-mvfg's PSSR 35 % with the PS5 preset */
+    ng_cfg_defaults(&cfg);
+    cfg.mode = 1;
+    stock();
+    launch(&cfg, PRO, 0);
+    EXPECT(result("pssr-35") == 1 && holds("pssr-35", 1));
+    EXPECT(result("pssr-jitter") == 1 && result("pssr-lodbias") == 1 && result("ps5-preset") == 1);
+    EXPECT(result("closefix") == 1 && result("noblur") == 1 && result("gpumem") == 1);
+    EXPECT(result("pssr-off") == 0 && result("lightgfx") == 0 && result("fx-lifetime") == 0 && result("skipintro") == 0);
+    EXPECT(holds("lightgfx", 0) && holds("skipintro", 0));
+    EXPECT(status_has("patch_pssr-35=applied") && status_has("patch_plan=PS5 Pro, direct memory 13654 MiB; PSSR check as"));
+    /* the next start of the same game: everything is there already, nothing is written */
+    writes = 0;
+    launch(&cfg, PRO, 0);
+    EXPECT(result("pssr-35") == 2 && result("ps5-preset") == 2 && result("noblur") == 2 && writes == 0);
+    EXPECT(status_has("patch_noblur=already"));
+
+    /* mode 0 on a Pro: the game's own upscaler and graphics */
+    cfg.mode = 0;
+    stock();
+    launch(&cfg, PRO, 10);
+    EXPECT(result("pssr-35") == 0 && result("ps5-preset") == 0 && holds("ps5-preset", 0));
+    EXPECT(result("closefix") == 1 && result("gpumem") == 1); /* the launch said it lowered the budget: in the plan */
+
+    /* bytes that are neither the game's nor the patch's: refused, nothing of it written */
+    stock();
+    mem[set.patch[idx("noblur")].line[1].at + 2] = 0x77;
+    launch(&cfg, PRO, 0);
+    EXPECT(result("noblur") == 3 && strstr(why("noblur"), "neither") && holds("closefix", 1));
+    EXPECT(!memcmp(mem + set.patch[idx("noblur")].line[0].at, set.patch[idx("noblur")].line[0].was, 6));
+
+    /* half in already (another tool wrote some lines): the rest is written */
+    stock();
+    memcpy(mem + set.patch[idx("noblur")].line[0].at, set.patch[idx("noblur")].line[0].now, 6);
+    launch(&cfg, PRO, 0);
+    EXPECT(result("noblur") == 1 && holds("noblur", 1));
+
+    /* all or none: a write fails in the middle, every line written before it is put back */
+    cfg.mode = 1;
+    stock();
+    const struct ng_patch_def *pre = &set.patch[idx("ps5-preset")];
+    fail_lo = pre->line[5].at, fail_hi = fail_lo + 1, fail_left = 1;
+    launch(&cfg, PRO, 0);
+    EXPECT(result("ps5-preset") == 3 && strstr(why("ps5-preset"), "all of it put back") && holds("ps5-preset", 0));
+    EXPECT(result("pssr-35") == 1 && result("noblur") == 1); /* the others go on */
+    /* the write and its putting back both fail: said so */
+    stock();
+    fail_left = -1;
+    launch(&cfg, PRO, 0);
+    EXPECT(result("ps5-preset") == 3 && strstr(why("ps5-preset"), "FAILED: close the game"));
+    for (unsigned j = 0; j < pre->lines; j++)
+        if (j != 5)
+            EXPECT(!memcmp(mem + pre->line[j].at, pre->line[j].was, 4));
+    fail_lo = fail_hi = 0, fail_left = 0;
+
+    /* a base PS5: GPU memory, lighter shadows and the effect fix on by themselves; PSSR settings refused */
+    ng_cfg_defaults(&cfg);
+    cfg.mode = 1;
+    cfg.upscaler = 2;
+    stock();
+    launch(&cfg, BASE, 0);
+    EXPECT(result("gpumem") == 1 && result("lightgfx") == 1 && result("fx-lifetime") == 1 && result("closefix") == 1);
+    EXPECT(result("pssr-35") == 3 && strstr(why("pssr-35"), "not a PS5 Pro") && holds("pssr-35", 0));
+    EXPECT(result("ps5-preset") == 0);
+    cfg.shadows = 2;
+    stock();
+    launch(&cfg, BASE, 0);
+    EXPECT(result("lightgfx") == 0 && holds("lightgfx", 0));
+    /* a console the loader cannot tell: nothing automatic */
+    ng_cfg_defaults(&cfg);
+    stock();
+    launch(&cfg, 4ll << 30, 0);
+    EXPECT(result("gpumem") == 0 && result("lightgfx") == 0 && result("closefix") == 1);
+
+    /* a Pro with game TAA and the Pro's graphics: PSSR's check off, the TAA preset without the PSSR preset's places */
+    ng_cfg_defaults(&cfg);
+    cfg.upscaler = 4;
+    cfg.graphics = 2;
+    stock();
+    launch(&cfg, PRO, 0);
+    EXPECT(result("pssr-off") == 1 && result("ps5-preset-taa-pro") == 1 && result("fx-lifetime") == 1);
+    EXPECT(result("ps5-preset-taa") == 0 && holds("ps5-preset", 0) && holds("ps5-preset-taa-pro", 1));
+    /* with the PS5 graphics: all 44 */
+    cfg.graphics = 1;
+    stock();
+    launch(&cfg, PRO, 0);
+    EXPECT(result("ps5-preset-taa") == 1 && holds("ps5-preset-taa", 1));
+    /* PSSR's check holds bytes nobody knows: not switched off, and so nothing that needs it */
+    stock();
+    mem[0x8f67550] = 0xe9;
+    launch(&cfg, PRO, 0);
+    EXPECT(result("pssr-off") == 3 && result("ps5-preset-taa") == 3 && strstr(why("ps5-preset-taa"), "needs pssr-off"));
+    EXPECT(result("fx-lifetime") == 3 && holds("ps5-preset-taa", 0));
+
+    /* a copy with PSSR's check switched off whose import is linked to a system library: put back, then PSSR 35 % */
+    ng_cfg_defaults(&cfg);
+    cfg.mode = 1;
+    stock();
+    memcpy(mem + 0x8f67550, (const uint8_t[]){ 0x31, 0xc0, 0xc3 }, 3);
+    const uint64_t system_fn = 0x900000000ull;
+    memcpy(mem + 0xa3ea860, &system_fn, 8);
+    launch(&cfg, PRO, 0);
+    EXPECT(result("pssr-on") == 1 && !memcmp(mem + 0x8f67550, pssr_stock, 16) && result("pssr-35") == 1);
+    /* the same, but the backport fixed the slot to its own "no": PSSR cannot come back, its settings are refused */
+    stock();
+    memcpy(mem + 0x8f67550, (const uint8_t[]){ 0x31, 0xc0, 0xc3 }, 3);
+    const uint64_t own = GAME_BASE + 0x12d1;
+    memcpy(mem + 0xa3ea860, &own, 8);
+    launch(&cfg, PRO, 0);
+    EXPECT(result("pssr-on") == 0 && result("pssr-35") == 3 && result("ps5-preset") == 3 && holds("pssr-35", 0));
+
+    /* the one-of settings */
+    ng_cfg_defaults(&cfg);
+    cfg.weather = 2, cfg.fov = 130, cfg.game_fps = 1, cfg.skip_intro = 1, cfg.no_blur = 0;
+    stock();
+    launch(&cfg, PRO, 0);
+    EXPECT(result("weather-story") == 1 && result("weather") == 0 && result("fov-130") == 1 && result("fov-110") == 0);
+    EXPECT(result("fpscounter") == 1 && result("skipintro") == 1 && result("noblur") == 0 && holds("fov-130", 1));
+    cfg.fov = 115;
+    stock();
+    launch(&cfg, PRO, 0);
+    EXPECT(status_has("fov 115 is not 110, 120, 130 or 140"));
+
+    /* two of one kind asked for (not by the game's rules, which never do): the first wins */
+    set.rules = two_of_a_kind;
+    stock();
+    launch(&cfg, PRO, 0);
+    EXPECT(result("fov-110") == 1 && result("fov-120") == 3 && strstr(why("fov-120"), "one of its kind"));
+    EXPECT(result("weather") == 1 && result("weather-story") == 3); /* table order: weather first */
+    EXPECT(result("ps5-preset") == 1 && result("ps5-preset-taa") == 3);
+    EXPECT(holds("weather-story", 0) && holds("ps5-preset-taa-pro", 0));
+    set.rules = ng_patch_set_gta6.rules;
+
+    /* a stock line not known: refused */
+    {
+        static struct ng_patch_def copy[NG_PATCH_MAX];
+        memcpy(copy, set.patch, set.count * sizeof copy[0]);
+        copy[idx("closefix")].stock_known = 0;
+        const struct ng_patch_def *was = set.patch;
+        set.patch = copy;
+        stock();
+        launch(&cfg, PRO, 0);
+        EXPECT(result("closefix") == 3 && strstr(why("closefix"), "not known") && holds("closefix", 0));
+        set.patch = was;
+    }
+
+    /* status.txt's lines fit with room to spare */
+    ng_cfg_defaults(&cfg);
+    cfg.mode = 1, cfg.weather = 1, cfg.fov = 140, cfg.game_fps = 1, cfg.skip_intro = 1, cfg.shadows = 1;
+    stock();
+    launch(&cfg, PRO, 10);
+    const int n = ng_patch_status(status, sizeof status);
+    EXPECT(n > 0 && n < 1800);
+    EXPECT(ng_patch_status(status, 40) < 40);
+}
+
+/* --- the launch render size (setting render: ps5-mvfg's profiles, games/gta6/patches.c render_size) --- */
+
+/* TAA2U::Update as the game ships it: vbroadcastss xmm0, [rip + d32]; vmovups [rdi + 0x90], xmm0; ret */
+static const uint8_t taa_update[18] = { 0xc4, 0xe2, 0x79, 0x18, 0x05, 0x23, 0x0c, 0x99, 0x03,
+                                        0xc5, 0xf8, 0x13, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3 };
+#define TAA_UPDATE 0x62eadc0u
+#define PSSR_SHARE 0x62e6bc5u
+
+/* the made patch k (0 = render, 1 = render-pssr) after the table's: its result */
+static int made_result(int k, const char **w)
+{
+    return ng_patch_result((int)set.count + k, w);
+}
+
+static uint32_t imm32(const uint8_t *p)
+{
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static void render_size(void)
+{
+    struct ng_cfg cfg;
+    const char *w = "";
+    /* the share for each NN: 64 NN x 36 NN at 4K, whole and a multiple of 4, as the game computes it from the float */
+    for (int nn = 27; nn <= 40; nn++) {
+        ng_cfg_defaults(&cfg);
+        cfg.render = nn;
+        stock();
+        memcpy(mem + TAA_UPDATE, taa_update, sizeof taa_update);
+        launch(&cfg, BASE, 0);
+        EXPECT(made_result(0, &w) == 1 && mem[TAA_UPDATE] == 0xb8);
+        float share;
+        const uint32_t bits = imm32(mem + TAA_UPDATE + 1);
+        memcpy(&share, &bits, 4);
+        EXPECT((int)(share * 3840.0f) == 64 * nn && (int)(share * 2160.0f) == 36 * nn && (64 * nn) % 4 == 0 && (36 * nn) % 4 == 0);
+    }
+    /* ps5-mvfg's Balanced (35) and Perf (31): his very bits; the rest of the function: eax into both scales, ret */
+    static const uint8_t tail[13] = { 0x89, 0x87, 0x90, 0x00, 0x00, 0x00, 0x89, 0x87, 0x94, 0x00, 0x00, 0x00, 0xc3 };
+    ng_cfg_defaults(&cfg);
+    cfg.render = 35;
+    stock();
+    memcpy(mem + TAA_UPDATE, taa_update, sizeof taa_update);
+    launch(&cfg, BASE, 0);
+    EXPECT(imm32(mem + TAA_UPDATE + 1) == 0x3f155785u && !memcmp(mem + TAA_UPDATE + 5, tail, sizeof tail));
+    EXPECT(made_result(1, NULL) == 0 && holds("pssr-35", 0)); /* a base PS5: PSSR's share is not touched */
+    EXPECT(status_has("patch_render=applied: setting render") && status_has("render 35/60 (2240 x 1260)"));
+    cfg.render = 31;
+    stock();
+    memcpy(mem + TAA_UPDATE, taa_update, sizeof taa_update);
+    launch(&cfg, BASE, 0);
+    EXPECT(imm32(mem + TAA_UPDATE + 1) == 0x3f044674u);
+    /* the next start of the same game: in place already, nothing written */
+    writes = 0;
+    launch(&cfg, BASE, 0);
+    EXPECT(made_result(0, NULL) == 2 && writes == 0);
+    /* another size over an earlier one: neither the game's bytes nor this patch's, refused (his rule took any size;
+     * NG writes over the shipped bytes only) */
+    cfg.render = 33;
+    launch(&cfg, BASE, 0);
+    EXPECT(made_result(0, &w) == 3 && strstr(w, "neither") && imm32(mem + TAA_UPDATE + 1) == 0x3f044674u);
+    /* bytes nobody knows: nothing written */
+    stock();
+    memcpy(mem + TAA_UPDATE, taa_update, sizeof taa_update);
+    mem[TAA_UPDATE + 3] = 0x19;
+    launch(&cfg, BASE, 0);
+    EXPECT(made_result(0, NULL) == 3 && mem[TAA_UPDATE] == 0xc4);
+    /* 0 and a value that is no size: as the game ships it */
+    for (int v = 0; v < 2; v++) {
+        cfg.render = v ? 20 : 0;
+        stock();
+        memcpy(mem + TAA_UPDATE, taa_update, sizeof taa_update);
+        launch(&cfg, BASE, 0);
+        EXPECT(made_result(0, NULL) == 0 && !memcmp(mem + TAA_UPDATE, taa_update, sizeof taa_update));
+    }
+    EXPECT(status_has("render 20 is not 27 to 40: as the game ships it"));
+
+    /* a Pro at 30 FPS (PSSR as the game ships it): PSSR's share too, the bytes of PSSR 35 % with this share */
+    ng_cfg_defaults(&cfg);
+    cfg.render = 35;
+    stock();
+    memcpy(mem + TAA_UPDATE, taa_update, sizeof taa_update);
+    launch(&cfg, PRO, 0);
+    const struct ng_patch_line *p35 = &set.patch[idx("pssr-35")].line[0];
+    EXPECT(made_result(0, NULL) == 1 && made_result(1, &w) == 1 && result("pssr-35") == 0);
+    EXPECT(mem[PSSR_SHARE] == 0xb8 && imm32(mem + PSSR_SHARE + 1) == 0x3f155785u && !memcmp(mem + PSSR_SHARE + 5, p35->now + 5, 6));
+    EXPECT(status_has("patch_render-pssr=applied") && status_has("PSSR's share too"));
+    /* above 30 FPS the auto upscaler is PSSR 35 %: PSSR keeps it, the size goes to the game's own upscaler only */
+    cfg.mode = 2;
+    stock();
+    memcpy(mem + TAA_UPDATE, taa_update, sizeof taa_update);
+    launch(&cfg, PRO, 0);
+    EXPECT(result("pssr-35") == 1 && holds("pssr-35", 1) && made_result(0, NULL) == 1 && made_result(1, NULL) == 0);
+    /* game TAA on a Pro: the game's own upscaler */
+    cfg.mode = 0, cfg.upscaler = 4;
+    stock();
+    memcpy(mem + TAA_UPDATE, taa_update, sizeof taa_update);
+    launch(&cfg, PRO, 0);
+    EXPECT(result("pssr-off") == 1 && made_result(0, NULL) == 1 && made_result(1, NULL) == 0 && holds("pssr-35", 0));
+    /* a player's XML entry on either place stays refused: NG sets the size itself */
+    EXPECT(set.blocked_count > 0);
+    int taa_blocked = 0, pssr_blocked = 0;
+    for (unsigned i = 0; i < set.blocked_count; i++)
+        taa_blocked |= set.blocked[i] == TAA_UPDATE, pssr_blocked |= set.blocked[i] == PSSR_SHARE;
+    EXPECT(taa_blocked && pssr_blocked);
+}
+
+/* --- XML --- */
+static char dir[512], ngdir[600], psp[600], logf[600];
+
+static void put_file(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    if (!f || fputs(text, f) < 0 || fclose(f) != 0)
+        printf("FAIL: cannot write %s\n", path), fails++;
+}
+
+static const char head[] = "<?xml version=\"1.0\"?>\n<Patch>\n<TitleID><ID>PPSA01547</ID><ID>PPSA38500</ID></TitleID>\n";
+#define ENTRY(name, lines) "<Metadata Title=\"t\" Name=\"" name "\" AppVer=\"01.002.001\" AppElf=\"eboot.bin\"><PatchList>" lines "</PatchList></Metadata>\n"
+#define LINE(type, addr, value) "<Line Type=\"" type "\" Address=\"" addr "\" Value=\"" value "\"/>"
+
+static int xml_state(const char *name, const char **w)
+{
+    const char *nm;
+    for (int k = 0; ng_patch_xml_result(k, &nm, w) >= 0; k++)
+        if (!strcmp(nm, name))
+            return ng_patch_xml_result(k, NULL, NULL);
+    return -1;
+}
+
+static void xml_reader(void)
+{
+    /* the reader alone */
+    static const char text[] = "<Patch><TitleID><ID>PPSA38500</ID></TitleID>"
+        "<Metadata Name=\"a &amp; b\" Note=\"x&gt;y\" AppVer=\"01.002.001\" AppElf=\"eboot.bin\">"
+        LINE("bytes", "0x00500000", "0x90 90") LINE("bytes32", "0x00500010", "0x11223344") LINE("float32", "0x500020", "1.5")
+        LINE("utf8", "0x500030", "hi&amp;") LINE("bytes16", "0x500040", "-2") "</Metadata>"
+        "<Metadata Name=\"based\" ImageBase=\"0x0\">" LINE("bytes", "0x100000", "cc") "</Metadata>"
+        "<Metadata Name=\"odd\">" LINE("mask", "0x500000", "ff") LINE("bytes", "0x500000", "abc") "</Metadata>"
+        "<Metadata Name=\"self\"/></Patch>";
+    struct ng_xml_entry e;
+    static struct ng_xml_line l;
+    char w[NG_XML_WHY];
+    size_t pos = 0, lp;
+    EXPECT(ng_xml_title(text, sizeof text - 1, "PPSA38500") == 1 && ng_xml_title(text, sizeof text - 1, "PPSA00001") == 0);
+    EXPECT(ng_xml_title("<Patch/>", 8, "PPSA38500") == -1);
+    EXPECT(ng_xml_next_entry(text, sizeof text - 1, &pos, &e) && !strcmp(e.name, "a & b") && !strcmp(e.note, "x>y") && e.lines == 5 && !e.bad);
+    lp = e.body;
+    EXPECT(ng_xml_entry_line(&e, text, &lp, &l, w, sizeof w) == NG_XML_OK && l.addr == 0x500000 && l.len == 2 && l.bytes[1] == 0x90);
+    EXPECT(ng_xml_entry_line(&e, text, &lp, &l, w, sizeof w) == NG_XML_OK && l.len == 4 && l.bytes[0] == 0x44);
+    EXPECT(ng_xml_entry_line(&e, text, &lp, &l, w, sizeof w) == NG_XML_OK && l.len == 4 && l.bytes[3] == 0x3f && l.bytes[2] == 0xc0);
+    EXPECT(ng_xml_entry_line(&e, text, &lp, &l, w, sizeof w) == NG_XML_OK && l.len == 3 && !memcmp(l.bytes, "hi&", 3));
+    EXPECT(ng_xml_entry_line(&e, text, &lp, &l, w, sizeof w) == NG_XML_OK && l.len == 2 && l.bytes[0] == 0xfe && l.bytes[1] == 0xff);
+    EXPECT(ng_xml_entry_line(&e, text, &lp, &l, w, sizeof w) == NG_XML_NONE);
+    const uint32_t id_a = e.id;
+    EXPECT(ng_xml_next_entry(text, sizeof text - 1, &pos, &e) && e.imagebase == 0);
+    lp = e.body;
+    EXPECT(ng_xml_entry_line(&e, text, &lp, &l, w, sizeof w) == NG_XML_OK && l.addr == 0x500000); /* moved to 0x400000 */
+    EXPECT(ng_xml_next_entry(text, sizeof text - 1, &pos, &e) && e.unsupported == 1 && e.bad == 1);
+    EXPECT(ng_xml_next_entry(text, sizeof text - 1, &pos, &e) && !strcmp(e.name, "self") && e.lines == 0);
+    EXPECT(!ng_xml_next_entry(text, sizeof text - 1, &pos, &e));
+    /* the id is the name and the lines: the same entry again has it, an edited one does not */
+    pos = 0;
+    ng_xml_next_entry(text, sizeof text - 1, &pos, &e);
+    EXPECT(e.id == id_a);
+}
+
+static void xml_apply(void)
+{
+    struct ng_cfg cfg;
+    char path[700];
+    snprintf(ngdir, sizeof ngdir, "%s/ng", dir);
+    snprintf(psp, sizeof psp, "%s/PPSA38500.xml", dir);
+    snprintf(logf, sizeof logf, "%s/patches.txt", dir);
+    mkdir(dir, 0777);
+    mkdir(ngdir, 0777);
+    /* leftovers of an earlier run */
+    for (int i = 0; i < 40; i++) {
+        snprintf(path, sizeof path, "%s/%02d.xml", ngdir, i);
+        unlink(path);
+    }
+    unlink(psp);
+
+    static char big[1 << 16];
+    snprintf(big, sizeof big, "%s", head);
+    /* 0x400000 + offset: free places of the stand-in game */
+    strcat(big, ENTRY("good", LINE("bytes", "0x00500000", "11223344") LINE("bytes", "0x00500100", "5566")));
+    strcat(big, ENTRY("same as good, again", LINE("bytes", "0x00500002", "aa")));                    /* overlaps "good" */
+    strcat(big, ENTRY("on the flip slot", LINE("bytes", "0x0a7eb6c0", "1122334455667788")));        /* NG's hook */
+    strcat(big, ENTRY("on noblur", LINE("bytes", "0x04467792", "909090")));                         /* a built-in in */
+    strcat(big, ENTRY("weather hook", LINE("bytes", "0x0191bf25", "90909090909090")));              /* known crash */
+    strcat(big, ENTRY("frame step", LINE("bytes", "0x0afab4a0", "00000000")));                      /* NG sets it */
+    strcat(big, ENTRY("outside", LINE("bytes", "0x0ebc8000", "00")));
+    strcat(big, "<Metadata Name=\"old\" AppVer=\"01.001.000\">" LINE("bytes", "0x00500300", "00") "</Metadata>\n");
+    strcat(big, "<Metadata Name=\"fails\">" LINE("bytes", "0x00500400", "0102") LINE("bytes", "0x00500800", "0304") "</Metadata>\n");
+    strcat(big, "<Metadata Name=\"no change\">" LINE("bytes", "0x00500a00", "0000") "</Metadata>\n");
+    strcat(big, "</Patch>\n");
+    snprintf(path, sizeof path, "%s/01.xml", ngdir);
+    put_file(path, big);
+    /* too large to undo: 17 lines of 4 KiB */
+    snprintf(path, sizeof path, "%s/02.xml", ngdir);
+    FILE *hf = fopen(path, "w");
+    if (hf) {
+        fprintf(hf, "%s<Metadata Name=\"huge\">", head);
+        for (int i = 0; i < 17; i++) {
+            fprintf(hf, "<Line Type=\"bytes\" Address=\"%#x\" Value=\"", 0x600000 + i * 0x1000);
+            for (int k = 0; k < 4096; k++)
+                fputs("ab", hf);
+            fputs("\"/>", hf);
+        }
+        fputs("</Metadata></Patch>\n", hf);
+        fclose(hf);
+    }
+    /* another game's file */
+    snprintf(path, sizeof path, "%s/03.xml", ngdir);
+    put_file(path, "<Patch><TitleID><ID>PPSA00001</ID></TitleID>" ENTRY("theirs", LINE("bytes", "0x500000", "00")) "</Patch>");
+    /* the PS Patch System's own file: one entry, in the code padding */
+    snprintf(big, sizeof big, "%s%s</Patch>\n", head, ENTRY("psp padding", LINE("bytes", "0x09369c00", "c3c3c3c3")));
+    put_file(psp, big);
+
+    /* the fingerprint: one piece of the stand-in's code with its sum */
+    static struct ng_patch_keep print[1] = { { 0x700000, 64, "a test piece" } };
+    static uint64_t sum[1];
+    stock();
+    for (int i = 0; i < 64; i++)
+        mem[0x700000 + i] = (uint8_t)(i * 7);
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (int i = 0; i < 64; i++)
+        h = (h ^ mem[0x700000 + i]) * 0x100000001b3ull;
+    sum[0] = h;
+    set.print = print, set.print_sum = sum, set.print_count = 1;
+
+    ng_cfg_defaults(&cfg);
+    fail_lo = 0x100800, fail_hi = 0x100801, fail_left = 1; /* the second line of "fails" */
+    ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    fail_lo = fail_hi = 0, fail_left = 0;
+    const char *w = "";
+    EXPECT(xml_state("good", &w) == 3 && !memcmp(mem + 0x100000, "\x11\x22\x33\x44", 4) && mem[0x100101] == 0x66);
+    EXPECT(xml_state("same as good, again", &w) == 5 && strstr(w, "overlaps your \"good\"") && mem[0x100002] == 0x33);
+    EXPECT(xml_state("on the flip slot", &w) == 5 && strstr(w, "NG's flip hook"));
+    EXPECT(xml_state("on noblur", &w) == 5 && strstr(w, "built-in noblur"));
+    EXPECT(xml_state("outside", &w) == 5 && strstr(w, "outside the game's program"));
+    EXPECT(xml_state("old", &w) == 0 && strstr(w, "01.001.000"));
+    EXPECT(xml_state("fails", &w) == 5 && strstr(w, "all of it put back") && mem[0x100400] == 0 && mem[0x100401] == 0);
+    EXPECT(xml_state("no change", &w) == 4);
+    EXPECT(xml_state("huge", &w) == 5 && strstr(w, "too large") && mem[0x200000] == 0);
+    EXPECT(xml_state("theirs", &w) == -1);
+    EXPECT(xml_state("psp padding", &w) == 1); /* the PS Patch System's file: listed, not applied at level 1 */
+    EXPECT(mem[0x8f69c00] == 0);
+    ng_patch_status(status, sizeof status);
+    EXPECT(strstr(status, "patch_xml=1 applied, 1 already,") != NULL);
+    {
+        struct stat st;
+        EXPECT(stat(logf, &st) == 0 && st.st_size > 200);
+    }
+
+    /* the weather hook and the frame step: blocked unless the debug build's xml_unblock */
+    {
+        const int a = xml_state("weather hook", &w), b = xml_state("frame step", NULL);
+        EXPECT(a == 0 && strstr(w, "Story Mode Weather Fix") && b == 0);
+    }
+#ifdef NG_DEBUG_BUILD
+    cfg.xml_unblock = 1;
+    stock();
+    for (int i = 0; i < 64; i++)
+        mem[0x700000 + i] = (uint8_t)(i * 7);
+    ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("weather hook", &w) == 3);
+    EXPECT(xml_state("frame step", &w) == 5 && strstr(w, "frame limit NG lifts")); /* NG's own place, whatever is asked */
+    cfg.xml_unblock = 0;
+#endif
+
+    /* level 2: the PS Patch System's entries too; level 0: none */
+    cfg.xml_patches = 2;
+    stock();
+    for (int i = 0; i < 64; i++)
+        mem[0x700000 + i] = (uint8_t)(i * 7);
+    ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("psp padding", &w) == 3 && mem[0x8f69c00] == 0xc3);
+    cfg.xml_patches = 0;
+    stock();
+    ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("good", &w) == 1 && mem[0x100000] == 0);
+
+    /* one entry on or off (ps5-mvfg's xml-<id>): settings.txt's xml_<id> lines, whatever xml_patches 1 or 2 says;
+     * status.txt lists every entry with its id. xml_patches 0 stays none */
+    {
+        uint32_t id_good = 0, id_psp = 0;
+        for (int k = 0, st; (st = ng_patch_xml_result(k, NULL, NULL)) >= 0; k++) {
+            const char *nm;
+            ng_patch_xml_result(k, &nm, NULL);
+            char line[64];
+            snprintf(line, sizeof line, "\"%s\" in", nm);
+            ng_patch_status(status, sizeof status);
+            const char *at = strstr(status, line);
+            while (at && at > status && at[-1] != '\n')
+                at--;
+            uint32_t id = 0;
+            if (at && sscanf(at, "xml_%8x=", &id) == 1) {
+                if (!strcmp(nm, "good"))
+                    id_good = id;
+                if (!strcmp(nm, "psp padding"))
+                    id_psp = id;
+            }
+        }
+        EXPECT(id_good && id_psp && id_good != id_psp);
+        char settings[700], text[256];
+        snprintf(settings, sizeof settings, "%s/settings.txt", dir);
+        /* level 1 with the PS Patch System's one entry on, and "good" off */
+        snprintf(text, sizeof text, "xml_patches=1\nxml_%08x=1\nxml_%08x=0 # not this one\n", id_psp, id_good);
+        put_file(settings, text);
+        cfg.xml_patches = 1;
+        stock();
+        for (int i = 0; i < 64; i++)
+            mem[0x700000 + i] = (uint8_t)(i * 7);
+        ng_patch_prepare(&cfg, ngdir, psp, logf, settings);
+        ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+        EXPECT(xml_state("psp padding", &w) == 3 && mem[0x8f69c00] == 0xc3);
+        EXPECT(xml_state("good", &w) == 1 && mem[0x100000] == 0);
+        EXPECT(xml_state("no change", &w) == 4); /* no line of its own: by xml_patches */
+        ng_patch_status(status, sizeof status);
+        snprintf(text, sizeof text, "xml_%08x=applied (set in settings.txt); \"psp padding\" in xml_prospero/PPSA38500.xml", id_psp);
+        EXPECT(strstr(status, text) != NULL);
+        snprintf(text, sizeof text, "xml_%08x=off (set in settings.txt); \"good\" in patches/01.xml", id_good);
+        EXPECT(strstr(status, text) != NULL);
+        EXPECT(strstr(status, "=already in place (by xml_patches); \"no change\" in patches/01.xml") != NULL);
+        EXPECT(strstr(status, "=not usable: made for version 01.001.000, not 01.002.001 (by xml_patches); \"old\"") != NULL);
+        EXPECT(strstr(status, "=refused: line 1 (0xa7eb6c0) would change NG's flip hook (by xml_patches)") != NULL);
+        {
+            FILE *lf = fopen(logf, "r");
+            static char log[32768];
+            const size_t ln = lf ? fread(log, 1, sizeof log - 1, lf) : 0;
+            if (lf)
+                fclose(lf);
+            log[ln] = 0;
+            snprintf(text, sizeof text, "  xml_%08x \"good\": off (its line in settings.txt)", id_good);
+            EXPECT(strstr(log, text) != NULL);
+        }
+        /* level 2 with the PS Patch System's entry off */
+        snprintf(text, sizeof text, "xml_%08x=0\n", id_psp);
+        put_file(settings, text);
+        cfg.xml_patches = 2;
+        stock();
+        for (int i = 0; i < 64; i++)
+            mem[0x700000 + i] = (uint8_t)(i * 7);
+        ng_patch_prepare(&cfg, ngdir, psp, logf, settings);
+        ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+        EXPECT(xml_state("psp padding", &w) == 1 && mem[0x8f69c00] == 0 && xml_state("good", &w) == 3);
+        /* none at all with xml_patches 0, whatever a line says */
+        snprintf(text, sizeof text, "xml_%08x=1\n", id_good);
+        put_file(settings, text);
+        cfg.xml_patches = 0;
+        stock();
+        ng_patch_prepare(&cfg, ngdir, psp, logf, settings);
+        ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+        EXPECT(xml_state("good", &w) == 1 && mem[0x100000] == 0);
+        unlink(settings);
+    }
+
+    /* not this version's code: every entry refused */
+    cfg.xml_patches = 1;
+    stock();
+    ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("good", &w) == 5 && strstr(w, "not 01.002.001's") && mem[0x100000] == 0);
+    /* an XML line on NG's launch blob */
+    snprintf(path, sizeof path, "%s/04.xml", ngdir);
+    put_file(path, "<Patch>" ENTRY("on the blob", LINE("bytes", "0x09369400", "90")) "</Patch>");
+    stock();
+    for (int i = 0; i < 64; i++)
+        mem[0x700000 + i] = (uint8_t)(i * 7);
+    ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("on the blob", &w) == 5 && strstr(w, "launch blob"));
+    unlink(path);
+
+    /* the code padding: NG's stub keeps clear of what patches write there, while there is room */
+    {
+        const struct ng_game *g = &ng_game_gta6;
+        static uint8_t pad[0x8f6c000 - 0x8f69300];
+        cfg.xml_patches = 1;
+        ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+        memset(pad, 0, sizeof pad);
+        ng_patch_mark_pad(g, pad, 1164);
+        EXPECT(pad[0x8f6bf40 - g->pad_lo] != 0);  /* the FPS counter's routine */
+        EXPECT(pad[0x8f69c00 - g->pad_lo] != 0);  /* the PS Patch System's entry */
+        const uint32_t at = ng_place(g, pad, 1164);
+        EXPECT(at == 0x8f69300); /* as without patches: the stretch NG needs stays free */
+        /* the probe's blobs after the launch blob still fit before 0x8f6a000 when nothing else is there */
+        memset(pad, 0, sizeof pad);
+        memset(pad, 0x90, 1164);
+        unlink(psp);
+        ng_patch_prepare(&cfg, ngdir, NULL, logf, NULL);
+        ng_patch_mark_pad(g, pad, 1996);
+        const uint32_t probe = ng_place(g, pad, 1996);
+        EXPECT(probe && probe + 1996 <= 0x8f6a000);
+        /* a PS Patch System entry over NG's usual stretch: the launch blob goes to the other free stretch */
+        snprintf(big, sizeof big, "%s<Metadata Name=\"wide\">%s", head, "<Line Type=\"bytes\" Address=\"0x09369400\" Value=\"");
+        for (int k = 0; k < 0x800; k++)
+            strcat(big, "90");
+        strcat(big, "\"/>");
+        put_file(psp, big);
+        FILE *pf = fopen(psp, "a");
+        if (pf) {
+            fputs("</Metadata></Patch>\n", pf);
+            fclose(pf);
+        }
+        ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+        memset(pad, 0, sizeof pad);
+        ng_patch_mark_pad(g, pad, 1164);
+        EXPECT(ng_place(g, pad, 1164) == 0x8f6b900 && pad[0x8f69500 - g->pad_lo] != 0);
+        /* and over that one too: no room clear of it, so it gives way (built-in places still kept) */
+        pf = fopen(psp, "w");
+        if (pf) {
+            fputs(big, pf);
+            fputs("<Line Type=\"bytes\" Address=\"0x0936b900\" Value=\"", pf);
+            for (int k = 0; k < 0x600; k++)
+                fputs("90", pf);
+            fputs("\"/></Metadata></Patch>\n", pf);
+            fclose(pf);
+        }
+        ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+        memset(pad, 0, sizeof pad);
+        ng_patch_mark_pad(g, pad, 1164);
+        EXPECT(ng_place(g, pad, 1164) == 0x8f69300 && pad[0x8f69500 - g->pad_lo] == 0 && pad[0x8f6bf40 - g->pad_lo] != 0);
+        unlink(psp);
+    }
+    set.print = ng_patch_set_gta6.print, set.print_sum = ng_patch_set_gta6.print_sum, set.print_count = ng_patch_set_gta6.print_count;
+}
+
+/* ps5-mvfg's limits: 16 files, 1 MiB each, 64 entries */
+static void xml_limits(void)
+{
+    struct ng_cfg cfg;
+    char path[700];
+    ng_cfg_defaults(&cfg);
+    static char big[1 << 15];
+    snprintf(big, sizeof big, "%s", head);
+    for (int i = 0; i < 70; i++) {
+        char e[256];
+        snprintf(e, sizeof e, "<Metadata Name=\"e%d\"><Line Type=\"bytes\" Address=\"%#x\" Value=\"01\"/></Metadata>\n", i, 0x500000 + i);
+        strcat(big, e);
+    }
+    strcat(big, "</Patch>\n");
+    for (int i = 0; i < 20; i++) {
+        snprintf(path, sizeof path, "%s/%02d.xml", ngdir, i);
+        put_file(path, i == 0 ? big : "<Patch><Metadata Name=\"x\"><Line Type=\"bytes\" Address=\"0x500000\" Value=\"02\"/></Metadata></Patch>");
+    }
+    ng_patch_prepare(&cfg, ngdir, NULL, logf, NULL);
+    int n = 0;
+    while (ng_patch_xml_result(n, NULL, NULL) >= 0)
+        n++;
+    EXPECT(n == 64);
+    /* a file over 1 MiB is not read */
+    for (int i = 0; i < 20; i++) {
+        snprintf(path, sizeof path, "%s/%02d.xml", ngdir, i);
+        unlink(path);
+    }
+    snprintf(path, sizeof path, "%s/00.xml", ngdir);
+    FILE *f = fopen(path, "w");
+    if (f) {
+        fputs("<Patch><Metadata Name=\"x\"><Line Type=\"bytes\" Address=\"0x500000\" Value=\"02\"/></Metadata>", f);
+        for (int i = 0; i < (1 << 20) / 8; i++)
+            fputs("        ", f);
+        fputs("</Patch>", f);
+        fclose(f);
+    }
+    ng_patch_prepare(&cfg, ngdir, NULL, logf, NULL);
+    EXPECT(ng_patch_xml_result(0, NULL, NULL) == -1);
+    unlink(path);
+    /* 17 files: 16 read (one entry each, all different) */
+    for (int i = 0; i < 17; i++) {
+        char t[256];
+        snprintf(path, sizeof path, "%s/%02d.xml", ngdir, i);
+        snprintf(t, sizeof t, "<Patch><Metadata Name=\"f%d\"><Line Type=\"bytes\" Address=\"%#x\" Value=\"02\"/></Metadata></Patch>", i, 0x500000 + i);
+        put_file(path, t);
+    }
+    ng_patch_prepare(&cfg, ngdir, NULL, logf, NULL);
+    n = 0;
+    while (ng_patch_xml_result(n, NULL, NULL) >= 0)
+        n++;
+    EXPECT(n == 16);
+    for (int i = 0; i < 17; i++) {
+        snprintf(path, sizeof path, "%s/%02d.xml", ngdir, i);
+        unlink(path);
+    }
+}
+
+/* the players' file names: the first 16 by name, whatever order the folder lists them in (readdir's order is the
+ * file system's: the old scan kept the first 16 listed and sorted those, so another disk read other files) */
+static void xml_names(void)
+{
+    static char names[NG_PATCH_FILES][NG_PATCH_NAME];
+    char name[16];
+    int n = 0, over = 0;
+    for (int i = 19; i >= 0; i--) { /* listed last name first: the worst order for "take the first 16" */
+        snprintf(name, sizeof name, "%02d.xml", i);
+        over += ng_patch_keep_name(names, &n, name);
+    }
+    EXPECT(n == NG_PATCH_FILES && over == 4);
+    for (int i = 0; i < n; i++) {
+        snprintf(name, sizeof name, "%02d.xml", i);
+        EXPECT(!strcmp(names[i], name));
+    }
+    /* a mixed order, and a name that sorts after every kept one */
+    static const int order[] = { 7, 3, 18, 0, 12, 19, 5, 1, 9, 14, 2, 16, 11, 4, 17, 6, 13, 8, 15, 10 };
+    n = over = 0;
+    for (unsigned k = 0; k < sizeof order / sizeof order[0]; k++) {
+        snprintf(name, sizeof name, "%02d.xml", order[k]);
+        over += ng_patch_keep_name(names, &n, name);
+    }
+    EXPECT(n == NG_PATCH_FILES && over == 4 && !strcmp(names[0], "00.xml") && !strcmp(names[15], "15.xml"));
+    EXPECT(ng_patch_keep_name(names, &n, "zz.xml") == 1 && n == NG_PATCH_FILES && !strcmp(names[15], "15.xml"));
+    /* fewer than 16: all kept, sorted */
+    n = 0;
+    EXPECT(ng_patch_keep_name(names, &n, "b.xml") == 0 && ng_patch_keep_name(names, &n, "a.xml") == 0 && n == 2 &&
+           !strcmp(names[0], "a.xml") && !strcmp(names[1], "b.xml"));
+}
+
+int main(int argc, char **argv)
+{
+    snprintf(dir, sizeof dir, "%s", argc > 1 ? argv[1] : "/tmp/ng_patch_test");
+    set = ng_patch_set_gta6;
+    mem_bytes = ng_game_gta6.image_end;
+    mem = calloc(1, mem_bytes);
+    if (!mem) {
+        printf("FAILED patch_test: no memory for the stand-in game\n");
+        return 1;
+    }
+    built_in();
+    render_size();
+    xml_reader();
+    xml_apply();
+    xml_limits();
+    xml_names();
+    ng_patch_reset();
+    free(mem);
+    printf("%s patch_test\n", fails ? "FAILED" : "ok");
+    return fails != 0;
+}

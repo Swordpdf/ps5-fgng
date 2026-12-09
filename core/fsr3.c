@@ -1,0 +1,872 @@
+/* fsr3.c - FSR3: the added frames from AMD FidelityFX FSR 3.1 frame interpolation and optical flow.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * The method, the pass order and the numbers are ps5-mvfg's (Sword: native/m3b3/fsr3.inc, its "phase 2"; the shaders
+ * are his native/m3b3/fsr3 shaders, adapted from the AMD FidelityFX SDK, MIT: shaders/fsr3/README.md). Each frame:
+ *   prep     the game's motion and depth, at 1280x720: motion in 4K pixels, the nearest and the farthest depth of each
+ *            cell (fi_mv_prep). On the game's render thread, right after its upscaler, as MOTION's snapshot: the
+ *            game's motion image surely holds motion only then (core/motion.c). Three slots, one per game frame.
+ *   at the flip, in his groups (a barrier only where a group ends; the passes of one group are independent):
+ *     1  clear (the prep's bit 9, NG's own pass: shaders/fsr3/fi_mv_prep.comp CLEAR_ONLY), luma of B (480x270),
+ *        the optical flow's keys cleared
+ *     2  B's motion scattered to the added frame's time: the keys (the nearest wins); luma 480 -> 240
+ *     3  ... the winners' motion into the field (1280x720); luma 240 -> 120
+ *     4  the field's pyramid down, four levels in one pass, per added frame; optical flow search, level 2
+ *     5  the next four levels; optical flow scale 2 -> 1
+ *     6..13  the pyramid up (ps5-mvfg's mvfg.comp PASS 5: shaders/fsr3/up.comp), level 8 to 1, per added frame,
+ *        each paired with one of: search 1, scale 1 -> 0, search 0, the optical flow field scattered, resolved
+ *     14 the resolve at 3840x2160, one per added frame (fi_resolve, his SDR / hardware 10-bit variant)
+ * His first block after a start, a missed frame or a cut (and a menu) shows the game's frame as it is; the luma of B is
+ * made so that the next block can search.
+ *
+ * The game's UI layer (core/ui.c, ps5-mvfg's exact UI masks, which he shares with MOTION): with the setting ui_masks,
+ * the mask pass and its self-check run first in each frame (MOTION's early timing; mvfg.comp passes 11 and 7 half 2),
+ * and once the check agrees the resolve holds the UI by the masks of both game frames (his bit 12) in place of every
+ * hand-made HUD rule. Without them the resolve keeps the game's UI by its own alpha rule (fi_resolve's ui_at, the same
+ * rule as shaders/motion/ui.glsl), which his HUD flag turns on. Not here yet, their places marked "ATTACH": the HUD
+ * check's boxes (mvfg.comp PASS 7 halves 0 and 1) and UI motion (PASS 13, his bit 14: without it the UI is held, as in
+ * his FSR3 without it). HDR: the flags and the second resolve variant are kept (shaders/fsr3/passes.txt); this file
+ * runs SDR only.
+ *
+ * Memory. Every work image has a fixed size (his: 1280x720 field, 480x270 luma, 60x34 optical flow), so it is
+ * counted once and taken from the game's free direct memory when FSR3 starts: about 36 MiB for one added frame, 50 MiB
+ * for two (the mode "40 to 120"). It is held in struct ng_shared's motion_* fields (one generator holds work memory at
+ * a time; the stub gives it back at the stop). A switch to another generator, or two added frames where it started
+ * with one: core/show.c gives it back once nothing of it is in flight (fsr3_fits, fsr3_drop), and asked again FSR3
+ * starts anew. Refused, or not usable (the shown size is not 4K, as his is fixed at 3840x2160): MOTION takes over
+ * (fsr3_fallback, core/show.c).
+ */
+#include "core.h"
+
+enum { S_LUMA, S_DOWN, S_SEARCH, S_SCALE, S_OF_CLEAR, S_OF_SCATTER, S_OF_RESOLVE, S_PREP, S_SKEYS, S_SWRITE, S_DOWN4,
+       S_RESOLVE, S_CLEAR, S_UP, S_COUNT };
+extern const uint8_t ng_fsr3_luma[], ng_fsr3_luma_end[], ng_fsr3_down[], ng_fsr3_down_end[], ng_fsr3_search[],
+    ng_fsr3_search_end[], ng_fsr3_scale[], ng_fsr3_scale_end[], ng_fsr3_of_clear[], ng_fsr3_of_clear_end[],
+    ng_fsr3_of_scatter[], ng_fsr3_of_scatter_end[], ng_fsr3_of_resolve[], ng_fsr3_of_resolve_end[], ng_fsr3_prep[],
+    ng_fsr3_prep_end[], ng_fsr3_skeys[], ng_fsr3_skeys_end[], ng_fsr3_swrite[], ng_fsr3_swrite_end[], ng_fsr3_down4[],
+    ng_fsr3_down4_end[], ng_fsr3_resolve[], ng_fsr3_resolve_end[], ng_fsr3_clear[], ng_fsr3_clear_end[], ng_fsr3_up[],
+    ng_fsr3_up_end[];
+
+/* shaders/fsr3/fsr3_block.glsl: his push constants (fsr3.inc struct fsr3_push), then the pass for the PC test */
+struct fsr3_block {
+    uint32_t flags, level, num_levels, dir;
+    float t;
+    uint32_t w, h, seq, rw, rh, pass;
+    uint32_t mask_b, mask_a, ui; /* NG: the resolve's UI masks (core/ui.c ui_masks_now); 0 without */
+    uint32_t pad[2];
+};
+_Static_assert(sizeof(struct fsr3_block) == UBO_BYTES, "fsr3 block size");
+
+/* his sizes (fsr3.inc FSR3_*): the resolve and the field are fixed, the render size is read each frame */
+#define OW 3840u
+#define OH 2160u
+#define MW 1280u
+#define MH 720u
+#define LW 480u
+#define LH 270u
+#define OF_LEVELS 3u
+#define MV_LEVELS 10u /* mvfg.inc g_fg_lvl: 2560x1440 halved down to 5x3; FSR3 uses 1 (1280x720) to 9 */
+#define STALE_RUN 2u  /* mvfg.inc FG_STALE_RUN: flips without a new snapshot before the motion counts as stale */
+#define TAG_BASE 3u   /* frame tags start here, so that "the frame before" of the first is no wrapped number */
+#define SLOTS 3u      /* his dm ring; the render thread is a frame ahead of the flip (core/motion.c SLOTS) */
+#define RING FRAME_RING /* core.h: core/show.c keeps fewer frames in flight */
+#define PLAN_MAX 40u
+#define WORK_ALIGN 0x10000u
+
+/* his resolve flags (fsr3.inc fsr3_record) */
+#define F_HUD        4u          /* the HUD rules, and with them the alpha rule for the game's UI (his default: on) */
+#define F_STALE      8u
+#define F_FIRST      16u
+#define F_HUD_EXTRA  32u         /* his default: on */
+#define F_ACTIVE     512u        /* also the prep's "clear the scatter's targets" */
+#define F_UI_EXACT   4096u       /* bit 12: the exact UI masks of A and B (core/ui.c UI_EXACT): no HUD rule, UI held */
+#define F_UI_TINT    8192u       /* bit 13: debug build, ui_masks 2: masked pixels magenta */
+#define F_CUT        1024u
+#define F_B_PREPPED  1048576u    /* bit 20: B's frame tag is this block's (B was prepped this frame) */
+#define F_FILL_FIX   262144u     /* bit 18: on by default since his V0.10 TEST 3 */
+#define F_SHADOW_EDGE 2097152u   /* bit 21: TEST 5J, on */
+#define F_SHADOW_HOLD 134217728u /* bits 27..29: TEST 5S (Aznracer's PR #145), on */
+#define F_CAR_RELIGHT 268435456u
+#define F_CAR_ROAD   536870912u
+#define FLAGS_ON (F_HUD | F_HUD_EXTRA | F_FILL_FIX | F_SHADOW_EDGE | F_SHADOW_HOLD | F_CAR_RELIGHT | F_CAR_ROAD)
+/* NG's own (bit 16, free in his resolve): the shadow hold not on a thin thing passing over a still place (the setting
+ * pan_fix, its bit 32; shaders/fsr3/fi_resolve.comp) */
+#define F_PASSING    65536u
+/* the setting fsr3_cost */
+#define COST_GROUPS  1u /* no partial flush between the passes of one of his groups */
+#define COST_FLUSH   2u /* each table flushed as far as its shader's table reaches */
+
+_Static_assert(0x400 + 2 * SLOTS * FSR3_TABLE_STEP <= OFF_FSR3_RING - OFF_FSR3, "fsr3 prep tables");
+_Static_assert(PLAN_MAX * UBO_BYTES <= 0x1000 && 0x1000 + PLAN_MAX * FSR3_TABLE_STEP <= FSR3_RING_STEP, "fsr3 place");
+_Static_assert(OFF_FSR3_RING + RING * FSR3_RING_STEP <= FSR3_END, "fsr3 places end in their region");
+/* the most passes a frame plans: with two added frames 36 of his (fsr3_ready: 3 + 2 + 2 + 3 + 3 + 8 x 2 + 5 + 2) and
+ * core/ui.c's two of the frame's start (add_ui). tests/host/fsr3_test.h counts them */
+#define PLAN_PASSES (36u + 2u)
+_Static_assert(PLAN_PASSES <= PLAN_MAX, "a frame's passes do not fit the plan");
+
+enum { ST_NONE, ST_OFF, ST_WAIT, ST_ON, ST_REFUSED, ST_UNFIT };
+
+static const uint8_t *file_of[S_COUNT], *file_end[S_COUNT];
+static const struct ngs_header *sh_of[S_COUNT];
+static uint32_t code_off[S_COUNT];
+static uint32_t state;
+
+/* the work memory: images and buffers at fixed offsets (layout) */
+static uint8_t *work;
+static uint64_t work_bytes;
+static int64_t work_phys;
+static uint32_t gens_max;
+static struct ng_image luma[2][OF_LEVELS], of_raw[OF_LEVELS], of_filt[OF_LEVELS], of_pred[OF_LEVELS], of_ab[2], dm[SLOTS],
+    lvl[2][MV_LEVELS];
+static uint64_t keys_at, keys_bytes, of_keys_at, of_keys_bytes, scd_at, tags_at, masks_at; /* from `work` */
+#define SCD_BYTES 64u
+#define TAGS_BYTES 1024u
+#define MASKS_BYTES 256u /* zeros, bound while core/ui.c has no masks in use (bits 12 and 13 off: never read) */
+
+/* the prep on the render thread (as core/motion.c's snapshot) */
+static uint32_t snap_words[16];
+static uint32_t settle, last_set = 1;
+static volatile uint32_t snap_set = ~0u;
+static volatile uint32_t snap_w, snap_h;
+static volatile uint64_t snap_count;
+static volatile uint32_t snap_count_set;
+static uint64_t snap_used;
+static uint32_t zero_run;                  /* flips in a row without a new snapshot */
+static uint32_t last_seq;                  /* the frame the flip before made B's luma for; 0 = none */
+static uint32_t block_no, frame_no, barrier_no;
+static uint64_t seen_calls;                /* the game's upscaler calls the flip before saw (core/ui.c's mask pass) */
+static struct ui_masks masks;              /* this frame's, from core/ui.c; flags 0 = none */
+
+/* this frame's plan, from fsr3_ready to fsr3_emit */
+static struct pass {
+    uint8_t shader, barrier_after;
+    uint16_t place;
+    uint32_t gx, gy;
+} plan[PLAN_MAX];
+static uint32_t plan_count, plan_place;
+
+static uint64_t code_at(uint32_t shader)
+{
+    return (uint64_t)(uintptr_t)gpu + OFF_FSR3_CODE + code_off[shader];
+}
+
+static uint8_t *prep_block(uint32_t set, uint32_t slot)
+{
+    return gpu + OFF_FSR3 + 0x100 + (set * SLOTS + slot) * UBO_BYTES;
+}
+
+static uint8_t *prep_table(uint32_t set, uint32_t slot)
+{
+    return gpu + OFF_FSR3 + 0x400 + (set * SLOTS + slot) * FSR3_TABLE_STEP;
+}
+
+static uint8_t *ring_block(uint32_t place, uint32_t n)
+{
+    return gpu + OFF_FSR3_RING + place * FSR3_RING_STEP + n * UBO_BYTES;
+}
+
+static uint8_t *ring_table(uint32_t place, uint32_t n)
+{
+    return gpu + OFF_FSR3_RING + place * FSR3_RING_STEP + 0x1000 + n * FSR3_TABLE_STEP;
+}
+
+/* table entries. A binding the compiler removed (not read by that variant) is left out */
+static void put_entry(uint8_t *table, uint32_t shader, uint32_t binding, const uint32_t *entry, uint32_t bytes)
+{
+    const struct ngs_binding *b = ng_shader_binding(sh_of[shader], binding);
+    if (b && b->stride == bytes)
+        copy(table + b->offset, entry, bytes);
+}
+
+static void bind_block(uint8_t *table, uint32_t shader, const uint8_t *block)
+{
+    uint32_t entry[4];
+    ng_desc_uniform_buffer(entry, (uint64_t)(uintptr_t)block, UBO_BYTES);
+    put_entry(table, shader, 0, entry, 16);
+}
+
+static void bind_buffer(uint8_t *table, uint32_t shader, uint32_t binding, uint64_t at, uint64_t bytes)
+{
+    uint32_t entry[4];
+    ng_desc_storage_buffer(entry, (uint64_t)(uintptr_t)work + at, (uint32_t)bytes);
+    put_entry(table, shader, binding, entry, 16);
+}
+
+static void bind_read(uint8_t *table, uint32_t shader, uint32_t binding, const struct ng_image *image, enum ng_filter filter)
+{
+    uint32_t entry[12];
+    ng_desc_sampled_image(entry, image, filter);
+    put_entry(table, shader, binding, entry, 48);
+}
+
+static void bind_write(uint8_t *table, uint32_t shader, uint32_t binding, const struct ng_image *image)
+{
+    uint32_t entry[8];
+    ng_desc_storage_image(entry, image);
+    put_entry(table, shader, binding, entry, 32);
+}
+
+/* a frame as shown (the game's, or NG's block): read with his linear sampler, or written */
+static void bind_frame(uint8_t *table, uint32_t shader, uint32_t binding, uint64_t address, int write)
+{
+    struct ng_image image;
+    ng_image_tiled(&image, NG_FMT_RGBA8, shown_w, shown_h);
+    image.address = address;
+    if (write)
+        bind_write(table, shader, binding, &image);
+    else
+        bind_read(table, shader, binding, &image, NG_BILINEAR);
+}
+
+/* an image of the game by its own words (as core/motion.c) */
+static void bind_game_image(uint8_t *table, uint32_t shader, uint32_t binding, const uint32_t *words)
+{
+    uint32_t entry[12];
+    struct ng_image image;
+    ng_image_tiled(&image, NG_FMT_RGBA8, shown_w, shown_h);
+    ng_desc_sampled_image(entry, &image, NG_NEAREST); /* for the sampler's words */
+    copy(entry, words, 32);
+    put_entry(table, shader, binding, entry, 48);
+}
+
+static void words_size(const uint32_t *words, uint32_t *w, uint32_t *h)
+{
+    *w = ((words[2] & 0xfffu) << 2 | words[1] >> 30) + 1;
+    *h = (words[2] >> 14 & 0x3fffu) + 1;
+}
+
+/* every shader checked, its code placed; every binding the driver writes has the kind it writes */
+static int shaders_fit(void)
+{
+    static const struct { uint8_t shader, binding, stride; } want[] = {
+        {S_LUMA, 0, 16}, {S_LUMA, 1, 48}, {S_LUMA, 2, 32}, {S_DOWN, 1, 48}, {S_DOWN, 2, 32},
+        {S_SEARCH, 1, 48}, {S_SEARCH, 2, 48}, {S_SEARCH, 4, 32}, {S_SCALE, 1, 48}, {S_SCALE, 3, 48}, {S_SCALE, 4, 32},
+        {S_OF_CLEAR, 2, 16}, {S_OF_CLEAR, 3, 32}, {S_OF_SCATTER, 1, 48}, {S_OF_SCATTER, 4, 16}, {S_OF_SCATTER, 5, 32},
+        {S_OF_RESOLVE, 1, 48}, {S_OF_RESOLVE, 2, 16}, {S_OF_RESOLVE, 3, 32},
+        {S_PREP, 1, 48}, {S_PREP, 2, 48}, {S_PREP, 3, 32}, {S_PREP, 7, 16},
+        {S_SKEYS, 1, 48}, {S_SKEYS, 2, 16}, {S_SWRITE, 1, 48}, {S_SWRITE, 2, 16}, {S_SWRITE, 3, 32},
+        {S_DOWN4, 1, 48}, {S_DOWN4, 2, 32}, {S_DOWN4, 5, 32},
+        {S_RESOLVE, 0, 16}, {S_RESOLVE, 1, 48}, {S_RESOLVE, 2, 48}, {S_RESOLVE, 3, 48}, {S_RESOLVE, 4, 48},
+        {S_RESOLVE, 5, 48}, {S_RESOLVE, 6, 48}, {S_RESOLVE, 7, 16}, {S_RESOLVE, 8, 32},
+        {S_CLEAR, 4, 32}, {S_CLEAR, 6, 16}, {S_UP, 1, 32}, {S_UP, 2, 32},
+    };
+    uint32_t at = 0;
+    for (uint32_t i = 0; i < S_COUNT; i++) {
+        if (ng_shader_check(file_of[i], (uint32_t)(file_end[i] - file_of[i])) != 0 ||
+            sh_of[i]->table_bytes > FSR3_TABLE_STEP || sh_of[i]->address32_hi != shader->address32_hi)
+            return -1;
+        code_off[i] = at;
+        at += (sh_of[i]->code_bytes + 0xffu) & ~0xffu; /* a shader's code starts on 256 bytes */
+    }
+    if (at > OFF_FSR3 - OFF_FSR3_CODE)
+        return -2;
+    for (uint32_t i = 0; i < sizeof want / sizeof want[0]; i++) {
+        const struct ngs_binding *b = ng_shader_binding(sh_of[want[i].shader], want[i].binding);
+        if (!b || b->stride != want[i].stride)
+            return -3 - (int)i;
+    }
+    return 0;
+}
+
+/* where every image and buffer lies, from `base`, for `gens` added frames; returns the bytes */
+static uint64_t layout(uint64_t base, uint32_t gens)
+{
+    uint64_t at = 0;
+#define PLACE(img, fmt, w, h) \
+    do { \
+        ng_image_linear(&(img), (fmt), (w), (h)); \
+        (img).address = base + at; \
+        at = (at + (img).bytes + WORK_ALIGN - 1) & ~(uint64_t)(WORK_ALIGN - 1); \
+    } while (0)
+    for (uint32_t l = 0, w = LW, h = LH; l < OF_LEVELS; l++, w = (w + 1) / 2, h = (h + 1) / 2) {
+        PLACE(luma[0][l], NG_FMT_R8, w, h);
+        PLACE(luma[1][l], NG_FMT_R8, w, h);
+        PLACE(of_raw[l], NG_FMT_RG16F, (w + 7) / 8, (h + 7) / 8);
+        PLACE(of_filt[l], NG_FMT_RG16F, (w + 7) / 8, (h + 7) / 8);
+        PLACE(of_pred[l], NG_FMT_RG16F, (w + 7) / 8, (h + 7) / 8);
+    }
+    for (uint32_t g = 0; g < 2; g++) {
+        if (g < gens)
+            PLACE(of_ab[g], NG_FMT_RG16F, (LW + 7) / 8, (LH + 7) / 8);
+        else
+            of_ab[g] = of_ab[0]; /* bound, never written with one added frame */
+    }
+    for (uint32_t s = 0; s < SLOTS; s++)
+        PLACE(dm[s], NG_FMT_RGBA16F, MW, MH);
+    for (uint32_t g = 0; g < 2; g++)
+        for (uint32_t l = 1, w = MW, h = MH; l < MV_LEVELS; l++, w = (w + 1) / 2, h = (h + 1) / 2) {
+            if (g < gens)
+                PLACE(lvl[g][l], NG_FMT_RGBA16F, w, h);
+            else
+                lvl[g][l] = lvl[0][l];
+        }
+#undef PLACE
+    keys_at = at, keys_bytes = (uint64_t)MW * MH * 4 * gens;
+    of_keys_at = keys_at + keys_bytes, of_keys_bytes = (uint64_t)((LW + 7) / 8) * ((LH + 7) / 8) * 4 * gens;
+    scd_at = (of_keys_at + of_keys_bytes + 0xff) & ~(uint64_t)0xff;
+    tags_at = scd_at + 0x100;
+    masks_at = tags_at + TAGS_BYTES;
+    return (masks_at + MASKS_BYTES + GPU_ALIGN - 1) & ~(uint64_t)(GPU_ALIGN - 1);
+}
+
+/* the memory, counted first: 0 = taken, else the reason it was not */
+static int work_take(uint32_t gens)
+{
+    const uint64_t bytes = layout(0, gens);
+    uint64_t free_bytes = 0;
+    int64_t free_at = 0, phys = 0;
+    g->fsr3_bytes = bytes;
+    if (g->fn_avail_direct &&
+        ((avail_fn)g->fn_avail_direct)(0, (int64_t)g->direct_end, GPU_ALIGN, &free_at, &free_bytes) == 0 &&
+        free_bytes < bytes + MOTION_RESERVE)
+        return -1; /* the game keeps what it needs */
+    int32_t rc = -1;
+    for (int32_t type = 0; type <= 12 && rc != 0; type += 12)
+        rc = ((alloc_fn)g->fn_alloc_direct)(0, (int64_t)g->direct_end, bytes, GPU_ALIGN, type, &phys);
+    if (rc != 0)
+        return -2;
+    void *at = 0;
+    if (((map_fn)g->fn_map_direct)(&at, bytes, 0x33, 0, phys, GPU_ALIGN) != 0 || !at) {
+        if (g->fn_release_direct)
+            ((release_fn)g->fn_release_direct)(phys, bytes);
+        return -3;
+    }
+    work = at, work_bytes = bytes, work_phys = phys;
+    layout((uint64_t)(uintptr_t)at, gens);
+    gens_max = gens;
+    g->motion_phys = (uint64_t)phys, g->motion_bytes = bytes;
+    g->motion_base = (uint64_t)(uintptr_t)at; /* last: from here on the stub gives it back at the stop */
+    /* his start values (mvfg.inc): no frame has a tag yet (0xff), the counters 0; the scene change state 0 */
+    uint32_t *const tags = (uint32_t *)(work + tags_at);
+    for (uint32_t i = 0; i < TAGS_BYTES / 4; i++)
+        tags[i] = i == 9 || i == 10 || i == 11 || (i >= 23 && i <= 30 && i != 28) || (i >= 224 && i <= 226) ? 0 : ~0u;
+    for (uint32_t i = 0; i < (0x100 + MASKS_BYTES) / 4; i++)
+        ((uint32_t *)(work + scd_at))[i] = 0;
+    flush(work + scd_at, 0x100 + TAGS_BYTES + MASKS_BYTES);
+    return 0;
+}
+
+/* the render thread's command buffer, as core/motion.c reads it */
+struct thread_cb {
+    uint32_t *bottom, *top, *up, *down;
+    uint64_t grow, grow_arg;
+    uint32_t held;
+};
+#define CONTEXT_CB      0x12610u
+#define CONTEXT_CHANGED 0x12124u
+
+/* called by the upscaler's blob on the render thread, after the game's own function: the prep of this frame */
+static void after_apply(struct ng_apply *a, uint64_t context)
+{
+    const uint32_t set = snap_set;
+    if (set > 1 || !context || (context & 7) || (a->seq & 1))
+        return;
+    struct thread_cb *cb = (struct thread_cb *)(uintptr_t)(context + CONTEXT_CB);
+    if (!cb->bottom || cb->bottom > cb->up || cb->up > cb->down) {
+        g->snap_refused++;
+        return;
+    }
+    const uint64_t number = snap_count;
+    const uint32_t slot = (uint32_t)(number % SLOTS);
+    /* his pass 11 for frame `number`: it tags its slot with pc.seq + 1. Block `slot` of this set was last read by the
+     * prep three frames ago */
+    struct fsr3_block block = { 0 };
+    block.flags = a->cut ? F_STALE | F_CUT : 0; /* the slot's tag carries the cut */
+    block.num_levels = OF_LEVELS, block.dir = gens_max, block.w = MW, block.h = MH;
+    block.seq = (uint32_t)(number + TAG_BASE - 1);
+    block.rw = snap_w, block.rh = snap_h, block.pass = S_PREP;
+    copy(prep_block(set, slot), &block, sizeof block);
+    flush(prep_block(set, slot), sizeof block);
+    uint32_t words[NG_DISPATCH_MAX_WORDS];
+    struct ng_words w = { words, words + NG_DISPATCH_MAX_WORDS, 0 };
+    if (ng_emit_dispatch(&w, sh_of[S_PREP], code_at(S_PREP), (uint64_t)(uintptr_t)prep_table(set, slot),
+                         ng_groups(MW, sh_of[S_PREP]->workgroup[0]), ng_groups(MH, sh_of[S_PREP]->workgroup[1])) != 0)
+        return;
+    const uint64_t need = (uint64_t)(w.at - words);
+    uint64_t room = (uint64_t)(cb->down - cb->up) > cb->held ? (uint64_t)(cb->down - cb->up) - cb->held : 0;
+    if (room < need && cb->grow) {
+        ((void (*)(struct thread_cb *, uint64_t, uint64_t))(uintptr_t)cb->grow)(cb, cb->held + need, cb->grow_arg);
+        room = cb->up <= cb->down && (uint64_t)(cb->down - cb->up) > cb->held ? (uint64_t)(cb->down - cb->up) - cb->held : 0;
+    }
+    if (room < need) {
+        g->snap_refused++;
+        return;
+    }
+    copy(cb->up, words, need * 4);
+    cb->up += need;
+    ui_note(cb->up, cb->down); /* the loader finds the game's UI layer from here, as in core/motion.c: without the note
+                                * FSR3 never got its UI masks (seen 2026-12-09: walks=0) */
+    *(volatile uint8_t *)(uintptr_t)(context + CONTEXT_CHANGED) = 1;
+    snap_count_set = set;
+    snap_count++;
+    g->snaps++;
+}
+
+/* the prep's tables for the game's images as they are now, into the set that is not in use */
+static void prep_stage(uint32_t set, const uint32_t *words)
+{
+    for (uint32_t slot = 0; slot < SLOTS; slot++) {
+        uint8_t *const t = prep_table(set, slot);
+        bind_block(t, S_PREP, prep_block(set, slot));
+        bind_game_image(t, S_PREP, 1, words);
+        bind_game_image(t, S_PREP, 2, words + 8);
+        bind_write(t, S_PREP, 3, &dm[slot]);
+        bind_write(t, S_PREP, 4, &lvl[0][1]);
+        bind_write(t, S_PREP, 5, &lvl[1][1]);
+        bind_buffer(t, S_PREP, 6, keys_at, keys_bytes);
+        bind_buffer(t, S_PREP, 7, tags_at, TAGS_BYTES);
+        flush(t, FSR3_TABLE_STEP);
+    }
+}
+
+/* one pass of this frame: its block (pc, with the pass's number), its table with the block bound; the caller binds
+ * the rest. barrier_after: his "barrier" argument, the end of a group */
+static uint8_t *add(uint32_t shader, const struct fsr3_block *pc, uint32_t gx, uint32_t gy, int barrier_after)
+{
+    const uint32_t n = plan_count < PLAN_MAX - 1 ? plan_count++ : PLAN_MAX - 1; /* never past the ring place (PLAN_PASSES) */
+    plan[n] = (struct pass){ (uint8_t)shader, (uint8_t)barrier_after, (uint16_t)plan_place, gx, gy };
+    struct fsr3_block b = *pc;
+    b.pass = shader;
+    copy(ring_block(plan_place, n), &b, sizeof b);
+    uint8_t *const t = ring_table(plan_place, n);
+    bind_block(t, shader, ring_block(plan_place, n));
+    return t;
+}
+
+static void add_luma(struct fsr3_block *pc, uint32_t cur, uint64_t frame_b, int barrier_after)
+{
+    pc->level = 0, pc->w = luma[cur][0].width, pc->h = luma[cur][0].height;
+    uint8_t *t = add(S_LUMA, pc, (pc->w + 7) / 8, (pc->h + 7) / 8, barrier_after);
+    bind_frame(t, S_LUMA, 1, frame_b, 0);
+    bind_write(t, S_LUMA, 2, &luma[cur][0]);
+}
+
+static void add_down(struct fsr3_block *pc, uint32_t cur, uint32_t l, int barrier_after) /* level l -> l + 1 */
+{
+    pc->level = l + 1, pc->w = luma[cur][l + 1].width, pc->h = luma[cur][l + 1].height;
+    uint8_t *t = add(S_DOWN, pc, (pc->w + 7) / 8, (pc->h + 7) / 8, barrier_after);
+    bind_read(t, S_DOWN, 1, &luma[cur][l], NG_NEAREST);
+    bind_write(t, S_DOWN, 2, &luma[cur][l + 1]);
+}
+
+static void add_search(struct fsr3_block *pc, uint32_t cur, uint32_t l) /* his set_search[cur][0][l]: B -> A */
+{
+    pc->dir = 0, pc->level = l, pc->w = of_raw[l].width, pc->h = of_raw[l].height;
+    uint8_t *t = add(S_SEARCH, pc, pc->w, pc->h, 1); /* one 8x8 block a work group */
+    bind_read(t, S_SEARCH, 1, &luma[cur][l], NG_NEAREST);
+    bind_read(t, S_SEARCH, 2, &luma[cur ^ 1][l], NG_NEAREST);
+    bind_read(t, S_SEARCH, 3, l < OF_LEVELS - 1 ? &of_pred[l] : &of_filt[l], NG_NEAREST);
+    bind_write(t, S_SEARCH, 4, &of_raw[l]);
+    bind_buffer(t, S_SEARCH, 5, scd_at, SCD_BYTES);
+}
+
+static void add_scale(struct fsr3_block *pc, uint32_t cur, uint32_t l) /* his set_scale_fast[cur][l]: level l + 1 -> l */
+{
+    pc->dir = 0, pc->level = l, pc->w = of_raw[l].width, pc->h = of_raw[l].height;
+    uint8_t *t = add(S_SCALE, pc, (pc->w + 3) / 4, (pc->h + 3) / 4, 1);
+    bind_read(t, S_SCALE, 1, &luma[cur][l + 1], NG_NEAREST);
+    bind_read(t, S_SCALE, 2, &luma[cur ^ 1][l + 1], NG_NEAREST);
+    bind_read(t, S_SCALE, 3, &of_raw[l + 1], NG_NEAREST);
+    bind_write(t, S_SCALE, 4, &of_pred[l]);
+    bind_buffer(t, S_SCALE, 5, scd_at, SCD_BYTES);
+}
+
+static void add_down4(struct fsr3_block *pc, uint32_t g, uint32_t stage, int barrier_after)
+{
+    const uint32_t from = stage ? 5 : 1;
+    uint8_t *t = add(S_DOWN4, pc, (lvl[0][from + 1].width + 7) / 8, (lvl[0][from + 1].height + 7) / 8, barrier_after);
+    bind_read(t, S_DOWN4, 1, &lvl[g][from], NG_NEAREST);
+    for (uint32_t i = 1; i <= 4; i++)
+        bind_write(t, S_DOWN4, 1 + i, &lvl[g][from + i]);
+}
+
+static void add_up(struct fsr3_block *pc, uint32_t g, uint32_t l, int barrier_after)
+{
+    struct fsr3_block b = *pc;
+    b.rw = lvl[0][l].width, b.rh = lvl[0][l].height; /* the level's size (fsr3.inc: fpc.rw) */
+    uint8_t *t = add(S_UP, &b, (b.rw + 7) / 8, (b.rh + 7) / 8, barrier_after);
+    bind_write(t, S_UP, 1, &lvl[g][l]);
+    bind_write(t, S_UP, 2, &lvl[g][l + 1]);
+}
+
+static void add_resolve(struct fsr3_block *pc, uint32_t g, uint32_t slot, uint32_t k, uint32_t index, int barrier_after)
+{
+    pc->w = OW, pc->h = OH, pc->dir = g;
+    uint8_t *t = add(S_RESOLVE, pc, (OW + 7) / 8, (OH + 7) / 8, barrier_after);
+    bind_frame(t, S_RESOLVE, 1, text_older(index), 0); /* the older frame without NG's text (core/text.c) */
+    bind_frame(t, S_RESOLVE, 2, launch->game_buffer[index], 0);
+    bind_read(t, S_RESOLVE, 3, &of_ab[g], NG_BILINEAR);
+    bind_read(t, S_RESOLVE, 4, &lvl[g][1], NG_NEAREST);
+    bind_read(t, S_RESOLVE, 5, &dm[(slot + SLOTS - 1) % SLOTS], NG_NEAREST);
+    bind_read(t, S_RESOLVE, 6, &dm[slot], NG_NEAREST);
+    bind_buffer(t, S_RESOLVE, 7, tags_at, TAGS_BYTES);
+    bind_frame(t, S_RESOLVE, 8, launch->block_at[k], 1);
+    if (masks.flags) { /* core/ui.c's buffer of the game's UI layer's masks, while they are in use */
+        uint32_t entry[4];
+        ng_desc_storage_buffer(entry, masks.at, (uint32_t)masks.bytes);
+        put_entry(t, S_RESOLVE, 9, entry, 16);
+    } else
+        bind_buffer(t, S_RESOLVE, 9, masks_at, MASKS_BYTES);
+}
+
+/* core/ui.c's passes of the start of the frame (the mask pass and its self-check: MOTION's early timing), each behind
+ * a barrier, in the UI place that follows this frame's ring place (core/ui.c: its places follow MOTION's ring, two a
+ * place; FSR3 takes the first). In the plan as S_COUNT + the pass, the place the UI place's, gx/gy invocations */
+static void add_ui(void)
+{
+    struct ui_pass p[UI_COUNT];
+    const uint32_t place = plan_place * 2;
+    for (uint32_t i = 0, n = ui_passes(UI_FIRST, place, 0, p); i < n; i++)
+        plan[plan_count++] = (struct pass){ (uint8_t)(S_COUNT + p[i].shader), 1, (uint16_t)place, p[i].width, p[i].height };
+}
+
+/* first use: FSR3 chosen? its shaders, its memory. 1 = it runs */
+static int start(uint32_t count)
+{
+    static const uint8_t *const files[S_COUNT] = { ng_fsr3_luma, ng_fsr3_down, ng_fsr3_search, ng_fsr3_scale,
+                                                   ng_fsr3_of_clear, ng_fsr3_of_scatter, ng_fsr3_of_resolve,
+                                                   ng_fsr3_prep, ng_fsr3_skeys, ng_fsr3_swrite, ng_fsr3_down4,
+                                                   ng_fsr3_resolve, ng_fsr3_clear, ng_fsr3_up };
+    static const uint8_t *const ends[S_COUNT] = { ng_fsr3_luma_end, ng_fsr3_down_end, ng_fsr3_search_end,
+                                                  ng_fsr3_scale_end, ng_fsr3_of_clear_end, ng_fsr3_of_scatter_end,
+                                                  ng_fsr3_of_resolve_end, ng_fsr3_prep_end, ng_fsr3_skeys_end,
+                                                  ng_fsr3_swrite_end, ng_fsr3_down4_end, ng_fsr3_resolve_end,
+                                                  ng_fsr3_clear_end, ng_fsr3_up_end };
+    for (uint32_t i = 0; i < S_COUNT; i++)
+        file_of[i] = files[i], file_end[i] = ends[i], sh_of[i] = (const struct ngs_header *)files[i];
+    state = ST_UNFIT;
+    if (shown_w != OW || shown_h != OH) { /* his resolve, HUD boxes and field are laid out for 3840x2160 */
+        g->fsr3_why = 1;
+        return 0;
+    }
+    if (g->gpu_bytes < FSR3_END) {
+        g->fsr3_why = 2;
+        return 0;
+    }
+    const int fit = shaders_fit();
+    if (fit != 0) {
+        g->fsr3_why = 100 - fit;
+        return 0;
+    }
+    /* two added frames only in the mode "40 to 120" (core/show.c); the memory for the second only then */
+    const int rc = work_take(NG_SW(&cfg, mode) == 1 || count > 1 ? 2 : 1);
+    if (rc != 0) {
+        state = ST_REFUSED;
+        g->fsr3_why = 8 - rc; /* 9, 10, 11: see struct ng_shared */
+        return 0;
+    }
+    for (uint32_t i = 0; i < S_COUNT; i++) {
+        copy((void *)(uintptr_t)code_at(i), (const uint8_t *)sh_of[i] + sh_of[i]->header_bytes, sh_of[i]->code_bytes);
+        flush((void *)(uintptr_t)code_at(i), sh_of[i]->code_bytes);
+    }
+    *(volatile uint64_t *)(gpu + OFF_FSR3) = 0;
+    flush(gpu + OFF_FSR3, 8);
+    settle = WARP_SETTLE;
+    snap_set = ~0u;
+    last_seq = 0, zero_run = 0; /* new memory (after a switch): no luma of a frame before is in it */
+    g->fsr3_why = 0;
+    state = ST_ON;
+    return 1;
+}
+
+/* the work memory is FSR3's (struct ng_shared motion_*, as only one generator holds work memory) */
+int fsr3_holds(void)
+{
+    return work != 0;
+}
+
+/* this frame's added frames fit FSR3's memory (two added frames need the second's: the mode "40 to 120" set while
+ * paused). Else core/show.c gives its memory back once nothing of it is in flight, and it starts anew */
+int fsr3_fits(uint32_t count)
+{
+    return !work || count <= gens_max;
+}
+
+/* core/show.c: the render thread's preps were stopped (motion_end) and nothing of FSR3 is in flight. Its memory goes
+ * back; asked again, it starts anew */
+void fsr3_drop(void)
+{
+    if (!work)
+        return;
+    g->motion_base = 0; /* first: the stub must not give it back again */
+    if (g->fn_munmap && g->fn_release_direct && ((int32_t (*)(void *, uint64_t))g->fn_munmap)(work, work_bytes) == 0)
+        ((release_fn)g->fn_release_direct)(work_phys, work_bytes);
+    g->motion_phys = g->motion_bytes = 0;
+    work = 0, work_bytes = 0;
+    snap_set = ~0u;
+    state = ST_OFF;
+    g->fsr3_state = state;
+}
+
+/* the setting is not 1 (now): FSR3 is off unless it still holds memory (core/show.c gives that back first). A refusal
+ * is kept only while FSR3 stays chosen: chosen again, it tries again */
+void fsr3_unchosen(void)
+{
+    if (!work && state > ST_OFF) {
+        state = ST_OFF;
+        g->fsr3_state = state;
+        g->fsr3_why = 0;
+    }
+}
+
+/* FSR3 was chosen and cannot run: MOTION takes its place (core/show.c). What start() refuses before it takes anything
+ * is known here already, so a switch to FSR3 where it cannot run never gives MOTION's memory back for nothing */
+int fsr3_fallback(void)
+{
+    if (state == ST_REFUSED || state == ST_UNFIT)
+        return 1;
+    if (!work && overlay_shader && (shown_w != OW || shown_h != OH || g->gpu_bytes < FSR3_END)) {
+        state = ST_UNFIT;
+        g->fsr3_why = shown_w != OW || shown_h != OH ? 1 : 2;
+        g->fsr3_state = state;
+        return 1;
+    }
+    return 0;
+}
+
+/* Can FSR3 make this frame's added frames (into NG's buffers `buffers`, the game's newer frame being its buffer
+ * `index`)? 1: the passes are planned, fsr3_emit puts them; 0: the caller shows something else.
+ * idle: nothing of NG is in flight on the GPU. */
+int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle)
+{
+    if (state == ST_NONE || state == ST_OFF) /* core/show.c asks only while FSR3 is chosen */
+        state = ST_WAIT;
+    g->fsr3_state = state;
+    struct ng_apply *a = (struct ng_apply *)((uint8_t *)g + NG_APPLY_OFFSET);
+    if ((state != ST_WAIT && state != ST_ON) || !overlay_shader || a->magic != NG_APPLY_MAGIC)
+        return 0; /* overlay_shader: set when the tile test passed */
+    if (state == ST_WAIT && !start(count)) {
+        g->fsr3_state = state;
+        return 0;
+    }
+    g->fsr3_state = state;
+    const uint64_t calls = a->calls;
+    const int called = calls != seen_calls; /* the game called its upscaler since the last flip */
+    seen_calls = calls;
+    if (count > gens_max || count == 0)
+        return 0;
+    if (settle < WARP_SETTLE)
+        settle++;
+    /* the stage ended or paused since (core/motion.c motion_end took the blob's call away): the prep starts anew */
+    if (snap_set <= 1 && a->fn_after != (uint64_t)(uintptr_t)&after_apply) {
+        last_set = snap_set;
+        snap_set = ~0u;
+    }
+
+    /* what the game's upscaler was given this frame; a change: the other set */
+    uint32_t words[16];
+    copy(words, (const void *)a->words[NG_APPLY_MOTION], 32);
+    copy(words + 8, (const void *)a->words[NG_APPLY_DEPTH], 32);
+    const int described = !(a->seq & 1) && a->words_at[NG_APPLY_MOTION] && words[0] && a->words_at[NG_APPLY_DEPTH] && words[8];
+    int same = snap_set <= 1;
+    for (uint32_t i = 0; i < 16; i++)
+        same = same && words[i] == snap_words[i];
+    int fresh = 0;
+    if (described && !same) {
+        /* the game made its images anew: its UI layer may be gone with them. Dropped before any way out of this frame,
+         * and not read until the loader names it anew (core/ui.c, as core/motion.c does) */
+        ui_remade();
+        uint32_t w, h;
+        words_size(words, &w, &h);
+        if (snap_set <= 1) {
+            last_set = snap_set;
+            snap_set = ~0u;
+        }
+        last_seq = 0;
+        /* his render sizes (mvfg.inc fg_render_size): outside them the game's frames as they are */
+        if (w < 256 || h < 144 || w > 2560 || h > 1440 || !(idle || settle >= WARP_SETTLE))
+            return 0;
+        const uint32_t set = last_set ^ 1;
+        prep_stage(set, words);
+        copy(snap_words, words, sizeof words);
+        settle = 0;
+        last_set = set;
+        snap_w = w, snap_h = h;
+        snap_used = snap_count;
+        snap_set = set;
+        a->fn_after = (uint64_t)(uintptr_t)&after_apply;
+        return 0; /* the first prep comes with the game's next frame */
+    } else if (described && snap_set <= 1) {
+        const uint64_t snaps = snap_count;
+        fresh = snaps == snap_used + 1 && snap_count_set == snap_set;
+        snap_used = snaps;
+    }
+    if (snap_set > 1)
+        return 0;
+    zero_run = fresh ? 0 : zero_run + 1;
+
+    /* his block (fsr3.inc fsr3_record, phase 2). B: the newest prep, A: the one before */
+    const uint32_t seq = (uint32_t)(snap_used - 1 + TAG_BASE), slot = seq % SLOTS;
+    const uint32_t cur = block_no++ & 1;
+    const int cut = fresh && a->cut;
+    const int stale = !fresh && zero_run >= STALE_RUN;
+    const int first = !fresh || last_seq != seq - 1;
+    const int active = !first && !cut;
+    const uint32_t gens = count;
+    const float t0 = gens == 2 ? 1.0f / 3.0f : 0.5f, t1 = 2.0f / 3.0f;
+    struct fsr3_block pc = { 0 };
+    pc.num_levels = OF_LEVELS, pc.seq = seq, pc.rw = snap_w, pc.rh = snap_h;
+    /* fsr3_bits_off (debug build): his rule bits left out, to measure what each costs */
+    pc.flags = (FLAGS_ON & ~(uint32_t)NG_SW(&cfg, fsr3_bits_off)) | (active ? F_ACTIVE | F_B_PREPPED : F_FIRST) |
+               (stale || cut ? F_STALE : 0) | (cut ? F_CUT : 0) | (NG_SW(&cfg, pan_fix) & 32 ? F_PASSING : 0);
+    plan_count = 0;
+    plan_place = frame_no++ % RING;
+    const uint64_t frame_b = launch->game_buffer[index];
+    const uint32_t of_gx = (of_raw[0].width + 7) / 8, of_gy = (of_raw[0].height + 7) / 8;
+    /* the game's UI layer (core/ui.c): only with the setting ui_masks and a layer the loader looks for; else nothing
+     * of this frame differs from FSR3 without it */
+    masks.flags = 0;
+    if (ui_fsr3_start()) {
+        ui_frame(!active, 0, called, gens, 0, snap_w, snap_h, text_older(index), frame_b, 0, 0);
+        add_ui();
+        if (ui_masks_now(&masks)) {
+            pc.mask_b = masks.mask_b, pc.mask_a = masks.mask_a, pc.ui = masks.flags;
+            pc.flags |= (masks.exact ? F_UI_EXACT : 0) | (masks.tint ? F_UI_TINT : 0);
+        }
+    }
+
+    if (!active) {
+        /* his first block and his menu / cut block in one: B's luma (not in a menu: no new B), then the game's newer
+         * frame as it is (F_FIRST: the resolve copies B) */
+        if (fresh) {
+            add_luma(&pc, cur, frame_b, 1);
+            for (uint32_t l = 0; l + 1 < OF_LEVELS; l++)
+                add_down(&pc, cur, l, 1);
+        }
+        for (uint32_t j = 0; j < gens; j++) {
+            pc.t = j == 0 ? t0 : t1;
+            add_resolve(&pc, j, slot, buffers[j], index, j + 1 == gens);
+        }
+        last_seq = fresh ? seq : 0;
+        g->real_frames++;
+        g->fsr3_as_is++;
+    } else {
+        uint8_t *t;
+        /* group 1: the scatter's targets cleared (his pass 11's bit 9), B's luma, the optical flow's keys cleared */
+        pc.dir = gens, pc.w = MW, pc.h = MH;
+        t = add(S_CLEAR, &pc, ng_groups(MW, 8), ng_groups(MH, 8), 0);
+        bind_write(t, S_CLEAR, 4, &lvl[0][1]);
+        bind_write(t, S_CLEAR, 5, &lvl[1][1]);
+        bind_buffer(t, S_CLEAR, 6, keys_at, keys_bytes);
+        add_luma(&pc, cur, frame_b, 0);
+        pc.dir = gens, pc.w = of_raw[0].width, pc.h = of_raw[0].height;
+        t = add(S_OF_CLEAR, &pc, of_gx, of_gy, 1);
+        bind_read(t, S_OF_CLEAR, 1, &of_raw[0], NG_NEAREST);
+        bind_buffer(t, S_OF_CLEAR, 2, of_keys_at, of_keys_bytes);
+        bind_write(t, S_OF_CLEAR, 3, &of_ab[0]);
+        bind_write(t, S_OF_CLEAR, 4, &of_ab[1]);
+        /* ATTACH: the HUD check, mvfg.comp PASS 7 half 0 (his group 1); with it his barrier moves behind it */
+        /* group 2: B's motion to the added frame's time, the keys; luma 480 -> 240 */
+        pc.dir = gens, pc.t = t0, pc.w = MW, pc.h = MH;
+        t = add(S_SKEYS, &pc, ng_groups(MW, 8), ng_groups(MH, 8), 0);
+        bind_read(t, S_SKEYS, 1, &dm[slot], NG_NEAREST);
+        bind_buffer(t, S_SKEYS, 2, keys_at, keys_bytes);
+        add_down(&pc, cur, 0, 1);
+        /* ATTACH: PASS 7 half 1 (his group 2) */
+        /* group 3: the winners into the field; luma 240 -> 120 */
+        pc.dir = gens, pc.t = t0, pc.w = MW, pc.h = MH;
+        t = add(S_SWRITE, &pc, ng_groups(MW, 8), ng_groups(MH, 8), 0);
+        bind_read(t, S_SWRITE, 1, &dm[slot], NG_NEAREST);
+        bind_buffer(t, S_SWRITE, 2, keys_at, keys_bytes);
+        bind_write(t, S_SWRITE, 3, &lvl[0][1]);
+        bind_write(t, S_SWRITE, 4, &lvl[1][1]);
+        add_down(&pc, cur, 1, 1);
+        /* group 4: the field's pyramid down, levels 2..5; search at level 2 */
+        for (uint32_t j = 0; j < gens; j++)
+            add_down4(&pc, j, 0, 0);
+        add_search(&pc, cur, 2);
+        /* group 5: levels 6..9; scale 2 -> 1 */
+        for (uint32_t j = 0; j < gens; j++)
+            add_down4(&pc, j, 1, 0);
+        add_scale(&pc, cur, 1);
+        /* groups 6..13: the pyramid up, level 8 to 1, each beside one optical flow pass */
+        for (uint32_t step = 0; step < 8; step++) {
+            const uint32_t l = 8 - step;
+            const int of_step = step < 5;
+            for (uint32_t j = 0; j < gens; j++)
+                add_up(&pc, j, l, j + 1 == gens && !of_step);
+            if (step == 0)
+                add_search(&pc, cur, 1);
+            else if (step == 1)
+                add_scale(&pc, cur, 0);
+            else if (step == 2)
+                add_search(&pc, cur, 0);
+            else if (step == 3 || step == 4) {
+                const uint32_t which = step == 3 ? S_OF_SCATTER : S_OF_RESOLVE;
+                pc.dir = gens, pc.t = t0, pc.w = of_raw[0].width, pc.h = of_raw[0].height;
+                t = add(which, &pc, of_gx, of_gy, 1);
+                if (which == S_OF_SCATTER) {
+                    bind_read(t, which, 1, &of_raw[0], NG_NEAREST);
+                    bind_read(t, which, 2, &luma[cur][0], NG_NEAREST);
+                    bind_read(t, which, 3, &luma[cur ^ 1][0], NG_NEAREST);
+                    bind_buffer(t, which, 4, of_keys_at, of_keys_bytes);
+                    bind_write(t, which, 5, &of_pred[0]);
+                } else {
+                    bind_read(t, which, 1, &of_pred[0], NG_NEAREST);
+                    bind_buffer(t, which, 2, of_keys_at, of_keys_bytes);
+                    bind_write(t, which, 3, &of_ab[0]);
+                    bind_write(t, which, 4, &of_ab[1]);
+                }
+            }
+        }
+        /* ATTACH: UI motion (mvfg.comp PASS 13 on dm[slot], sets bit 14), his place right before the resolves. The
+         * masks' pass and their check run first in the frame (add_ui: MOTION's early timing, as his g_gen_early) */
+        /* group 14: the resolves at 3840x2160, one per added frame */
+        for (uint32_t j = 0; j < gens; j++) {
+            pc.t = j == 0 ? t0 : t1;
+            add_resolve(&pc, j, slot, buffers[j], index, j + 1 == gens);
+        }
+        last_seq = seq;
+        g->warp_frames++;
+        g->fsr3_generated++;
+    }
+    flush(ring_block(plan_place, 0), plan_count * UBO_BYTES);
+    if (NG_SW(&cfg, fsr3_cost) & COST_FLUSH) { /* what add() and the binds wrote: inside each shader's table_bytes */
+        for (uint32_t i = 0; i < plan_count; i++)
+            if (plan[i].shader < S_COUNT) /* a UI pass's table: core/ui.c flushed it */
+                flush(ring_table(plan_place, i), sh_of[plan[i].shader]->table_bytes);
+    } else
+        flush(ring_table(plan_place, 0), plan_count * FSR3_TABLE_STEP);
+    g->fsr3_passes = plan_count;
+    return 1;
+}
+
+/* the passes fsr3_ready planned; a barrier where one of his groups ends. 0, or fail() was called.
+ * Inside a group the passes are independent: none reads or writes what another of the group writes, none writes what
+ * another reads. By their bindings (R read, W written; g = each added frame, c = this block's luma set):
+ *   1  clear W lvl[g][1], keys | luma R frame B, W luma[c][0] | of_clear R of_raw[0], W of_keys, of_ab[g]
+ *   2  skeys R dm[slot], W keys (atomics) | down R luma[c][0], W luma[c][1]
+ *   3  swrite R dm[slot], keys, W lvl[g][1] | down R luma[c][1], W luma[c][2]
+ *   4  down4 R lvl[g][1], W lvl[g][2..5] (one per g) | search R luma[*][2], of_filt[2], scd, W of_raw[2]
+ *   5  down4 R lvl[g][5], W lvl[g][6..9] | scale R luma[*][2], of_raw[2], scd, W of_pred[1]
+ *   6..13  up R lvl[g][l+1], W lvl[g][l] (l = 8..1, one per g) | 6 search R luma[*][1], of_pred[1], W of_raw[1];
+ *      7 scale R luma[*][1], of_raw[1], W of_pred[0]; 8 search R luma[*][0], of_pred[0], W of_raw[0]; 9 of_scatter
+ *      R of_raw[0], luma[*][0], W of_keys, of_pred[0]; 10 of_resolve R of_pred[0], of_keys, W of_ab[g]; 11..13 alone
+ *   14 resolve R frames A and B, of_ab[g], lvl[g][1], dm, tags, masks, W its added frame (one per g)
+ * The PC stand-in GPU (tests/host/inject_test.c) checks this on every frame from the shaders' own bindings. With
+ * fsr3_cost's bit 1 a pass whose group goes on has no partial flush at its end, so the next one's waves start beside
+ * its own. The group's last pass keeps it: the barrier after it then finds the whole group done. */
+int fsr3_emit(struct cb_head *cb)
+{
+    const int groups = (NG_SW(&cfg, fsr3_cost) & COST_GROUPS) != 0;
+    for (uint32_t i = 0; i < plan_count; i++) {
+        uint32_t words[NG_BARRIER_WORDS + NG_DISPATCH_MAX_WORDS];
+        struct ng_words w = { words, words + sizeof words / sizeof words[0], 0 };
+        const int ui = plan[i].shader >= S_COUNT; /* a pass of core/ui.c: its shader, code and table are that file's */
+        const struct ngs_header *sh = ui ? ui_shader(plan[i].shader - S_COUNT) : sh_of[plan[i].shader];
+        const uint64_t code = ui ? ui_code_at(plan[i].shader - S_COUNT) : code_at(plan[i].shader);
+        const uint64_t table = ui ? ui_table(plan[i].place, plan[i].shader - S_COUNT) : (uint64_t)(uintptr_t)ring_table(plan[i].place, i);
+        const uint32_t gx = ui ? ng_groups(plan[i].gx, sh->workgroup[0]) : plan[i].gx;
+        const uint32_t gy = ui ? ng_groups(plan[i].gy, sh->workgroup[1]) : plan[i].gy;
+        if (i == 0 || plan[i - 1].barrier_after) /* the first: after NG's other work of this frame */
+            ng_emit_barrier(&w, (uint64_t)(uintptr_t)gpu + OFF_FSR3, ++barrier_no);
+        const int last = plan[i].barrier_after || i + 1 == plan_count;
+        if (ng_emit_dispatch_ex(&w, sh, code, table, gx, gy, last || !groups) != 0) {
+            fail(NG_FAIL_CMD_SPACE, -5);
+            return -1;
+        }
+        if (put(cb, words, (uint32_t)(w.at - words)) != 0)
+            return -1;
+    }
+    return 0;
+}

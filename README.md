@@ -1,0 +1,252 @@
+# FrameGen NextGeneration (PS5 FGNG)
+
+(This repository: ps5-framegen-ng. In code and file names the project is "NG"; on screen and in the game's menu it
+is "FGNG".)
+
+Frame generation for PS5 games, first for GTA VI, written again from an empty tree. It follows
+[ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg) by Sword, which stays the reference for what the picture must
+look like: NG ports his methods and his pass order, and adds only what was agreed on top. NG is not about more
+frames: it is about less memory, a smaller file, both consoles (PS5 and PS5 Pro) and more than one game.
+
+One payload file (`ps5-fg-ng.elf`) is sent to the console before the game starts. It stays resident: each start of
+the game gets NG, until the stop file is made. At the game's launch it takes NG's memory and scan-out buffers, applies
+the game patches the settings ask for and adds FGNG's tab to the game's own Settings menu. Once the game draws, it
+puts the core into the game. The core shows one or two added frames for each frame of the game, made by one of three
+generators.
+
+## What is tested on a console
+
+Tested on a PS5 Pro, 4K output at 120 Hz, SDR (firmware 11.60, GTA VI 01.002.001):
+
+- MOTION in all three modes (30 to 60, 40 to 120, 60 to 120);
+- FSR3 in all three modes. "60 to 120" with FSR3 reached only 53.8 real FPS: the game's frames lose time to FSR3's
+  GPU work there;
+- the default game patches (frame limit lifted, PSSR 35 % with the PS5 preset in the 120 Hz modes, motion blur off,
+  close fix);
+- the UI masks from the game's own UI layer, scene changes (menus, pauses, loading screens, camera cuts);
+- the resident loader over several game starts;
+- the pause-menu tab FGNG with two-way sync: a row changed in the menu is written to `settings.txt`, an edit of
+  `settings.txt` shows in the row.
+
+Not yet tested on a console: HDR (10-bit output), LSFG with Lossless Scaling's real shaders, the text layer (FPS
+counter, stats, graph, banners, intro), the hitch log, the report bundle, the presets, the single patches such as
+field of view, weather and lighter shadows, other output resolutions than 4K, 60 Hz output, and the base PS5. Each
+of these passes its PC tests (`make all`); none of them has been seen working on the console yet.
+
+## Features
+
+- **Three generators**, one at a time, switched while the game runs (`generator`, also a row in the pause menu):
+  - **MOTION** (default): the added frame from the game's own motion vectors and depth, ps5-mvfg's method
+    (`core/motion.c`, `shaders/motion/`): the newer frame scattered to the added frame's time, holes filled from a
+    pyramid, each game frame used only where it really shows the point, the game's UI kept, the Character guard.
+    NG adds its own fast-pan fixes on top (`pan_fix`).
+  - **FSR3**: AMD FidelityFX FSR 3.1 frame interpolation and optical flow, as ps5-mvfg runs it (`core/fsr3.c`,
+    `shaders/fsr3/`, adapted from the AMD FidelityFX SDK, MIT). With `ui_masks` the game's UI is kept out of the
+    interpolation by its own UI layer's masks, as for MOTION.
+  - **LSFG**: Lossless Scaling's frame generation, from a file each user makes on the PC from their own copy of
+    Lossless Scaling (`docs/LSFG.md`). NG carries nothing of Lossless Scaling. After LSFG, ps5-mvfg's LSFG Guard
+    (`core/guard.c`) takes the player from the game's own motion and depth, with LPZ's head fix.
+- **Frame rates** (`mode`): 30 to 60, 40 to 120 (two added frames), 60 to 120. The two 120 modes need a 120 Hz
+  screen; NG asks for 120 Hz output and lifts the game's frame limit itself. Unlocked (`mode=3`, ps5-mvfg's
+  UNLOCKED): no added frames, the frame limit lifted and the game's own frames shown as fast as the game makes them;
+  the text layer still draws on them.
+- **Render size** (`render`, `settings.txt` only, read at the game's start): ps5-mvfg's render profiles, the game's
+  render size as NN/60 of 4K (NN 27 to 40: 35 = 2240 x 1260, 33 = 2112 x 1188, 31 = 1984 x 1116, his Balanced, Fast
+  and Perf). Written into the game's own upscaler (TAA2U) and, on a Pro at 30 to 60 with PSSR as the game ships it,
+  PSSR's share too. Above 30 FPS on a Pro the auto upscaler's PSSR 35 % keeps PSSR's share. Fewer pixels give 60
+  to 120 and Unlocked more real frames on a base PS5 or with game TAA.
+- **HDR**: 10-bit output found by itself (`hdr`, `core/hdr.c`), with 10-bit variants of NG's passes. LSFG does
+  not run on 10-bit frames (MOTION runs then).
+- **Picture**: sharpening and colour presets (`sharpen`, `color`, `core/post.c`), the game's UI kept exactly by its
+  own UI layer (`ui_masks`, `hud`), scene changes as REAL, BLEND or MIXED (`scenes`).
+- **Text layer** (`fps_counter`, `intro`): frame rates, stats (generator, sizes, frame time, NG's delay,
+  temperatures, fan, power), a graph of the game's last 120 frame times, banners (NG's version, why a generator did
+  not run) and an intro while the game loads. It is drawn after the generator, never into a frame a generator reads.
+- **Game patches** at the game's start, from the settings: PSSR scale and the PS5 graphics preset on a Pro
+  (`upscaler`, `graphics`), lighter shadows (`shadows`), weather (`weather`), field of view (`fov`), the game's own FPS
+  counter (`game_fps`), motion blur off (`no_blur`), skip intro (`skip_intro`), the close game fix, and on a base PS5
+  the GPU memory cut. Each one is applied only where the game's bytes are as it ships them; `patches.txt` says what
+  was applied or refused and why. Players' XML patches (`xml_patches`): every entry in `/data/ps5-fg-ng/patches/*.xml`,
+  and with 2 also the PS Patch System's `PPSA38500.xml`; an entry that would touch a place NG sets itself is refused.
+  Each entry can be turned on or off on its own (ps5-mvfg's per-entry choice): `xml_<id>=1` or `xml_<id>=0` in
+  `settings.txt`, the id from `status.txt`, which lists every entry with its id, file and state. An entry with no
+  line of its own follows `xml_patches`; `xml_patches=0` applies none.
+- **Pause-menu tab** (see below): FGNG's settings in the game's own Settings menu.
+- **Presets** (`preset`): AUTO, QUALITY, BALANCED, PERFORMANCE, with ps5-mvfg's values (`loader/preset.c`): they set
+  the generator, sharpening, colour, motion blur, HUD rules, UI masks, scene changes, and on a Pro the upscaler and
+  graphics. The mode stays yours. A line written in `settings.txt` wins over the preset. When a preset is chosen
+  while NG runs, the loader puts the preset's lines of `settings.txt` behind a `#` (not a line changed in the same
+  edit), so the new preset decides them; `status.txt` (`preset=`) says what the preset set and what the file sets
+  itself.
+- **Hitch recorder**: each frame of the game that takes 1.5 times the frame time the stage aims at is a line of
+  `hitches.txt` with what NG was doing then (generator, frames on the GPU, a held queue, a scene change, memory
+  taken anew). `status.txt` (`hitches=`) sums them up: count, worst, 1 % low of the last minute, lowest FPS over one
+  second. The core's part costs a few divisions per frame and no system call; it shares its frame time stamp with
+  the text layer's graph.
+- **Report bundle**: the file `/data/ps5-fg-ng/report` (an empty file or folder, removed after) or `report=1` (set
+  back to 0) writes `/data/ps5-fg-ng/report.zip`, the one file a tester sends back: a summary (versions, console
+  model, game version, settings not at their default, patch files by name and size, the state of this game and of
+  the game before), `status.txt`, `status-prev.txt`, `settings.txt` (its setting lines only), `patches.txt`,
+  `hitches.txt`, `hitches-prev.txt`, the sensor history of the last ten minutes, and `debug.txt` in the debug build. It holds no personal data: no account or user name, no user id, no IP
+  address, no console id; files are taken by fixed name, never a folder, and a player's own comments in
+  `settings.txt` stay out.
+- **Temperature warning**: `status.txt` gets a `heat=warning` line when the CPU or SoC reaches 85 C in a game. NG
+  changes nothing for it.
+
+## The loader between games
+
+The loader is sent once (or put in the payload manager's autoload) and stays, as ps5-mvfg's auto-launcher does
+(`loader/life.c`):
+
+- **One loader at a time.** It names itself `ps5-fg-ng.elf` and keeps `state/loader.pid`. A loader sent while the
+  game is closed replaces the one before; with the game running it ends at once and says so. A loader built before
+  int3 has neither a name nor a lock file, so a newer one cannot find it. When the newer one finds no loader, it
+  makes the stop file once and waits for it to go (8 s; 60 s with a game running). A loader built before int3 ends on
+  the stop file. If that file goes, the newer loader waits 10 s more, so the older one can take its core out of the
+  game. The limit: an older loader that is still in a game start after that wait does not see the file. Then both
+  loaders stay. So, to go from a loader built before int3 to a newer one: **restart the console, or make the stop
+  file and wait for it to go, before you send the newer loader.**
+- **A game that already runs** gets nothing written into it (only NG's own launch block, left by an earlier loader
+  in this game, is taken over). A notification says to close the game; NG goes in at its next start.
+- **Starts left alone**, nothing written into them, each with a notification: `auto_launch=0` in `settings.txt`
+  (ps5-mvfg's Auto-launch OFF); ps5-mvfg running (its processes or its live lock files): both would hook the same
+  start; and the one start after a start that went wrong. A start went wrong when NG's core went in and failed, was
+  not stopped cleanly, or the game ended before NG showed 300 frames (with `enabled=0`, NG shows none of its own:
+  then 300 of the game's frames passed by the core count, as ps5-mvfg does with generation off), and also when the
+  loader or the console went down with it (`state/unhealthy` stays then). A start also went wrong when NG's launch
+  writes went in (the launch hook, the game patches, the menu rows) and the game ended before NG's core went in. A
+  launch patch that brings the game down is then not written again at every start. The start after the skipped one
+  gets NG again.
+- **After a game ends** the loader waits until the game's process has left the system's list (up to 60 s) before
+  it looks for the next start. It never takes a game that is closing (a zombie, or a process still exiting).
+- **Other mods in the game**: a start whose places hold ps5-mvfg's or VI-Patch's marks, or whose launch import
+  another mod hooked first, is refused by name, before anything is written.
+- **A debugger payload** (ps5debug, port 744 taken): the core goes in `debugger_wait` seconds later (25), as
+  ps5-mvfg waits, so a tool that writes into the game as it starts has finished first.
+- **Notifications** (the system's pop-up, as ps5-mvfg sends them): ready, each refusal and start left alone, the
+  first good start, the debugger wait. The same text is not shown again within 5 minutes, and at most 3 in 30 s.
+  `intro=0` silences the ones that only inform; refusals are always shown. `status.txt` counts them.
+
+## Settings in the game's menu
+
+Pause menu > Settings > FGNG: one section "FGNG Settings" with a row for each user and tuning setting that has an
+`NG_MENU` line in `switches/switches.def` (`docs/SWITCHES.md`, column "Pause menu"). The rows are made at build
+time by `tools/gen_gametab.py` (the method of adding a tab and rows to the game's menu is VI-Patch's). The 21 rows
+fill the game memory proven free, and the generator refuses a 22nd, so `intro`, `lsfg_flow`, `lsfg_perf`,
+`game_menu`, `preset`, `report`, `auto_launch`, `debugger_wait` and `render` have no row: they are set in
+`settings.txt`, as are the XML entries' `xml_<id>` lines. So are
+the engineering switches `pan_fix` and `fsr3_cost`, which have no row by choice: they stay settable in the release build only until the
+console has proven each of their bits. A row that names its choices is a number with the names in its description
+(the game's named lists take their names from data it loads at run time, not decoded). Rows marked "Takes effect
+at the next game start" are read when the game starts. The game never saves these rows: the loader keeps them in
+step with `settings.txt` both ways while it runs. `game_menu=0` leaves the game's menu as it is. The debug build's
+switch `menu_page=1` puts the same section at the top of the game's Display tab instead, with no tab of its own (a
+console trial).
+
+The loader adds the rows at the game's start, all or none. It adds nothing, and `status.txt` (`game_menu=`) says why,
+when a place is not as the game ships it: VI-Patch's "Unlock hidden settings" is in (it and NG cannot run together),
+another mod holds one of the three hook sites, a free place is not zero, or the game's code padding has no room left
+beside NG's own pieces. Other mods that write into the code padding (0x8F69300..0x8F6C000) without looking first can
+overwrite NG's code there when they are sent after NG: vice-mod-menu and ViceTuner (from 0x8F6A800), LPZ Framegen
+(0x8F6A600..0x8F6BD31), GTA VI TR (the whole padding), VI-Patch 1.9.1's custom radio (0x8F6B9A0) and VI-Patch's gyro
+(0x8F6BC00..0x8F6BDD0). Send them before NG, or not with it.
+
+## Files on the console
+
+Everything NG reads or writes is in `/data/ps5-fg-ng`:
+
+| File | What |
+|---|---|
+| `settings.txt` | the settings, `name=value` per line (`docs/SWITCHES.md`). Written with every line at the first run; edited by you and by the pause-menu rows. Read twice a second while a game runs |
+| `status.txt` | what NG found and does, written every 2 s: versions, game, state, memory, generators, HDR, patches, the pause-menu tab, sensors, `preset=`, `hitches=`, `heat=`, `report=`, each XML entry (`xml_<id>=` with its state, its name and its file), the reads and writes into the game (`game_writes=`, `game_access=`), the loader (`loader=`, `loader_start=`, `next_start=`, `debugger=`, `notifications=`) |
+| `status-prev.txt` | `status.txt` of the game before (a status of no game, or of a start left alone, is not kept) |
+| `patches.txt` | each game patch and XML entry: applied, already in place, or refused and why |
+| `patches/*.xml` | your own XML patches (`xml_patches=1`; one entry on or off: `xml_<id>=` in `settings.txt`) |
+| `lsfg.ngp` | LSFG's shaders, made by you from your own Lossless Scaling (`docs/LSFG.md`). Never shared |
+| `core.img` | the core, written by the loader at each start (the core reads LSFG's file next to it) |
+| `hitches.txt`, `hitches-prev.txt` | this game's hitches, and the last game's. At most 256 KiB, then only counted |
+| `report`, `report.zip`, `report-prev.zip` | a report request, the bundle, the bundle before |
+| `state/uimask-ok.txt` | UI layers confirmed in earlier games (the UI masks start at once with a known layer) |
+| `state/loader.pid` | the running loader: its process and start time |
+| `state/unhealthy` | NG is in a start that has not run well yet; still there at the next start, that start is left alone |
+| `stop` | make it to end NG: the core leaves the game and gives its memory back, the loader ends |
+| `blackbox.txt`, `blackbox-prev.txt` | the log that survives a console crash: loader start, each step of a game start and a game end, the stop file, the exits. Each line is on the disk before the step it names, with the milliseconds since the console started and the console's clock (UTC). At 64 KiB the file becomes `blackbox-prev.txt` |
+| `debug.txt`, `capture.raw` | debug build only: the log, a captured working picture (`capture=1`) |
+
+Outside it NG reads only the PS Patch System's `/data/user/patches/xml_prospero/PPSA38500.xml` (`xml_patches=2`)
+and ps5-mvfg's lock files `/data/ps5-fg/state/auto.pid` and `armed.pid` (is ps5-mvfg running?).
+
+While it runs: `enabled=0` in `settings.txt` (or the row) pauses and `enabled=1` resumes within a second; closing
+the game gives the core's memory back, and the loader waits for the next start.
+
+## The parts
+
+| Folder | What |
+|---|---|
+| `loader/` | The one file a user sends. Its own process, resident and one at a time: finds console, firmware and game, takes NG's memory and display buffers at the launch, applies the game patches, adds FGNG's tab to the game's Settings menu and keeps it in step with `settings.txt`, puts the core into the game, writes the status file, the hitch log and the report bundle, applies presets |
+| `core/` | Runs inside the game: the flip hook, the probe and copy tests, pacing, the stage that shows added frames, the three generators (`motion.c`, `fsr3.c`, `lsfg.c`), HDR, UI masks, scene changes, sharpening and colour, the text layer, the hitch recorder |
+| `gpu/` | The GPU layer: command words, tables, dispatch. No Vulkan, no shader compiler on the console |
+| `shaders/` | Compute shaders (`motion`, `fsr3`, `post`, `text`, `probe`). Compiled to PS5 GPU code on the PC, at build time, by `tools/ngsc` |
+| `games/<name>/` | Everything that belongs to one game: how to recognise it, where its frames and motion are, its patches (`patches_gen.c`), its menu rows (`gametab*.py`, `gametab_gen.c`) |
+| `switches/switches.def` | The one table of every setting. C code, shader constants, `docs/SWITCHES.md` and the menu rows are made from it |
+| `common/` | What the parts share: the settings code, the blocks in the game's spare data, the debug macros |
+| `tools/` | The PC tools: shader compiler `ngsc`, the generators of the switch block, the docs, the menu rows and the patch table, LSFG's importer, the font |
+| `tests/host/` | Tests that run on the PC, among them the stub and the core against a stand-in game and GPU |
+
+## Generators (build time)
+
+| Tool | Makes |
+|---|---|
+| `tools/gen_switches.py` | the shader switch block and `docs/SWITCHES.md` from `switches/switches.def` (`make gen`) |
+| `tools/gen_gametab.py` | `games/gta6/gametab_gen.c`: the pause-menu rows, their texts, code and data places, from `switches.def` (`make gen-gametab`; needs clang, ld.lld, llvm-objcopy, llvm-nm). It refuses more rows than the proven-free game memory holds |
+| `tools/gen_patches.py` | `games/gta6/patches_gen.c`: the patch table from ps5-mvfg's tree (`make gen-patches SWORD_DIR=...`) |
+| `tools/ngsc`, `tools/build_shaders.sh` | every `.comp` to SPIR-V to PS5 GPU code (`make shaders`) |
+| `tools/lsfg_import.py` | `lsfg.ngp` from your own `Lossless.dll` (`docs/LSFG.md`); never run by the build on a real DLL |
+| `tools/gen_font.py` | the text layer's font, drawn at build time |
+
+## Two builds
+
+`build/release` is what users get. `build/debug` is the same code with `NG_DEBUG_BUILD` defined: logging, checks,
+working pictures, capture. Debug code is written through `common/ng_debug.h` or the `DEBUG` class in the switch
+table, and `make check-release` fails if any of it is found inside a release file.
+
+## Build
+
+```sh
+make test            # host tests, both builds
+make gen             # shader switch block, docs/SWITCHES.md
+make shaders         # needs glslangValidator, spirv-opt, spirv-val, and PSBC_DIR=<built opengnm-psbc tree>
+make core            # the in-game stub and core (needs clang, ld.lld)
+make test-inject     # stub and core on the PC against a stand-in game and GPU
+make loader          # needs PS5_PAYLOAD_SDK
+make check-release
+make all             # everything
+```
+
+`docs/TOOLCHAIN.md` says where each tool comes from, `docs/ARCHITECTURE.md` how the parts work together.
+
+## Rules of this tree
+
+- Nothing is copied from the old tree. Each rule is written again, with a test or a picture that shows it works.
+- One table for settings. No switch that only turns a fix back off.
+- Memory is taken once, by need, and counted before it is taken.
+- A game is data in `games/`, not `if` lines in the core.
+- No paid software inside any file that is given out.
+
+## Credits
+
+- [ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg) by Sword: the reference for every generator, the pass order, the
+  rules, the patch rules, the presets, the hitch recorder and the report bundle NG ports.
+- The game patches, as `patches.txt` credits them: Criminal (60 FPS, full refresh, 40 FPS, the PS5 preset with Raul),
+  Raul (VI-Patch: the PS5 presets), NBT, Criminal, HSgod, ZiZc3, EizoVoid and leomars32012-cyber (PSSR 35 % and
+  50 %), bsk193 (PSSR jitter and texture bias), bsk (the effect image lifetimes), ZiZc3 (skip intro), Eizovoid (close
+  game fix), HSgod (dynamic weather), ZiZc3, TaPiOn- and idarius (VI-Patch: story weather fix), ZiZc3 and Kemerd
+  (field of view), LPZ Framegen by Lilpez (lighter shadows), leomars32012-cyber / LPZ Framegen (motion blur off),
+  ps5-mvfg (PSSR check, GPU memory cut, built-in FPS counter).
+- VI-Patch (ZiZc3): the method of adding a tab and rows to the game's Settings menu.
+- AMD FidelityFX SDK (MIT): FSR 3.1, through ps5-mvfg's shaders.
+- Lossless Scaling: LSFG runs only from a file each user makes from their own bought copy; nothing of it is here.
+
+## Licence
+
+GPL-3.0-or-later, see `LICENSE`.

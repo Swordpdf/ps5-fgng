@@ -1,0 +1,509 @@
+#version 450
+// motion/resolve.comp - MOTION, the last pass: the frame at time t, at the shown size.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// For each shown pixel c the field (scatter + pyramid) gives the motion m of what is there at time t. That point
+// is at qA = c + t * m in A and at qB = c - (1 - t) * m in B. Each of the two samples is used only if its frame
+// really shows the point there:
+//   A  not when something nearer hides it (A's depth at qA against the point's), nor when a texel beside it is
+//      clearly nearer (A's own pixel at an outline is a mix of two surfaces), nor when what A shows there moves
+//      differently (a tyre on the road is as far away as the road: depth cannot tell them apart);
+//   B  not for a hole (the scatter put nothing here: B hides it), nor when B's own motion there is not the one
+//      used (another object at a similar depth).
+// Visible in both: the sample nearer in time alone, not the two mixed (two resampled pixels that do not line up
+// exactly lose the fine grain). In one: that one. In neither: the sample that is farther in its own frame (what
+// hides the point is the nearer one), or the nearer game frame as it is when a sample is off the screen or was
+// thrown out for its motion.
+// The rules and their numbers are ps5-mvfg's (Sword and contributors), found on the console; see its mvfg.comp.
+// Then the game's UI (ui.glsl): a sample that read UI is thrown out, UI stays where the nearer game frame has it,
+// and see-through UI is put over the generated world. And pixels that are the same in both game frames while the
+// field says they move (overlays the game's vectors do not describe) stay as they are.
+// Before all that the field at the pixel is corrected where it is not the motion of what is seen (fill.glsl).
+// And a pixel whose warped samples do not belong to it (a car's shadow) is held (hold.glsl).
+// With the masks of the game's own UI layer (uiexact.glsl) the UI is known exactly: the rules by the mark are left out
+// then, and UI that moves with the world is moved (8-bit buffers only).
+// Built twice (passes.txt): NG_HDR=1 is the variant for 10-bit display buffers (core/hdr.c). Its images carry the
+// 2_10_10_10 format, so reads and writes are colours as with 8-bit ones (0..255 here, the 10-bit value scaled), but
+// the alpha has two bits: no UI mark. What depends on the mark is left out there, as in ps5-mvfg (mvfg.comp:
+// `marks` false with 10-bit buffers), and the minimap is kept by its place instead (hdr.glsl). The game's UI layer
+// has no 10-bit path yet: the variant has no UI bindings and none of its rules (core/ui.c runs no UI pass then).
+#extension GL_GOOGLE_include_directive : require
+#include "ng_motion.glsl"
+#ifndef NG_HDR
+#define NG_HDR 0
+#endif
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 1) uniform sampler2D older; // A
+layout(set = 0, binding = 2) uniform sampler2D newer; // B
+layout(set = 0, binding = 3, std430) readonly buffer NgSnap { uint data[]; } snap;
+layout(set = 0, binding = 4, std430) readonly buffer NgKeys { uint k[]; } keys;
+layout(set = 0, binding = 5, std430) readonly buffer NgField { uint f[]; } field;
+layout(set = 0, binding = 6, rgba8) uniform writeonly image2D dst;
+
+const ivec2 COUNTER_AT = ivec2(64, 64); // the box of shaders/probe/overlay.comp
+const ivec2 COUNTER_SIZE = ivec2(342, 42);
+
+uint texel(ivec2 r)
+{
+    r = clamp(r, ivec2(0), ng.render_size - 1);
+    return uint(r.y * ng.render_size.x + r.x) * 2u;
+}
+
+#include "ui.glsl"
+
+float depth_of(uint slot, ivec2 r) { return uintBitsToFloat(snap.data[slot + texel(r) + 1u]); }
+vec2 motion_of(uint slot, ivec2 r) { return unpackHalf2x16(snap.data[slot + texel(r)]); }
+
+#include "fill.glsl"
+#include "hold.glsl"
+#if NG_HDR
+#include "hdr.glsl"
+#endif
+#include "scene.glsl"
+
+#if !NG_HDR
+// the game's UI layer: its exact masks and UI motion (core/ui.c). Not in the 10-bit variant: it has no UI bindings, so
+// core/hdr.c's same_table check holds and nothing of the layer is read there
+#define UI_BLOCK_BINDING 8
+#define UI_BUF_BINDING 7
+#define UI_STATE_BINDING 9
+#define UI_BUF_ACCESS readonly
+#include "ng_ui.glsl"
+#include "uiexact.glsl"
+#endif
+
+// a read pulled towards the nearest texel's centre: most pixels read (nearly) one texel, only those close to
+// half-way mix two. A plain filtered read is the mean of four and blurs fine grain.
+vec2 sharp(vec2 q)
+{
+    vec2 f = fract(q - 0.5);
+    for (int k = 0; k < 4; k++)
+        f = f * f * (3.0 - 2.0 * f);
+    return floor(q - 0.5) + 0.5 + f;
+}
+
+void main()
+{
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, ng.display_size)))
+        return;
+    const float t = ng.t;
+    // nothing to generate from (a camera cut, a menu): scene.glsl. NG's counter has no motion: mixed in place
+    if (scene_frame(p, t))
+        return;
+    if ((ng.flags & FLAG_COUNTER) != 0u && all(greaterThanEqual(p, COUNTER_AT)) && all(lessThan(p, COUNTER_AT + COUNTER_SIZE))) {
+        imageStore(dst, p, mix(texelFetch(older, p, 0), texelFetch(newer, p, 0), t));
+        return;
+    }
+    const vec2 size = vec2(ng.display_size);
+    const float s = size.x / float(ng.render_size.x);
+    const vec2 c = vec2(p) + 0.5;
+    const ivec2 r = clamp(ivec2(vec2(p) / s), ivec2(0), ng.render_size - 1);
+    const uint cell = uint(r.y * ng.render_size.x + r.x);
+    const bool prev = (ng.flags & FLAG_PREV) != 0u;
+    Point pt = Point(unpackHalf2x16(field.f[cell * 2u]), cell_depth(field.f[cell * 2u + 1u]), keys.k[cell] == 0u, false, false,
+                     false, vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0));
+    if (prev)
+        fill_fix(pt, p, r, t, s, size);
+    const bool hole = pt.hole;
+    const float depth = pt.depth;
+    const vec2 mr = pt.m; // render pixels
+    const vec2 m = mr * s;
+    const vec2 qA = c + t * m;
+    const vec2 qB = c - (1.0 - t) * m;
+    const vec2 rqA = sharp(qA), rqB = sharp(qB); // where the two reads really are
+    const vec4 cA = textureLod(older, rqA / size, 0.0) * 255.0;
+    const vec4 cB = textureLod(newer, rqB / size, 0.0) * 255.0;
+    const vec4 a0 = px(older, p), b0 = px(newer, p);
+    const vec4 nr = t < 0.5 ? a0 : b0; // the nearer game frame at this pixel
+    const bool moving = dot(m, m) > 4.0;
+    const bool inA = all(greaterThanEqual(qA, vec2(0.0))) && all(lessThan(qA, size));
+    // a scattered texel whose B sample lands just past the edge reads B's edge row: still B's
+    const vec2 tolB = vec2(hole ? 0.0 : 4.0);
+    const bool inB = all(greaterThanEqual(qB, -tolB)) && all(lessThan(qB, size + tolB));
+    // where the game draws its HUD the two vehicle rules stay away: still HUD pixels came out wrong with them
+    const bool nearhud = float(p.y) < size.y * (300.0 / 2160.0) ||
+                         (float(p.x) < size.x * (850.0 / 3840.0) && float(p.y) > size.y * (1600.0 / 2160.0));
+
+    bool visA = inA;
+    int whyA = inA ? 0 : 1; // debug view 11: which rule took A away
+    bool thrownA = false, thrownB = false; // thrown out for its motion: never taken back below
+    const ivec2 ra = ivec2(qA / s);
+    if (visA && prev) {
+        const float dA = depth_of(ng.prev, ra);
+        const float zA = metres(dA), zP = metres(depth);
+        visA = zA > zP * 0.97 - 0.05 && zA < zP * 1.3 + 1.0;
+        whyA = visA ? 0 : (zA < zP ? 2 : 3);
+        if (visA) {
+            float dn = dA;
+            for (int k = 0; k < 4; k++)
+                dn = max(dn, depth_of(ng.prev, ra + ivec2(k == 0 ? 1 : (k == 1 ? -1 : 0), k == 2 ? 1 : (k == 3 ? -1 : 0))));
+            visA = metres(dn) > zP * 0.90 - 0.05;
+            whyA = visA ? 0 : 4;
+        }
+        const vec2 mA = motion_of(ng.prev, ra);
+        // in the exit band with its motion carried on: against A's own motion predicted for this content
+        const vec2 mref = pt.carried ? pt.mA : m;
+        if (visA && !nearhud) {
+            visA = distance(mA, mref / s) <= max(4.0, 0.45 * length(mref / s));
+            whyA = visA ? 0 : 5;
+        }
+        // a sample whose own vector is not the one used is another object (a similar depth passes the depth test):
+        // thrown out for good. Not asked where the vector used is A's own; in the exit band also against A's
+        // neighbours, whether or not the depth test passed
+        if (dot(m, m) > 16.0) {
+            const float lim = 0.35 * length(mref) + 8.0;
+            bool other = (visA && !pt.own) || pt.band ? length(mA * s - mref) > lim : false;
+            for (int k = 0; k < 4 && pt.band && !other; k++)
+                other = length(motion_of(ng.prev, ra + ivec2(k == 0 ? 2 : (k == 1 ? -2 : 0), k == 2 ? 2 : (k == 3 ? -2 : 0))) * s - mref) > lim;
+            if (other) {
+                visA = false;
+                thrownA = true;
+                whyA = 6;
+            }
+        }
+    }
+    bool visB = !hole && inB;
+    if (prev && visB && dot(m, m) > 16.0) {
+        const vec2 mB = motion_of(ng.cur, ivec2(qB / s)) * s;
+        if (length(mB - m) > 0.25 * length(m) + 6.0) { // B's vector is the one scattered here, so tight
+            visB = false;
+            thrownB = true;
+        }
+    }
+
+    // --- the UI as a source: a sample that read UI in its frame is not the world ---
+    // The compass strip and the minimap have rules of their own: what they show moves under the mark (letters and
+    // icons slide along the bar, the map turns), so "the same in both frames" does not find them. They are held
+    // whole, and a marked sample from around them is thrown out even when it is not still. (ps5-mvfg asks first
+    // whether they are up: with a UI layer in use NG does so too, by the HUD check, uihud.comp. Without one (and with
+    // the setting hud 0) the mark alone decides, as before: with them away, what carries a full mark at their place is
+    // an overexposed sky or wall, which looks the same held.)
+    const float K = size.y / 2160.0;
+#if NG_HDR
+    const bool strip = all(greaterThanEqual(c, vec2(1320.0, 30.0) * K)) && all(lessThan(c, vec2(2520.0, 170.0) * K));
+    const bool mapHold = on_minimap(c, 40.0, K), mapRej = on_minimap(c, 110.0, K), mapIn = on_minimap(c, 34.0, K);
+    bool uiA = false, uiB = false;
+    hdr_panel(qA, qB, inA, inB, K, uiA, uiB);
+    visA = visA && !uiA;
+    visB = visB && !uiB;
+#else
+    // With the exact masks (uiexact.glsl) none of the rules by the mark or the HUD's places run. Without: the setting
+    // hud - 0 the minimap's rules by its place (with a UI layer in use only while the HUD check sees it up), 1 always,
+    // 2 none and no rule by the mark at all. ps5-mvfg's minimap rules (its panel as a source, 13, 14) only while it is
+    // seen up (hud 0 with a layer in use) or with hud 1
+    const bool exact = (ui.flags & UI_EXACT) != 0u;
+    bool exactKeep = false; // the exact masks threw out both samples (or the only visible one): the nearer game frame
+    const bool hudRules = (ui.flags & UI_HUD) != 0u && !exact;
+    const bool marksOnly = (ui.flags & UI_MARKS_ONLY) != 0u;
+    const bool map_up = hudRules && !marksOnly && (ui_hud() & HUD_MAP) != 0u;
+    const bool map_on = hudRules && (marksOnly || map_up);
+    const bool strip = hudRules && all(greaterThanEqual(c, vec2(1320.0, 30.0) * K)) && all(lessThan(c, vec2(2520.0, 170.0) * K));
+    const bool mapHold = map_on && on_minimap(c, 40.0, K), mapRej = map_on && on_minimap(c, 110.0, K), mapIn = map_on && on_minimap(c, 34.0, K);
+    bool uiA = false, uiB = false;
+    if (moving && hudRules) {
+        // asked only where the two samples disagree (the filtered alpha of a sample is not its texels')
+        const bool differ = mx3(ad3(cA, cB)) > 12.0 || !inA || !inB;
+        // and the mark itself: the two samples are the same piece of world, so they carry the same world value. One
+        // that is above every world value while its partner (or, with the partner off the screen, this pixel in the
+        // nearer game frame) is clearly lower was under UI in its frame: soft edges and shadows too
+        const float refA = inB ? cB.a : nr.a, refB = inA ? cA.a : nr.a;
+        bool tA = false, tB = false;
+        if (inA && off_level(cA.a) && cA.a - refA > 24.0)
+            tA = touched_at(older, rqA);
+        if (inB && off_level(cB.a) && cB.a - refB > 24.0)
+            tB = touched_at(newer, rqB);
+        uiA = inA && ((differ && ui_at(older, newer, qA)) || ((strip || mapRej) && cA.a > 200.0) || tA);
+        uiB = inB && ((differ && ui_at(newer, older, qB)) || ((strip || mapRej) && cB.a > 200.0) || tB);
+        visA = visA && !uiA;
+        visB = visB && !uiB;
+    }
+    // the minimap's panel as a source (ps5-mvfg): a sample that lands on it carries the panel's colours
+    if (map_up && (on_minimap(qA, 2.0, K) || on_minimap(qB, 2.0, K))) {
+        const bool panelA = inA && on_minimap(qA, 2.0, K), panelB = inB && on_minimap(qB, 2.0, K);
+        visA = visA && !panelA;
+        visB = visB && !panelB;
+        uiA = uiA || panelA;
+        uiB = uiB || panelB;
+    }
+    // the exact masks: a sample whose read touches its frame's UI is not the world. Both, or the other not visible:
+    // the nearer game frame
+    if (exact) {
+        const vec2 k4 = ui_scale();
+        const bool sA = inA && uim_at(ui.maskA, qA * k4), sB = inB && uim_at(ui.maskB, qB * k4);
+        visA = visA && !sA;
+        visB = visB && !sB;
+        exactKeep = (sA && sB) || (sA && !visB) || (sB && !visA);
+    }
+#endif
+
+    // --- the weights ---
+    float wA = visA && visB ? (t < 0.5 ? 1.0 : 0.0) : visA ? 1.0 : visB ? 0.0 : hole && inA ? 1.0 : 1.0 - t;
+    bool keep = false; // the nearer game frame as it is
+    if (!visA && !visB) {
+        if (thrownA || thrownB) { // for good: the other sample, else the game's frame
+            if (!thrownA && inA)
+                wA = 1.0;
+            else if (!thrownB && inB && !hole)
+                wA = 0.0;
+            else
+                keep = true;
+        } else if (!(inA && inB)) {
+            keep = !nearhud;
+        } else if (prev) {
+            wA = depth_of(ng.prev, ra) <= depth_of(ng.cur, ivec2(qB / s)) ? 1.0 : 0.0; // smaller = farther
+        }
+    }
+    // one sample thrown out as UI: the other alone, if it is on the screen
+    if (uiA != uiB) {
+        if (uiA ? inB : inA)
+            wA = uiA ? 0.0 : 1.0;
+        else
+            keep = true;
+    } else if (uiA && uiB) {
+        keep = true;
+    }
+#if !NG_HDR
+    keep = keep || exactKeep;
+#endif
+    // NG's counter is in both game frames and has no motion: a sample that lands on it would carry it along
+    if ((ng.flags & FLAG_COUNTER) != 0u && !keep) {
+        const bool onA = all(greaterThanEqual(qA, vec2(COUNTER_AT) - 2.0)) && all(lessThan(qA, vec2(COUNTER_AT + COUNTER_SIZE) + 2.0));
+        const bool onB = all(greaterThanEqual(qB, vec2(COUNTER_AT) - 2.0)) && all(lessThan(qB, vec2(COUNTER_AT + COUNTER_SIZE) + 2.0));
+        if (onA && onB)
+            keep = true;
+        else if (onA)
+            wA = 0.0;
+        else if (onB)
+            wA = 1.0;
+    }
+    vec4 o = keep ? nr : mix(cB, cA, wA);
+    int rule = keep ? 1 : 0; // debug view 13: which rule drew the pixel
+
+    // a thin thing crossing a flat background (a pole against the sky) is the same in both frames too: not held
+    // when the field's surface is clearly nearer than what both frames have at this place
+    const bool passing = !hole && depth > 1.25 * depth_of(ng.cur, r) && (!prev || depth > 1.25 * depth_of(ng.prev, r));
+    // NG's own, not ps5-mvfg's (the setting pan_fix): the rules below that take this place in the two game frames as
+    // their reference (the hold, rules 3 and 5, the UI rules by the mark) not for such a pixel either. In a fast pan
+    // at a 1440p render a leaf or a post passes right over a still bright-sky place between A and B; that place is
+    // then the same in both frames, and these rules drew the sky over the thing: white specks on foliage, thin posts
+    // broken up. Kept: the warped answer, the sample nearer in time. Only with A's snapshot (FLAG_PREV): without it
+    // `passing` has no A part, and a plain edge against the sky that B already shows there would count as passing
+    const bool passPan = passing && prev;
+    const bool passHold = passPan && (ng.flags & FLAG_PASS_HOLD) != 0u;
+    const bool passLike = passPan && (ng.flags & FLAG_PASS_LIKE) != 0u;
+
+    // --- is this motion this pixel's? (hold.glsl) Not on the HUD: the UI rules below hold that ---
+    bool tHeld = false;
+    if (!keep && !uiA && !uiB && float(p.y) >= 300.0 * K && !on_minimap(c, 40.0, K) && !passHold) {
+        float car_depth;
+        const ivec2 car = car_texel(car_depth);
+        tHeld = held(p, r, qA, qB, cA, cB, visA, visB, m, s, size, car_depth);
+        if (tHeld) {
+            // from the two game frames where the player's car puts the pixel at time t (the shadow follows the car),
+            // crossfaded: the nearer frame alone showed A, A, B, B
+            const vec2 mc = motion_of(ng.cur, car) * s;
+            o = mix(a0, b0, t);
+#if !NG_HDR // (ps5-mvfg: 8-bit buffers only)
+            if (dot(mc, mc) < 4096.0)
+                o = 255.0 * mix(textureLod(older, (c + t * mc) / size, 0.0), textureLod(newer, (c - (1.0 - t) * mc) / size, 0.0), t);
+#endif
+            rule = 10;
+        }
+    }
+
+    // --- pixels the game's vectors do not describe ---
+    const float du = mx3(ad3(a0, b0));
+    const bool same = (ng.flags & FLAG_SAME) != 0u;
+    if (du < 3.0 && moving && !passing && same) {
+        o = (a0 + b0) * 0.5; // the same in both frames while the field says it moves: an overlay, kept in place
+        rule = 2;
+    } else if (visA && visB && !tHeld) {
+        const float dw = mx3(ad3(cA, cB));
+        const vec3 Y = vec3(0.299, 0.587, 0.114);
+        const float lU = dot(mix(a0, b0, t).rgb, Y);
+        const float eA = abs(dot(cA.rgb, Y) - lU), eB = abs(dot(cB.rgb, Y) - lU);
+        // pan_fix 2: rule 3 not for a passing pixel whose two samples see the near thing too (each sample's depth in
+        // its frame clearly nearer than that frame's at this place). Not in the one-texel ring the scatter's nearest-
+        // depth dilation puts around a thin thing: there the field holds the thing but the samples are the ground
+        // around it, and rule 3 keeps a still shadow edge from being carried along the thing's vector
+        const bool passEdge = passPan && (ng.flags & FLAG_PASS_EDGE) != 0u &&
+                              depth_of(ng.prev, ra) > 1.25 * depth_of(ng.prev, r) &&
+                              depth_of(ng.cur, ivec2(qB / s)) > 1.25 * depth_of(ng.cur, r);
+        if (!keep && !passEdge && du < 24.0 && dw > 20.0 && max(eA, eB) > 20.0 && min(eA, eB) < 0.4 * max(eA, eB)) {
+            o = eA < eB ? cA : cB; // a shadow's edge: the sample that agrees with the place
+            rule = 3;
+        } else if (du < 0.25 * dw && du < 24.0 && dw > 48.0 && same) {
+            o = mix(a0, b0, t); // nearly still here while the samples differ much: a shadow that stays on the screen
+            rule = 4;
+        } else if (dw > 40.0 && !keep && !passLike) {
+            o = mx3(ad3(cA, nr)) <= mx3(ad3(cB, nr)) ? cA : cB; // both "visible" but different things: the one like this place
+            rule = 5;
+        }
+    }
+
+#if !NG_HDR // (with 10-bit buffers hdr_hold below does this by the minimap's place)
+    // --- the minimap while it is up (ps5-mvfg's rules 10 and 13): its panel from the nearer game frame (its map moves
+    // under the mark: no rule per pixel tells it from the world); in the strip around it, where the icons on its rim
+    // stick out and slide, a pixel the world's motion does not explain or whose two samples disagree, too. Only while
+    // it is seen up (map_up): with the mark alone (marksOnly) these two rules are not run, as before the HUD check ---
+    if (map_up && on_minimap(c, 0.0, K)) {
+        o = nr;
+        rule = 13;
+    } else if (map_up && mapIn) {
+        const vec4 other = 255.0 * (t < 0.5 ? textureLod(newer, (c - m) / size, 0.0) : textureLod(older, (c + m) / size, 0.0));
+        if (mx3(ad3(nr, other)) > 40.0 || mx3(ad3(cA, cB)) > 40.0) {
+            o = nr;
+            rule = 14;
+        }
+    }
+#endif
+
+    // --- the UI over the generated world ---
+    // A game pixel UI touches is nr = al * U + (1 - al) * W (U the UI's colour, W the world behind it). The generated
+    // frame needs al * U + (1 - al) * G = nr + (1 - al) * (G - W). W is hidden here, but the other game frame shows
+    // that piece of world at c -/+ m with no UI over it; its alpha there is the world's.
+#if NG_HDR
+    if (hdr_hold(c, m, t, size, K, nr, cA, cB, o))
+        rule = 8;
+#else
+    // pan_fix 16: a passing pixel whose two samples are the world on the screen (none read UI) is not held by the
+    // mark at this place: an overexposed sky carries the full mark, and a leaf or post crossing it in a fast pan was
+    // cut off. Real UI with structure at this place (ui_edge_px) still is
+    const bool passUI = passPan && (ng.flags & FLAG_PASS_UI) != 0u && inA && inB && !uiA && !uiB;
+    // first what each rule by the mark asks of this place, then whether it has UI structure (ui_edge_px: 33 reads),
+    // asked once and only where a rule's answer depends on it
+    bool want67 = false; // UI over the generated world (rules 6, 7)
+    vec4 ow = vec4(0.0);
+    if (hudRules && moving && !tHeld && tch(nr.a) && !strip && !mapHold) {
+        const vec2 qo = t < 0.5 ? c - m : c + m;
+        if (all(greaterThanEqual(qo, vec2(0.0))) && all(lessThan(qo, size))) {
+            ow = (t < 0.5 ? textureLod(newer, qo / size, 0.0) : textureLod(older, qo / size, 0.0)) * 255.0;
+            want67 = !off_level(ow.a) && nr.a - ow.a > 40.0;
+        }
+    }
+    const bool stripHold = (strip || mapHold) && nr.a >= UI_A;
+    // UI in both frames at this place (rule 8). Not where the mark is only an overexposed sky or wall and something of
+    // the world crosses it: then neither sample carries the mark, and the world's answer stands
+    const bool both8 = hudRules && moving && a0.a >= UI_A && b0.a >= UI_A && du < 64.0 && !mapIn;
+    // nothing to read the world from (off the screen in the other frame, or under UI there too): UI that touches this
+    // pixel in both frames stays (rule 9). A soft edge: the nearer frame; full mark that changes: if it has structure
+    const bool both9 = hudRules && moving && tch(a0.a) && tch(b0.a) && !mapIn;
+    const bool world_crosses = inA && inB && !uiA && !uiB && max(cA.a, cB.a) < 200.0;
+    const bool askEdge = passUI ? want67 || (!stripHold && (both8 || both9)) :
+                                  !want67 && !stripHold && (both8 ? world_crosses : both9 && nr.a >= UI_A);
+    const bool edge = askEdge && ui_edge_px(p);
+    bool ui_done = false;
+    if (want67 && (!passUI || edge)) {
+        const float al = clamp((nr.a - ow.a) / (255.0 - ow.a), 0.0, 1.0);
+        const bool cleanA = inA && !uiA && !off_level(cA.a), cleanB = inB && !uiB && !off_level(cB.a);
+        if (al > 0.97 || !(cleanA || cleanB)) {
+            o = nr;
+            rule = 6;
+        } else {
+            const vec4 gen = cleanA && cleanB ? mix(cB, cA, wA) : cleanA ? cA : cB;
+            o = vec4(clamp(nr.rgb + (1.0 - al) * (gen.rgb - ow.rgb), vec3(0.0), vec3(255.0)), nr.a);
+            rule = 7;
+        }
+        ui_done = true;
+    }
+    if (ui_done) {
+    } else if (stripHold) {
+        o = nr;
+        rule = 8;
+    } else if (both8) {
+        if ((!world_crosses && !passUI) || edge) {
+            o = nr;
+            rule = 8;
+        }
+    } else if (both9) {
+        if ((nr.a < UI_A && !passUI) || edge) {
+            o = nr;
+            rule = 9;
+        }
+    }
+
+    // --- the exact masks: the UI itself from the nearer game frame, UI that moves with the world where it is at t ---
+    bool drawn = false, gone = false;
+    vec4 drawn_c = vec4(0.0);
+    if (exact && (ui.flags & UI_MOTION) != 0u)
+        drawn = ui_moved(c, t, size, drawn_c, gone);
+    const ivec2 p4 = ivec2(floor(c * ui_scale()));
+    const uint nearMask = t < 0.5 ? ui.maskA : ui.maskB;
+    if (exact && !gone && uim(nearMask, p4)) {
+        o = nr;
+        rule = 11;
+    }
+    if (drawn) {
+        o = drawn_c;
+        rule = 12;
+    }
+#ifdef NG_DEBUG_BUILD
+    // the setting ui_masks 2: the nearer game frame's UI pixels magenta whenever both masks are there (on or not),
+    // moved UI cyan (ps5-mvfg's uimaskdebug)
+    if ((ui.flags & UI_TINT) != 0u && drawn)
+        o.rgb = mix(o.rgb, vec3(0.0, 255.0, 255.0), 0.6);
+    else if ((ui.flags & (UI_TINT | UI_MASKS)) == (UI_TINT | UI_MASKS) && !gone && uim(nearMask, p4))
+        o.rgb = mix(o.rgb, vec3(255.0, 0.0, 255.0), 0.6);
+#endif
+#endif
+    if (rule == 0 && !nearhud && inA && pt.carried && hole)
+        o = seam_feather(o, pt, qB, s, size);
+    o /= 255.0;
+#ifdef NG_DEBUG_BUILD
+    if ((ng.flags & FLAG_VIEW) != 0u) {
+        // red = a hole, green = one frame only (half: A, full: B), blue = neither (half: the farther sample, full:
+        // the game's frame as it is)
+        const uint view = (ng.flags >> 8) & 0xffu; // bits 8..15 (pan_fix's from bit 16)
+        o = vec4(hole ? 1.0 : 0.0, visA == visB ? 0.0 : visA ? 0.5 : 1.0, visA || visB ? 0.0 : keep ? 1.0 : 0.5, 1.0);
+        // 11: why A is not taken. black = it is; grey = off screen; red = A nearer than the field says, yellow = farther;
+        // green = a neighbour of A nearer; blue = A's motion differs; magenta = thrown out for its motion
+        if (view == 11u)
+            o = whyA == 0 ? vec4(0.0, 0.0, 0.0, 1.0) : whyA == 1 ? vec4(0.5, 0.5, 0.5, 1.0) : whyA == 2 ? vec4(1.0, 0.0, 0.0, 1.0) :
+                whyA == 3 ? vec4(1.0, 1.0, 0.0, 1.0) : whyA == 4 ? vec4(0.0, 1.0, 0.0, 1.0) : whyA == 5 ? vec4(0.0, 0.0, 1.0, 1.0) :
+                vec4(1.0, 0.0, 1.0, 1.0);
+        // 12: the field. red, green = its motion (grey = none, 64 render pixels = full); blue = empty 0, filled half, scattered full
+        // 13: the rule that drew the pixel over the game's frame, dimmed. orange = the exit band, red = kept as the game's frame, yellow = still
+        // overlay, green = shadow rules, cyan = both differ, white = held (not this pixel's motion), blue = UI kept, magenta = UI over the generated world
+        // (blue also: 11 the exact masks, 12 UI moved with the world, 13 and 14 the minimap)
+        if (view == 13u)
+            o = vec4(nr.rgb / 255.0 * 0.3, 1.0) + (pt.band && rule == 0 ? vec4(0.7, 0.35, 0.0, 0.0) : rule == 0 ? vec4(0.0) : rule == 1 ? vec4(0.7, 0.0, 0.0, 0.0) : rule == 2 ? vec4(0.7, 0.7, 0.0, 0.0) :
+                rule <= 4 ? vec4(0.0, 0.7, 0.0, 0.0) : rule == 5 ? vec4(0.0, 0.7, 0.7, 0.0) : rule == 10 ? vec4(0.7) : rule == 7 ? vec4(0.7, 0.0, 0.7, 0.0) : vec4(0.0, 0.0, 0.7, 0.0));
+        // 14: the game's mark. grey = the nearer frame's alpha; red = full mark (UI or overexposed), green = in between
+        if (view == 14u)
+            o = nr.a >= UI_A ? vec4(1.0, 0.0, 0.0, 1.0) : tch(nr.a) ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(vec3(nr.a / 255.0), 1.0);
+        if (view == 12u)
+            o = vec4(clamp(0.5 + mr / 128.0, 0.0, 1.0), float(cell_state(field.f[cell * 2u + 1u])) * 0.5, 1.0);
+        // 17: pan_fix's pixels over the nearer frame, dimmed. white = passing with A's snapshot (the field's surface
+        // clearly nearer than what both frames have at this place: the rules by this place leave it to the warp, by
+        // pan_fix's bits), yellow = passing and held all the same (pan_fix's bit 1 off), red = a hole whose B vector is
+        // the sky's no-motion
+        if (view == 17u)
+            o = vec4(nr.rgb / 255.0 * 0.3, 1.0) + (passPan ? (tHeld ? vec4(0.7, 0.7, 0.0, 0.0) : vec4(0.7)) :
+                hole && no_motion(motion_of(ng.cur, r) * s) ? vec4(0.7, 0.0, 0.0, 0.0) : vec4(0.0));
+#if !NG_HDR
+        // 15: the UI masks over the nearer frame, dimmed (only when both are there): red = B's, green = A's, yellow =
+        // both; blue added = opaque UI in the nearer frame's mask
+        // 16: UI motion's tiles (only when this frame has them): grey = no UI, blue = still, yellow = unsure, a MOVING
+        // tile red / green by its motion (64 layer pixels = full), the moved UI drawn white
+        if (view == 15u || view == 16u)
+            o = vec4(nr.rgb / 255.0 * 0.3, 1.0);
+        if (view == 15u && (ui.flags & UI_MASKS) != 0u)
+            o += vec4(uim(ui.maskB, p4) ? 0.7 : 0.0, uim(ui.maskA, p4) ? 0.7 : 0.0, uim(nearMask + MN, p4) ? 0.7 : 0.0, 0.0);
+        if (view == 16u && (ui.flags & UI_MOTION) != 0u) {
+            const uint T = tile_of(p4), st = T == TL_NONE ? TS_NONE : ui_tile_state(T);
+            const vec2 d = st == TS_MOVING ? unpackHalf2x16(uibuf.w[TM_OFF + 2u * T]) : vec2(0.0);
+            o = st == TS_STILL ? vec4(0.0, 0.0, 0.7, 1.0) : st == TS_UNSURE ? vec4(0.7, 0.7, 0.0, 1.0) :
+                st == TS_MOVING ? vec4(clamp(0.5 + d / 128.0, 0.0, 1.0), 0.0, 1.0) : vec4(vec3(0.25), 1.0);
+            if (drawn)
+                o = vec4(1.0);
+        }
+#endif
+#if NG_HDR
+        o.rgb *= HDR_WHITE / 255.0;
+#endif
+    }
+#endif
+    imageStore(dst, p, o);
+}

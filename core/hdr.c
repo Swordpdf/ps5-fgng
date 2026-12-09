@@ -1,0 +1,250 @@
+/* hdr.c - HDR output: the game's frames in 10-bit (2:10:10:10) display buffers.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * With HDR output each pixel of the game's display buffers is one 32-bit word: three 10-bit channels and a 2-bit
+ * alpha, not four bytes. NG's passes read and write those buffers; as 8-bit images they would mix packed words as
+ * bytes (green and yellow frames). So with 10-bit buffers the passes get image descriptors with the 2_10_10_10
+ * format word (gpu/ng_gpu.h NG_FMT_RGB10A2): the GPU decodes each texel on every read, filtered reads too, and
+ * encodes on every write. That is ps5-mvfg's hardware path for FSR3 and LSFG (Sword: lsfg_hdr.inc, format word 50
+ * on 3840 x 2160 images in the 64KB_R_X layout, seen working on a base PS5); his MOTION unpacked the words in the
+ * shader only because his driver took no 10-bit storage image. NG writes its own descriptors.
+ *
+ * Three passes need more than the descriptor, because they tell the game's UI by its 8-bit alpha mark, which a
+ * 2-bit alpha cannot carry: the resolve, the sharpening and the counter have 10-bit variants, the same source files
+ * built with NG_HDR=1 (shaders/{motion,post,probe}/passes.txt). The mix needs none: it only mixes. MOTION's Character
+ * guard is not run with 10-bit buffers (motion.c), as in ps5-mvfg (mvfg.inc guard_dispatch: MOTION's Guard is SDR
+ * only; its last step leaves the game's UI alone by the 8-bit mark).
+ *
+ * When is it 10-bit? ps5-mvfg's rules (mvfg.inc, the poll around its line 1385; the detector mvfg_detect_hdr):
+ *   - the setting `hdr`: 1 = always, 2 = never (his switches hdr / sdr: forced either way, the veto included);
+ *   - else the pixel format the game registered its display buffers with (struct ng_launch attribute[4], his
+ *     reg_shared attr1 +0x20): top byte 0x80 = 8 bits per channel, never 10-bit (the buffer test alone once took SDR
+ *     frames for 10-bit on a base PS5: a flashing yellow wash); 0x81 = 10 bits registered, but a Pro at 13.00
+ *     showed 0x81.. over 8-bit content, so the buffer test decides; anything else = a format the passes cannot read;
+ *   - the buffer test: the top byte of 4096 pixels spread over the game's buffer. 8-bit buffers carry alpha there
+ *     (0xff, or a value the game left); a 10-bit pixel has its 2-bit alpha in the top two bits (opaque: >= 0xc0)
+ *     over six bits of a colour channel, so it varies with the picture. Three answers in a row must agree before
+ *     the path changes (a black or a white screen says nothing).
+ * Stricter than his where NG can afford it: only the 0x81 registration lets the test decide (he also let it decide
+ * with nothing registered; NG's buffers ride on a registration, so there always is one), and the game's buffer is
+ * read only then. Until the test has agreed three times, and in every case it is unsure, NG does what it does with
+ * 8-bit buffers. Not ported: his pause when the test says 10-bit on an 8-bit registration (the game switched HDR
+ * without registering again), and his copy mode for a format the passes cannot read; NG then shows what it shows
+ * today.
+ *
+ * The test reads 256 pixels a frame of the game (16 frames for one answer of 4096), on the game's flip thread.
+ */
+#include "core.h"
+
+extern const uint8_t ng_motion_resolve[], ng_post_sharpen[];
+extern const uint8_t ng_motion_resolve_hdr[], ng_motion_resolve_hdr_end[], ng_post_sharpen_hdr[], ng_post_sharpen_hdr_end[],
+    ng_probe_overlay_hdr[], ng_probe_overlay_hdr_end[];
+
+enum { V_RESOLVE, V_SHARPEN, V_OVERLAY, V_COUNT };
+#define SAMPLES   4096u /* pixels in one answer of the buffer test (ps5-mvfg's) */
+#define PER_FRAME 256u
+#define VOTES     3u    /* answers in a row that must agree before the path changes */
+
+static uint32_t state; /* 0 = not looked at, 1 = the variants are usable, 2 = not usable here */
+static uint32_t code_off[V_COUNT];
+static uint32_t on, votes, sampled, high, full; /* high: top bytes >= 0xc0; full: top bytes 0xff */
+
+static void tables_write(void);
+
+static const struct ngs_header *variant(uint32_t v)
+{
+    return (const struct ngs_header *)(v == V_RESOLVE ? ng_motion_resolve_hdr : v == V_SHARPEN ? ng_post_sharpen_hdr
+                                                                                                : ng_probe_overlay_hdr);
+}
+
+/* The 10-bit variant of a shader shares its tables: every binding the variant has must sit where the 8-bit
+ * shader's does, with the same kind and size */
+static int same_table(const struct ngs_header *sdr, const struct ngs_header *v)
+{
+    for (unsigned b = 0; b < 16; b++) {
+        const struct ngs_binding *x = ng_shader_binding(v, b), *y = ng_shader_binding(sdr, b);
+        if (x && (!y || x->type != y->type || x->stride != y->stride || x->offset != y->offset))
+            return 0;
+    }
+    return 1;
+}
+
+/* once, when the 10-bit path is first wanted: are the variants there, do they fit NG's block, may they use the 8-bit
+ * shaders' tables? Then their code and tables go into place, before any frame uses them (an 8-bit session writes
+ * nothing of this file's). 1 = usable */
+static int usable(void)
+{
+    if (state)
+        return state == 1;
+    state = 2;
+    static const uint8_t *const files[V_COUNT] = { ng_motion_resolve_hdr, ng_post_sharpen_hdr, ng_probe_overlay_hdr };
+    static const uint8_t *const ends[V_COUNT] = { ng_motion_resolve_hdr_end, ng_post_sharpen_hdr_end, ng_probe_overlay_hdr_end };
+    static const uint8_t *const sdr[V_COUNT] = { ng_motion_resolve, ng_post_sharpen, ng_probe_overlay };
+    if (!gpu || g->gpu_bytes < OFF_HDR_END)
+        return 0; /* the GPU block is the small one: no room for the variants */
+    uint32_t at = OFF_HDR_CODE;
+    for (uint32_t v = 0; v < V_COUNT; v++) {
+        const struct ngs_header *sh = variant(v);
+        if (ng_shader_check(files[v], (uint32_t)(ends[v] - files[v])) != 0 || sh->table_bytes > TABLE2_STEP ||
+            sh->address32_hi != shader->address32_hi || !same_table((const struct ngs_header *)sdr[v], sh))
+            return 0;
+        code_off[v] = at;
+        at += (sh->code_bytes + MOTION_CODE_ALIGN - 1) & ~(MOTION_CODE_ALIGN - 1);
+        if (at > OFF_HDR_END)
+            return 0;
+    }
+    for (uint32_t v = 0; v < V_COUNT; v++) {
+        const struct ngs_header *sh = variant(v);
+        copy(gpu + code_off[v], (const uint8_t *)sh + sh->header_bytes, sh->code_bytes);
+        flush(gpu + code_off[v], sh->code_bytes);
+    }
+    state = 1;
+    tables_write();
+    return 1;
+}
+
+/* the buffer test, PER_FRAME pixels at a time: 1 = 10-bit, 0 = 8-bit, -1 = cannot tell, -2 = not done yet.
+ * ps5-mvfg's mvfg_detect_hdr: the same pixels, the same numbers. Not every pixel is opaque: a buffer has spare
+ * rows below the picture, and they stay zero */
+static int buffer_test(void)
+{
+    const uint64_t texels = launch->block_bytes / 4, at = launch->game_buffer[0];
+    if (!at || !texels)
+        return -1;
+    for (uint32_t n = 0; n < PER_FRAME && sampled < SAMPLES; n++, sampled++) {
+        const uint64_t px = ((uint64_t)sampled * 2654435761ull + 12345ull) % texels;
+        const volatile uint8_t *top = (const volatile uint8_t *)(uintptr_t)(at + px * 4 + 3);
+        flush((const void *)top, 1); /* the GPU wrote it: not a line the CPU may still hold */
+        const uint8_t b = *top;
+        high += b >= 0xc0u;
+        full += b == 0xffu;
+    }
+    if (sampled < SAMPLES)
+        return -2;
+    const uint32_t h = high, f = full;
+    sampled = high = full = 0;
+    if (h >= SAMPLES * 19u / 20u && f < SAMPLES * 9u / 10u)
+        return 1;
+    if (f >= SAMPLES * 19u / 20u || h < SAMPLES / 2u)
+        return 0;
+    return -1;
+}
+
+/* once a frame of the game, before anything of NG's for that frame is written: the path for this frame */
+void hdr_poll(void)
+{
+    const uint64_t format = launch->attribute[4];
+    const uint32_t kind = (uint32_t)(format >> 56);
+    const int32_t want = NG_SW(&cfg, hdr);
+    uint32_t why;
+    g->hdr_format = format;
+    if (want == 1 || want == 2) {
+        on = want == 1;
+        why = on ? NG_HDR_FORCED_ON : NG_HDR_FORCED_OFF;
+        votes = 0;
+    } else if (kind == 0x81u) {
+        const int d = buffer_test();
+        if (d != -2) {
+            g->hdr_test = d < 0 ? NG_HDR_TEST_UNSURE : (uint32_t)d;
+            if (d < 0 || (uint32_t)d == on)
+                votes = 0;
+            else if (++votes >= VOTES)
+                on = (uint32_t)d, votes = 0;
+        }
+        why = on ? NG_HDR_TESTED : NG_HDR_UNDECIDED;
+    } else {
+        on = 0, votes = 0;
+        why = kind == 0x80u ? NG_HDR_REGISTERED_8 : format ? NG_HDR_UNREADABLE : NG_HDR_NONE;
+    }
+    if (kind != 0x81u || want) {
+        sampled = high = full = 0; /* a test starts afresh when it is asked again */
+        g->hdr_test = NG_HDR_TEST_NONE;
+    }
+    if (on && !usable()) {
+        on = 0;
+        why = NG_HDR_NO_VARIANTS;
+    }
+    g->hdr_votes = votes;
+    g->hdr_why = why;
+    g->hdr_on = on;
+    g->hdr_frames += on;
+}
+
+uint32_t hdr_format(void)
+{
+    return on ? NG_FMT_RGB10A2 : NG_FMT_RGBA8;
+}
+
+/* the mix's and the counter's tables over 10-bit buffers, next to the 8-bit ones: written when the path is first
+ * used, then whenever show.c's tables_refresh writes those (nothing of NG's is in flight then) */
+void hdr_tables(void)
+{
+    if (state == 1)
+        tables_write();
+}
+
+static void tables_write(void)
+{
+    const struct ngs_header *blend = (const struct ngs_header *)ng_probe_blend;
+    for (uint32_t k = 0; k < 4; k++) /* NG's four scan-out buffers, as show.c's tables_refresh */
+        for (uint32_t c = 0; c < 2 && launch->block_at[ng_launch_shown(k)]; c++) {
+            struct ng_image images[3];
+            const uint64_t at[3] = { launch->game_buffer[1 - c], launch->game_buffer[c], launch->block_at[ng_launch_shown(k)] };
+            for (uint32_t i = 0; i < 3; i++) {
+                ng_image_linear(&images[i], NG_FMT_RGB10A2, COPY_WIDTH, copy_height);
+                images[i].address = at[i];
+            }
+            table2_write(TABLE_HDR + HDR_MIX + k * 2 + c, blend, OFF_UBO3, images, 3);
+            images[0].address = launch->block_at[2]; /* the older frame from the text layer's copy (core/text.c) */
+            table2_write(TABLE_HDR + HDR_MIX_CLEAN + k * 2 + c, blend, OFF_UBO3, images, 3);
+        }
+    const struct ngs_header *o = variant(V_OVERLAY);
+    for (uint32_t c = 0; c < 2 && overlay_shader; c++) { /* as show.c's, with the 10-bit format */
+        uint8_t *const table = gpu + OFF_HDR_TABLE + (HDR_COUNTER + c) * TABLE2_STEP;
+        uint32_t entry[8];
+        struct ng_image shown;
+        ng_image_tiled(&shown, NG_FMT_RGB10A2, shown_w, shown_h);
+        shown.address = launch->game_buffer[c];
+        ng_desc_uniform_buffer(entry, (uint64_t)(uintptr_t)gpu + OFF_UBO4, UBO_BYTES);
+        copy(table + ng_shader_binding(o, 0)->offset, entry, 16);
+        ng_desc_storage_image(entry, &shown);
+        copy(table + ng_shader_binding(o, 1)->offset, entry, 32);
+        ng_desc_uniform_buffer(entry, (uint64_t)(uintptr_t)gpu + OFF_OVERLAY, 16);
+        copy(table + ng_shader_binding(o, 2)->offset, entry, 16);
+        flush(table, TABLE2_STEP);
+    }
+}
+
+/* this frame's runs of show.c on the 10-bit path: the counter's variant and both their tables */
+void hdr_runs(struct run *runs, uint32_t count)
+{
+    if (!on)
+        return;
+    for (uint32_t i = 0; i < count; i++) {
+        if (runs[i].sh == overlay_shader && runs[i].table >= TABLE_OVERLAY && runs[i].table < TABLE_OVERLAY + 2) {
+            runs[i].sh = variant(V_OVERLAY);
+            runs[i].code_at = code_off[V_OVERLAY];
+            runs[i].table = TABLE_HDR + HDR_COUNTER + runs[i].table - TABLE_OVERLAY;
+        } else if (runs[i].code_at == OFF_CODE3 && runs[i].table >= 1 && runs[i].table < 5) { /* the mix, NG buffers 0, 1 */
+            runs[i].table = TABLE_HDR + HDR_MIX + runs[i].table - 1;
+        } else if (runs[i].code_at == OFF_CODE3 && runs[i].table >= TABLE_MIX2 && runs[i].table < TABLE_MIX2 + 4) {
+            runs[i].table = TABLE_HDR + HDR_MIX + 4 + runs[i].table - TABLE_MIX2; /* the mix, NG buffers 2, 3 */
+        } else if (runs[i].code_at == OFF_CODE3 && runs[i].table >= TABLE_MIX_CLEAN && runs[i].table < TABLE_MIX_CLEAN + 8) {
+            runs[i].table = TABLE_HDR + HDR_MIX_CLEAN + runs[i].table - TABLE_MIX_CLEAN; /* the older frame from block 2 */
+        }
+    }
+}
+
+/* the shader a pass of MOTION or POST runs: on the 10-bit path its variant, where it has one */
+void hdr_shader(const struct ngs_header *sdr, const struct ngs_header **sh, uint64_t *code)
+{
+    if (!on)
+        return;
+    const uint32_t v = sdr == (const struct ngs_header *)ng_motion_resolve ? V_RESOLVE
+                       : sdr == (const struct ngs_header *)ng_post_sharpen ? V_SHARPEN
+                                                                            : V_COUNT;
+    if (v == V_COUNT)
+        return;
+    *sh = variant(v);
+    *code = (uint64_t)(uintptr_t)gpu + code_off[v];
+}

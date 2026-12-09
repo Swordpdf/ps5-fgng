@@ -1,0 +1,67 @@
+/* ng_text.h - what the loader and the core share for the text on screen: the stats, the banner, the intro.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * The block lives in the game's spare data with struct ng_shared, NG_TEXT_OFFSET further on: after struct ng_launch
+ * (0x800 .. 0x988) and before struct ng_ui of the UI masks (0xd00), so also clear of struct ng_apply (0xe00) and of the
+ * two game patches' words at 0xf00 .. 0xf90 (common/ng_ui.h).
+ * The loader writes it before the flip hook is set, the stats again each second, and clears its place at the end and
+ * when the hook could not be set, whether or not it went in. The core writes its C fields only into a block the loader
+ * wrote (the magic): else the game's spare data there stays zero for a later attach.
+ *
+ *   L   written by the loader
+ *   C   written by the core
+ */
+#ifndef NG_TEXT_SHARED_H
+#define NG_TEXT_SHARED_H
+
+#include <stdint.h>
+
+#include "ng_apply.h"
+#include "ng_launch.h"
+#include "ng_stats.h"
+#include "ng_ui.h"
+
+#define NG_TEXT_MAGIC  0x31545854474e5350ull /* "PSNGTXT1" */
+#define NG_TEXT_OFFSET 0xc00u               /* from struct ng_shared */
+#define NG_TEXT_HOLD_S 12u                  /* the loader keeps a stopped stage's core at most this long for its banner */
+
+/* what the banner says (core/textinfo.c has the words). Each is shown once a session */
+enum ng_text_banner {
+    NG_BANNER_NONE,
+    NG_BANNER_START,         /* the version, the frame rates and the generator */
+    NG_BANNER_FSR3_MEMORY,   /* FSR3 was chosen, the game had too little memory free: MOTION runs */
+    NG_BANNER_FSR3_4K,       /* FSR3 was chosen, the output is not 4K: MOTION runs */
+    NG_BANNER_FSR3_UNUSABLE, /* FSR3 was chosen, its shaders do not fit: MOTION runs */
+    NG_BANNER_FSR3_HDR,      /* FSR3 was chosen, the output is 10-bit: MOTION runs */
+    NG_BANNER_LSFG,          /* LSFG was chosen, it cannot run (its file refused, memory, 10-bit): MOTION runs */
+    NG_BANNER_NO_MOTION,     /* the game's upscaler is not hooked: the frames are only mixed */
+    NG_BANNER_NO_120HZ,      /* a 120 Hz mode was chosen, the output is not 120 Hz */
+    NG_BANNER_REFUSED,       /* the system took no added frame: frame generation stopped */
+    NG_BANNER_RATE,          /* the system refused the frame rate: frame generation did not start */
+    NG_BANNER_COUNT
+};
+
+struct ng_text {
+    uint64_t magic;            /* L  NG_TEXT_MAGIC; 0 = no block: the core shows no version and no patch counts */
+    char version[32];          /* L  NG's version, ends in 0 */
+    uint32_t patches_on;       /* L  the game's own patches in at this start (applied now or there already) */
+    uint32_t patches_refused;  /* L  ... asked for but not applied */
+    uint32_t xml_on;           /* L  players' XML entries in */
+    uint32_t xml_refused;      /* L */
+    struct ng_stats stats;     /* L  once a second while the core stays */
+    volatile uint32_t hold;    /* C  1 = the stage ended and its banner is on screen: the loader leaves the core in
+                                *    (at most NG_TEXT_HOLD_S), it stops it when this is 0 */
+    volatile uint32_t frames;  /* C  frames the text layer was drawn into */
+    volatile uint32_t skipped; /* C  frames it was left out of: its tables were still in use */
+    volatile uint32_t intro;   /* C  the intro's state: 0 waits, 1 shown, 2 fading, 3 over */
+    volatile uint32_t banner;  /* C  enum ng_text_banner on screen now */
+    volatile uint32_t pad;
+};
+
+_Static_assert(NG_LAUNCH_OFFSET + sizeof(struct ng_launch) <= NG_TEXT_OFFSET, "struct ng_launch runs into struct ng_text");
+_Static_assert(NG_TEXT_OFFSET + sizeof(struct ng_text) <= NG_UI_OFFSET, "struct ng_text runs into struct ng_ui");
+_Static_assert(NG_TEXT_OFFSET + sizeof(struct ng_text) <= NG_APPLY_OFFSET, "struct ng_text runs into struct ng_apply");
+_Static_assert(NG_TEXT_OFFSET + sizeof(struct ng_text) <= NG_SPARE_PATCH_LO || NG_TEXT_OFFSET >= NG_SPARE_PATCH_HI,
+               "struct ng_text runs into the game patches' words");
+
+#endif

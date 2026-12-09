@@ -1,0 +1,96 @@
+/* ng_patch.h - a game's own patches, as data: the table the loader applies at the game's start.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * A patch is a set of lines. Each line has the bytes the game holds as it ships (`was`) and the bytes the patch
+ * puts there (`now`). The loader writes a patch only when every line holds `was` or `now`, and then all of it or
+ * none (loader/patch.c). Addresses are offsets from the game's base, like every address of struct ng_game.
+ *
+ * Which patches a start wants is the game's own rule (`rules` below): the settings, the console model and what
+ * the game's code holds go in, one decision per patch comes out. The loader stays free of game names.
+ */
+#ifndef NG_PATCH_H
+#define NG_PATCH_H
+
+#include <stdint.h>
+#include <sys/types.h>
+
+struct ng_cfg;
+
+#define NG_PATCH_MAX 32 /* patches of one game: its table and the ones its rules make (NG_PATCH_MADE) */
+#define NG_PATCH_MADE 2 /* patches a game's rules make at a start, for bytes that depend on a setting */
+
+struct ng_patch_line {
+    uint32_t at, bytes;
+    const uint8_t *was, *now;
+};
+
+struct ng_patch_def {
+    const char *id;     /* short name, used in status.txt ("patch_<id>=...") */
+    const char *name;   /* for people */
+    const char *credit; /* who made it: kept with the patch, the owner asks them before anything is published */
+    uint8_t group;      /* patches of one group (not 0) are never applied together */
+    uint8_t stock_known; /* 0 = the bytes the game ships at some line are not known yet: always refused */
+    uint16_t lines;
+    const struct ng_patch_line *line;
+};
+
+/* a piece of the game that a player's XML patch may not change, and why */
+struct ng_patch_keep {
+    uint32_t at, bytes;
+    const char *what;
+};
+
+enum { NG_MODEL_UNKNOWN, NG_MODEL_BASE, NG_MODEL_PRO };
+
+/* what the game's rules may look at */
+struct ng_patch_env {
+    const struct ng_cfg *cfg;
+    int model;           /* NG_MODEL_* */
+    long long direct_mib; /* the console's direct memory as the loader reads it */
+    int budget_places;   /* NG's launch lowered the game's GPU budget at this many places (0 = not) */
+    pid_t pid;
+    uint64_t base;       /* where the game's main program is */
+    uint32_t image_end;
+    int (*rd)(pid_t pid, uint64_t at, void *buf, size_t n);
+};
+
+/* What the game's rules decide. Patch i is the table's for i < count, else made[i - count]: a patch whose bytes the
+ * rules make at this start from a setting (the launch render size). Made ones follow the table's and are applied,
+ * refused and listed by the same rules; the game must keep count + NG_PATCH_MADE <= NG_PATCH_MAX */
+struct ng_patch_plan {
+    const struct ng_patch_def *made[NG_PATCH_MADE]; /* NULL = none; the first NULL ends them */
+    uint8_t want[NG_PATCH_MAX];     /* 1 = apply at this start */
+    int8_t needs[NG_PATCH_MAX];     /* index of a patch that must be in (applied or already) first, -1 = none */
+    const char *note[NG_PATCH_MAX]; /* why it is wanted, or why not although asked for (then it shows as refused) */
+    char summary[192];              /* one line: console, upscaler, graphics */
+};
+
+struct ng_patch_set {
+    const char *title_id, *version; /* the same as the game's struct ng_game */
+    const struct ng_patch_def *patch;
+    unsigned count;
+    void (*rules)(const struct ng_patch_set *set, const struct ng_patch_env *env, struct ng_patch_plan *plan);
+
+    /* players' XML patches (the PS Patch System's format) */
+    uint32_t xml_base;               /* an XML address is the offset plus this */
+    const char *xml_elf;             /* the program the entries must name ("eboot.bin") */
+    const struct ng_patch_keep *keep; /* besides NG's own hooks, which the loader knows from struct ng_game */
+    unsigned keep_count;
+    const uint32_t *blocked;          /* entries writing a byte here set what NG sets itself (frame rate, sizes) */
+    unsigned blocked_count;
+    const char *blocked_why;
+    uint32_t crash_at, crash_bytes;   /* entries touching this are known to crash the game with frame generation */
+    const char *crash_why;
+    /* the game's code is this version's: FNV-1a 64 of each piece, as the game ships it */
+    const struct ng_patch_keep *print;
+    const uint64_t *print_sum;
+    unsigned print_count;
+};
+
+extern const struct ng_patch_set *const ng_patch_sets[];
+extern const unsigned ng_patch_set_count;
+
+/* index of a patch by id, -1 when the table has none */
+int ng_patch_find(const struct ng_patch_set *set, const char *id);
+
+#endif

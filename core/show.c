@@ -1,0 +1,511 @@
+/* show.c - the stage that shows NG's own frames: its setup, the pacing, the flip of the added frame.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * The tests this stage passes first (the copy, the tile test, the frame time) are in tests.c.
+ */
+#include "core.h"
+
+/* --- M2b and M2c: NG's own frames on screen ---
+ * NG's launch blocks: 0, 1, 4 and 5 are registered scan-out buffers, 2 and 3 are plain memory.
+ *
+ * M2b, the test: a pattern goes from block 2 to block 3 on the GPU and every word is compared. The copy is exact,
+ * or nothing is ever shown. (On the console the game's frame was also shown from NG's buffers this way for 600
+ * flips, 2026-12-09; that stage is done and gone.)
+ *
+ * M2c, one extra frame between two frames of the game. Before the game's own flip packet NG puts: the mix of the
+ * game's last two frames into block 0 or 1, and a flip of that block. So one frame of the game gives two flips,
+ * in order: the mix, then the game's frame, each for one frame of the display (flip rate 0; two on a 120 Hz output
+ * in mode 0: show_rate). The game's two
+ * buffers are used as the game expects; NG's two take turns, so none is written while it is on screen as long as
+ * fewer than three flips wait in the system - the game's thread waits a display frame when more pile up
+ * (the setting `queue`). With the flip rate at 0 the game does not hold its own frame rate: that wait does.
+ * With `stay` the stage runs until the loader's stop; the setting `enabled` pauses it and brings it back.
+ * The mix is no generated frame: it proves the path. MOTION takes its place in M3. */
+struct ng_launch *launch;
+const struct ngs_header *copy_shader, *overlay_shader;
+static const struct ngs_header *blend_shader;
+uint32_t copy_height, shown_w, shown_h, overlay_ok, mix_base, rate_set, copy_progress_at;
+uint64_t rate_handle; /* the display handle rate_set belongs to */
+static uint32_t refused, launch_seen, display_ok;
+static uint32_t ui_told; /* the registration core/ui.c was last told of (ui_remade) */
+static uint32_t show_mode; /* the setting `mode` when the stage started: modes apply at the start */
+static uint32_t unlocked;  /* Unlocked (mode 3) when the core first showed: no stage for the core's life (show_unlocked) */
+static uint32_t show_hold; /* vblanks each flip is held by the flip rate show_rate gave: 1 or 2 (the hitch aim) */
+static uint32_t turn; /* flips of NG's buffers so far: they take turns */
+uint64_t show_t0;
+static uint64_t show_t1;
+
+/* a block as plain rows of COPY_WIDTH texels: every byte of it, whatever layout the bytes really have */
+struct ng_image block_rows(uint64_t address)
+{
+    struct ng_image image;
+    ng_image_linear(&image, NG_FMT_RGBA8, COPY_WIDTH, copy_height);
+    image.address = address;
+    return image;
+}
+
+/* the mix's table for NG buffer k (0..3) and the game's newer buffer c; clean: the older frame is the text layer's
+ * copy in block 2 (core/text.c), not the game's other buffer */
+static uint32_t mix_table(uint32_t k, uint32_t c, int clean)
+{
+    return clean ? TABLE_MIX_CLEAN + k * 2 + c : k < 2 ? 1 + k * 2 + c : TABLE_MIX2 + (k - 2) * 2 + c;
+}
+_Static_assert(OFF_TABLE2 + (TABLE_MIX_CLEAN + 8) * TABLE2_STEP <= OFF_CODE, "the stage's tables run into the probe's code");
+
+/* the game's scan-out pixel format (the registration's attribute at +0x20) is one the mix and the passes read and
+ * write: 32-bit texels: top byte 0x80 (8 bits a channel) or 0x81 (10-bit, core/hdr.c; ps5-mvfg also saw 0x81 on a Pro in
+ * SDR). 0xc0 is 16-bit float: not ours */
+static int format_fits(uint64_t format)
+{
+    return format >> 56 == 0x80u || format >> 56 == 0x81u;
+}
+
+/* the game's scan-out buffers as registered are what NG reads: block_bytes each in the display's layout, a format
+ * it knows. Else the mix would read past a smaller buffer */
+static int display_fits(const struct ng_launch *l, struct ng_image *tiled)
+{
+    const uint32_t w = (uint32_t)(l->attribute[1] >> 32), h = (uint32_t)l->attribute[2];
+    return w && h && ng_image_tiled(tiled, NG_FMT_RGBA8, w, h) == 0 && tiled->bytes == l->block_bytes &&
+           format_fits(l->attribute[4]);
+}
+
+/* the tables of the mix follow the game's buffers as last registered: [NG buffer k][the game's newer one c] */
+void tables_refresh(void)
+{
+    struct ng_image tiled;
+    display_ok = (uint32_t)display_fits(launch, &tiled); /* a later registration may not fit: show() skips then */
+    for (uint32_t k = 0; k < 4; k++)
+        for (uint32_t c = 0; c < 2 && launch->block_at[ng_launch_shown(k)]; c++)
+            for (int clean = 0; clean < 2; clean++) {
+                const struct ng_image images[3] = { block_rows(clean ? launch->block_at[2] : launch->game_buffer[1 - c]),
+                                                    block_rows(launch->game_buffer[c]), block_rows(launch->block_at[ng_launch_shown(k)]) };
+                table2_write(mix_table(k, c, clean), blend_shader, OFF_UBO3, images, 3);
+            }
+    for (uint32_t c = 0; c < 2 && overlay_shader; c++) { /* the counter, into the game's buffer c in the display's layout */
+        struct ng_image shown;
+        uint8_t *const table = gpu + OFF_TABLE2 + (TABLE_OVERLAY + c) * TABLE2_STEP;
+        uint32_t entry[8];
+        ng_image_tiled(&shown, NG_FMT_RGBA8, shown_w, shown_h);
+        shown.address = launch->game_buffer[c];
+        ng_desc_uniform_buffer(entry, (uint64_t)(uintptr_t)gpu + OFF_UBO4, UBO_BYTES);
+        copy(table + ng_shader_binding(overlay_shader, 0)->offset, entry, 16);
+        ng_desc_storage_image(entry, &shown);
+        copy(table + ng_shader_binding(overlay_shader, 1)->offset, entry, 32);
+        ng_desc_uniform_buffer(entry, (uint64_t)(uintptr_t)gpu + OFF_OVERLAY, 16);
+        copy(table + ng_shader_binding(overlay_shader, 2)->offset, entry, 16);
+        flush(table, TABLE2_STEP);
+    }
+    hdr_tables(); /* the same for 10-bit buffers (core/hdr.c) */
+    launch_seen = launch->expand_calls;
+}
+
+/* a shader of this stage: every binding there, of the right kind, and its table and code fit */
+static int stage_shader(const uint8_t *file, uint32_t file_bytes, uint32_t images, uint32_t code_room)
+{
+    const struct ngs_header *sh = (const struct ngs_header *)file;
+    const int checked = ng_shader_check(file, file_bytes);
+    if (checked != 0)
+        return checked;
+    const struct ngs_binding *b = ng_shader_binding(sh, 0);
+    if (!b || b->stride != 16 || sh->table_bytes > TABLE2_STEP || sh->code_bytes > code_room ||
+        sh->address32_hi != shader->address32_hi)
+        return -100;
+    for (uint32_t i = 1; i <= images; i++) {
+        b = ng_shader_binding(sh, i);
+        if (!b || b->stride != 32)
+            return -100;
+    }
+    return 0;
+}
+
+/* called once from the entry; leaves `launch` 0 when the stage cannot run */
+void copy_setup(struct ng_shared *s)
+{
+    struct ng_launch *l = (struct ng_launch *)(uintptr_t)s->launch_at;
+    s->copy = NG_COPY_NONE;
+    if (!l || l->magic != NG_LAUNCH_MAGIC || l->blocks < 4 || !l->expanded || l->game_count != 2)
+        return;
+    s->copy = NG_COPY_UNFIT;
+    s->copy_detail = stage_shader(ng_probe_copy, (uint32_t)(ng_probe_copy_end - ng_probe_copy), 2, OFF_CODE3 - OFF_CODE2);
+    if (s->copy_detail != 0)
+        return;
+    s->copy_detail = stage_shader(ng_probe_blend, (uint32_t)(ng_probe_blend_end - ng_probe_blend), 3, OFF_CODE4 - OFF_CODE3);
+    if (s->copy_detail != 0)
+        return;
+    s->copy_detail = -101;
+    const uint64_t texels = l->block_bytes / 4;
+    struct ng_image image;
+    if (l->block_bytes % (COPY_WIDTH * 4) || s->gpu_bytes < OFF_IMAGE ||
+        ng_image_linear(&image, NG_FMT_RGBA8, COPY_WIDTH, (uint32_t)(texels / COPY_WIDTH)) != 0 ||
+        image.pitch != COPY_WIDTH || image.bytes != l->block_bytes)
+        return;
+    s->copy_detail = -102; /* the game's scan-out buffers: another size or pixel format than the mix reads */
+    struct ng_image tiled;
+    if (!display_fits(l, &tiled))
+        return;
+    s->copy_detail = -110;
+    if (!s->fn_set_flip_rate || !s->fn_wait_vblank || !s->fn_flip_status)
+        return;
+    copy_shader = (const struct ngs_header *)ng_probe_copy;
+    blend_shader = (const struct ngs_header *)ng_probe_blend;
+    copy_height = (uint32_t)(texels / COPY_WIDTH);
+    launch = l;
+    copy(gpu + OFF_CODE2, (const uint8_t *)copy_shader + copy_shader->header_bytes, copy_shader->code_bytes);
+    flush(gpu + OFF_CODE2, copy_shader->code_bytes);
+    copy(gpu + OFF_CODE3, (const uint8_t *)blend_shader + blend_shader->header_bytes, blend_shader->code_bytes);
+    flush(gpu + OFF_CODE3, blend_shader->code_bytes);
+    stage_block(OFF_UBO2, COPY_WIDTH, copy_height, 0.0f);
+    stage_block(OFF_UBO3, COPY_WIDTH, copy_height, 0.5f); /* half way between the two frames */
+    *(volatile uint64_t *)(gpu + OFF_FENCE2) = 0;
+    *(volatile uint64_t *)(gpu + OFF_DONE2) = 0;
+    flush(gpu + OFF_FENCE2, 0x80);
+    const struct ng_image test[2] = { block_rows(l->block_at[2]), block_rows(l->block_at[3]) };
+    table2_write(0, copy_shader, OFF_UBO2, test, 2);
+    /* the tile test: the shown size as the game registered it, in the display's layout over the same bytes */
+    const uint32_t w = (uint32_t)(l->attribute[1] >> 32), h = (uint32_t)l->attribute[2];
+    struct ng_image plain; /* the source: the same size as plain rows, at the start of block 2 */
+    if (ng_image_linear(&plain, NG_FMT_RGBA8, w, h) == 0 && plain.pitch == w && plain.bytes <= l->block_bytes) {
+        tiled.address = l->block_at[3];
+        plain.address = l->block_at[2];
+        const struct ng_image images[2] = { plain, tiled };
+        table2_write(TABLE_TILE, copy_shader, OFF_UBO4, images, 2);
+        stage_block(OFF_UBO4, w, h, 0.0f);
+        shown_w = w, shown_h = h;
+        const struct ngs_header *o = (const struct ngs_header *)ng_probe_overlay;
+        const struct ngs_binding *b0 = ng_shader_binding(o, 0), *b1 = ng_shader_binding(o, 1), *b2 = ng_shader_binding(o, 2);
+        overlay_ok = ng_shader_check(ng_probe_overlay, (uint32_t)(ng_probe_overlay_end - ng_probe_overlay)) == 0 && b0 &&
+                     b1 && b2 && b0->stride == 16 && b1->stride == 32 && b2->stride == 16 && o->table_bytes <= TABLE2_STEP &&
+                     o->code_bytes <= OFF_IMAGE - OFF_CODE4 && o->address32_hi == shader->address32_hi;
+    }
+    tables_refresh();
+    s->copy = NG_COPY_NONE;
+    s->copy_detail = 0;
+}
+
+/* The flip rate while NG shows, from the setting `mode` as the stage starts. ps5-mvfg's g_hold2: 30 to 60 on a
+ * 120 Hz output holds each flip 2 vblanks (rate 1), so the added frame and the game's each stay 16.7 ms. Else each
+ * flip one vblank (rate 0). Unlocked chosen while frames are added waits for the next start: 30 to 60 until then */
+int32_t show_rate(uint64_t handle)
+{
+    const int32_t m = NG_SW(&cfg, mode);
+    show_mode = (uint32_t)(m == 3 ? 0 : m);
+    rate_handle = handle;
+    const uint64_t v = g->vblank_ticks;
+    const int hz120 = v && v * 115 < g->tsc_hz && v * 125 > g->tsc_hz; /* 115 to 125 Hz only, as ps5-mvfg: at 100 Hz 4 vblanks are 25 FPS */
+    const int32_t rate = !unlocked && show_mode == 0 && hz120 ? 1 : 0;
+    show_hold = (uint32_t)rate + 1;
+    return rate;
+}
+
+/* The first flip rate of the core's life (tests.c, once the frame time is measured): there the mode Unlocked is
+ * decided, for the core's life. Returns the rate; show_unlocked() says which way it went */
+int32_t show_first_rate(uint64_t handle)
+{
+    unlocked = NG_SW(&cfg, mode) == 3;
+    return show_rate(handle);
+}
+
+int show_unlocked(void)
+{
+    return unlocked != 0;
+}
+
+/* Unlocked (mode 3), ps5-mvfg's UNLOCKED: his fps-unlock with no generated frame (gens0), so his module flips the
+ * game's own frames at flip rate 0. The launch lifted the frame limit (loader/inject.c); here the game's own flips go
+ * as they are, at flip rate 0 while `enabled` is 1, so the game runs as fast as it can up to the display's rate. At
+ * `enabled` 0 and at the stop the game's own rate is back. While NG's rate holds, g->gpu_busy stays 1: the stub then
+ * leaves the core in at the stop, and this puts the rate back first. The game's frames passed are counted in
+ * show_flips: what makes the start a good one (loader/life.c) */
+static void unlocked_flip(uint64_t handle, int ours)
+{
+    const int on = NG_SW(&cfg, enabled) && !g->stop;
+    if (ours)
+        flip_status(handle); /* the loader's rates come from it */
+    if (on && ours && !rate_set && ((rate_fn)g->fn_set_flip_rate)((int32_t)handle, 0) == 0) {
+        rate_set = 1, rate_handle = handle;
+        g->gpu_busy = 1;
+    } else if (!on && rate_set) {
+        rate_back();
+        g->gpu_busy = (uint32_t)text_side_busy();
+    }
+    if (rate_set && ours)
+        g->show_flips++;
+}
+
+/* the game's flip rate as it was before NG changed it; also from fail(), so a failed core leaves none behind */
+void rate_back(void)
+{
+    if (rate_set) {
+        g->rate_restore_rc = ((rate_fn)g->fn_set_flip_rate)((int32_t)rate_handle, g->rate_restore);
+        rate_set = 0;
+    }
+}
+
+/* the system's flip status into the shared block; returns how many flips wait to be shown */
+uint32_t flip_status(uint64_t handle)
+{
+    uint64_t *const st = (uint64_t *)(uintptr_t)g->flip_status;
+    g->flip_status_rc = ((flip_status_fn)g->fn_flip_status)((int32_t)handle, st);
+    return g->flip_status_rc == 0 ? (uint32_t)(st[6] >> 32) : 0;
+}
+
+static uint32_t draining; /* flips since the snapshots were stopped for the stage's end; 0 = not ending */
+
+/* the end of the stage, whatever the reason: the game's flip rate is as it was, nothing of NG is in flight */
+static void show_end(uint64_t handle, uint32_t how)
+{
+    motion_end();
+    lsfg_end(); /* a read of lsfg.ngp still going: closed, its memory back */
+    rate_back();
+    flip_status(handle);
+    g->shown_end = g->flip_status[0];
+    if (g->show_flips > 1)
+        g->double_ticks = (show_t1 - show_t0) / (g->show_flips - 1);
+    g->gpu_busy = 0;
+    g->copy = how;
+}
+
+/* --- the generator of the added frames: MOTION, FSR3, LSFG, or none (the mix) --- */
+
+int32_t generator_setting(void)
+{
+    const int32_t s = NG_SW(&cfg, generator);
+    return s == 2 && lsfg_absent() ? 0 : s; /* LSFG without its file: generator 0 exactly */
+}
+
+static uint32_t gen_last[4]; /* per GEN_*: the stage (show_flips) of the last frame its passes were put in */
+static uint32_t gen_drain;   /* flips since the holder's snapshots stopped for a switch; 0 = no switch going on */
+
+static int gen_holds(uint32_t gen)
+{
+    return gen == GEN_MOTION ? motion_holds() : gen == GEN_FSR3 ? fsr3_holds() : gen == GEN_LSFG ? lsfg_holds() : 0;
+}
+
+/* Which generator's passes run this frame (GEN_MIX: none); *made: they make its added frames (else the mix is shown;
+ * LSFG's first frames only fill its history). In this order:
+ *   wanted   the setting `generator` (live: show() copies the settings each frame; 2 without lsfg.ngp is 0). FSR3 and
+ *            LSFG have no 10-bit path: MOTION with 10-bit frames. Either of them that cannot run here: MOTION
+ *   memory   one generator holds work memory at a time (struct ng_shared motion_*: the stub gives it back at the stop).
+ *            When another is wanted, or what the holder holds does not fit this frame (two added frames asked, LSFG at
+ *            a new size), the holder's snapshots stop (motion_end), the mix is shown until the render thread's last
+ *            snapshot ran (MOTION_DRAIN flips) and the GPU finished the holder's last passes; then its memory goes back
+ *            and the wanted one starts
+ *   asked    only the wanted one; MOTION also when FSR3 or LSFG found right now that it cannot run */
+static uint32_t gen_pick(const uint32_t *blocks, uint32_t added, uint32_t index, uint32_t sent, uint32_t finished, int *made)
+{
+    const int idle = sent == finished;
+    const int ten_bit = g->hdr_on || (g->hdr_format >> 56) == 0x81;
+    const int32_t setting = generator_setting();
+    if (setting != 1)
+        fsr3_unchosen();
+    if (setting != 2)
+        lsfg_unchosen();
+    const uint32_t want = ten_bit || (setting == 1 && fsr3_fallback()) || (setting == 2 && lsfg_fallback()) ? GEN_MOTION
+                          : setting == 1 ? GEN_FSR3 : setting == 2 ? GEN_LSFG : GEN_MOTION;
+    *made = 0;
+    uint32_t holder = GEN_MIX;
+    for (uint32_t gen = GEN_MOTION; gen <= GEN_LSFG; gen++)
+        holder = gen_holds(gen) ? gen : holder;
+    const int fits = holder == GEN_FSR3 ? fsr3_fits(added) : holder == GEN_LSFG ? lsfg_fits(added) : 1;
+    if (holder != GEN_MIX && (holder != want || !fits)) {
+        if (!gen_drain)
+            gen_drain = motion_end() ? 1 : MOTION_DRAIN + 1; /* no snapshot was on: none can be left to run */
+        else if (gen_drain <= MOTION_DRAIN)
+            gen_drain++;
+        if (gen_drain <= MOTION_DRAIN || (int32_t)(finished - gen_last[holder]) < 0)
+            return GEN_MIX;
+        if (holder == GEN_MOTION)
+            motion_drop();
+        else if (holder == GEN_FSR3)
+            fsr3_drop();
+        else
+            lsfg_drop();
+    }
+    gen_drain = 0;
+    if (want == GEN_FSR3 && fsr3_ready(blocks, added, index, idle))
+        return *made = 1, GEN_FSR3;
+    if (want == GEN_LSFG) {
+        const int r = lsfg_ready(blocks, added, index, idle);
+        if (r)
+            return *made = r == 1, GEN_LSFG;
+    }
+    const int motion = want == GEN_MOTION || (want == GEN_FSR3 && fsr3_fallback()) || (want == GEN_LSFG && lsfg_fallback());
+    if (motion && motion_ready(blocks, added, index, idle))
+        return *made = 1, GEN_MOTION;
+    return GEN_MIX;
+}
+
+/* the passes gen_pick planned. 0, or fail() was called */
+static int gen_emit(struct cb_head *cb, uint32_t gen)
+{
+    return gen == GEN_MOTION ? motion_emit(cb) : gen == GEN_FSR3 ? fsr3_emit(cb) : gen == GEN_LSFG ? lsfg_emit(cb) : 0;
+}
+
+void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, uint64_t f, uint32_t now)
+{
+    struct cb_head *const cb = (struct cb_head *)(uintptr_t)a;
+    const uint32_t words = (uint32_t)(launch->block_bytes / 4);
+    flush(gpu + OFF_DONE2, 4);
+    const uint32_t done = *(volatile uint32_t *)(gpu + OFF_DONE2);
+    if (g->cfg_set)
+        copy(&cfg, (const void *)&g->cfg, sizeof cfg); /* the loader may have written new settings */
+
+    if (g->copy == NG_COPY_NONE) {
+        copy_test_send(cb, words, now);
+        return;
+    }
+    if (g->copy == NG_COPY_TEST_SENT) {
+        copy_test_check(cb, words, done, now);
+        return;
+    }
+    if (g->copy == NG_COPY_TILE_SENT) {
+        tile_test_check(words, done, now);
+        return;
+    }
+    const int ours = display_ok && launch->expanded && handle == launch->handle && index < 2 && launch->game_buffer[index];
+    if (handle == launch->handle && index < 2)
+        text_renewed((uint32_t)index); /* the game drew this buffer anew: no text of NG's in it now */
+    if (g->copy == NG_COPY_MEASURE) {
+        frame_time_measure(handle, now, ours);
+        return;
+    }
+    if (unlocked) {
+        unlocked_flip(handle, ours);
+        text_side(cb, (uint32_t)index, ours, now); /* the text layer on the game's frames, as while paused */
+        return;
+    }
+    if (g->copy == NG_COPY_PAUSED && ours)
+        flip_status(handle); /* the loader's rates come from it */
+    if (g->copy == NG_COPY_PAUSED && ours && NG_SW(&cfg, enabled) && !g->stop &&
+        ((rate_fn)g->fn_set_flip_rate)((int32_t)handle, show_rate(handle)) == 0) {
+        rate_set = 1;
+        copy_progress_at = now;
+        g->gpu_busy = 1;
+        g->copy = NG_COPY_SHOWING;
+    }
+    if (g->copy != NG_COPY_SHOWING) {
+        text_side(cb, (uint32_t)index, ours, now); /* the text layer stays on the game's frames (core/text.c) */
+        return;
+    }
+
+    /* showing: the tests took the values up to mix_base, mix n carries n + mix_base */
+    const uint32_t sent = g->show_flips, finished = done - mix_base;
+    if (finished != g->show_done) {
+        g->show_done = finished;
+        copy_progress_at = now;
+        const volatile uint32_t *peek = (const volatile uint32_t *)(uintptr_t)launch->block_at[0];
+        for (int i = 0; i < 4; i++)
+            g->show_peek[i] = peek[i];
+    }
+#ifdef NG_DEBUG_BUILD
+    capture_check(done);
+#endif
+    if (sent - finished > g->show_lag_max)
+        g->show_lag_max = sent - finished;
+    if (sent != finished && now - copy_progress_at > COPY_TIMEOUT) {
+        g->gpu_keep = 1;
+        show_end(handle, NG_COPY_STALLED);
+        return;
+    }
+    const int off = g->stay && !NG_SW(&cfg, enabled);
+    if (g->stop || refused || off || (!g->stay && sent >= SHOW_FLIPS)) {
+        if (sent != finished)
+            return;
+        /* The snapshots sit in the game's own command buffers, and no marker of NG's tells when the GPU has run the
+         * last of them. So they stop first, and the stage ends some of the game's frames later: until then NG's GPU
+         * memory stays (on the console, 0.4.1: given back at once, the game ended with the stop). */
+        if (!draining && motion_end())
+            draining = 1;
+        if (draining && draining++ <= MOTION_DRAIN)
+            return;
+        draining = 0;
+        show_end(handle, refused ? NG_COPY_REFUSED : off && !g->stop ? NG_COPY_PAUSED : NG_COPY_DONE);
+        return;
+    }
+    if (launch->expand_calls != launch_seen) {
+        /* the game's UI layer may be made anew with its display buffers: not read again until the loader names it
+         * anew (core/ui.c). Once a registration, at once, before anything of this flip is planned */
+        if (launch->expand_calls != ui_told) {
+            ui_told = launch->expand_calls;
+            ui_remade();
+        }
+        if (sent != finished)
+            return; /* the game registered anew: the tables change once nothing of NG is in flight */
+        tables_refresh();
+    }
+    if (!ours) {
+        g->show_skipped++;
+        return;
+    }
+    /* Every ring of tables has FRAME_RING places and this frame would write the place of the frame FRAME_RING before
+     * it: with that frame still on the GPU (its end marker not back), this frame of the game is shown as it is, and
+     * nothing of NG's is written (core.h FRAME_RING). The text layer is left out too, on purpose: text_side works
+     * only for the states without a stage (core/text.c), and in this one the text goes in through text_emit, after
+     * the generator, with the copy of the game's buffer that text_older names; the frames still on the GPU read
+     * that buffer, so drawing into it now would put NG's text into what they read */
+    if (sent - finished >= FRAME_RING) {
+        g->ring_full++;
+        return;
+    }
+    uint32_t waiting = flip_status(handle);
+    for (uint32_t i = 0; i < PACE_MAX && waiting > g->queue_base + (uint32_t)NG_SW(&cfg, queue); i++) {
+        ((wait_fn)g->fn_wait_vblank)((int32_t)handle);
+        g->pace_waits++;
+        waiting = flip_status(handle);
+    }
+    if (waiting > g->queue_max)
+        g->queue_max = waiting;
+    /* NG's buffers take turns. With four of them and 120 Hz output, the mode "40 to 120" adds two frames to each
+     * of the game's; anything else adds one. A buffer comes round again after two frames of the game at the
+     * earliest, so it is not written while it is on screen */
+    const uint32_t have = ng_launch_shown_count(launch->display_want, launch->blocks);
+    /* 120 Hz by what was measured (a display frame under 10 ms), not by the answer to NG's request: the output may
+     * have been 120 Hz before */
+    const int fast = g->tsc_hz && g->vblank_ticks && g->vblank_ticks * 100 < g->tsc_hz;
+    const uint32_t added = show_mode == 1 && have >= 4 && fast ? 2 : 1;
+    uint32_t buffer[2], block[2];
+    for (uint32_t j = 0; j < added; j++) {
+        buffer[j] = (turn + j) % (have >= 4 ? 4 : 2);
+        block[j] = ng_launch_shown(buffer[j]);
+    }
+    const uint32_t k = buffer[0]; /* the mix: the first of the turn too, never a buffer the frame before flipped */
+    hdr_poll(); /* 8-bit or 10-bit buffers: for everything of this frame (core/hdr.c) */
+    /* the counter's numbers (counter.c); the text layer draws them after the generator, into every frame shown */
+    const int counter = overlay_shader && g->tsc_hz && NG_SW(&cfg, fps_counter);
+    struct run runs[3];
+    uint32_t n = 0;
+#ifdef NG_DEBUG_BUILD
+    n += (uint32_t)capture_run(&runs[n], (uint32_t)index, sent + 1 + mix_base); /* before the text is drawn */
+#endif
+    /* the added frames: the generator's passes after NG's other work of this frame (gen_pick), or the mix */
+    int made;
+    const uint32_t gen = gen_pick(block, added, (uint32_t)index, sent, finished, &made);
+    if (!made)
+        runs[n++] = (struct run){ blend_shader, OFF_CODE3, mix_table(k, (uint32_t)index, text_older_is_copy((uint32_t)index)),
+                                  COPY_WIDTH, copy_height };
+    hdr_runs(runs, n);
+    /* this frame's time stamp: one for the text layer's frame time graph, the counter and the hitch recorder */
+    show_t1 = ticks();
+    if (post_emit(cb, (uint32_t)index) != 0 || stage_emit_begin(cb, runs, n, sent + 1 + mix_base) != 0 || gen_emit(cb, gen) != 0 ||
+        text_emit(cb, (uint32_t)index, block, made ? added : 1, made ? gen : GEN_MIX, show_t1) != 0 ||
+        stage_emit_end(cb, sent + 1 + mix_base) != 0)
+        return;
+    gen_last[gen] = sent + 1;
+    const int motion = made; /* the generator's added frames are shown, else the mix */
+    if (!motion)
+        g->mix_frames++;
+    g->fps[3] = (uint32_t)counter;
+    g->show_flips = sent + 1;
+    if (counter)
+        counter_update(show_t1);
+    if (!sent)
+        show_t0 = show_t1;
+    for (uint32_t j = 0; j < (motion ? added : 1) && !refused; j++) {
+        if (((flip_fn)g->fn_flip)(a, handle, (uint64_t)launch->first_index + (motion ? buffer[j] : k), d, e, f))
+            g->extra_flips++, turn++;
+        else
+            refused = 1; /* the passes still run; the stage ends when their marker is back */
+    }
+    g->added_per_frame = motion ? added : 1;
+    hitch_note(show_t1, motion ? gen : GEN_MIX, sent - finished, show_hold); /* core/hitch.c */
+}

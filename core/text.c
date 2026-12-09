@@ -1,0 +1,400 @@
+/* text.c - the text layer on the GPU: the frame rates, the stats, the graph, the banner and the intro (what they say:
+ * core/textinfo.c), drawn by one compute pass (shaders/text/text) into every frame that is shown.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Each frame a draft grid is filled in the core's memory (core/textgrid.c). When it differs from the grid the GPU
+ * reads, it goes into the other of two grids in NG's GPU block, once no frame in flight reads that one (its end
+ * marker is back); the frames in flight keep theirs, so a change never shows half done. The pass covers only the
+ * part of the frame that has anything.
+ *
+ * While the stage shows added frames the pass runs after the generator, into each frame shown: the added ones (MOTION,
+ * FSR3, LSFG or the mix) and the game's own, so nothing flickers and the generator read the game's newer frame before the
+ * text was in it. The game's frame keeps the text while it is on screen, and it is still on screen when it is the
+ * older frame of the next added ones. So before the text goes into it, the game's frame is copied as it is into block
+ * 2 (one pass of shaders/probe/copy over its bytes, any pixel format), and the next frame's generators read that copy
+ * as the older frame (text_older): MOTION's resolve and the Guard, FSR3's resolve, LSFG's generate, the mix, 8-bit
+ * and 10-bit alike. (LSFG's other passes read the newer frame only, before the text goes into it.)
+ * Neither of their two frames has NG's text then, so no rule of theirs (the UI mark, the exact masks of the game's UI
+ * layer, core/ui.c, which do not have NG's text either) has to know it, nothing of it is carried or mixed into an
+ * added frame, and each frame shown has the text exactly once. This is ps5-mvfg's way too: its overlays went into a
+ * copy of the frame, never into what the generator reads (menu.inc, the present thread's frame_copy). Without the
+ * copy (a debug capture holds block 2) the generators read the game's own buffer, text and all, for that frame; the
+ * 8-bit pass marks its pixels as UI (alpha 255) for that case. While the stage is paused, or after the system refused
+ * it (the banner says why), the pass runs into the game's frames alone; then this file owns g->gpu_busy.
+ *
+ * It never draws before the tile test proved the display's layout (overlay_shader), into a frame under 1920 wide, into
+ * a registration of another size than the tested one, or into 10-bit frames NG has not taken as 10-bit (then the
+ * 10-bit variant shaders/text/text_hdr runs). With nothing to show (fps_counter 0, the intro and the banners over)
+ * nothing of this file runs on the GPU and the draft is not filled. The banners follow the settings too: with
+ * fps_counter 0 and intro 0 there is no text of NG's at all, no banner either.
+ *
+ * The block of the loader (struct ng_text) is written to only when the loader wrote it (its magic): else the game's
+ * spare data there stays as it was.
+ */
+#include "core.h"
+#include "text.h"
+#include "../common/ng_text.h"
+
+extern const uint8_t ng_text_text[], ng_text_text_end[], ng_text_text_hdr[], ng_text_text_hdr_end[], ng_text_font[],
+    ng_text_font_end[];
+
+#define TEXT_RING 4u
+#define TARGETS   3u /* the frames one pass is drawn into: two added frames and the game's */
+#define MARKER    0x40u
+#define NO_COPY   ~0u
+
+_Static_assert(sizeof(struct text_grid) <= TEXT_GRID_STEP, "a grid fits its place");
+_Static_assert(OFF_TEXT_RING + TEXT_RING * TEXT_RING_STEP <= OFF_TEXT_FONT, "the ring fits");
+_Static_assert(OFF_TEXT_FONT + TEXT_FONT_BYTES <= OFF_TEXT_GRID && OFF_TEXT_GRID + 2 * TEXT_GRID_STEP <= TEXT_END,
+               "the font and the grids fit");
+_Static_assert(0x100 + (TARGETS + 1) * TABLE2_STEP <= TEXT_RING_STEP, "a ring place holds its tables and the copy's");
+_Static_assert((OFF_TEXT_RING - OFF_TABLE2) % TABLE2_STEP == 0 && TEXT_RING_STEP % TABLE2_STEP == 0,
+               "the copy's table is one table2() names");
+_Static_assert(TI_GEN_MIX == GEN_MIX && TI_GEN_MOTION == GEN_MOTION && TI_GEN_FSR3 == GEN_FSR3 && TI_GEN_LSFG == GEN_LSFG,
+               "the text layer names core/show.c's generators");
+
+static struct text_draft draft;
+static struct text_up up;
+static struct ti_times times;
+static struct ti_intro intro;
+static struct ti_banner banner;
+static struct text_view view;
+static char version[32];
+static const struct ngs_header *sh[2];       /* 8-bit, 10-bit */
+static uint32_t state;                       /* 0 = not looked at, 1 = usable, 2 = not usable */
+static uint32_t seq, barrier_no, frame_no, ring_seq[TEXT_RING], seen, wide_frames;
+static uint32_t side_busy, side_at, dead;
+static uint32_t copy_of = NO_COPY; /* the game's buffer that has NG's text now and whose copy without it is in block 2 */
+static uint64_t calls_seen;
+static struct ng_text none;        /* in place of the loader's block when it wrote none */
+
+static struct ng_text *block(void)
+{
+    struct ng_text *const t = (struct ng_text *)((uint8_t *)g + NG_TEXT_OFFSET);
+    return t->magic == NG_TEXT_MAGIC ? t : &none;
+}
+
+void text_renewed(uint32_t index)
+{
+    if (copy_of == index)
+        copy_of = NO_COPY;
+}
+
+int text_older_is_copy(uint32_t index)
+{
+    return index < 2 && copy_of == 1 - index && !capture_busy() && launch->block_at[2];
+}
+
+uint64_t text_older(uint32_t index)
+{
+    return text_older_is_copy(index) ? launch->block_at[2] : launch->game_buffer[1 - index];
+}
+
+static uint32_t marker(void)
+{
+    flush(gpu + OFF_TEXT + MARKER, 4);
+    return *(volatile uint32_t *)(gpu + OFF_TEXT + MARKER);
+}
+
+static int shader_fits(const uint8_t *file, const uint8_t *end, uint32_t room)
+{
+    const struct ngs_header *s = (const struct ngs_header *)file;
+    if (ng_shader_check(file, (uint32_t)(end - file)) != 0)
+        return 0;
+    static const uint32_t stride[4] = { 16, 32, 16, 16 }; /* the frame block, the frame, the grid, the font */
+    for (uint32_t i = 0; i < 4; i++) {
+        const struct ngs_binding *b = ng_shader_binding(s, i);
+        if (!b || b->stride != stride[i])
+            return 0;
+    }
+    return s->table_bytes <= TABLE2_STEP && s->code_bytes <= room && s->address32_hi == shader->address32_hi;
+}
+
+/* once, when the tile test has passed: the shaders and the font into NG's block. 1 = usable */
+static int ready(void)
+{
+    if (state)
+        return state == 1;
+    if (!overlay_shader)
+        return 0; /* the tile test has not passed (yet) */
+    state = 2;
+    if (!gpu || g->gpu_bytes < TEXT_END || (uint64_t)(ng_text_font_end - ng_text_font) != TEXT_FONT_BYTES ||
+        !shader_fits(ng_text_text, ng_text_text_end, OFF_TEXT_CODE_HDR - OFF_TEXT_CODE) ||
+        !shader_fits(ng_text_text_hdr, ng_text_text_hdr_end, OFF_TEXT - OFF_TEXT_CODE_HDR))
+        return 0;
+    sh[0] = (const struct ngs_header *)ng_text_text;
+    sh[1] = (const struct ngs_header *)ng_text_text_hdr;
+    const uint32_t at[2] = { OFF_TEXT_CODE, OFF_TEXT_CODE_HDR };
+    for (uint32_t i = 0; i < 2; i++) {
+        copy(gpu + at[i], (const uint8_t *)sh[i] + sh[i]->header_bytes, sh[i]->code_bytes);
+        flush(gpu + at[i], sh[i]->code_bytes);
+    }
+    copy(gpu + OFF_TEXT_FONT, ng_text_font, TEXT_FONT_BYTES);
+    flush(gpu + OFF_TEXT_FONT, TEXT_FONT_BYTES);
+    *(volatile uint64_t *)(gpu + OFF_TEXT) = 0;
+    *(volatile uint32_t *)(gpu + OFF_TEXT + MARKER) = 0;
+    flush(gpu + OFF_TEXT, 0x80);
+    draft.rows_lo = 0, draft.rows_hi = TEXT_ROWS;
+    tg_clear(&draft);
+    const struct ng_text *t = block();
+    if (t->magic == NG_TEXT_MAGIC)
+        for (uint32_t i = 0; i + 1 < sizeof version && t->version[i]; i++)
+            version[i] = t->version[i];
+    state = 1;
+    return 1;
+}
+
+/* the frames are still the size the tile test proved, and big enough */
+static int fits(void)
+{
+    return launch->expanded && (uint32_t)(launch->attribute[1] >> 32) == shown_w && (uint32_t)launch->attribute[2] == shown_h &&
+           tg_frame(&draft, shown_w, shown_h);
+}
+
+/* how to draw into the game's frames now: 1 8-bit, 2 10-bit, 0 not at all (NG has not decided they are 8-bit).
+ * hdr_on, hdr_why and hdr_format are core/hdr.c's decision at its last poll, which runs only in showing frames. On the
+ * side path (paused, refused) the game may have registered buffers of the other depth since: that decision is then
+ * stale, and only the registration and the setting count until showing resumes */
+static uint32_t kind(int showing)
+{
+    const uint64_t format = launch->attribute[4];
+    const uint32_t fmt = (uint32_t)(format >> 56);
+    if (format != g->hdr_format) {
+        const int32_t want = NG_SW(&cfg, hdr); /* 1 always 10-bit, 2 always 8-bit, as hdr_poll */
+        if (fmt == 0x80u)
+            return want == 1 ? 2 : 1;
+        return fmt == 0x81u && want ? (want == 1 ? 2 : 1) : 0; /* 10-bit registered, not tested yet: no text */
+    }
+    if (g->hdr_on)
+        return 2;
+    wide_frames = showing && fmt == 0x81u ? wide_frames + 1 : wide_frames;
+    if (fmt == 0x80u)
+        return 1;
+    /* registered 10-bit: 8-bit only by the setting or when the buffer test (core/hdr.c, an answer each 16 frames) said so */
+    return fmt == 0x81u && (g->hdr_why == NG_HDR_FORCED_OFF || (g->hdr_why == NG_HDR_UNDECIDED && wide_frames > 20 && g->hdr_test == 0));
+}
+
+/* the reasons for a banner that are true now, a bit each */
+static uint32_t reasons(int running, const struct ng_apply *a)
+{
+    const int32_t generator = generator_setting(); /* 2 without lsfg.ngp: 0, banners and all */
+    const uint32_t fmt = (uint32_t)(launch->attribute[4] >> 56);
+    const int ten = g->hdr_on || fmt == 0x81u;
+    uint32_t w = running ? 1u << NG_BANNER_START : 0;
+    if (generator == 1 && ten)
+        w |= 1u << NG_BANNER_FSR3_HDR; /* show.c asks FSR3 nothing with 10-bit frames */
+    else if (generator == 1 && g->fsr3_state == 4)
+        w |= 1u << NG_BANNER_FSR3_MEMORY;
+    else if (generator == 1 && g->fsr3_state == 5)
+        w |= 1u << (g->fsr3_why == 1 ? NG_BANNER_FSR3_4K : NG_BANNER_FSR3_UNUSABLE);
+    if (generator == 2 && (ten || lsfg_fallback()))
+        w |= 1u << NG_BANNER_LSFG; /* MOTION in its place (core/show.c gen_pick) */
+    else if (a->magic != NG_APPLY_MAGIC && generator != 2)
+        w |= 1u << NG_BANNER_NO_MOTION; /* LSFG needs no hook into the game's upscaler */
+    if ((NG_SW(&cfg, mode) == 1 || NG_SW(&cfg, mode) == 2) && g->vblank_ticks && g->tsc_hz && g->vblank_ticks * 100 >= g->tsc_hz)
+        w |= 1u << NG_BANNER_NO_120HZ;
+    if (g->copy == NG_COPY_REFUSED)
+        w |= 1u << NG_BANNER_REFUSED;
+    if (g->copy == NG_COPY_UNFIT && g->copy_detail == -111)
+        w |= 1u << NG_BANNER_RATE;
+    return w;
+}
+
+/* this frame's draft: the clocks always, the draft only when the layer may draw and has anything. 1 = draw */
+static int frame_draft(uint32_t gen, int running, int can_draw, uint64_t now)
+{
+    struct ng_text *t = block();
+    const struct ng_apply *a = (const struct ng_apply *)((const uint8_t *)g + NG_APPLY_OFFSET);
+    ti_time(&times, now, g->tsc_hz);
+    seen++;
+    const uint32_t ms = g->tsc_hz >= 1000 ? (uint32_t)(now / (g->tsc_hz / 1000)) : seen * 33;
+    const int hooked = a->magic == NG_APPLY_MAGIC; /* without the upscaler's hook the game's world cannot be seen */
+    const uint64_t total = hooked ? a->calls : 0;
+    const uint32_t calls = (uint32_t)(total - calls_seen);
+    calls_seen = total;
+    view.intro_alpha = ti_intro_step(&intro, ms, can_draw, calls, total, NG_SW(&cfg, intro), hooked);
+    /* the banners follow the settings: with fps_counter 0 and intro 0 nothing of NG's is on screen */
+    const int any = NG_SW(&cfg, fps_counter) != 0 || NG_SW(&cfg, intro) != 0;
+    const uint32_t want = any ? reasons(running, a) : 0;
+    view.banner = ti_banner_step(&banner, ms, want, intro.state == TI_INTRO_SHOW || intro.state == TI_INTRO_FADE,
+                                 &view.banner_alpha);
+    if (!any)
+        view.banner = 0, view.banner_alpha = 0; /* one on screen when both were switched off: gone at once */
+    t->intro = intro.state;
+    t->banner = view.banner;
+    t->hold = !running && can_draw && !g->stop && (view.banner == NG_BANNER_REFUSED || view.banner == NG_BANNER_RATE);
+    view.level = (uint32_t)NG_SW(&cfg, fps_counter);
+    if (!can_draw || !g->tsc_hz || (!view.level && !view.intro_alpha && !view.banner))
+        return 0;
+
+    struct ti_times_sum s;
+    ti_times_sum(&times, &s);
+    const int32_t game_fps = s.mean ? (int32_t)((100000u + s.mean / 2) / s.mean) : -1;
+    view.running = (uint32_t)running;
+    view.fps[0] = running ? (int32_t)g->fps[0] : game_fps;
+    view.fps[1] = (int32_t)g->fps[1];
+    view.fps[2] = (int32_t)g->fps[2];
+    if (running && !g->fps[0] && !g->fps[2])
+        view.fps[0] = view.fps[1] = view.fps[2] = -1; /* not counted yet */
+    view.gen = gen;
+    const volatile uint32_t *w = a->words[NG_APPLY_COLOUR];
+    view.render_w = a->magic == NG_APPLY_MAGIC && a->words_at[NG_APPLY_COLOUR] ? ((w[1] >> 30) | (w[2] & 0x3fff) << 2) + 1 : 0;
+    view.render_h = view.render_w ? (w[2] >> 14 & 0x3fff) + 1 : 0;
+    view.shown_w = shown_w, view.shown_h = shown_h;
+    /* NG's delay: the game's frame waits for the flips queued before it and for its added frames */
+    const uint32_t queued = (uint32_t)(g->flip_status[6] >> 32);
+    view.lag_ms = running && view.fps[2] > 0 ? (int32_t)((queued + g->added_per_frame) * 1000u / (uint32_t)view.fps[2]) : -1;
+    view.stats = t->magic == NG_TEXT_MAGIC ? &t->stats : 0;
+    view.times = &times;
+    view.slot = view.fps[2] > 0 ? 100000u / (uint32_t)view.fps[2] : (uint32_t)(g->vblank_ticks * 100000u / g->tsc_hz);
+    view.version = version;
+    view.mode = (uint32_t)NG_SW(&cfg, mode);
+    view.generator = (uint32_t)generator_setting();
+    view.hdr = g->hdr_on;
+    view.patches_on = t->magic == NG_TEXT_MAGIC ? t->patches_on : 0;
+    view.patches_refused = t->magic == NG_TEXT_MAGIC ? t->patches_refused : 0;
+    view.xml_on = t->magic == NG_TEXT_MAGIC ? t->xml_on : 0;
+    view.xml_refused = t->magic == NG_TEXT_MAGIC ? t->xml_refused : 0;
+    view.refusal = 0;
+    for (uint32_t r = NG_BANNER_START + 1; r < NG_BANNER_COUNT && !view.refusal; r++)
+        view.refusal = want >> r & 1 ? r : 0;
+    return ti_compose(&draft, &view);
+}
+
+static void table_write(uint8_t *table, const struct ngs_header *s, uint32_t frame_block, uint64_t target, uint32_t grid,
+                        uint32_t format)
+{
+    const uint64_t base = (uint64_t)(uintptr_t)gpu;
+    uint32_t entry[8];
+    struct ng_image image;
+    ng_desc_uniform_buffer(entry, base + frame_block, UBO_BYTES);
+    copy(table + ng_shader_binding(s, 0)->offset, entry, 16);
+    ng_image_tiled(&image, (enum ng_format)format, shown_w, shown_h);
+    image.address = target;
+    ng_desc_storage_image(entry, &image);
+    copy(table + ng_shader_binding(s, 1)->offset, entry, 32);
+    ng_desc_storage_buffer(entry, base + OFF_TEXT_GRID + grid * TEXT_GRID_STEP, (uint32_t)sizeof(struct text_grid));
+    copy(table + ng_shader_binding(s, 2)->offset, entry, 16);
+    ng_desc_storage_buffer(entry, base + OFF_TEXT_FONT, TEXT_FONT_BYTES);
+    copy(table + ng_shader_binding(s, 3)->offset, entry, 16);
+    flush(table, TABLE2_STEP);
+}
+
+/* the pass into each target; the last is the game's buffer `game` (0 or 1) and is copied into block 2 before the text
+ * goes in when `keep`. 1 = words put, 0 = nothing put, -1 after fail() */
+static int emit(struct cb_head *cb, const uint64_t *targets, uint32_t count, uint32_t ten, uint32_t game, int keep)
+{
+    struct ng_text *t = block();
+    tg_finish(&draft, shown_w, shown_h);
+    if (!(draft.grid.head.size & 0xffff) || !(draft.grid.head.size >> 16))
+        return 0;
+    const uint32_t ring = frame_no % TEXT_RING, done = marker();
+    int fresh = 0;
+    if ((int32_t)(done - ring_seq[ring]) < 0) {
+        t->skipped++; /* a frame in flight still reads this place's tables: no text in this one */
+        return 0;
+    }
+    const uint32_t grid = tg_pick(&up, tg_sum(&draft), draft.grid.head.size, done, &fresh);
+    if (grid > 1) {
+        t->skipped++;
+        return 0;
+    }
+    if (fresh) {
+        uint8_t *const at = gpu + OFF_TEXT_GRID + grid * TEXT_GRID_STEP;
+        copy(at, &draft.grid, sizeof draft.grid);
+        flush(at, sizeof draft.grid);
+    }
+    /* the size of the grid the GPU reads: when a frame in flight kept the other grid busy that is the older one */
+    const uint32_t w = up.size[grid] & 0xffff, h = up.size[grid] >> 16;
+    frame_no++;
+    const uint32_t place = OFF_TEXT_RING + ring * TEXT_RING_STEP;
+    const struct ngs_header *s = sh[ten];
+    const uint64_t base = (uint64_t)(uintptr_t)gpu, code = base + (ten ? OFF_TEXT_CODE_HDR : OFF_TEXT_CODE);
+    keep = keep && game < 2 && launch->block_at[2] && !capture_busy();
+    /* the copy's table in this ring place, with the game's buffer as it is registered now: also while paused, when
+     * the stage's own tables wait for the next showing to follow a new registration */
+    const uint32_t copy_table = (place + 0x100 + TARGETS * TABLE2_STEP - OFF_TABLE2) / TABLE2_STEP;
+    if (keep) {
+        const struct ng_image images[2] = { block_rows(launch->game_buffer[game]), block_rows(launch->block_at[2]) };
+        table2_write(copy_table, copy_shader, OFF_UBO2, images, 2);
+    }
+    stage_block(place, shown_w, shown_h, 0.0f);
+    uint32_t words[2 * NG_BARRIER_WORDS + (TARGETS + 1) * NG_DISPATCH_MAX_WORDS + NG_DONE_WORDS];
+    struct ng_words out = { words, words + sizeof words / sizeof words[0], 0 };
+    ng_emit_barrier(&out, base + OFF_TEXT, ++barrier_no); /* what the generator and the game wrote is there first */
+    /* the game's frame as it is into block 2, beside the passes into NG's frames (they read nothing of either) */
+    if (keep && ng_emit_dispatch(&out, copy_shader, base + OFF_CODE2, table2(copy_table),
+                                 ng_groups(COPY_WIDTH, copy_shader->workgroup[0]),
+                                 ng_groups(copy_height, copy_shader->workgroup[1])) != 0) {
+        fail(NG_FAIL_CMD_SPACE, -7);
+        return -1;
+    }
+    for (uint32_t i = 0; i < count && i < TARGETS; i++) {
+        uint8_t *const table = gpu + place + 0x100 + i * TABLE2_STEP;
+        table_write(table, s, place, targets[i], grid, ten ? NG_FMT_RGB10A2 : NG_FMT_RGBA8);
+        if (keep && i + 1 == count)
+            ng_emit_barrier(&out, base + OFF_TEXT, ++barrier_no); /* the copy has read the game's frame */
+        if (ng_emit_dispatch(&out, s, code, (uint64_t)(uintptr_t)table, ng_groups(w, s->workgroup[0]),
+                             ng_groups(h, s->workgroup[1])) != 0) {
+            fail(NG_FAIL_CMD_SPACE, -7);
+            return -1;
+        }
+    }
+    ng_emit_done(&out, base + OFF_TEXT + MARKER, ++seq);
+    up.seq[grid] = seq, ring_seq[ring] = seq;
+    if (put(cb, words, (uint32_t)(out.at - words)) != 0)
+        return -1;
+    if (game < 2)
+        copy_of = keep ? game : NO_COPY; /* without the copy the next frame reads this buffer itself */
+    t->frames++;
+    return 1;
+}
+
+int text_emit(struct cb_head *cb, uint32_t index, const uint32_t *blocks, uint32_t count, uint32_t gen, uint64_t t)
+{
+    side_busy = 0; /* the stage's marker covers all that is in flight now */
+    const uint32_t k = ready() && fits() ? kind(1) : 0;
+    if (!frame_draft(gen, 1, k != 0, t)) /* t: show.c's, the hitch recorder's too */
+        return 0;
+    uint64_t targets[TARGETS];
+    uint32_t n = 0;
+    for (uint32_t j = 0; j < count && n + 1 < TARGETS; j++)
+        if (blocks[j] < launch->blocks)
+            targets[n++] = launch->block_at[blocks[j]];
+    targets[n++] = launch->game_buffer[index];
+    return emit(cb, targets, n, k == 2, index, 1) < 0 ? -1 : 0;
+}
+
+int text_side_busy(void)
+{
+    return side_busy && !dead;
+}
+
+void text_side(struct cb_head *cb, uint32_t index, int ours, uint32_t now)
+{
+    const uint32_t c = g->copy;
+    if ((c != NG_COPY_PAUSED && c != NG_COPY_REFUSED && !(c == NG_COPY_UNFIT && g->copy_detail == -111)) || dead ||
+        !ready())
+        return;
+    if (side_busy && marker() == seq)
+        side_busy = 0, g->gpu_busy = rate_set; /* every pass of this state is done; Unlocked's rate may still hold */
+    if (side_busy && now - side_at > COPY_TIMEOUT) {
+        g->gpu_keep = 1; /* the GPU never answered: it may still write NG's memory */
+        g->gpu_busy = rate_set; /* Unlocked's flip rate still to be put back (show.c unlocked_flip) */
+        block()->hold = 0;
+        dead = 1;
+        copy_of = NO_COPY;
+        return;
+    }
+    const uint32_t k = ours && !g->stop && fits() ? kind(0) : 0;
+    if (!frame_draft(TI_GEN_OFF, 0, k != 0, ticks())) /* no shown frame, so no hitch: the graph's own time stamp */
+        return;
+    const uint64_t target = launch->game_buffer[index];
+    /* paused: the copy, so the first added frames when it goes on again do not read this text. After a refusal the
+     * stage does not come back: no copy */
+    const int rc = emit(cb, &target, 1, k == 2, index, c == NG_COPY_PAUSED);
+    if (rc > 0) {
+        side_busy = 1, side_at = now;
+        g->gpu_busy = 1; /* the stub reads it at the next flip, on this thread */
+    }
+}

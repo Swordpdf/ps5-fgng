@@ -1,0 +1,247 @@
+/* ng_inject.h - the block of memory the loader, the stub and the core share inside the game.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * It lives in an unused part of the game's own data (the game profile says where). The loader writes it from
+ * outside; the stub and the core read and write it from inside. One writer per field:
+ *
+ *   L   written by the loader, before the hook is set (or, for `go`, as a hand-over)
+ *   S   written by the stub
+ *   C   written by the core
+ *
+ * How the core gets in (the stub runs on the game's own thread, at its flip call, once per frame):
+ *
+ *   state ARMED    S: takes `region_bytes` of memory, reads the core image file into it, checks nothing itself
+ *   state LOADED   L: compares `image_sum` with its own, makes the region executable, sets go = 1
+ *   state READY    S: calls the core's entry once
+ *   state RUNNING  S: calls `core_flip` before every flip of the game
+ *   state FAILED   S or C: `fail` says where. The stub then only forwards the game's flip.
+ */
+#ifndef NG_INJECT_H
+#define NG_INJECT_H
+
+#include <stdint.h>
+
+#include "ng_switch.h"
+
+#define NG_SHARED_MAGIC 0x314e49474e354650ull /* "PF5NGIN1" */
+
+enum ng_state { NG_ST_ARMED = 1, NG_ST_LOADED, NG_ST_READY, NG_ST_RUNNING, NG_ST_FAILED, NG_ST_STOPPED };
+
+enum ng_fail {
+    NG_FAIL_NONE,
+    NG_FAIL_ALLOC = 1,      /* stub: no memory for the core (detail = the system's answer) */
+    NG_FAIL_MAP,            /* stub: could not map it */
+    NG_FAIL_OPEN,           /* stub: could not open the core image */
+    NG_FAIL_READ,           /* stub: the core image is shorter than expected */
+    NG_FAIL_GO_TIMEOUT,     /* stub: the loader never answered */
+    NG_FAIL_ENTRY,          /* core: its entry refused (detail = why) */
+    NG_FAIL_GPU_ALLOC,      /* core: no GPU memory */
+    NG_FAIL_GPU_WINDOW,     /* core: GPU memory is outside the 32-bit window (detail = its upper half) */
+    NG_FAIL_SHADER,         /* core: the shader file is not usable (detail = the check's answer) */
+    NG_FAIL_CMD_SPACE,      /* core: the game's command buffer gave no space, or not as expected */
+    NG_FAIL_GPU_MAP,        /* core: GPU memory was given but could not be mapped */
+};
+
+/* M2b, after the probe: NG's copy of the game's frame, shown in place of the game's own buffer */
+enum ng_copy {
+    NG_COPY_NONE,        /* not started (no launch memory, or the probe did not pass) */
+    NG_COPY_TEST_SENT,   /* a known pattern is being copied from one NG block to another */
+    NG_COPY_TEST_WRONG,  /* that copy was not exact: nothing is shown */
+    NG_COPY_SHOWING,     /* M2c, every flip of the game: NG's mixed frame is shown first, then the game's own */
+    NG_COPY_DONE,        /* the planned number of flips was shown; the game's own buffers again */
+    NG_COPY_STALLED,     /* the GPU stopped answering; the game's own buffers again */
+    NG_COPY_UNFIT,       /* the launch memory does not fit what the copy needs (copy_detail tells) */
+    NG_COPY_MEASURE,     /* M2c: the game's frame time and the display's are being measured */
+    NG_COPY_REFUSED,     /* M2c: the system took no second flip in one frame; the game's own flips again */
+    NG_COPY_TILE_SENT,   /* the second test: the same pattern into an image described in the display's tiled layout */
+    NG_COPY_PAUSED,      /* the setting `enabled` is 0: the game's own flips until it is 1 again */
+};
+
+enum ng_probe { NG_PROBE_IDLE, NG_PROBE_SENT, NG_PROBE_PASS, NG_PROBE_WRONG, NG_PROBE_TIMEOUT };
+
+struct ng_shared {
+    uint64_t magic;            /* L  NG_SHARED_MAGIC; the loader clears the whole block after it took the hook out */
+    uint32_t abi;              /* L  NG_ABI_VERSION */
+    volatile uint32_t state;   /* L sets ARMED; then S, C */
+    volatile uint32_t fail;    /* S, C  enum ng_fail */
+    volatile int64_t detail;   /* S, C */
+    volatile uint32_t go;      /* L  1 = the region is executable, call the entry */
+    volatile uint32_t stop;    /* L  1 = finish, give the memory back, go to STOPPED */
+
+    /* functions of the system, as addresses inside the game (L). 0 = not found */
+    uint64_t fn_flip;          /* the game's own flip function: the stub always ends in it */
+    uint64_t fn_alloc_direct;  /* sceKernelAllocateDirectMemory */
+    uint64_t fn_map_direct;    /* sceKernelMapDirectMemory */
+    uint64_t fn_open, fn_read, fn_close;
+    uint64_t fn_cb_nop;        /* sceAgcCbNop: space in a command buffer */
+    uint64_t fn_avail_direct;  /* sceKernelAvailableDirectMemorySize; may be 0: only for the report */
+    uint64_t fn_munmap;        /* sceKernelMunmap; with the next one: memory goes back on stop. 0 = it stays */
+    uint64_t fn_release_direct; /* sceKernelReleaseDirectMemory */
+    uint64_t fn_flip_status;   /* sceVideoOutGetFlipStatus; may be 0: only for the report */
+    uint64_t launch_at;        /* L  struct ng_launch of this game (common/ng_launch.h), or 0: none was taken */
+    uint64_t fn_set_flip_rate; /* sceVideoOutSetFlipRate; with the next one: needed for M2c */
+    uint64_t fn_wait_vblank;   /* sceVideoOutWaitVblank */
+    uint64_t fn_reserved[1];
+    uint64_t tsc_hz;           /* L  ticks of the processor's counter per second; 0 = not known: no frame rates */
+    uint32_t stay;             /* L  1 = extra frames are shown until `stop`; 0 = for a fixed number of frames */
+    volatile uint32_t cfg_set; /* L  1 = `cfg` holds the settings; 0 = the core uses the defaults */
+    volatile struct ng_cfg cfg; /* L  the settings; the loader writes them again when the file changes */
+    volatile uint32_t capture_req; /* L  debug build: a new number = make the working picture debug_view names */
+
+    /* the core image (L) and where it went (S) */
+    uint64_t direct_end;       /* L  the size of direct memory: the upper search limit */
+    uint64_t region_bytes;     /* L  how much to take for the core */
+    uint64_t image_bytes;      /* L */
+    uint64_t entry_offset;     /* L */
+    char image_path[64];       /* L */
+    volatile uint64_t region;  /* S  address of the core's memory */
+    volatile uint64_t image_sum; /* S  FNV-1a 64 of what was read */
+
+    /* the running core (C) */
+    volatile uint64_t core_flip;   /* C  called with the game's six flip arguments before every flip */
+    volatile uint64_t flips;       /* S  flips seen */
+    volatile uint64_t waited;      /* S  flips spent waiting for `go` */
+    volatile uint32_t alloc_tries; /* S  refused tries to take the core's memory */
+    volatile uint32_t gpu_alloc_step; /* core: which request got GPU memory (1..8), 0 = none */
+
+    /* M1 probe (C) */
+    volatile uint32_t probe;       /* enum ng_probe: the run in flight or the last one finished */
+    volatile uint32_t probe_runs;  /* runs finished */
+    volatile uint32_t probe_pass;  /* of those, right */
+    volatile uint32_t probe_wrong_pixels; /* in the last wrong run */
+    volatile uint32_t probe_max_diff;     /* largest channel difference seen in any run (1 = rounding) */
+    volatile uint32_t probe_first_bad;    /* x | y << 16 of the first wrong pixel of the last wrong run */
+    volatile uint32_t probe_got, probe_want; /* that pixel, as stored and as expected */
+    volatile uint32_t probe_wait_flips;   /* flips between sending the last run and seeing its fence */
+    volatile int32_t nop_delta;    /* what the space call moved the game's write pointer by, minus what was asked */
+    volatile uint64_t gpu_base;    /* where the core's GPU memory is */
+    volatile uint32_t gpu_busy;    /* C  1 = NG words are in flight on the GPU: the stub must not give memory back */
+    volatile uint32_t gpu_keep;    /* C  1 = the GPU may still write NG's memory for good (it never answered) */
+
+    /* M2b (C) */
+    volatile uint32_t copy;            /* enum ng_copy */
+    volatile int32_t copy_detail;
+    volatile uint32_t copy_wrong;      /* words that differed in the pattern test */
+    volatile uint32_t copy_first_bad;  /* index of the first */
+    volatile uint32_t copy_test_flips; /* flips from sending the pattern test to its answer */
+    volatile uint32_t show_flips;      /* flips of the game shown from NG's buffers */
+    volatile uint32_t show_skipped;    /* flips left alone (a buffer index NG does not know) */
+    volatile uint32_t show_done;       /* copies the GPU reported finished */
+    volatile uint32_t show_lag_max;    /* most copies in flight at a flip */
+    volatile uint32_t show_peek[4];    /* the first texels of NG's buffer 0 after the last finished copy */
+    volatile int32_t flip_status_rc;
+    volatile uint64_t flip_status[16]; /* the system's flip status at the end, raw */
+    volatile uint64_t gpu_bytes;   /* C  how much GPU memory the core got */
+    volatile uint64_t direct_free; /* C  the largest free stretch of direct memory the game still has */
+    volatile int64_t direct_free_rc; /* C  the system's answer to that question (1 = not asked) */
+    volatile uint64_t region_phys; /* S  the core's memory, as the system counts it */
+    volatile uint64_t gpu_phys;    /* C  the same for the GPU memory */
+
+    /* M2c (C): one extra frame between two of the game's. Times are in ticks of the processor's counter */
+    volatile uint64_t base_ticks;      /* the game's frame time before NG showed anything */
+    volatile uint64_t vblank_ticks;    /* the display's frame time */
+    volatile uint64_t double_ticks;    /* the game's frame time while NG showed extra frames */
+    volatile uint64_t shown_start, shown_end; /* the system's count of flips shown, at the start and the end */
+    volatile uint32_t extra_flips;     /* extra frames the system took */
+    volatile uint32_t pace_waits;      /* display frames the game's thread waited because flips piled up */
+    volatile uint32_t queue_base, queue_max; /* flips waiting in the system: most seen before, and while showing */
+    volatile int32_t rate_rc, rate_restore, rate_restore_rc; /* the flip rate: set to 0, and set back to what */
+    volatile uint32_t fps[4];          /* per second: the game's frames, NG's added frames, frames shown; [3] = 1 when drawn */
+    volatile uint32_t warp_frames;     /* added frames made from the game's motion vectors */
+    volatile uint32_t mix_frames;      /* added frames that were only the mix (MOTION not usable: no upscaler hook, no memory) */
+    volatile uint32_t added_per_frame; /* frames NG adds to each frame of the game now */
+    volatile uint32_t post_frames;     /* game frames sharpened / recoloured before they were shown */
+    volatile uint32_t real_frames;     /* added frames that were the newer game frame as it is (a menu, a camera cut) */
+    volatile uint64_t motion_base, motion_phys, motion_bytes; /* C  MOTION's work memory, from the game's free direct
+                                        * memory; base 0 = none. The stub gives it back with the GPU memory */
+    volatile uint32_t apply_steps[3];  /* flips of the game with 0, 1, 2 or more calls of the upscaler since the one before */
+    volatile uint32_t snaps;           /* snapshots of the game's motion and depth put into its command stream */
+    volatile uint32_t snap_refused;    /* ... that found no usable command buffer or no room */
+    volatile uint32_t capture_done;    /* the request that was answered; the picture is plain rows of 8-bit RGBA */
+    volatile uint32_t capture_w, capture_h, capture_view;
+    volatile uint64_t capture_at;
+    volatile uint32_t tile_tested;     /* 1 = the tile test ran */
+    volatile uint32_t tile_wrong;      /* texels of the tiled image that were not where NG expects them */
+    volatile uint32_t tile_first_bad;  /* x | y << 16 of the first */
+    volatile uint32_t tile_stray;      /* words outside the image's texels that changed */
+    volatile uint32_t released;    /* S  bit 0 = the core's memory went back, bit 1 = the GPU memory, bit 3 = MOTION's,
+                                    *    bit 4 = the UI layer's buffer (uimask_base), bit 5 = the LSFG Guard's (guard_base) */
+    volatile int32_t release_rc;   /* S  the last refusal of a give-back, 0 = none */
+
+    /* scene changes (C, core/scene.c): counted per frame of the game while MOTION runs */
+    volatile uint32_t scene_cuts;      /* frames that start a camera cut: the game's byte, or its field of view jumped */
+    volatile uint32_t scene_cuts_fov;  /* ... of those, found by the field of view alone */
+    volatile uint32_t scene_stale;     /* frames without new motion: the game's upscaler rested two flips or more (a menu) */
+    volatile uint32_t scene_real;      /* frames whose added frames were the nearer game frame for one of the two */
+    volatile uint32_t scene_mix;       /* frames whose added frames were the two game frames mixed (scenes = 1, a menu) */
+
+    /* HDR (C, core/hdr.c) */
+    volatile uint32_t hdr_on;      /* 1 = the game's frames are taken as 10-bit (2:10:10:10) now */
+    volatile uint32_t hdr_why;     /* enum ng_hdr_why */
+    volatile uint64_t hdr_format;  /* the pixel format the game registered its display buffers with */
+    volatile uint32_t hdr_test;    /* the buffer test's last answer: 0 = 8-bit, 1 = 10-bit, 2 = cannot tell, 3 = not run */
+    volatile uint32_t hdr_votes;   /* answers in a row that disagree with the path in use */
+    volatile uint32_t hdr_frames;  /* frames of the game shown on the 10-bit path */
+    /* FSR3 (C, core/fsr3.c); its work memory is the motion_* fields above: one generator runs */
+    volatile uint32_t fsr3_state;      /* 0 not looked at, 1 not chosen, 2 waiting, 3 running, 4 memory refused, 5 not usable */
+    volatile int32_t fsr3_why;         /* 4: 9 nothing free, 10 refused, 11 not mapped; 5: 1 not 4K, 2 GPU block, 100.. shaders */
+    volatile uint64_t fsr3_bytes;      /* the work memory it counted (asked for) */
+    volatile uint32_t fsr3_generated;  /* added frames from its passes */
+    volatile uint32_t fsr3_as_is;      /* added frames that were the newer game frame as it is (first, menu, cut) */
+    volatile uint32_t fsr3_passes;     /* passes of the last frame */
+    /* C  the buffer of the game's UI layer's masks and UI motion (core/ui.c), from the game's free direct memory: taken
+     *    only once the loader names a layer; base 0 = none. The stub gives it back with MOTION's (released bit 4) */
+    volatile uint64_t uimask_base, uimask_phys, uimask_bytes;
+    /* LSFG: the loader's check of the user's lsfg.ngp (L), then core/lsfg.c (C); its memory is the motion_* fields */
+    char lsfg_path[64];                /* L */
+    uint64_t lsfg_file_bytes, lsfg_file_sum; /* L  the file as checked; the sum is FNV-1a 64. 0 bytes = none */
+    uint32_t lsfg_dll_version;         /* L  the Lossless.dll it was made from: 0x03020200 = 3.2.2.0, 0 = not known */
+    volatile uint32_t lsfg_file;       /* L, C  enum ngp_why (common/ng_lsfg_file.h) */
+    volatile uint32_t lsfg_state;      /* C  as fsr3_state */
+    volatile int32_t lsfg_why;         /* C  see the status line (loader/lsfg.c) */
+    volatile uint64_t lsfg_bytes;      /* C  the work memory it counted (asked for) */
+    volatile uint32_t lsfg_gpu;        /* C  bytes it needs of NG's GPU block (code and tables) */
+    volatile uint32_t lsfg_flow, lsfg_set; /* C  the flow scale in percent and the shader set (enum ngp_set) used */
+    volatile uint32_t lsfg_generated;  /* C  frames of the game with added frames from LSFG */
+    volatile uint32_t lsfg_warmup;     /* C  frames whose passes only filled the history (the mix was shown) */
+    volatile uint32_t lsfg_passes, lsfg_words; /* C  passes and command words of the last frame */
+    volatile uint32_t ring_full;       /* C  frames of the game shown without NG's work: FRAME_RING of NG's frames were
+                                        *    still on the GPU (core/show.c) */
+    /* C  the LSFG Guard (core/guard.c): 0 off, 1 waiting for the game's motion, 2 on, 3 its memory refused, 4 the
+     *    render size outgrew its memory; frames it ran in */
+    volatile uint32_t guard_state, guard_frames;
+    /* C  its memory (the snapshot's slots and its buffer), apart from LSFG's: base 0 = none. The stub gives it back at
+     *    the stop (released bit 5) */
+    volatile uint64_t guard_base, guard_phys, guard_bytes;
+};
+
+
+/* why the path is what it is (struct ng_shared hdr_why) */
+enum ng_hdr_why {
+    NG_HDR_NONE,         /* 8-bit: nothing registered yet */
+    NG_HDR_REGISTERED_8, /* 8-bit: the game registered 8 bits per channel */
+    NG_HDR_UNDECIDED,    /* 8-bit: registered 10-bit, the buffer test has not said 10-bit three times */
+    NG_HDR_TESTED,       /* 10-bit: registered 10-bit and the buffer test agreed */
+    NG_HDR_FORCED_ON,    /* 10-bit: the setting hdr = 1 */
+    NG_HDR_FORCED_OFF,   /* 8-bit: the setting hdr = 2 */
+    NG_HDR_UNREADABLE,   /* 8-bit: a format NG's passes cannot read (16-bit float?) */
+    NG_HDR_NO_VARIANTS,  /* 8-bit: 10-bit wanted, but its shaders do not fit this GPU block */
+};
+#define NG_HDR_TEST_UNSURE 2u
+#define NG_HDR_TEST_NONE   3u
+
+_Static_assert(sizeof(struct ng_shared) <= 0x800, "struct ng_shared must end before the launch block");
+
+/* the stub blob: the loader patches the address of struct ng_shared over this value */
+#define NG_STUB_PLACEHOLDER 0x5a5a474e31465a5aull
+
+/* the core image starts with this, so the loader can find the entry without a symbol table */
+struct ng_core_head {
+    uint64_t magic;        /* NG_CORE_MAGIC */
+    uint64_t entry_offset;
+    uint64_t image_bytes;  /* file size */
+    uint64_t memory_bytes; /* with the zeroed data after the file */
+};
+#define NG_CORE_MAGIC 0x3145524f43474e35ull /* "5NGCORE1" */
+
+#endif

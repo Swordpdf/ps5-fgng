@@ -1,0 +1,78 @@
+/* ng_ui.h - the game's UI layer: how the loader tells the core where it is, and what the core says back.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * The game draws its whole UI into one image of its own (GTA VI: 3840 x 2160 RGBA8, premultiplied) and lays it over
+ * the frame last. MOTION reads it to know, pixel by pixel, what is UI: ps5-mvfg's exact UI masks (Sword, #138; the
+ * search for the layer in the game's draws, #153 by Arctco: its dcbprobe.inc). The image moves in memory between
+ * consoles and settings, so it is found in what the game records: the words its render thread writes after its
+ * upscaler name descriptor tables, and one of those holds the UI layer's descriptor (the game profile says what that
+ * looks like: struct ng_game, ui_desc).
+ *
+ * The core notes where those words start, on the render thread right after the upscaler (core/motion.c already runs
+ * there for its snapshot). The loader, from outside the game, walks them, follows their chain to the next pieces and
+ * reads the tables (loader/uiscan.c): a read of memory that is not there fails in the loader instead of crashing the
+ * game. It checks that the image itself is readable before it hands its words over.
+ *
+ * The block sits in the game's spare data after struct ng_apply. One writer per field:
+ *   L  the loader    R  the core, on the game's render thread    C  the core, at the flip
+ */
+#ifndef NG_UI_H
+#define NG_UI_H
+
+#include <stdint.h>
+
+#include "ng_apply.h"
+
+#define NG_UI_MAGIC  0x31594c4955474e47ull /* "GNGUILY1" */
+/* from struct ng_shared. Not 0xf00: two game patches keep their own words in the game's spare data there (the story
+ * weather fix at +0xf00 and +0xf02, the field of view's percent at +0xf80 and +0xf88; games/gta6/patches_gen.c) */
+#define NG_UI_OFFSET 0xd00u
+#define NG_SPARE_PATCH_LO 0xf00u /* +0xf00 .. +0xf90: the patches' words, nothing of NG's */
+#define NG_SPARE_PATCH_HI 0xf90u
+#define NG_UI_STARTS 4u
+#define NG_UI_GEN_BUSY 0x80000000u         /* in gen while the loader writes new words: the core reads none then */
+#define NG_UI_WIDTH  3840u                  /* the layer's size: the core reads it only when the words say this */
+#define NG_UI_HEIGHT 2160u
+
+/* where the render thread's words went on after the game's upscaler, in one frame */
+struct ng_ui_start {
+    uint64_t at;     /* the first word after the upscaler (and NG's snapshot) */
+    uint32_t words;  /* to the end of that piece of the command buffer */
+    uint32_t frame;  /* the note's number */
+};
+
+struct ng_ui {
+    uint64_t magic;                 /* L  NG_UI_MAGIC: the game has a UI layer and the loader looks for it */
+    volatile uint32_t gen;          /* L  a new number = new `words` (all 0 = the layer is gone: do not read it).
+                                     *    NG_UI_GEN_BUSY set while the words are being written */
+    volatile uint32_t known;        /* L  1 = these words were confirmed in an earlier session (status only: the
+                                     *    masks still wait for this session's self-check) */
+    volatile uint32_t words[8];     /* L  the layer's descriptor, as the game's draws have it */
+    volatile uint32_t gen_want;     /* L  `want` as the loader read it before the walk these words came from: the core
+                                     *    takes them only while its `want` is still that (a walk that began before the
+                                     *    core dropped the layer may have found the old image) */
+    volatile uint32_t scans;        /* L  walks of the game's words so far */
+    volatile uint32_t links;        /* L  pieces of command buffer the last walk read */
+    volatile uint32_t tables;       /* L  descriptor tables the last walk read */
+    volatile uint32_t note_seq;     /* R  odd while `start` is being written */
+    struct ng_ui_start start[NG_UI_STARTS]; /* R  the last frames' starts, by note number % NG_UI_STARTS */
+    volatile uint32_t want;         /* C  a new number = the core dropped the layer (the game made its images anew) */
+    volatile uint32_t used_gen;     /* C  the gen in use, 0 = none */
+    volatile uint32_t on;           /* C  1 = the resolves use the masks */
+    volatile uint32_t confirmed;    /* C  rises when a check agrees with the words in use (the loader remembers them) */
+    volatile uint32_t checks, agree, few, disagree; /* C  the self-check's answers */
+    volatile uint32_t last_set, last_good;          /* C  the last check: grid points in B's opaque mask, of them 255 in B */
+    volatile int32_t last_r;        /* C  ... and the brightness correlation, x 1000 */
+    volatile uint32_t mask_frames;  /* C  game frames the mask pass ran in */
+    volatile uint32_t motion_frames; /* C  game frames UI motion ran in */
+    volatile uint32_t hud;          /* C  the HUD check's last answer (bit 0 minimap, 1 compass, 8 = none yet) */
+    volatile uint32_t tiles[4];     /* C  UI motion, all frames: tiles with UI, moving, unsure, list overflows */
+    volatile uint32_t no_room;      /* C  layers named whose buffer could not be taken (MOTION ran on without masks) */
+};
+
+_Static_assert(sizeof(struct ng_ui) <= 0x100, "struct ng_ui must fit the spare data");
+/* struct ng_text (0xc00) ends before NG_UI_OFFSET: common/ng_text.h asserts it (it includes this file) */
+_Static_assert(NG_UI_OFFSET + sizeof(struct ng_ui) <= NG_APPLY_OFFSET, "struct ng_ui runs into struct ng_apply");
+_Static_assert(NG_APPLY_OFFSET + sizeof(struct ng_apply) <= NG_SPARE_PATCH_LO, "struct ng_apply runs into the patches' words");
+
+#endif

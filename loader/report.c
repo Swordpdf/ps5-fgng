@@ -1,0 +1,464 @@
+/* report.c - the report bundle (what a tester sends back), the sensor history and the heat warning.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * On request (the file /data/ps5-fg-ng/report, or the setting report=1: loader/extras.c) the loader writes
+ * /data/ps5-fg-ng/report.zip; the one before is kept as report-prev.zip. ps5-mvfg's report.zip (one/report.inc, by
+ * Sword) is the model: report.txt first (the date, the versions, the console, the settings, the players' XML patch
+ * files by name and size, what is in the bundle and what was left out), then the logs and settings.txt. NG's
+ * bundle takes NG's own files only, by name, never a whole folder:
+ *   report.txt     as above, with the caller's lines (console, game profile, preset, hitches, heat)
+ *   status.txt     settings.txt  patches.txt  hitches.txt  hitches-prev.txt  debug.txt (debug build)
+ *   status-prev.txt  the status of the game before (loader/life.c), its state and why also at the head of report.txt
+ *   sensors.txt    the sensor samples of the last minutes, from the loader's memory
+ * No personal data: no account or user name, no user id, no IP address, no console id. ps5-mvfg's bundle has none
+ * either (its loader log is the only free text it takes; NG takes no such log). settings.txt goes in with its setting
+ * lines only ("name=number", also behind a #): a player's own comments are free text and stay out. The players' XML
+ * files are named, not bundled, as in ps5-mvfg.
+ *
+ * The zip is written here: every file stored as it is, with its CRC-32 (what unzip and Python's zipfile need). It is
+ * written under a .tmp name first, so a failure half way leaves the last good bundle where it was.
+ */
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "patch.h"
+#include "report.h"
+
+/* --- sensor history and heat --- */
+static struct sample {
+    long long t;
+    struct ng_sensors s;
+} samples[NG_REPORT_SAMPLES];
+static unsigned sample_n; /* all time; the ring keeps the last NG_REPORT_SAMPLES */
+static int hot_cpu = -1, hot_soc = -1;
+
+void ng_report_sample(const struct ng_sensors *s, long long t)
+{
+    samples[sample_n % NG_REPORT_SAMPLES] = (struct sample){ t, *s };
+    sample_n++;
+    if (s->cpu_c > hot_cpu)
+        hot_cpu = s->cpu_c;
+    if (s->soc_c > hot_soc)
+        hot_soc = s->soc_c;
+}
+
+void ng_heat_begin(void)
+{
+    hot_cpu = hot_soc = -1;
+}
+
+int ng_heat_status(char *out, size_t cap)
+{
+    if (!sample_n || (hot_cpu < NG_HEAT_WARN_C && hot_soc < NG_HEAT_WARN_C))
+        return 0;
+    const struct ng_sensors *now = &samples[(sample_n - 1) % NG_REPORT_SAMPLES].s;
+    const int hot_now = now->cpu_c >= NG_HEAT_WARN_C || now->soc_c >= NG_HEAT_WARN_C;
+    const int n = snprintf(out, cap,
+                           "heat=warning: the console %s hot (%d C and above): now CPU %d C, SoC %d C, fan %d %%; hottest this "
+                           "game CPU %d C, SoC %d C. NG changes nothing for it; a hot console may lower its clocks\n",
+                           hot_now ? "runs" : "ran", NG_HEAT_WARN_C, now->cpu_c, now->soc_c, now->fan_pct, hot_cpu, hot_soc);
+    return n > 0 && (size_t)n < cap ? n : 0;
+}
+
+/* --- the zip --- */
+#define ZIP_MAX 16
+
+static struct zent {
+    char name[32];
+    uint32_t crc, size, off;
+    uint16_t time, date;
+} zents[ZIP_MAX];
+static unsigned zn;
+static uint32_t zoff;
+
+static uint32_t crc32(const uint8_t *p, size_t n)
+{
+    static uint32_t table[256];
+    if (!table[1])
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++)
+                c = c & 1u ? 0xedb88320u ^ c >> 1 : c >> 1;
+            table[i] = c;
+        }
+    uint32_t c = 0xffffffffu;
+    for (size_t i = 0; i < n; i++)
+        c = table[(c ^ p[i]) & 0xffu] ^ c >> 8;
+    return ~c;
+}
+
+static uint8_t *le(uint8_t *p, uint32_t v, int bytes)
+{
+    for (int i = 0; i < bytes; i++)
+        *p++ = (uint8_t)(v >> 8 * i);
+    return p;
+}
+
+static int all(int fd, const void *buf, size_t n)
+{
+    const uint8_t *p = buf;
+    while (n) {
+        const ssize_t k = write(fd, p, n);
+        if (k <= 0)
+            return -1;
+        p += k, n -= (size_t)k;
+    }
+    return 0;
+}
+
+/* a time as the zip keeps it: 2-second steps from 1980, the console's clock taken as UTC */
+static void dos_time(time_t t, uint16_t *tm_out, uint16_t *date_out)
+{
+    struct tm tm;
+    if (!gmtime_r(&t, &tm) || tm.tm_year < 80) {
+        *tm_out = 0, *date_out = 1 << 5 | 1;
+        return;
+    }
+    *tm_out = (uint16_t)(tm.tm_hour << 11 | tm.tm_min << 5 | tm.tm_sec / 2);
+    *date_out = (uint16_t)((tm.tm_year - 80) << 9 | (tm.tm_mon + 1) << 5 | tm.tm_mday);
+}
+
+static int zip_add(int fd, const char *name, const uint8_t *data, uint32_t len, time_t mtime)
+{
+    if (zn >= ZIP_MAX || strlen(name) >= sizeof zents[0].name)
+        return -1;
+    struct zent *z = &zents[zn];
+    snprintf(z->name, sizeof z->name, "%s", name);
+    z->crc = crc32(data, len), z->size = len, z->off = zoff;
+    dos_time(mtime, &z->time, &z->date);
+    const uint32_t nl = (uint32_t)strlen(z->name);
+    uint8_t h[30], *p = h;
+    p = le(p, 0x04034b50u, 4); /* a file's own header */
+    p = le(p, 10, 2);          /* version 1.0 is enough: stored */
+    p = le(p, 0, 2);           /* flags */
+    p = le(p, 0, 2);           /* stored, not compressed */
+    p = le(p, z->time, 2);
+    p = le(p, z->date, 2);
+    p = le(p, z->crc, 4);
+    p = le(p, len, 4);
+    p = le(p, len, 4);
+    p = le(p, nl, 2);
+    le(p, 0, 2);
+    if (all(fd, h, sizeof h) || all(fd, z->name, nl) || all(fd, data, len))
+        return -1;
+    zoff += (uint32_t)sizeof h + nl + len;
+    zn++;
+    return 0;
+}
+
+static int zip_end(int fd)
+{
+    const uint32_t dir_at = zoff;
+    uint32_t dir_len = 0;
+    for (unsigned i = 0; i < zn; i++) {
+        const struct zent *z = &zents[i];
+        const uint32_t nl = (uint32_t)strlen(z->name);
+        uint8_t h[46], *p = h;
+        p = le(p, 0x02014b50u, 4); /* the directory's record of the file */
+        p = le(p, 20, 2);          /* made by: 2.0 */
+        p = le(p, 10, 2);
+        p = le(p, 0, 2);
+        p = le(p, 0, 2);
+        p = le(p, z->time, 2);
+        p = le(p, z->date, 2);
+        p = le(p, z->crc, 4);
+        p = le(p, z->size, 4);
+        p = le(p, z->size, 4);
+        p = le(p, nl, 2);
+        p = le(p, 0, 2);  /* extra */
+        p = le(p, 0, 2);  /* comment */
+        p = le(p, 0, 2);  /* disk */
+        p = le(p, 0, 2);  /* internal attributes */
+        p = le(p, 0, 4);  /* external attributes */
+        le(p, z->off, 4);
+        if (all(fd, h, sizeof h) || all(fd, z->name, nl))
+            return -1;
+        dir_len += (uint32_t)sizeof h + nl;
+    }
+    uint8_t e[22], *p = e;
+    p = le(p, 0x06054b50u, 4); /* the end record */
+    p = le(p, 0, 2);
+    p = le(p, 0, 2);
+    p = le(p, zn, 2);
+    p = le(p, zn, 2);
+    p = le(p, dir_len, 4);
+    p = le(p, dir_at, 4);
+    le(p, 0, 2);
+    return all(fd, e, sizeof e);
+}
+
+/* --- report.txt --- */
+static char txt[64 << 10];
+static size_t txt_n;
+
+static void add(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void add(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    const int k = vsnprintf(txt + txt_n, sizeof txt - txt_n, fmt, ap);
+    va_end(ap);
+    if (k > 0)
+        txt_n = (size_t)k < sizeof txt - txt_n ? txt_n + (size_t)k : sizeof txt - 1; /* full: cut */
+}
+
+static void stamp(time_t t, char *s, size_t cap)
+{
+    struct tm tm;
+    if (!gmtime_r(&t, &tm) || !strftime(s, cap, "%Y-%m-%d %H:%M:%S", &tm))
+        snprintf(s, cap, "?");
+}
+
+/* a file into memory: at most its last NG_REPORT_MAX_FILE bytes. NULL when it is not there */
+static uint8_t *slurp(const char *path, uint32_t *len, int *cut, time_t *mtime)
+{
+    struct stat st;
+    *len = 0, *cut = 0;
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) /* regular files only: never through a link */
+        return NULL;
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return NULL;
+    off_t from = 0;
+    if (st.st_size > (off_t)NG_REPORT_MAX_FILE)
+        from = st.st_size - (off_t)NG_REPORT_MAX_FILE, *cut = 1;
+    const size_t want = (size_t)(st.st_size - from);
+    uint8_t *buf = malloc(want ? want : 1);
+    size_t n = 0;
+    if (buf && lseek(fd, from, SEEK_SET) == from)
+        for (ssize_t k; n < want && (k = read(fd, buf + n, want - n)) > 0;)
+            n += (size_t)k;
+    close(fd);
+    *len = (uint32_t)n, *mtime = st.st_mtime;
+    return buf;
+}
+
+/* settings.txt without free text: only lines "name=number" (blanks allowed, also behind a #) stay. Returns the lines
+ * left out */
+static unsigned settings_lines_only(uint8_t *d, uint32_t *len)
+{
+    uint32_t o = 0;
+    unsigned dropped = 0;
+    for (uint32_t i = 0; i < *len;) {
+        uint32_t e = i;
+        while (e < *len && d[e] != '\n')
+            e++;
+        uint32_t p = i;
+#define BLANKS() while (p < e && (d[p] == ' ' || d[p] == '\t' || d[p] == '\r')) p++
+        BLANKS();
+        if (p < e && d[p] == '#')
+            p++;
+        BLANKS();
+        const uint32_t name = p;
+        while (p < e && ((d[p] >= 'a' && d[p] <= 'z') || (d[p] >= '0' && d[p] <= '9') || d[p] == '_'))
+            p++;
+        int ok = p > name;
+        BLANKS();
+        ok = ok && p < e && d[p] == '=';
+        p++;
+        BLANKS();
+        if (p < e && d[p] == '-')
+            p++;
+        const uint32_t digits = p;
+        while (p < e && d[p] >= '0' && d[p] <= '9')
+            p++;
+        ok = ok && p > digits;
+        BLANKS();
+#undef BLANKS
+        if (ok && p >= e) {
+            memmove(d + o, d + i, e - i);
+            o += e - i;
+            d[o++] = '\n';
+        } else if (e > i)
+            dropped++;
+        i = e + 1;
+    }
+    *len = o;
+    return dropped;
+}
+
+static int by_name(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+
+/* the players' XML patch files: names and sizes, as ps5-mvfg lists them (not bundled) */
+static void list_xml(const struct ng_report_in *in)
+{
+    struct stat st;
+    int n = 0;
+    add("your XML patch files:");
+    if (in->psp_file && stat(in->psp_file, &st) == 0 && S_ISREG(st.st_mode)) {
+        const char *base = strrchr(in->psp_file, '/');
+        add(" PS Patch System %s (%lld bytes)", base ? base + 1 : in->psp_file, (long long)st.st_size), n++;
+    }
+    /* the files loader/patch.c reads, by its rule (ng_patch_prepare, ng_patch_keep_name): the first NG_PATCH_FILES
+     * names in name order of every .xml name that does not begin with a dot, whatever order the folder lists them in */
+    static char names[NG_PATCH_FILES][NG_PATCH_NAME];
+    int nn = 0, over = 0;
+    DIR *d = in->xml_dir ? opendir(in->xml_dir) : NULL;
+    if (d) {
+        for (struct dirent *e; (e = readdir(d)) != NULL;) {
+            const size_t l = strlen(e->d_name);
+            if (l <= 4 || strcasecmp(e->d_name + l - 4, ".xml") || e->d_name[0] == '.')
+                continue;
+            if (l >= sizeof names[0]) { /* never read */
+                over++;
+                continue;
+            }
+            int last = 0; /* full: the name that sorts last goes, when this one sorts before it */
+            for (int i = 1; i < nn; i++)
+                if (strcmp(names[i], names[last]) > 0)
+                    last = i;
+            if (nn < NG_PATCH_FILES)
+                memcpy(names[nn++], e->d_name, l + 1);
+            else if (over++, strcmp(e->d_name, names[last]) < 0)
+                memcpy(names[last], e->d_name, l + 1);
+        }
+        closedir(d);
+    }
+    qsort(names, (size_t)nn, sizeof names[0], by_name);
+    for (int i = 0; i < nn; i++) {
+        char p[512];
+        if (snprintf(p, sizeof p, "%s/%s", in->xml_dir, names[i]) >= (int)sizeof p)
+            continue;
+        if (stat(p, &st) == 0)
+            add("%s patches/%s (%lld bytes)", n++ ? "," : "", names[i], (long long)st.st_size);
+    }
+    if (over)
+        add("%s (%d more in patches/ not read: the loader reads the first %d by name)", n ? "" : " none", over,
+            NG_PATCH_FILES);
+    add("%s\n", n || over ? "" : " none");
+}
+
+/* the lines of status.txt that say what ran: they head report.txt */
+static void status_head(const uint8_t *s, uint32_t len)
+{
+    static const char *const keys[] = { "version=", "build=", "firmware=", "game=", "state=", "why=" };
+    for (uint32_t i = 0; i < len;) {
+        uint32_t e = i;
+        while (e < len && s[e] != '\n')
+            e++;
+        for (unsigned k = 0; k < sizeof keys / sizeof keys[0]; k++)
+            if (e - i >= strlen(keys[k]) && !memcmp(s + i, keys[k], strlen(keys[k])))
+                add("%.*s\n", (int)(e - i), (const char *)s + i);
+        i = e + 1;
+    }
+}
+
+static int sensors_text(char *out, size_t cap, long long now)
+{
+    int n = snprintf(out, cap, "# the console's sensors, one sample a second while NG ran, the last %u (-1 = the console "
+                               "did not say)\n# UTC | s before the report | CPU C | SoC C | fan %% | CPU use %% | GPU MHz | "
+                               "power W\n", NG_REPORT_SAMPLES);
+    const unsigned kept = sample_n < NG_REPORT_SAMPLES ? sample_n : NG_REPORT_SAMPLES;
+    for (unsigned i = 0; i < kept && n > 0 && (size_t)n < cap; i++) {
+        const struct sample *x = &samples[(sample_n - kept + i) % NG_REPORT_SAMPLES];
+        char when[32];
+        stamp((time_t)x->t, when, sizeof when);
+        n += snprintf(out + n, cap - (size_t)n, "%s | %lld | %d | %d | %d | %d | %d | %d\n", when, now - x->t, x->s.cpu_c,
+                      x->s.soc_c, x->s.fan_pct, x->s.cpu_pct, x->s.gpu_mhz, x->s.power_w);
+    }
+    return n > 0 && (size_t)n < cap ? n : -1;
+}
+
+int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
+{
+    static const char *const files[] = { "status.txt", "settings.txt", "patches.txt", "hitches.txt", "hitches-prev.txt",
+                                         "debug.txt", "status-prev.txt" };
+    enum { STATUS_PREV = 6 }; /* settings.txt second: settings_lines_only below; status-prev.txt: the game before */
+    enum { FILES = sizeof files / sizeof files[0] };
+    uint8_t *data[FILES] = { 0 };
+    uint32_t len[FILES] = { 0 };
+    int cut[FILES] = { 0 };
+    time_t mtime[FILES] = { 0 };
+    char zip[256], prev[256], tmp[256], path[256], when[32];
+    snprintf(zip, sizeof zip, "%s/report.zip", in->dir);
+    snprintf(prev, sizeof prev, "%s/report-prev.zip", in->dir);
+    snprintf(tmp, sizeof tmp, "%s/report.zip.tmp", in->dir);
+    const time_t now = time(NULL);
+    uint64_t total = 0;
+    for (int i = 0; i < FILES; i++) {
+        snprintf(path, sizeof path, "%s/%s", in->dir, files[i]);
+        data[i] = slurp(path, &len[i], &cut[i], &mtime[i]);
+        if (data[i] && total + len[i] > NG_REPORT_MAX_ALL - (1u << 20)) /* room for report.txt and sensors.txt */
+            free(data[i]), data[i] = NULL, cut[i] = -1;
+        if (data[i])
+            total += len[i];
+    }
+    const unsigned settings_dropped = data[1] ? settings_lines_only(data[1], &len[1]) : 0; /* files[1]: settings.txt */
+    static char sensors[NG_REPORT_SAMPLES * 96 + 256];
+    const int sensors_len = sensors_text(sensors, sizeof sensors, (long long)now);
+
+    txt_n = 0, txt[0] = 0;
+    stamp(now, when, sizeof when);
+    add("ps5-fg-ng report: send this one file, report.zip, with a problem report\nwritten: %s UTC (the console's clock)\n", when);
+    if (data[0])
+        status_head(data[0], len[0]);
+    if (data[STATUS_PREV]) { /* the game before (loader/life.c keeps it): often the one the problem was in */
+        add("the game before (status-prev.txt):\n");
+        status_head(data[STATUS_PREV], len[STATUS_PREV]);
+    }
+    add("%s", in->head ? in->head : "");
+    list_xml(in);
+    add("\nfiles in this bundle (name, bytes, last changed UTC):\n  report.txt (this file)\n");
+    for (int i = 0; i < FILES; i++)
+        if (data[i]) {
+            stamp(mtime[i], when, sizeof when);
+            add("  %s, %u, %s%s\n", files[i], len[i], when, cut[i] ? " (its last 2 MiB only)" : "");
+            if (i == 1 && settings_dropped)
+                add("    (its setting lines only: %u comment line%s left out, as free text may hold anything)\n", settings_dropped,
+                    settings_dropped == 1 ? "" : "s");
+        }
+    if (sensors_len > 0)
+        add("  sensors.txt (the loader's samples, %u)\n", sample_n < NG_REPORT_SAMPLES ? sample_n : NG_REPORT_SAMPLES);
+    add("not there:");
+    int none = 1;
+    for (int i = 0; i < FILES; i++)
+        if (!data[i])
+            add(" %s%s", files[i], cut[i] < 0 ? " (the bundle was full)" : ""), none = 0;
+    add("%s\n", none ? " nothing" : "");
+    add("not in this bundle, on purpose: no account or user name, no user id, no IP or other network address, no console "
+        "id or serial number. NG's files hold none of them, and only the files named here are taken, never a whole folder.\n");
+
+    zn = 0, zoff = 0;
+    int bad = -1;
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        bad = zip_add(fd, "report.txt", (const uint8_t *)txt, (uint32_t)txt_n, now);
+        for (int i = 0; i < FILES && !bad; i++)
+            if (data[i])
+                bad = zip_add(fd, files[i], data[i], len[i], mtime[i]);
+        if (!bad && sensors_len > 0)
+            bad = zip_add(fd, "sensors.txt", (const uint8_t *)sensors, (uint32_t)sensors_len, now);
+        if (!bad)
+            bad = zip_end(fd);
+        if (close(fd) != 0)
+            bad = -1;
+    }
+    for (int i = 0; i < FILES; i++)
+        free(data[i]);
+    if (bad) {
+        unlink(tmp);
+        snprintf(said, said_cap, "report=could not be written: the last report.zip stays as it was\n");
+        return -1;
+    }
+    rename(zip, prev); /* the last one is kept once; none yet: nothing to keep */
+    if (rename(tmp, zip) != 0) {
+        unlink(tmp);
+        snprintf(said, said_cap, "report=could not be named report.zip\n");
+        return -1;
+    }
+    stamp(now, when, sizeof when);
+    snprintf(said, said_cap, "report=report.zip written %s UTC: %u files, %u KiB\n", when, zn, zoff >> 10);
+    return 0;
+}

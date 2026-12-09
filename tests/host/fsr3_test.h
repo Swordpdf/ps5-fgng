@@ -1,0 +1,517 @@
+/* fsr3_test.h - FSR3 (core/fsr3.c) in inject_test: the stand-in GPU's part for its passes, and its sessions.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Included by inject_test.c before main(). The stand-in does not run FSR3's shaders: it follows each dispatch to its
+ * table and block, notes which pass it is (the block's `pass`; the pyramid's down pass has no block) and every
+ * barrier, and checks the tables where a wrong address would show on the console as a wrong or torn picture: the
+ * prep's slot, the slots the flip's passes read, the frames and the buffer the resolve writes.
+ *
+ * Sessions (with generator = 1, a 3840x2160 display):
+ *   one added frame: the passes of each frame in ps5-mvfg's order and groups, memory counted and taken once;
+ *     the first frame, a menu (no new prep) and a camera cut give the game's frame as it is
+ *   two added frames (the mode "40 to 120" at 120 Hz): the same with the second frame's passes beside the first's
+ *   the memory refused: MOTION runs in FSR3's place
+ *   a display that is not 4K: MOTION runs in FSR3's place
+ *   switched at run time (the review, as LSFG's in lsfg_test.h): to generator 0, back to 1, then the mode "40 to 120"
+ *     set while paused after FSR3 started with one added frame. One generator holds work memory: the old block goes
+ *     back only once the render thread's preps (MOTION_DRAIN flips) and the GPU are done with it, none is left at the
+ *     stop, every added frame flipped was made in that flip, and FSR3 starts anew with two added frames
+ * The frame rates are on (fps_counter 1): the text pass ('t', inject_text.h) runs after the resolve, into each frame
+ * FSR3 made and into the game's.
+ */
+
+/* pass letters: 'a' + core/fsr3.c's S_* */
+enum { T_LUMA, T_DOWN, T_SEARCH, T_SCALE, T_OF_CLEAR, T_OF_SCATTER, T_OF_RESOLVE, T_PREP, T_SKEYS, T_SWRITE, T_DOWN4,
+       T_RESOLVE, T_CLEAR, T_UP };
+#define F3_FIRST 16u
+static char fsr3_log[1024];
+static int fsr3_log_n, fsr3_bad;
+static uint64_t fsr3_prep_dm, fsr3_prep_seq;     /* the last prep: the slot it wrote, its block's seq */
+static uint64_t fsr3_dm_of[3];                   /* the slot each prep tag (seq % 3) went to */
+static uint64_t fsr3_resolve_a, fsr3_resolve_b, fsr3_resolve_out[2], fsr3_resolve_dm[2];
+static uint32_t fsr3_resolve_flags, fsr3_resolves;
+static uint64_t fsr3_skeys_dm;
+static int fsr3_cost_set = -1, fsr3_pan_set; /* the settings fsr3_cost (< 0: 0) and pan_fix for the next session */
+static int fsr3_ui_set; /* the next session: 1 a UI layer the loader named and ui_masks 1; 2 the layer, ui_masks 0 */
+static uint64_t fsr3_resolve_masks;              /* the last resolve's binding 9 (the UI masks' buffer) */
+static uint32_t fsr3_resolve_ui[3];              /* ... and its block's mask_b, mask_a, ui */
+
+static uint64_t f3_image_at(const uint32_t *e) { return (uint64_t)e[0] << 8 | (uint64_t)(e[1] & 0xff) << 40; }
+static uint64_t f3_buffer_at(const uint32_t *e) { return e[0] | (uint64_t)(e[1] & 0xffff) << 32; }
+
+static void fsr3_note(char c)
+{
+    if (fsr3_log_n < (int)sizeof fsr3_log - 1)
+        fsr3_log[fsr3_log_n++] = c, fsr3_log[fsr3_log_n] = 0;
+}
+
+static void fsr3_wait(void) { fsr3_note('B'); }
+
+static int fsr3_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups, const uint32_t *threads)
+{
+    const uint32_t *t = (const uint32_t *)(uintptr_t)(0x200000000ull | user[2]);
+    (void)code;
+    uint32_t pass = T_DOWN4;
+    const uint32_t *block = 0;
+    if (t[3] == 0x4dfac && t[1] >> 16 == 16) { /* entry 0 is a uniform buffer: the block */
+        block = (const uint32_t *)(uintptr_t)f3_buffer_at(t);
+        pass = block[10];
+    }
+    if (pass > T_UP)
+        return -40;
+    fsr3_note((char)('a' + pass));
+    const uint64_t gx = (uint64_t)groups[0] * threads[0], gy = (uint64_t)groups[1] * threads[1];
+    switch (pass) {
+    case T_PREP: /* tables: 0 ubo, 1 motion @16, 2 depth @64, 3 dm @112 */
+        if (gx < 1280 || gy < 720 || t[4] != 0x11110000u || !f3_image_at(t + 28) || block[7] + 1 < 3)
+            return -41;
+        fsr3_prep_dm = f3_image_at(t + 28), fsr3_prep_seq = block[7];
+        fsr3_dm_of[(block[7] + 1) % 3] = fsr3_prep_dm;
+        break;
+    case T_SKEYS: /* 1 dm @16 */
+        fsr3_skeys_dm = f3_image_at(t + 4);
+        if (gx < 1280 || gy < 720 || fsr3_skeys_dm != fsr3_dm_of[block[7] % 3])
+            fsr3_bad++;
+        break;
+    case T_RESOLVE: { /* 1 A @16, 2 B @64, 3 flow @112, 4 field @160, 5 dm A @208, 6 dm B @256, 7 tags @304, 8 out @320 */
+        if (gx < 3840 || gy < 2160 || block[5] != 3840 || block[6] != 2160 || block[3] > 1)
+            return -42;
+        fsr3_resolve_a = f3_image_at(t + 4), fsr3_resolve_b = f3_image_at(t + 16);
+        text_in_inputs += text_seen(fsr3_resolve_a) + text_seen(fsr3_resolve_b);
+        fsr3_resolve_out[block[3]] = f3_image_at(t + 80);
+        fsr3_resolve_dm[0] = f3_image_at(t + 52), fsr3_resolve_dm[1] = f3_image_at(t + 64);
+        fsr3_resolve_flags = block[0];
+        fsr3_resolve_masks = f3_buffer_at(t + 88); /* 9 masks @352 */
+        fsr3_resolve_ui[0] = block[11], fsr3_resolve_ui[1] = block[12], fsr3_resolve_ui[2] = block[13];
+        fsr3_resolves++;
+        if (!(block[0] & F3_FIRST) && (fsr3_resolve_dm[1] != fsr3_dm_of[block[7] % 3] ||
+                                       fsr3_resolve_dm[0] != fsr3_dm_of[(block[7] + 2) % 3] || !f3_buffer_at(t + 76)))
+            fsr3_bad++;
+        break;
+    }
+    case T_SEARCH: /* one 8x8 block a work group: 60x34, 30x17, 15x9 */
+        if (groups[0] != block[5] || groups[1] != block[6] || threads[0] != 64)
+            return -43;
+        break;
+    default:
+        if (!groups[0] || !groups[1])
+            return -44;
+    }
+    return 0;
+}
+
+/* the part of a flip's log from FSR3's first barrier on: "" when FSR3 put nothing */
+static const char *fsr3_part(void)
+{
+    int first = -1;
+    for (int i = 0; i < fsr3_log_n && first < 0; i++)
+        if (fsr3_log[i] != 'B' && fsr3_log[i] != 't')
+            first = i;
+    if (first < 0)
+        return "";
+    while (first > 0 && fsr3_log[first - 1] == 'B')
+        first--;
+    while (fsr3_log[first] == 'B' && fsr3_log[first + 1] == 'B')
+        first++; /* the stage's own barrier before NG's other runs */
+    return fsr3_log + first;
+}
+
+static uint64_t fake_free = ~0ull;
+static int32_t fake_avail(int64_t lo, int64_t hi, uint64_t align, int64_t *at, uint64_t *bytes)
+{
+    (void)lo, (void)hi, (void)align;
+    *at = 0x100000000ll, *bytes = fake_free;
+    return 0;
+}
+
+/* one session; returns how many flips showed FSR3's frames */
+static int fsr3_session(struct session *t, const char *stub_path, const char *core_path, uint32_t width, uint32_t height,
+                        uint32_t blocks, uint32_t mode, uint64_t free_bytes, int *motion_runs)
+{
+    static struct ng_launch l;
+    memset(&l, 0, sizeof l);
+    struct ng_image tiled;
+    ng_image_tiled(&tiled, NG_FMT_RGBA8, width, height);
+    const uint64_t bytes = (tiled.bytes + 4096 * 4 - 1) / (4096 * 4) * (4096 * 4);
+    l.magic = NG_LAUNCH_MAGIC;
+    l.block_bytes = bytes;
+    l.blocks = blocks;
+    l.display_want = blocks >= 6 ? 4 : 2;
+    l.expanded = 1;
+    l.expand_calls = 1;
+    l.game_count = 2;
+    l.first_index = 2;
+    l.handle = 2;
+    l.attribute[1] = (uint64_t)width << 32, l.attribute[2] = height;
+    l.attribute[4] = 0x8000000022000000ull; /* 8 bits a channel */
+    uint8_t *mem[8];
+    for (uint32_t i = 0; i < blocks; i++) {
+        mem[i] = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        l.block_at[i] = (uint64_t)(uintptr_t)mem[i];
+    }
+    for (int i = 0; i < 2; i++) {
+        mem[blocks + i] = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        l.game_buffer[i] = (uint64_t)(uintptr_t)mem[blocks + i];
+        overlay_into[i] = l.game_buffer[i];
+    }
+    gpu_mode = GPU_RIGHT, tile_fault = 0, refuse_extra = 0;
+    flip_rate = 1, rate_calls = vblank_waits = queue_now = 0;
+    start(t, stub_path, core_path);
+    t->s->launch_at = (uint64_t)(uintptr_t)&l;
+    t->s->stay = 1;
+    t->s->tsc_hz = mode == 1 ? 100000000000000ull : 3000000; /* "40 to 120" needs a display frame under 10 ms */
+    t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.generator = 1, t->s->cfg.mode = mode;
+    t->s->cfg.fps_counter = 1;
+    t->s->cfg.fsr3_cost = fsr3_cost_set >= 0 ? fsr3_cost_set : 0;
+    t->s->cfg.pan_fix = fsr3_pan_set;
+    t->s->cfg_set = 1;
+    struct ng_ui *const u = (struct ng_ui *)((uint8_t *)t->s + NG_UI_OFFSET);
+    if (fsr3_ui_set) { /* a 3840 x 2160 layer, named as loader/uiscan.c names it: the words, then a new gen */
+        t->s->cfg.ui_masks = fsr3_ui_set == 1;
+        static const uint32_t layer[8] = { 0x33330000u, 0xc0000000u, 0x3bfu | 2159u << 14, 0, 0, 0, 0, 0 };
+        memcpy(ui_layer_words, layer, 32);
+        u->magic = NG_UI_MAGIC;
+        memcpy((void *)u->words, layer, 32);
+        u->gen_want = u->want;
+        u->gen = 1;
+    }
+    int exact = 0, exact_wrong = 0, plain_wrong = 0;
+    ui_masks_run = ui_checks_run = ui_huds_run = ui_motions_run = 0;
+    fake_free = free_bytes;
+    t->s->fn_avail_direct = (uint64_t)(uintptr_t)fake_avail;
+    struct ng_apply *apply = (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET);
+    memset(apply, 0, sizeof *apply);
+    static uint8_t context[0x12700] __attribute__((aligned(16)));
+    static uint32_t render_words[256];
+    struct { uint32_t *bottom, *top, *up, *down; uint64_t grow, grow_arg; uint32_t held; } *render_cb = (void *)(context + 0x12610);
+    for (int i = 0; i < 8; i++)
+        motion_words[i] = 0x11110000u + (uint32_t)i;
+    /* the render: 256 x 144, the smallest ps5-mvfg's FSR3 takes (MOTION's memory stays small beside it) */
+    motion_words[1] = 0xc1d00000u, motion_words[2] = 63u | 143u << 14;
+    const uint32_t gens = mode == 1 && blocks >= 6 ? 2 : 1;
+    char want_active[256] = "Bmae", want_first[64] = "BaBbBb", want_idle[16] = "B";
+    strcat(want_active, "Bib" "Bjb");
+    strcat(want_active, gens == 2 ? "BkkcBkkd" : "BkcBkd");
+    for (int s = 0; s < 8; s++) {
+        strcat(want_active, "B");
+        strcat(want_active, gens == 2 ? "nn" : "n");
+        if (s < 5)
+            strcat(want_active, s == 0 || s == 2 ? "c" : s == 1 ? "d" : s == 3 ? "f" : "g");
+    }
+    strcat(want_active, gens == 2 ? "Bll" : "Bl");
+    strcat(want_first, gens == 2 ? "Bll" : "Bl");
+    strcat(want_idle, gens == 2 ? "ll" : "l");
+    const uint32_t passes_want = (uint32_t)strlen(want_active) - 14;
+    /* the text layer: its barrier, the game's frame copied (not a letter) and the pass into each added frame, a
+     * barrier, the pass into the game's frame */
+    const char *const text = gens == 2 ? "BttBt" : "BtBt";
+    strcat(want_active, text), strcat(want_first, text), strcat(want_idle, text);
+    int apply_from = -1, fsr3_flips = 0, active = 0, first = 0, idle = 0, wrong = 0, preps = 0, bad_preps = 0;
+    const int side0 = hz_side_by_side - hz_side_motion, hazards0 = hz_hazards;
+    blends = warps = motion_passes = 0;
+    fsr3_bad = 0, fsr3_resolves = 0, text_in_inputs = 0;
+    int text_before = 0; /* the frame before drew the text into the game's frame: the older one is its copy */
+    for (int i = 0; i < 3000 && (apply_from < 0 || i < apply_from + 900); i++) {
+        if (apply_from < 0 && t->s->copy == NG_COPY_SHOWING && t->s->show_flips > 20) {
+            apply_from = i;
+            apply->magic = NG_APPLY_MAGIC;
+            apply->words_at[NG_APPLY_MOTION] = 1;
+            memcpy((void *)apply->words[NG_APPLY_MOTION], motion_words, 32);
+            apply->words_at[NG_APPLY_DEPTH] = 1;
+            apply->words[NG_APPLY_DEPTH][0] = 0x22220000u;
+        }
+        const int menu = apply_from >= 0 && i >= apply_from + 200 && i < apply_from + 205;
+        apply->cut = apply_from >= 0 && i == apply_from + 300;
+        if (apply_from >= 0 && !menu) { /* the game's upscaler, then the core's prep on the render thread */
+            apply->calls++;
+            apply->busy++;
+            if (apply->fn_after) {
+                render_cb->bottom = render_cb->up = render_words, render_cb->down = render_cb->top = render_words + 256;
+                ((void (*)(struct ng_apply *, uint64_t))(uintptr_t)apply->fn_after)(apply, (uint64_t)(uintptr_t)context);
+                if (render_cb->up != render_words) {
+                    fsr3_log_n = 0, fsr3_log[0] = 0;
+                    preps++;
+                    bad_preps += gpu_run(render_words, render_cb->up) != 1 || strcmp(fsr3_log, "h") != 0;
+                }
+            }
+            apply->busy--;
+        }
+        if (fsr3_ui_set && i % 25 == 0 && u->gen_want != u->want) { /* the loader, twice a second: the core dropped the
+                                                                      * layer (the game's images made anew), named again */
+            u->gen_want = u->want;
+            u->gen++;
+        }
+        flip_n = 0, text_n = 0;
+        fsr3_log_n = 0, fsr3_log[0] = 0;
+        const uint32_t resolves = fsr3_resolves;
+        text_game_draws(l.game_buffer[i & 1]); /* the game's frame drawn anew: none of NG's text in it */
+        const int text_was = text_before;
+        t->dcb = (struct cb_head){ t->dcb_words, t->dcb_words + 4096, t->dcb_words, t->dcb_words + 4096 };
+        t->stub((uint64_t)(uintptr_t)&t->dcb, 2, (uint64_t)(i & 1), 4, 5, 6);
+        if (t->s->state == NG_ST_LOADED && !t->s->go) {
+            mprotect((void *)(uintptr_t)t->s->region, t->s->region_bytes, PROT_READ | PROT_WRITE | PROT_EXEC);
+            t->s->go = 1;
+        }
+        if (t->dcb.up != t->dcb_words && gpu_run(t->dcb_words, t->dcb.up) < 0)
+            fails++;
+        text_before = text_n > 0 && text_into[text_n - 1 < 3 ? text_n - 1 : 3] == l.game_buffer[i & 1];
+        const char *part = fsr3_part();
+        if (!*part)
+            continue;
+        fsr3_flips++;
+        const uint64_t index = (uint64_t)(i & 1);
+        /* the resolve read the game's two frames, the newer as B, and wrote NG's buffers that were flipped. The older:
+         * the copy of the game's frame from before the text went in (core/text.c), when there was text */
+        wrong += fsr3_resolve_a != (text_was ? l.block_at[2] : l.game_buffer[1 - index]) || fsr3_resolve_b != l.game_buffer[index] ||
+                 fsr3_resolves != resolves + gens || flip_n != (int)gens + 1;
+        for (uint32_t j = 0; j < gens && flip_n == (int)gens + 1; j++)
+            wrong += fsr3_resolve_out[j] != l.block_at[ng_launch_shown((uint32_t)flip_log[j] - 2)] ||
+                     text_into[j] != fsr3_resolve_out[j];
+        wrong += text_n != (int)gens + 1 || text_into[gens] != l.game_buffer[index];
+        /* the game's UI layer: the resolve holds the UI by core/ui.c's masks once their check agreed (bit 12), reading
+         * core/ui.c's buffer at B's and A's planes; else its 256 bytes of zeros and a block without masks */
+        const uint32_t mn = 3840 / 32 * 2160;
+        if (fsr3_resolve_flags & 4096u) {
+            exact++;
+            exact_wrong += fsr3_resolve_masks != t->s->uimask_base || !t->s->uimask_base || (fsr3_resolve_ui[2] & 3u) != 3u ||
+                           fsr3_resolve_ui[0] == fsr3_resolve_ui[1] || fsr3_resolve_ui[0] % (2 * mn) || fsr3_resolve_ui[1] % (2 * mn) ||
+                           fsr3_resolve_ui[0] > 4 * mn || fsr3_resolve_ui[1] > 4 * mn;
+        } else
+            /* masks there but their check not yet agreed (UI_MASKS without UI_EXACT): bound, bit 12 off */
+            plain_wrong += (fsr3_resolve_masks == t->s->uimask_base && t->s->uimask_base) != (fsr3_resolve_ui[2] == 1u) ||
+                           (fsr3_resolve_ui[2] & ~1u);
+        if (!strcmp(part, want_active))
+            active++;
+        else if (!strcmp(part, want_first) && (fsr3_resolve_flags & F3_FIRST))
+            first++;
+        else if (!strcmp(part, want_idle) && (fsr3_resolve_flags & F3_FIRST))
+            idle++;
+        else {
+            if (wrong < 3)
+                printf("  fsr3 flip %d: %s\n", i, part);
+            wrong++;
+        }
+    }
+    if (motion_runs)
+        *motion_runs = motion_passes;
+    if (fsr3_flips) {
+        /* the first, the menu's five and the frame after it, the cut: the game's frame as it is; the rest from FSR3 */
+        EXPECT(wrong == 0 && fsr3_bad == 0 && bad_preps == 0 && preps > 800);
+        EXPECT(first == 3 && idle == 5 && active == fsr3_flips - 8 && active > 800);
+        EXPECT(t->s->fsr3_state == 3 && t->s->fsr3_generated == (uint32_t)active && t->s->fsr3_as_is == (uint32_t)(first + idle));
+        EXPECT(t->s->motion_bytes == t->s->fsr3_bytes && t->s->motion_base && t->s->snap_refused == 0);
+        EXPECT(t->s->fsr3_passes == passes_want + (fsr3_ui_set == 1 ? 2u : 0u)); /* the mask pass and its check (core/ui.c) */
+        EXPECT(t->s->fsr3_passes <= 38u); /* core/fsr3.c PLAN_PASSES: the most a frame plans, UI passes counted */
+        if (fsr3_ui_set == 1) {
+            EXPECT(ui_masks_run > 800 && ui_checks_run == ui_masks_run && ui_huds_run == 0 && ui_motions_run == 0);
+            EXPECT(u->on == 1 && u->used_gen == u->gen && u->checks > 100 && u->agree == u->checks && t->s->uimask_base);
+            EXPECT(exact > 800 && exact_wrong == 0 && plain_wrong == 0);
+        } else /* ui_masks 0 (a layer named or not): no UI pass, no masks; the log and the pass count above as without */
+            EXPECT(ui_masks_run == 0 && ui_checks_run == 0 && exact == 0 && plain_wrong == 0 && t->s->uimask_base == 0);
+        if (fails)
+            printf("  fsr3 ui %d: masks %d checks %d huds %d motions %d on %u used %u checks %u agree %u exact %d wrong %d/%d\n",
+                   fsr3_ui_set, ui_masks_run, ui_checks_run, ui_huds_run, ui_motions_run, u->on, u->used_gen, u->checks,
+                   u->agree, exact, exact_wrong, plain_wrong);
+        EXPECT(text_in_inputs == 0); /* review: no frame FSR3 read had NG's text in it */
+        /* his groups: with fsr3_cost's bit 1 each pass whose group goes on has no partial flush: 11 a block with one
+         * added frame, 22 with two, and the two resolves of a block as it is */
+        const int cost = fsr3_cost_set >= 0 ? fsr3_cost_set : 0;
+        const int side = hz_side_by_side - hz_side_motion - side0;
+        EXPECT(hz_hazards == hazards0);
+        /* NG's bit 16 in the resolve's flags: the shadow hold's passing gate (pan_fix 32) */
+        EXPECT((fsr3_resolve_flags & 65536u) == (fsr3_pan_set & 32 ? 65536u : 0u));
+        EXPECT(side == (cost & 1 ? (gens == 2 ? 22 * active + first + idle : 11 * active) : 0));
+        if (fails)
+            printf("  fsr3 groups: cost %d side by side %d (active %d first %d idle %d) hazards %d %s\n", cost, side,
+                   active, first, idle, hz_hazards - hazards0, hz_first);
+        if (fails)
+            printf("  fsr3: flips %d active %d first %d idle %d wrong %d bad %d preps %d/%d memory %llu passes %u text read %d\n",
+                   fsr3_flips, active, first, idle, wrong, fsr3_bad, preps, bad_preps,
+                   (unsigned long long)t->s->fsr3_bytes, t->s->fsr3_passes, text_in_inputs);
+    }
+    /* stop: everything goes back, FSR3's memory with the core's */
+    t->s->stop = 1;
+    for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++) {
+        t->dcb = (struct cb_head){ t->dcb_words, t->dcb_words + 4096, t->dcb_words, t->dcb_words + 4096 };
+        t->stub((uint64_t)(uintptr_t)&t->dcb, 2, 3, 4, 5, 6);
+        if (t->dcb.up != t->dcb_words && gpu_run(t->dcb_words, t->dcb.up) < 0)
+            fails++;
+    }
+    EXPECT(t->s->state == NG_ST_STOPPED);
+    for (uint32_t i = 0; i < blocks + 2; i++)
+        munmap(mem[i], bytes);
+    t->s->fn_avail_direct = 0;
+    fake_free = ~0ull;
+    return fsr3_flips;
+}
+
+static void fsr3_switch_session(struct session *t, const char *stub_path, const char *core_path)
+{
+    static struct ng_launch l;
+    memset(&l, 0, sizeof l);
+    struct ng_image tiled;
+    ng_image_tiled(&tiled, NG_FMT_RGBA8, 3840, 2160);
+    const uint64_t bytes = (tiled.bytes + 4096 * 4 - 1) / (4096 * 4) * (4096 * 4);
+    const uint32_t blocks = 6;
+    l.magic = NG_LAUNCH_MAGIC, l.block_bytes = bytes, l.blocks = blocks, l.display_want = 4;
+    l.expanded = 1, l.expand_calls = 1, l.game_count = 2, l.first_index = 2, l.handle = 2;
+    l.attribute[1] = (uint64_t)3840 << 32, l.attribute[2] = 2160, l.attribute[4] = 0x8000000022000000ull;
+    uint8_t *mem[8];
+    for (uint32_t i = 0; i < blocks + 2; i++) {
+        mem[i] = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (i < blocks)
+            l.block_at[i] = (uint64_t)(uintptr_t)mem[i];
+        else
+            l.game_buffer[i - blocks] = overlay_into[i - blocks] = (uint64_t)(uintptr_t)mem[i];
+    }
+    gpu_mode = GPU_RIGHT, tile_fault = 0, refuse_extra = 0;
+    flip_rate = 1, rate_calls = vblank_waits = queue_now = 0;
+    start(t, stub_path, core_path);
+    t->s->launch_at = (uint64_t)(uintptr_t)&l;
+    t->s->stay = 1;
+    t->s->tsc_hz = 100000000000000ull; /* a 120 Hz display: two added frames once the mode asks for them */
+    t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.generator = 1, t->s->cfg.mode = 0;
+    t->s->cfg.fps_counter = 1;
+    t->s->cfg_set = 1;
+    t->s->fn_avail_direct = (uint64_t)(uintptr_t)fake_avail;
+    struct ng_apply *apply = (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET);
+    memset(apply, 0, sizeof *apply);
+    static uint8_t context[0x12700] __attribute__((aligned(16)));
+    static uint32_t render_words[256];
+    struct { uint32_t *bottom, *top, *up, *down; uint64_t grow, grow_arg; uint32_t held; } *render_cb = (void *)(context + 0x12610);
+    for (int i = 0; i < 8; i++)
+        motion_words[i] = 0x11110000u + (uint32_t)i;
+    motion_words[1] = 0xc1d00000u, motion_words[2] = 63u | 143u << 14;
+    blends = warps = motion_passes = 0;
+    fsr3_bad = 0, fsr3_resolves = 0, text_in_inputs = 0;
+    uint64_t bases[16], one = 0;
+    int nbases = 0, apply_from = -1, on = -1, to_motion = -1, to_fsr3 = -1, stale = 0, two = 0, motion_mid = 0;
+    uint32_t generated_back = 0;
+    for (int i = 0; i < 3000 && (apply_from < 0 || i < apply_from + 700); i++) {
+        mem_frame = i;
+        if (apply_from < 0 && t->s->copy == NG_COPY_SHOWING && t->s->show_flips > 20) {
+            apply_from = i;
+            apply->magic = NG_APPLY_MAGIC;
+            apply->words_at[NG_APPLY_MOTION] = 1;
+            memcpy((void *)apply->words[NG_APPLY_MOTION], motion_words, 32);
+            apply->words_at[NG_APPLY_DEPTH] = 1;
+            apply->words[NG_APPLY_DEPTH][0] = 0x22220000u;
+        }
+        if (apply_from >= 0) {
+            apply->calls++;
+            apply->busy++;
+            if (apply->fn_after) {
+                render_cb->bottom = render_cb->up = render_words, render_cb->down = render_cb->top = render_words + 256;
+                ((void (*)(struct ng_apply *, uint64_t))(uintptr_t)apply->fn_after)(apply, (uint64_t)(uintptr_t)context);
+                if (render_cb->up != render_words && gpu_run(render_words, render_cb->up) < 0)
+                    fails++;
+            }
+            apply->busy--;
+        }
+        if (on < 0 && t->s->fsr3_generated > 10)
+            on = i, one = t->s->fsr3_bytes;
+        if (on >= 0 && i == on + 30)
+            t->s->cfg.generator = 0, t->s->cfg_set = 1, to_motion = i;
+        if (on >= 0 && i == on + 150)
+            t->s->cfg.generator = 1, t->s->cfg_set = 1, to_fsr3 = i, generated_back = t->s->fsr3_generated;
+        if (on >= 0 && i == on + 300)
+            t->s->cfg.enabled = 0, t->s->cfg_set = 1;
+        if (on >= 0 && i == on + 330)
+            t->s->cfg.mode = 1, t->s->cfg.enabled = 1, t->s->cfg_set = 1;
+        flip_n = 0, text_n = 0, resolve_n = 0;
+        const uint32_t resolves = fsr3_resolves;
+        const int blends_was = blends;
+        text_game_draws(l.game_buffer[i & 1]);
+        t->dcb = (struct cb_head){ t->dcb_words, t->dcb_words + 4096, t->dcb_words, t->dcb_words + 4096 };
+        t->stub((uint64_t)(uintptr_t)&t->dcb, 2, (uint64_t)(i & 1), 4, 5, 6);
+        if (t->s->state == NG_ST_LOADED && !t->s->go) {
+            mprotect((void *)(uintptr_t)t->s->region, t->s->region_bytes, PROT_READ | PROT_WRITE | PROT_EXEC);
+            t->s->go = 1;
+        }
+        if (t->dcb.up != t->dcb_words && gpu_run(t->dcb_words, t->dcb.up) < 0)
+            fails++;
+        if (t->s->motion_base && (!nbases || bases[nbases - 1] != t->s->motion_base) && nbases < 16)
+            bases[nbases++] = t->s->motion_base;
+        uint64_t made[8];
+        int nm = 0;
+        if (blends != blends_was)
+            made[nm++] = blend_dst;
+        for (int k = 0; k < resolve_n && k < 4; k++)
+            made[nm++] = resolve_dst[k];
+        for (uint32_t k = 0; k < fsr3_resolves - resolves && k < 2; k++)
+            made[nm++] = fsr3_resolve_out[k];
+        for (int j = 0; j + 1 < flip_n; j++) {
+            const uint64_t shown = l.block_at[ng_launch_shown((uint32_t)flip_log[j] - 2)];
+            int k = 0;
+            while (k < nm && made[k] != shown)
+                k++;
+            if (k == nm && stale++ < 2)
+                printf("  fsr3 switch: flip %d showed NG's buffer %d, which nothing of this flip wrote\n", i, j);
+        }
+        two += fsr3_resolves - resolves == 2 && flip_n == 3;
+        motion_mid += to_motion >= 0 && to_fsr3 < 0 && resolve_n > 0;
+    }
+    /* FSR3's block back only after the render thread's last prep could have run; MOTION's the same */
+    const int fsr3_back = nbases >= 1 ? mem_unmapped_at(bases[0]) : -3, motion_back = nbases >= 2 ? mem_unmapped_at(bases[1]) : -3;
+    EXPECT(on >= 0 && fsr3_back >= to_motion + 12 && motion_back >= to_fsr3 + 12 && nbases >= 4);
+    EXPECT(stale == 0 && fsr3_bad == 0 && text_in_inputs == 0 && motion_mid > 50);
+    EXPECT(t->s->fsr3_generated > generated_back + 100 && two > 100 && t->s->fsr3_bytes > one && t->s->added_per_frame == 2);
+    t->s->stop = 1;
+    for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++) {
+        mem_frame = 100000 + i;
+        t->dcb = (struct cb_head){ t->dcb_words, t->dcb_words + 4096, t->dcb_words, t->dcb_words + 4096 };
+        t->stub((uint64_t)(uintptr_t)&t->dcb, 2, 3, 4, 5, 6);
+        if (t->dcb.up != t->dcb_words && gpu_run(t->dcb_words, t->dcb.up) < 0)
+            fails++;
+    }
+    EXPECT(t->s->state == NG_ST_STOPPED);
+    int leaks = 0;
+    for (int k = 0; k < nbases; k++)
+        leaks += mem_unmapped_at(bases[k]) < 0;
+    EXPECT(leaks == 0 && nbases < 16);
+    if (fails)
+        printf("  fsr3 switch: on %d blocks %d (back at %d, %d; switches %d, %d) stale %d two %d motion %d generated %u/%u "
+               "bytes %llu/%llu leaks %d\n", on, nbases, fsr3_back, motion_back, to_motion, to_fsr3, stale, two, motion_mid,
+               t->s->fsr3_generated, generated_back, (unsigned long long)t->s->fsr3_bytes, (unsigned long long)one, leaks);
+    for (uint32_t i = 0; i < blocks + 2; i++)
+        munmap(mem[i], bytes);
+    t->s->fn_avail_direct = 0;
+}
+
+static void fsr3_tests(struct session *t, const char *stub_path, const char *core_path)
+{
+    int motion_runs = 0;
+    /* one added frame */
+    EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 4, 0, ~0ull, &motion_runs) > 800);
+    const uint64_t one = t->s->fsr3_bytes;
+    EXPECT(motion_runs == 0 && one > 30ull << 20 && one < 40ull << 20 && (t->s->released & 8));
+    /* two added frames: the mode "40 to 120" with six blocks and a fast display */
+    EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 6, 1, ~0ull, &motion_runs) > 800);
+    EXPECT(motion_runs == 0 && t->s->fsr3_bytes > one && t->s->fsr3_bytes < 56ull << 20 && t->s->added_per_frame == 2);
+    /* the same two with every bit of the settings fsr3_cost and pan_fix that FSR3 reads (above: 0, the old way): his
+     * groups side by side, the tables flushed as far as they reach, the shadow hold's passing bit */
+    fsr3_cost_set = 3, fsr3_pan_set = 63;
+    EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 4, 0, ~0ull, &motion_runs) > 800);
+    EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 6, 1, ~0ull, &motion_runs) > 800);
+    EXPECT(motion_runs == 0 && t->s->added_per_frame == 2);
+    fsr3_cost_set = -1, fsr3_pan_set = 0;
+    /* the game's UI layer's masks (core/ui.c), one and two added frames; then a layer named with ui_masks 0: FSR3 as
+     * without (the default setting's plain path) */
+    for (fsr3_ui_set = 1; fsr3_ui_set <= 2; fsr3_ui_set++) {
+        EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 4, 0, ~0ull, &motion_runs) > 800);
+        EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 6, 1, ~0ull, &motion_runs) > 800);
+        EXPECT(motion_runs == 0);
+    }
+    fsr3_ui_set = 0;
+    /* the game has too little free for FSR3 (it needs 64 MiB more than it takes): MOTION in its place */
+    EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 4, 0, 80ull << 20, &motion_runs) == 0);
+    EXPECT(t->s->fsr3_state == 4 && t->s->fsr3_why == 9 && motion_runs > 1000 && warps > 300 && t->s->motion_bytes);
+    /* a display that is not 4K: MOTION in its place */
+    EXPECT(fsr3_session(t, stub_path, core_path, 1920, 1080, 4, 0, ~0ull, &motion_runs) == 0);
+    EXPECT(t->s->fsr3_state == 5 && t->s->fsr3_why == 1 && motion_runs > 1000 && warps > 300);
+    if (fails)
+        printf("  fsr3 fallback: state %u why %d motion passes %d warps %d\n", t->s->fsr3_state, t->s->fsr3_why,
+               motion_runs, warps);
+    /* the review's switches at run time */
+    fsr3_switch_session(t, stub_path, core_path);
+}

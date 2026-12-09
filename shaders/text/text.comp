@@ -1,0 +1,174 @@
+#version 450
+// text/text.comp - the text layer: a grid of character cells, a few filled boxes and a bar graph, drawn over a frame
+// that is shown.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// core/text.c fills the grid (binding 2) and dispatches this pass over the part of the frame that has anything, once
+// for each frame shown (the added ones and the game's), after the generator. The font (binding 3) is
+// tools/gen_font.py's. Places are in "layout" texels: the frame's own on a frame 2560 wide or more, else two a frame
+// texel (word 2). The grid's words (core/text.h struct text_head):
+//   0   origin x | y << 16 of the dispatch, frame texels      1  width | height << 16 of the dispatch
+//   2   shift: 0 = layout texels are the frame's, 1 = half    3  boxes
+//   4   palette[16], RGBA8, red in the low byte; alpha scales what is drawn in that colour
+//   20  graph x0 | y0 << 16, 21 x1 | y1 << 16 (layout texels, x1 y1 outside), 22 bars, 23 palette indexes (4 bits
+//       each): usual bar, slow bar, very slow bar, lines; 24..26 the lines' heights from the bottom
+//   32  boxes[16], 8 words: x0 | y0 << 16, x1 | y1 << 16, colour 0, colour 1, radius | gradient along x << 16, border
+//       colour, border width, unused
+//   160 bars[120], 16 bits each, oldest first: height in layout texels | kind << 12 (0 usual, 1 slow, 2 very slow)
+//   256 cells, 192 x 68, 16 bits each: code 0..6, shadow 7, palette index 8..11
+// NG_HDR=1 (passes.txt): the variant for 10-bit display buffers (core/hdr.c): colours at the UI's paper white, the
+// frame's 2-bit alpha kept. The generators read the game's older frame from a copy taken before this pass drew into it
+// (core/text.c), so they never see this text. The 8-bit pass still sets alpha 255 where it drew, the game's mark for
+// UI (shaders/motion/ui.glsl), for a frame without that copy (a debug capture holds its place).
+#extension GL_GOOGLE_include_directive : require
+#include "ng_frame.glsl"
+#ifndef NG_HDR
+#define NG_HDR 0
+#endif
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 1, rgba8) uniform image2D dst;
+layout(set = 0, binding = 2, std430) readonly buffer NgText { uint w[]; } text;
+layout(set = 0, binding = 3, std430) readonly buffer NgFont { uint f[]; } font;
+
+const int CELL_W = 20;
+const int CELL_H = 32;
+const int COLS = 192;
+const int ROWS = 68;
+const uint PALETTE_AT = 4u;
+const uint GRAPH_AT = 20u;
+const uint BOXES_AT = 32u;
+const uint BARS_AT = 160u;
+const uint CELLS_AT = 256u;
+const int BARS = 120;
+const ivec2 SHADOW = ivec2(3, 3); // the text's shadow, down and to the right
+
+vec4 rgba(uint c)
+{
+    return vec4(float(c & 255u), float((c >> 8) & 255u), float((c >> 16) & 255u), float(c >> 24)) / 255.0;
+}
+
+vec4 pal(uint i)
+{
+    return rgba(text.w[PALETTE_AT + (i & 15u)]);
+}
+
+ivec2 at(uint word)
+{
+    return ivec2(int(word & 0xffffu), int(word >> 16));
+}
+
+// what is drawn, in the frame's units: 10-bit buffers get ps5-mvfg's paper white for the UI, not 10000 nits
+vec3 ui(vec3 c)
+{
+#if NG_HDR
+    return c * (166.0 / 255.0);
+#else
+    return c;
+#endif
+}
+
+// coverage of the glyph at layout texel lp, 0..1, and the cell it belongs to
+float cover(ivec2 lp, out uint cell)
+{
+    cell = 0u;
+    if (lp.x < 0 || lp.y < 0)
+        return 0.0;
+    ivec2 c = lp / ivec2(CELL_W, CELL_H);
+    if (c.x >= COLS || c.y >= ROWS)
+        return 0.0;
+    uint i = uint(c.y * COLS + c.x);
+    cell = (text.w[CELLS_AT + i / 2u] >> ((i & 1u) * 16u)) & 0xffffu;
+    uint code = cell & 127u;
+    if (code <= 32u)
+        return 0.0;
+    ivec2 q = lp - c * ivec2(CELL_W, CELL_H);
+    uint bit = uint(q.y * CELL_W + q.x) * 2u;
+    return float((font.f[(code - 32u) * 40u + bit / 32u] >> (bit & 31u)) & 3u) / 3.0;
+}
+
+void main()
+{
+    ivec2 origin = at(text.w[0]), size = at(text.w[1]);
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, size)))
+        return;
+    ivec2 p = origin + g;
+    if (any(greaterThanEqual(p, ng.display_size)))
+        return;
+    int shift = int(text.w[2] & 1u);
+    ivec2 lp = p << shift;
+    vec4 frame = imageLoad(dst, p);
+    vec3 col = frame.rgb;
+    float drawn = 0.0;
+
+    uint boxes = min(text.w[3], 16u);
+    for (uint b = 0u; b < boxes; b++) {
+        uint o = BOXES_AT + b * 8u;
+        vec2 a = vec2(at(text.w[o])), z = vec2(at(text.w[o + 1u]));
+        float r = float(text.w[o + 4u] & 0xffffu);
+        vec2 half_size = (z - a) * 0.5;
+        vec2 d = abs(vec2(lp) + 0.5 - (a + half_size)) - (half_size - r);
+        float dist = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r; // to the rounded edge, below 0 inside
+        float inside = clamp(0.5 - dist, 0.0, 1.0);
+        if (inside <= 0.0)
+            continue;
+        float t = (text.w[o + 4u] >> 16) != 0u ? (float(lp.x) - a.x) / max(z.x - a.x, 1.0)
+                                               : (float(lp.y) - a.y) / max(z.y - a.y, 1.0);
+        vec4 k = mix(rgba(text.w[o + 2u]), rgba(text.w[o + 3u]), clamp(t, 0.0, 1.0));
+        col = mix(col, ui(k.rgb), k.a * inside);
+        drawn = max(drawn, k.a * inside);
+        float bw = float(text.w[o + 6u]);
+        if (bw > 0.0) {
+            vec4 e = rgba(text.w[o + 5u]);
+            col = mix(col, ui(e.rgb), e.a * inside * clamp(dist + bw + 0.5, 0.0, 1.0));
+        }
+    }
+
+    // the frame time graph: a dark backing, lines a display frame apart, a bar a frame of the game, newest right
+    uint bars = min(text.w[GRAPH_AT + 2u], uint(BARS));
+    ivec2 ga = at(text.w[GRAPH_AT]), gz = at(text.w[GRAPH_AT + 1u]);
+    if (bars > 0u && all(greaterThanEqual(lp, ga)) && all(lessThan(lp, gz))) {
+        uint kinds = text.w[GRAPH_AT + 3u];
+        col = mix(col, vec3(0.0), 0.5);
+        drawn = 1.0;
+        int up = gz.y - 1 - lp.y;
+        for (uint k = 0u; k < 3u; k++) {
+            int line = int(text.w[GRAPH_AT + 4u + k]);
+            if (line > 0 && up >= line && up < line + 2) {
+                vec4 c = pal(kinds >> 12u);
+                col = mix(col, ui(c.rgb), c.a * (k == 0u ? 0.30 : 0.16));
+            }
+        }
+        int i = (lp.x - ga.x) / max((gz.x - ga.x) / BARS, 1) - (BARS - int(bars));
+        if (i >= 0 && i < int(bars)) {
+            uint word = (text.w[BARS_AT + uint(i) / 2u] >> ((uint(i) & 1u) * 16u)) & 0xffffu;
+            int h = int(word & 0xfffu);
+            uint kind = word >> 12u;
+            if (kind < 3u && up < h) {
+                vec4 c = pal(kinds >> (kind * 4u));
+                float a = kind == 0u ? (up >= h - 4 ? 1.0 : 0.22) : 0.95;
+                col = mix(col, ui(c.rgb), c.a * a);
+            }
+        }
+    }
+
+    uint cell, shadow_cell;
+    float shadow = cover(lp - SHADOW, shadow_cell);
+    if (shadow > 0.0 && (shadow_cell & 128u) != 0u) {
+        float a = 0.7 * shadow * pal(shadow_cell >> 8u).a;
+        col = mix(col, vec3(0.0), a);
+        drawn = max(drawn, a);
+    }
+    float ink = cover(lp, cell);
+    if (ink > 0.0) {
+        vec4 c = pal(cell >> 8u);
+        col = mix(col, ui(c.rgb), ink * c.a);
+        drawn = max(drawn, ink * c.a);
+    }
+#if NG_HDR
+    imageStore(dst, p, vec4(col, frame.a));
+#else
+    imageStore(dst, p, vec4(col, drawn > 0.0 ? 1.0 : frame.a));
+#endif
+}

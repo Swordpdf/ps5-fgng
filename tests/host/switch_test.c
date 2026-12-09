@@ -1,0 +1,161 @@
+/* switch_test.c - host test of the settings table, parser and printer. Built twice: release and debug.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include "../../common/ng_launch.h"
+#include "../../common/ng_switch.h"
+
+static int fails;
+#define EXPECT(cond) \
+    do { \
+        if (!(cond)) { \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            fails++; \
+        } \
+    } while (0)
+
+static int set(struct ng_cfg *cfg, const char *name, const char *value)
+{
+    return ng_cfg_set(cfg, name, (unsigned)strlen(name), value, (unsigned)strlen(value));
+}
+
+int main(void)
+{
+    struct ng_cfg cfg;
+    ng_cfg_defaults(&cfg);
+    EXPECT(cfg.enabled == 1 && cfg.mode == 0 && cfg.sharpen == 0);
+
+    /* set: good, unknown, not a number, out of range, prefix of a name, longer than a name */
+    EXPECT(set(&cfg, "queue", "3") == 0 && cfg.queue == 3);
+    EXPECT(set(&cfg, "nothing", "1") == -1);
+    EXPECT(set(&cfg, "queue", "x") == -2 && cfg.queue == 3);
+    EXPECT(set(&cfg, "queue", "") == -2);
+    EXPECT(set(&cfg, "queue", "-") == -2);
+    EXPECT(set(&cfg, "queue", "5") == -3 && cfg.queue == 3);
+    EXPECT(set(&cfg, "queue", "0") == -3);
+    EXPECT(set(&cfg, "queue", "99999999999999999999") == -3);
+    EXPECT(set(&cfg, "queu", "1") == -1);
+    EXPECT(set(&cfg, "queuex", "1") == -1);
+    EXPECT(set(&cfg, "queue", "+1") == 0 && cfg.queue == 1);
+
+    /* parse: comments, spaces, CRLF, bad lines counted, last line without newline */
+    ng_cfg_defaults(&cfg);
+    const char *text = "# a comment\r\n"
+                       "  queue = 3   # three\r\n"
+                       "sharpen=0\n"
+                       "\n"
+                       "nonsense\n"
+                       "unknown=1\n"
+                       "generator=9\n"
+                       "enabled=0";
+    int skipped = ng_cfg_parse(&cfg, text, (unsigned)strlen(text));
+    EXPECT(skipped == 3);
+    EXPECT(cfg.queue == 3 && cfg.sharpen == 0 && cfg.enabled == 0 && cfg.generator == 0);
+
+    /* print then parse gives the same settings */
+    char out[1024];
+    int n = ng_cfg_print(&cfg, out, sizeof out);
+    EXPECT(n > 0 && (unsigned)n == strlen(out));
+    struct ng_cfg back;
+    ng_cfg_defaults(&back);
+    EXPECT(ng_cfg_parse(&back, out, (unsigned)n) == 0);
+    EXPECT(memcmp(&back, &cfg, sizeof cfg) == 0);
+    EXPECT(ng_cfg_print(&cfg, out, 8) == -1);
+
+    /* the debug switches: settable and read in the debug build, unknown and constant in the release build */
+    ng_cfg_defaults(&cfg);
+#ifdef NG_DEBUG_BUILD
+    EXPECT(set(&cfg, "debug_view", "5") == 0);
+    EXPECT(NG_SW(&cfg, debug_view) == 5);
+    EXPECT(strstr(out, "log_level=") != 0);
+#else
+    EXPECT(set(&cfg, "debug_view", "5") == -1);
+    cfg.debug_view = 5; /* even a value forced into the struct is not read */
+    EXPECT(NG_SW(&cfg, debug_view) == 0);
+    EXPECT(strstr(out, "log_level=") == 0);
+#endif
+
+    /* the shader block: table order, only shader=1 */
+    ng_cfg_defaults(&cfg);
+    cfg.sharpen = 77;
+    int32_t block[16];
+    int count = ng_cfg_shader_block(&cfg, block, 16);
+#ifdef NG_DEBUG_BUILD
+    EXPECT(count == 4 && block[0] == 1 && block[1] == 77 && block[2] == 0 && block[3] == 0);
+#else
+    EXPECT(count == 3 && block[0] == 1 && block[1] == 77 && block[2] == 0);
+#endif
+    EXPECT(ng_cfg_shader_block(&cfg, block, 0) == -1);
+
+    /* hdr: 0 auto, 1 always 10-bit, 2 always 8-bit; a CPU-side switch, so the shader block above is as before */
+    EXPECT(cfg.hdr == 0 && ng_cfg_set(&cfg, "hdr", 3, "2", 1) == 0 && cfg.hdr == 2 && ng_cfg_set(&cfg, "hdr", 3, "3", 1) == -3);
+
+#ifdef NG_DEBUG_BUILD
+    EXPECT(ng_switch_count == 40); /* with hud, ui_masks, menu_page, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost,
+                                    * fsr3_bits_off, preset, report, auto_launch, debugger_wait and render */
+    /* menu_page: where FGNG's rows go in the game's Settings menu, debug build only */
+    EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
+           ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
+#else
+    EXPECT(ng_switch_count == 32); /* with hud, ui_masks, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost, preset,
+                                    * report, auto_launch, debugger_wait and render */
+    EXPECT(ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == -1 && NG_SW(&cfg, menu_page) == 0); /* debug build only */
+#endif
+    /* scene changes: 0 REAL (default), 1 BLEND, 2 MIXED */
+    EXPECT(NG_DEF_scenes == 0 && ng_cfg_set(&cfg, "scenes", 6, "2", 1) == 0 && cfg.scenes == 2 &&
+           ng_cfg_set(&cfg, "scenes", 6, "3", 1) == -3 && cfg.scenes == 2);
+    /* the game's UI layer (core/ui.c): ui_masks a user setting (0 must turn the layer's reads off in every build), hud */
+    EXPECT(NG_DEF_ui_masks == 1 && NG_DEF_hud == 0 && ng_cfg_set(&cfg, "ui_masks", 8, "0", 1) == 0 && cfg.ui_masks == 0 &&
+           NG_SW(&cfg, ui_masks) == 0 && ng_cfg_set(&cfg, "hud", 3, "3", 1) == -3);
+    /* pan_fix and fsr3_cost (pic1-review): settable in every build until the console proves them. Defaults: pan_fix
+     * 2 and 8, fsr3_cost the table flush (2) only */
+    EXPECT(NG_DEF_pan_fix == 10 && NG_DEF_fsr3_cost == 2);
+    EXPECT(ng_cfg_set(&cfg, "pan_fix", 7, "0", 1) == 0 && NG_SW(&cfg, pan_fix) == 0 &&
+           ng_cfg_set(&cfg, "pan_fix", 7, "63", 2) == 0 && NG_SW(&cfg, pan_fix) == 63 &&
+           ng_cfg_set(&cfg, "pan_fix", 7, "64", 2) == -3);
+    EXPECT(ng_cfg_set(&cfg, "fsr3_cost", 9, "0", 1) == 0 && NG_SW(&cfg, fsr3_cost) == 0 &&
+           ng_cfg_set(&cfg, "fsr3_cost", 9, "7", 1) == 0 && NG_SW(&cfg, fsr3_cost) == 7 &&
+           ng_cfg_set(&cfg, "fsr3_cost", 9, "8", 1) == -3);
+    /* auto_launch (ps5-mvfg's Auto-launch OFF) and debugger_wait (its DBG_WAIT_S): settable in every build */
+    EXPECT(NG_DEF_auto_launch == 1 && ng_cfg_set(&cfg, "auto_launch", 11, "0", 1) == 0 && NG_SW(&cfg, auto_launch) == 0 &&
+           ng_cfg_set(&cfg, "auto_launch", 11, "2", 1) == -3);
+    EXPECT(NG_DEF_debugger_wait == 25 && ng_cfg_set(&cfg, "debugger_wait", 13, "0", 1) == 0 && NG_SW(&cfg, debugger_wait) == 0 &&
+           ng_cfg_set(&cfg, "debugger_wait", 13, "121", 3) == -3);
+    /* mode 3, Unlocked (ps5-mvfg's UNLOCKED): the frame limit lifted, no 120 Hz asked for; 1 and 2 both, 0 neither */
+    EXPECT(ng_cfg_set(&cfg, "mode", 4, "3", 1) == 0 && NG_SW(&cfg, mode) == 3 && ng_cfg_set(&cfg, "mode", 4, "4", 1) == -3);
+    EXPECT(ng_mode_lifts(3) && !ng_mode_asks_120hz(3) && ng_mode_lifts(1) && ng_mode_asks_120hz(1) && ng_mode_lifts(2) &&
+           ng_mode_asks_120hz(2) && !ng_mode_lifts(0) && !ng_mode_asks_120hz(0));
+    /* render (ps5-mvfg's launch render size): 0 as shipped, NN/60 of 4K up to 40 */
+    EXPECT(NG_DEF_render == 0 && ng_cfg_set(&cfg, "render", 6, "35", 2) == 0 && NG_SW(&cfg, render) == 35 &&
+           ng_cfg_set(&cfg, "render", 6, "41", 2) == -3);
+    /* a player's XML entry on or off (ps5-mvfg's xml-<id>): xml_<8 hex>=0 or 1, read by the loader, not skipped */
+    {
+        const char *xml = "xml_0c65f701=1\n"
+                          "xml_0C65F702 = 0 # off\n"
+                          "xml_0c65f701=0\n"   /* the last line of an id wins */
+                          "xml_0c65f70=1\n"    /* 7 digits: no such line */
+                          "xml_0c65f70g=1\n"   /* not hex */
+                          "xml_0c65f703=2\n"   /* neither 0 nor 1 */
+                          "queue=3\n";
+        ng_cfg_defaults(&cfg);
+        EXPECT(ng_cfg_parse(&cfg, xml, (unsigned)strlen(xml)) == 3 && cfg.queue == 3);
+        uint32_t id[4];
+        uint8_t on[4];
+        EXPECT(ng_cfg_xml_choices(xml, (unsigned)strlen(xml), id, on, 4) == 2);
+        EXPECT(id[0] == 0x0c65f701u && on[0] == 0 && id[1] == 0x0c65f702u && on[1] == 0);
+        EXPECT(ng_cfg_xml_choices(xml, (unsigned)strlen(xml), id, on, 1) == 1 && id[0] == 0x0c65f701u);
+        uint32_t one = 0;
+        EXPECT(ng_cfg_xml_entry("xml_deadbeef", 12, "1", 1, &one) == 1 && one == 0xdeadbeefu);
+        EXPECT(ng_cfg_xml_entry("xml_deadbeef", 12, "10", 2, &one) == -1 && ng_cfg_xml_entry("xmL_deadbeef", 12, "1", 1, &one) == -1);
+    }
+    printf("%s switch_test (%s): %u switches\n", fails ? "FAILED" : "ok",
+#ifdef NG_DEBUG_BUILD
+           "debug",
+#else
+           "release",
+#endif
+           ng_switch_count);
+    return fails != 0;
+}

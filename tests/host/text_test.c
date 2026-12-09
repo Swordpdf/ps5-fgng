@@ -1,0 +1,334 @@
+/* text_test.c - the text layer's parts that need nothing of the game, on the PC: the grid and its upload choice
+ * (core/textgrid.c), the lines of the rates and the stats, the graph, the banner's and the intro's clocks
+ * (core/textinfo.c).
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../../core/text.h"
+#include "../../common/ng_text.h"
+
+static int fails;
+#define EXPECT(c) \
+    do { \
+        if (!(c)) { \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); \
+            fails++; \
+        } \
+    } while (0)
+
+static struct text_draft d;
+
+/* row r as text (cells with nothing are spaces, the end trimmed) */
+static const char *row_text(uint32_t r)
+{
+    static char s[TEXT_COLS + 1];
+    uint32_t n = 0;
+    for (uint32_t c = 0; c < TEXT_COLS; c++) {
+        const uint32_t code = d.grid.cells[r * TEXT_COLS + c] & 127u;
+        s[n++] = code ? (char)code : ' ';
+    }
+    while (n && s[n - 1] == ' ')
+        n--;
+    s[n] = 0;
+    return s;
+}
+
+/* the palette index of the first cell of `what` in row r, or -1 */
+static int colour_of(uint32_t r, const char *what)
+{
+    const char *t = row_text(r), *at = strstr(t, what);
+    return at ? (int)(d.grid.cells[r * TEXT_COLS + (uint32_t)(at - t)] >> 8 & 15u) : -1;
+}
+
+static int row_has(uint32_t r, const char *what)
+{
+    return strstr(row_text(r), what) != NULL;
+}
+
+static void grid_tests(void)
+{
+    EXPECT(tg_frame(&d, 3840, 2160) && d.grid.head.shift == 0 && d.layout_w == 3840 && d.layout_h == 2160);
+    EXPECT(tg_frame(&d, 2560, 1440) && d.grid.head.shift == 0 && d.layout_w == 2560 && d.layout_h == 1440);
+    EXPECT(tg_frame(&d, 1280, 720) == 0 && tg_frame(&d, 256, 8) == 0);
+    EXPECT(tg_frame(&d, 1920, 1080) && d.grid.head.shift == 1 && d.layout_w == 3840 && d.layout_h == 2160);
+    d.rows_lo = 0, d.rows_hi = TEXT_ROWS;
+    tg_clear(&d);
+    EXPECT(d.x1 == 0 && d.rows_lo == TEXT_ROWS && d.rows_hi == 0);
+    /* a string: its cells, its rectangle with the shadow; lower case as capitals, unknown codes as '?' */
+    EXPECT(tg_put(&d, 4, 2, "Ab\x01", 5, 1) == 7);
+    EXPECT(d.grid.cells[2 * TEXT_COLS + 4] == ('A' | 0x80 | 5 << 8) && d.grid.cells[2 * TEXT_COLS + 5] == ('B' | 0x80 | 5 << 8) &&
+           (d.grid.cells[2 * TEXT_COLS + 6] & 127) == '?');
+    EXPECT(d.x0 == 80 && d.y0 == 64 && d.x1 == 140 + TEXT_SHADOW && d.y1 == 96 + TEXT_SHADOW && d.rows_lo == 2 && d.rows_hi == 3);
+    /* a box grows it; one outside the frame is left out */
+    tg_box(&d, 60, 50, 400, 200, 1, 2, 8, 0, 0, 0);
+    tg_box(&d, 3800, 0, 3900, 10, 1, 2, 0, 0, 0, 0);
+    EXPECT(d.grid.head.boxes == 1 && d.x0 == 60 && d.y0 == 50 && d.x1 == 400 && d.y1 == 200);
+    /* half size: the dispatch covers the frame texels under it, rounded out */
+    tg_finish(&d, 1920, 1080);
+    EXPECT(d.grid.head.origin == (30u | 25u << 16) && d.grid.head.size == (170u | 75u << 16));
+    tg_frame(&d, 3840, 2160);
+    tg_finish(&d, 3840, 2160);
+    EXPECT(d.grid.head.origin == (60u | 50u << 16) && d.grid.head.size == (340u | 150u << 16));
+    /* the graph: its rectangle and bars */
+    const uint32_t lines[3] = { 10, 20, 999 };
+    tg_graph(&d, 100, 300, 580, 452, 0x1234, lines);
+    for (uint32_t i = 0; i < TEXT_BARS + 5; i++)
+        tg_bar(&d, i * 50, i % 3);
+    EXPECT(d.grid.head.graph_n == TEXT_BARS && d.grid.head.graph_line[2] == 0 && d.grid.head.graph_pal == 0x1234);
+    EXPECT(d.grid.head.bar[1] == (50 | 1 << 12) && d.grid.head.bar[119] == (0xfff | 2 << 12) && d.y1 == 452);
+    /* clear: the rows written and the boxes, nothing else left */
+    tg_clear(&d);
+    int left = 0;
+    for (uint32_t i = 0; i < TEXT_COLS * TEXT_ROWS; i++)
+        left += d.grid.cells[i] != 0;
+    EXPECT(left == 0 && d.grid.head.boxes == 0 && d.grid.head.graph_n == 0 && d.x1 == 0);
+
+    /* the upload: the same draft keeps its grid; a new one goes to the other grid once no frame in flight reads it */
+    struct text_up u;
+    memset(&u, 0, sizeof u);
+    int copy = 0;
+    EXPECT(tg_pick(&u, 111, 0x100040, 0, &copy) == 1 && copy == 1);
+    u.seq[1] = 1; /* frame 1 reads grid 1 */
+    EXPECT(tg_pick(&u, 111, 0x100040, 0, &copy) == 1 && copy == 0);
+    u.seq[1] = 2;
+    EXPECT(tg_pick(&u, 222, 0x200080, 0, &copy) == 0 && copy == 1); /* grid 0 was never used: free */
+    u.seq[0] = 3;
+    EXPECT(tg_pick(&u, 333, 0x100030, 1, &copy) == 0 && copy == 0); /* grid 1 is read by frame 2, the GPU is at 1: grid 0 again */
+    u.seq[0] = 4;
+    EXPECT(tg_pick(&u, 333, 0x100030, 2, &copy) == 1 && copy == 1); /* frame 2 is done */
+    u.seq[1] = 5;
+    EXPECT(tg_pick(&u, 333, 0x100030, 2, &copy) == 1 && copy == 0);
+    EXPECT(tg_pick(&u, 222, 0x200080, 0xffffffffu, &copy) == 1 && copy == 0); /* 4 is newer than 0xffffffff: still read */
+
+    /* review: a frame dispatches over the size of the grid it reads. A draft that shrinks while the other grid is in
+     * flight reads the old grid once more: its size, not the draft's (else its right edge is cut for a frame). Played
+     * with a stand-in for the GPU's grids: what each holds, and the size the pass is dispatched over */
+    struct text_head gpu_head[2];
+    memset(&u, 0, sizeof u), memset(gpu_head, 0, sizeof gpu_head);
+    const uint32_t sizes[6] = { 0x200140, 0x200130, 0x200140, 0x200120, 0x200120, 0x200110 };
+    const uint32_t gpu_at[6] = { 0, 0, 1, 1, 3, 3 }; /* the end marker the GPU wrote last before each frame */
+    int cut = 0, old_kept = 0;
+    for (uint32_t f = 0; f < 6; f++) {
+        const uint32_t grid = tg_pick(&u, 1000 + sizes[f], sizes[f], gpu_at[f], &copy);
+        if (grid > 1) {
+            cut++;
+            continue;
+        }
+        if (copy)
+            gpu_head[grid].size = sizes[f]; /* the draft goes into that grid */
+        old_kept += !copy && u.sum[grid] != 1000 + sizes[f];
+        cut += u.size[grid] != gpu_head[grid].size; /* the pass's size against the grid's own */
+        u.seq[grid] = f + 1;
+    }
+    EXPECT(cut == 0 && old_kept >= 1);
+    if (fails)
+        printf("  grid sizes: cut %d old grid kept %d\n", cut, old_kept);
+}
+
+static struct ng_stats stats;
+static struct ti_times times;
+
+static void view_base(struct text_view *v)
+{
+    memset(v, 0, sizeof *v);
+    v->level = 1;
+    v->fps[0] = 30, v->fps[1] = 30, v->fps[2] = 60;
+    v->gen = TI_GEN_MOTION;
+    v->render_w = 2560, v->render_h = 1440, v->shown_w = 3840, v->shown_h = 2160;
+    v->lag_ms = 33;
+    v->stats = &stats;
+    v->times = &times;
+    v->slot = 1667;
+    v->version = "1.0.0-beta1";
+    v->running = 1;
+}
+
+static void compose_tests(void)
+{
+    struct text_view v;
+    tg_frame(&d, 3840, 2160);
+    /* nothing to show: nothing drawn */
+    view_base(&v);
+    v.level = 0;
+    EXPECT(ti_compose(&d, &v) == 0 && d.x1 == 0);
+    /* level 1: the rates in the counter's old place (64, 64), on a dark backing */
+    view_base(&v);
+    EXPECT(ti_compose(&d, &v) == 1);
+    EXPECT(!strcmp(row_text(2), "    R 30  G 30  T 60") && colour_of(2, "R") == PAL_LABEL && colour_of(2, "30") == PAL_VALUE);
+    EXPECT(d.grid.head.boxes == 1 && !row_has(3, "MOTION"));
+    v.fps[0] = v.fps[1] = v.fps[2] = -1;
+    ti_compose(&d, &v);
+    EXPECT(!strcmp(row_text(2), "    R --  G --  T --") && colour_of(2, "--") == PAL_LABEL);
+    v.running = 0, v.fps[0] = 29;
+    ti_compose(&d, &v);
+    EXPECT(!strcmp(row_text(2), "    FG OFF  R 29") && colour_of(2, "FG OFF") == PAL_AMBER);
+    /* 1920 x 1080: the same place on screen, twice the layout texels */
+    tg_frame(&d, 1920, 1080);
+    view_base(&v);
+    ti_compose(&d, &v);
+    EXPECT(!strcmp(row_text(4), "       R 30  G 30  T 60"));
+    tg_frame(&d, 3840, 2160);
+
+    /* level 2: the stats; unknown readings as "--", warm and hot colours */
+    view_base(&v);
+    v.level = 2;
+    stats = (struct ng_stats){ 7, 63, 75, 91, 41, 2230, 212 };
+    for (int i = 0; i < 40; i++)
+        ti_time(&times, 1000000ull + (uint64_t)i * 33333ull, 1000000ull);
+    ti_compose(&d, &v);
+    EXPECT(row_has(3, "MOTION  2560X1440 > 3840X2160") && colour_of(3, "MOTION") == PAL_CYAN);
+    EXPECT(row_has(4, "FRAME 33.3 MS  LAG 33 MS"));
+    EXPECT(!strcmp(row_text(5), "    CPU  63\x7f" "C  41%") && colour_of(5, "63") == PAL_VALUE);
+    EXPECT(!strcmp(row_text(6), "    GPU  75\x7f" "C  2230 MHZ") && colour_of(6, "75") == PAL_AMBER);
+    EXPECT(!strcmp(row_text(7), "    FAN  91%   POWER 212 W") && colour_of(7, "91") == PAL_RED);
+    stats.seq = 0; /* nothing sampled yet */
+    v.render_w = 0, v.lag_ms = -1, v.gen = TI_GEN_MIX, v.hdr = 1;
+    ti_compose(&d, &v);
+    EXPECT(row_has(3, "MIX  3840X2160 HDR") && colour_of(3, "MIX") == PAL_AMBER && row_has(4, "LAG --"));
+    EXPECT(!strcmp(row_text(5), "    CPU  --    --") && !strcmp(row_text(7), "    FAN  --    POWER --"));
+    EXPECT(!row_has(8, "MAX") && d.grid.head.graph_n == 0);
+
+    /* level 3: the graph. 33.3 ms as usual, a 60 ms frame red (over 1.75 x), a 45 ms one amber (over 1.25 x) */
+    v.level = 3;
+    ti_time(&times, 1000000ull + 39 * 33333ull + 60000ull, 1000000ull);
+    ti_time(&times, 1000000ull + 39 * 33333ull + 60000ull + 45000ull, 1000000ull);
+    ti_compose(&d, &v);
+    struct ti_times_sum s;
+    ti_times_sum(&times, &s);
+    EXPECT(s.n == 41 && s.usual == 3325 && s.max == 6000 && s.spikes == 1);
+    const struct text_head *h = &d.grid.head;
+    EXPECT(h->graph_n == 41 && (h->bar[0] >> 12) == 0 && (h->bar[39] >> 12) == 2 && (h->bar[40] >> 12) == 1);
+    /* 4 display frames of 16.67 ms tall: 33.3 ms is half */
+    const uint32_t gh = (h->graph_z >> 16) - (h->graph_a >> 16);
+    EXPECT((h->bar[0] & 0xfff) == gh * 3333 / 6668 && h->graph_line[1] == gh / 2);
+    EXPECT(row_has(13, "MAX 60 MS  SPIKES 1") && colour_of(13, "60 MS") == PAL_RED && colour_of(13, "1") == PAL_RED);
+    EXPECT((h->graph_a & 0xffff) == 80 && (h->graph_z & 0xffff) == 80 + TEXT_BARS * 4);
+}
+
+static void banner_intro_tests(void)
+{
+    struct text_view v;
+    tg_frame(&d, 3840, 2160);
+    /* the banner at the right edge: version and rates, then what runs */
+    view_base(&v);
+    v.level = 0, v.banner = NG_BANNER_START, v.banner_alpha = 255, v.mode = 1;
+    EXPECT(ti_compose(&d, &v) == 1);
+    const char *want = "PS5 FGNG 1.0.0-BETA1 - 40 TO 120 FPS";
+    EXPECT(!strcmp(row_text(2) + 192 - 3 - strlen(want), want) && colour_of(2, "PS5") == PAL_BANNER_TITLE);
+    EXPECT(row_has(3, "FRAME GEN ON: MOTION") && (uint8_t)(d.grid.head.palette[PAL_BANNER_TITLE] >> 24) == 255);
+    /* Unlocked (mode 3): named so, no frame rates of the generator's */
+    EXPECT(!strcmp(ti_mode_text(3), "UNLOCKED") && !strcmp(ti_mode_text(2), "60 TO 120 FPS") && !strcmp(ti_mode_text(0), "30 TO 60 FPS"));
+    v.mode = 3;
+    ti_compose(&d, &v);
+    EXPECT(row_has(2, "PS5 FGNG 1.0.0-BETA1 - UNLOCKED"));
+    v.mode = 1;
+    v.banner = NG_BANNER_FSR3_4K, v.banner_alpha = 128;
+    ti_compose(&d, &v);
+    EXPECT(row_has(3, "FSR3 NEEDS A 4K OUTPUT: MOTION IS USED") && colour_of(3, "FSR3") == PAL_BANNER_WARN);
+    EXPECT((uint8_t)(d.grid.head.palette[PAL_BANNER_WARN] >> 24) == 128);
+    for (uint32_t r = NG_BANNER_FSR3_MEMORY; r < NG_BANNER_COUNT; r++)
+        EXPECT(strlen(ti_banner_text(r)) > 20 && strlen(ti_banner_text(r)) < 64);
+
+    /* the intro at the bottom centre, fading with its alpha */
+    view_base(&v);
+    v.level = 0, v.intro_alpha = 200, v.patches_on = 6, v.patches_refused = 1, v.xml_on = 2;
+    v.refusal = NG_BANNER_NO_MOTION, v.generator = 1, v.gen = TI_GEN_MIX;
+    EXPECT(ti_compose(&d, &v) == 1);
+    int title = -1;
+    for (uint32_t r = 40; r < TEXT_ROWS; r++)
+        if (row_has(r, "FRAMEGEN NEXTGENERATION"))
+            title = (int)r;
+    EXPECT(title > 50 && title < 67);
+    if (title > 0) {
+        const uint32_t r = (uint32_t)title;
+        EXPECT(colour_of(r, "FRAMEGEN") == PAL_INTRO_TITLE && row_has(r + 2, "PS5 FGNG 1.0.0-BETA1 - 30 TO 60 FPS"));
+        EXPECT(row_has(r + 3, "GAME LOADING - FRAME GEN READY: FSR3"));
+        EXPECT(row_has(r + 4, "GAME PATCHES IN: 6  REFUSED: 1  XML: 2"));
+        EXPECT(row_has(r + 5, "THE GAME'S MOTION IS NOT REACHABLE") && colour_of(r + 5, "THE") == PAL_INTRO_WARN);
+        /* centred */
+        const char *t = row_text(r);
+        const uint32_t at = (uint32_t)(strstr(t, "FRAMEGEN") - t);
+        EXPECT(at == (192 - 23) / 2);
+    }
+    EXPECT((uint8_t)(d.grid.head.palette[PAL_INTRO_TEXT] >> 24) == 200 && d.grid.head.boxes == 1 &&
+           (d.grid.head.box[0].c0 >> 24) == (230 * 200 + 127) / 255);
+
+    /* the intro's clock: waits for the first frame it may draw in, shows until the world ran 1.5 s, fades for 1 s */
+    struct ti_intro in;
+    memset(&in, 0, sizeof in);
+    EXPECT(ti_intro_step(&in, 1000, 0, 0, 0, 1, 1) == 0 && in.state == TI_INTRO_WAIT);
+    EXPECT(ti_intro_step(&in, 1033, 1, 0, 0, 1, 1) == 255 && in.state == TI_INTRO_SHOW);
+    uint32_t ms = 1033, a = 0;
+    for (; ms < 30000; ms += 33) /* logos: no upscaler */
+        a = ti_intro_step(&in, ms, 1, 0, 0, 1, 1);
+    EXPECT(a == 255 && in.state == TI_INTRO_SHOW);
+    for (uint32_t i = 0; i < 40; i++, ms += 33) /* the world, one flip without a call in between */
+        a = ti_intro_step(&in, ms, 1, i == 20 ? 0 : 1, 100 + i, 1, 1);
+    EXPECT(in.state == TI_INTRO_SHOW);
+    uint32_t fade_seen = 0;
+    for (uint32_t i = 0; i < 100; i++, ms += 33) {
+        a = ti_intro_step(&in, ms, 1, 1, 200 + i, 1, 1);
+        fade_seen += a > 0 && a < 255;
+    }
+    EXPECT(in.state == TI_INTRO_DONE && a == 0 && fade_seen >= 25 && fade_seen <= 31);
+    EXPECT(ti_intro_step(&in, ms, 1, 0, 0, 1, 1) == 0 && in.state == TI_INTRO_DONE); /* over for good */
+    /* two misses in a row start the world's wait again */
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 0, 1, 0, 0, 1, 1);
+    for (ms = 33; ms < 6000; ms += 33)
+        ti_intro_step(&in, ms, 1, (ms / 33) % 30 < 28, 10, 1, 1);
+    EXPECT(in.state == TI_INTRO_SHOW);
+    /* the time limit */
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 5, 1, 0, 0, 1, 1);
+    EXPECT(ti_intro_step(&in, 5 + TI_INTRO_MS - 1, 1, 0, 0, 1, 1) == 255);
+    EXPECT(ti_intro_step(&in, 5 + TI_INTRO_MS, 1, 0, 0, 1, 1) == 255 && in.state == TI_INTRO_FADE);
+    EXPECT(ti_intro_step(&in, 5 + TI_INTRO_MS + 500, 1, 0, 0, 1, 1) == 128);
+    /* switched off: never, or ends at once */
+    memset(&in, 0, sizeof in);
+    EXPECT(ti_intro_step(&in, 5, 1, 0, 0, 0, 1) == 0 && in.state == TI_INTRO_DONE);
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 5, 1, 0, 0, 1, 1);
+    EXPECT(ti_intro_step(&in, 40, 1, 0, 0, 0, 1) == 0 && in.state == TI_INTRO_DONE);
+    /* NG came in while the world already runs (the loader sent mid-game): no intro */
+    memset(&in, 0, sizeof in);
+    EXPECT(ti_intro_step(&in, 5, 1, 1, TI_WORLD_CALLS, 1, 1) == 0 && in.state == TI_INTRO_DONE);
+    /* review: without the upscaler's hook the world is never seen (no calls): the intro ends after a short time, not
+     * after 120 s over the game */
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 5, 1, 0, 0, 1, 0);
+    EXPECT(ti_intro_step(&in, 5 + TI_INTRO_BLIND_MS - 1, 1, 0, 0, 1, 0) == 255 && in.state == TI_INTRO_SHOW);
+    EXPECT(ti_intro_step(&in, 5 + TI_INTRO_BLIND_MS, 1, 0, 0, 1, 0) == 255 && in.state == TI_INTRO_FADE);
+    EXPECT(ti_intro_step(&in, 5 + TI_INTRO_BLIND_MS + TI_FADE_MS, 1, 0, 0, 1, 0) == 0 && in.state == TI_INTRO_DONE);
+    EXPECT(TI_INTRO_BLIND_MS + TI_FADE_MS <= 15000u);
+
+    /* the banner's clock: START after the intro, each reason once, a stage's end at once */
+    struct ti_banner b;
+    memset(&b, 0, sizeof b);
+    const uint32_t start = 1u << NG_BANNER_START, fsr = 1u << NG_BANNER_FSR3_4K, refused = 1u << NG_BANNER_REFUSED;
+    EXPECT(ti_banner_step(&b, 100, start | fsr, 1, &a) == 0 && a == 0); /* the intro is up */
+    EXPECT(ti_banner_step(&b, 200, start | fsr, 0, &a) == NG_BANNER_START && a == 255);
+    EXPECT(ti_banner_step(&b, 200 + TI_BANNER_MS - 250, start | fsr, 0, &a) == NG_BANNER_START && a == 127);
+    EXPECT(ti_banner_step(&b, 200 + TI_BANNER_MS, start | fsr, 0, &a) == NG_BANNER_FSR3_4K && a == 255);
+    EXPECT(ti_banner_step(&b, 300 + TI_BANNER_MS, start | fsr | refused, 0, &a) == NG_BANNER_REFUSED);
+    EXPECT(ti_banner_step(&b, 400 + TI_BANNER_MS + TI_REFUSAL_MS, start | fsr | refused, 0, &a) == 0 && a == 0);
+    EXPECT(b.done == (start | fsr | refused));
+    memset(&b, 0, sizeof b);
+    EXPECT(ti_banner_step(&b, 10, refused, 1, &a) == NG_BANNER_REFUSED); /* also while the intro is up */
+}
+
+int main(void)
+{
+    grid_tests();
+    compose_tests();
+    banner_intro_tests();
+    if (fails) {
+        printf("text_test: %d failed\n", fails);
+        return 1;
+    }
+    printf("ok text_test\n");
+    return 0;
+}

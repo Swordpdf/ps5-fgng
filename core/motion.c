@@ -1,0 +1,680 @@
+/* motion.c - MOTION: the added frame made from the game's motion vectors.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * The method is ps5-mvfg's (Sword): shaders/common/ng_motion.glsl names the passes. This file gives them their
+ * memory and their tables and puts them into the game's command streams:
+ *   snap     on the render thread, right after the game's upscaler (after_apply, called by the upscaler's blob):
+ *            the game's motion image is only sure to hold motion while the upscaler reads it;
+ *   the rest at the flip, after NG's other work of that frame (motion_emit).
+ * Needs: the display's layout proven (the tile test) and the upscaler's blob in the game. Without them the caller
+ * shows the mix. With them but without a fresh snapshot (a menu: the upscaler rests) or at a camera cut, the added
+ * frame is the nearer game frame as it is (scene.c decides; ps5-mvfg's rule).
+ *
+ * Memory. The passes work in plain buffers sized for the game's render size at that moment: SLOTS snapshot slots
+ * (the newer frame's, the one before's, and one the game's next frame may already write), the keys, the field with its pyramid. They are taken from the game's
+ * free direct memory when MOTION first runs and anew when the render size grows; the stub gives them back at the
+ * stop (struct ng_shared: motion_base).
+ *
+ * Tables and blocks. What the GPU reads must not change under work it still has, so:
+ *   - the snapshot's tables exist twice ("sets"). They name the game's motion and depth images; when the game
+ *     makes those anew, the other set is written and the render thread is pointed at it (`snap_set`);
+ *   - everything the flip's passes read is written anew each frame into one of RING places.
+ */
+#include "core.h"
+
+/* SH_GUARD_HEAD: the LSFG Guard's last step (core/guard.c), last so that MOTION's own code stays where it was */
+enum { SH_RESOLVE, SH_SNAP, SH_CLEAR, SH_KEYS, SH_WRITE, SH_DOWN, SH_UP, SH_HOLES,
+       SH_GUARD_REF, SH_GUARD_MASK, SH_GUARD_GROW, SH_GUARD_REC, SH_GUARD_APPLY, SH_GUARD_HEAD, SH_COUNT };
+extern const uint8_t ng_motion_resolve[], ng_motion_resolve_end[], ng_motion_snap[], ng_motion_snap_end[],
+    ng_motion_clear[], ng_motion_clear_end[], ng_motion_keys[], ng_motion_keys_end[], ng_motion_write[],
+    ng_motion_write_end[], ng_motion_down[], ng_motion_down_end[], ng_motion_up[], ng_motion_up_end[],
+    ng_motion_holes[], ng_motion_holes_end[], ng_motion_guard_ref[], ng_motion_guard_ref_end[], ng_motion_guard_mask[],
+    ng_motion_guard_mask_end[], ng_motion_guard_grow[], ng_motion_guard_grow_end[], ng_motion_guard_rec[],
+    ng_motion_guard_rec_end[], ng_motion_guard_apply[], ng_motion_guard_apply_end[], ng_motion_guard_head[],
+    ng_motion_guard_head_end[];
+#define FLAG_PREV    1u
+#define FLAG_COUNTER 2u
+#define FLAG_LEVEL0  4u
+#define FLAG_REAL    8u
+#define FLAG_VIEW    16u
+#define FLAG_SAME    32u
+#define FLAG_MIX     64u /* with FLAG_REAL: the two game frames mixed at t, not the nearer one (shaders/motion/scene.glsl) */
+/* bits 8..15: the debug view. From bit 16 the setting pan_fix's bits 1, 2, 4, 8, 16 (shaders/common/ng_motion.glsl) */
+#define FLAG_PAN_SHIFT 16u
+#define PAN_MOTION     31u
+
+/* the pyramid: down to 5 x 3 at a 2560 x 1440 render. Sword's build 23 (FG_LEVELS 9: levels 0..9, was 6): a hole
+ * farther than a coarsest cell or two from anything scattered finds no motion and shows A unwarped. Every sky texel
+ * is such a hole (the game's sky vector throws it off the screen): with 9 levels the top of a wide sky stood still
+ * in a pan at 2560 x 1440, and very fast pans left a band of double image at the screen's edge */
+#define LEVELS 10u
+#define PAIRS  (LEVELS - 1)
+#define SLOTS  3u /* snapshots kept apart. The game's render thread is a frame ahead of the flip: with two, its next
+                   * snapshot wrote the slot the flip's passes still read (console, 0.5.0: the right third of the older
+                   * frame's depth was the next frame's) */
+#define FRAMES 2u /* added frames for one frame of the game, at most */
+#define RING   FRAME_RING /* frames whose tables are kept apart: core/show.c keeps fewer in flight (core.h) */
+/* the tables of one frame, in the order they run */
+enum { T_CLEAR, T_KEYS, T_WRITE, T_DOWN, T_UP = T_DOWN + PAIRS, T_HOLES = T_UP + PAIRS, T_RESOLVE,
+       T_GUARD_REF, T_GUARD_MASK, T_GUARD_GROW, T_GUARD_REC, T_GUARD_APPLY, T_COUNT };
+#define RING_TABLES 0x300u /* a ring place: its blocks (one for each pair of levels), then from here its tables */
+_Static_assert(PAIRS * UBO_BYTES <= RING_TABLES, "the ring's blocks overlap its tables");
+_Static_assert(RING_TABLES + T_COUNT * TABLE2_STEP <= MOTION_RING_STEP, "a ring place holds less than a frame's tables");
+_Static_assert(OFF_MOTION_RING + RING * FRAMES * MOTION_RING_STEP <= OFF_POST_CODE, "MOTION's ring runs into POST");
+
+static const uint8_t *file_of[SH_COUNT], *file_end[SH_COUNT];
+static const struct ngs_header *sh_of[SH_COUNT];
+static uint32_t code_off[SH_COUNT]; /* each shader's code, from OFF_MOTION_CODE: one after the other, the resolve first */
+static uint32_t state; /* 0 = not looked at, 1 = usable, 2 = not usable */
+static uint32_t code_state; /* the same for the shaders' code in NG's GPU block (code_place) */
+
+/* the work memory */
+static uint8_t *work;
+static int64_t work_phys;
+static uint64_t work_bytes, work_texels, work_room; /* texels: the render size it is laid out for; room: the largest it holds */
+static uint32_t level_w[LEVELS], level_h[LEVELS], level_at[LEVELS]; /* at: in words, from the field's start */
+static uint64_t snap_bytes, keys_at, keys_bytes, field_at, field_bytes, guard_at, guard_bytes; /* at: bytes from the start of `work` */
+
+/* the snapshot */
+static uint32_t snap_words[16]; /* the game's words for its motion image, then its depth image: what the set in use is for */
+static uint32_t settle;         /* frames since the sets were switched */
+static uint32_t last_set = 1;   /* the set written last */
+static uint32_t unused = WARP_SETTLE; /* frames in a row in which nothing of MOTION's was put for the GPU */
+static volatile uint32_t snap_set = ~0u; /* the set the render thread uses; ~0 = none */
+static volatile uint32_t snap_w, snap_h;
+static volatile uint64_t snap_count;     /* snapshots put into the game's stream; the next goes to slot count % SLOTS */
+static volatile uint32_t snap_count_set; /* the set the last of them used */
+static uint64_t snap_used, seen_calls;
+static uint32_t had_snapshot;            /* the frame before had one, in the slot before */
+static uint32_t frame_no, barrier_no;
+
+/* this frame's plan, from motion_ready to motion_emit */
+static struct pass {
+    uint8_t shader, table;
+    uint16_t place;
+    uint32_t width, height;
+} plan[FRAMES * T_COUNT + UI_COUNT]; /* shader SH_COUNT + i: the UI pass i (core/ui.c), at most UI_COUNT a frame */
+_Static_assert(SH_COUNT + UI_COUNT <= 0xff, "a plan entry names a UI pass as SH_COUNT + i in a byte");
+_Static_assert(UI_COUNT <= 0xff, "a UI pass's table number is a byte");
+/* the UI passes' places (core/ui.c) follow MOTION's ring place by place, outside it: the ring's step and its table
+ * count stay MOTION's own */
+_Static_assert(OFF_MOTION_RING + RING * FRAMES * MOTION_RING_STEP <= OFF_UI, "MOTION's ring runs into the UI places");
+_Static_assert(OFF_UI + RING * FRAMES * UI_PLACE_STEP <= OFF_UI_STATE, "the UI places of MOTION's ring overlap the UI state");
+static uint32_t plan_count, plan_place;
+
+static uint64_t code_at(uint32_t shader)
+{
+    return (uint64_t)(uintptr_t)gpu + OFF_MOTION_CODE + code_off[shader];
+}
+
+static uint8_t *snap_block(uint32_t set, uint32_t slot)
+{
+    return gpu + OFF_MOTION + 0x100 + (set * SLOTS + slot) * UBO_BYTES;
+}
+
+static uint8_t *snap_table(uint32_t set, uint32_t slot)
+{
+    return gpu + OFF_MOTION + 0x400 + (set * SLOTS + slot) * TABLE2_STEP;
+}
+
+static uint8_t *ring_block(uint32_t ring, uint32_t pair)
+{
+    return gpu + OFF_MOTION_RING + ring * MOTION_RING_STEP + pair * UBO_BYTES;
+}
+
+static uint8_t *ring_table(uint32_t ring, uint32_t table)
+{
+    return gpu + OFF_MOTION_RING + ring * MOTION_RING_STEP + RING_TABLES + table * TABLE2_STEP;
+}
+
+/* one entry of a table: the shader's binding `binding` */
+static void bind_block(uint8_t *table, uint32_t shader, uint32_t binding, const uint8_t *block)
+{
+    uint32_t entry[4];
+    ng_desc_uniform_buffer(entry, (uint64_t)(uintptr_t)block, UBO_BYTES);
+    copy(table + ng_shader_binding(sh_of[shader], binding)->offset, entry, 16);
+}
+
+static void bind_buffer(uint8_t *table, uint32_t shader, uint32_t binding, uint64_t at, uint64_t bytes)
+{
+    uint32_t entry[4];
+    ng_desc_storage_buffer(entry, (uint64_t)(uintptr_t)work + at, (uint32_t)bytes);
+    copy(table + ng_shader_binding(sh_of[shader], binding)->offset, entry, 16);
+}
+
+/* a frame of the game or of NG, as shown: read with a filter, or written */
+static void bind_frame(uint8_t *table, uint32_t shader, uint32_t binding, uint64_t address, int write)
+{
+    uint32_t entry[12];
+    struct ng_image image;
+    ng_image_tiled(&image, hdr_format(), shown_w, shown_h); /* 8 or 10 bits a channel (core/hdr.c) */
+    image.address = address;
+    if (write)
+        ng_desc_storage_image(entry, &image);
+    else
+        ng_desc_sampled_image(entry, &image, NG_BILINEAR);
+    copy(table + ng_shader_binding(sh_of[shader], binding)->offset, entry, write ? 32 : 48);
+}
+
+/* an image of the game by its own words (they name its layout and its compression data, which NG cannot know) */
+static void bind_game_image(uint8_t *table, uint32_t shader, uint32_t binding, const uint32_t *words)
+{
+    uint32_t entry[12];
+    struct ng_image image;
+    ng_image_tiled(&image, NG_FMT_RGBA8, shown_w, shown_h);
+    ng_desc_sampled_image(entry, &image, NG_NEAREST); /* for the sampler's words */
+    copy(entry, words, 32);
+    copy(table + ng_shader_binding(sh_of[shader], binding)->offset, entry, 48);
+}
+
+/* the size in an image's words (width - 1: 2 bits at the top of word 1, 12 at the bottom of word 2; height - 1: 14
+ * bits of word 2 from bit 14) */
+static void words_size(const uint32_t *words, uint32_t *w, uint32_t *h)
+{
+    *w = ((words[2] & 0xfffu) << 2 | words[1] >> 30) + 1;
+    *h = (words[2] >> 14 & 0x3fffu) + 1;
+}
+
+/* does every shader have its bindings, of the kind this file writes? binding 0 is the block in all of them */
+static int shaders_fit(void)
+{
+    static const struct { uint8_t shader, binding, stride; } want[] = {
+        {SH_SNAP, 1, 48}, {SH_SNAP, 2, 48}, {SH_SNAP, 3, 16},
+        {SH_CLEAR, 1, 16}, {SH_CLEAR, 2, 16},
+        {SH_KEYS, 1, 16}, {SH_KEYS, 2, 16},
+        {SH_WRITE, 1, 16}, {SH_WRITE, 2, 16}, {SH_WRITE, 3, 16},
+        {SH_DOWN, 1, 16}, {SH_UP, 1, 16},
+        {SH_HOLES, 1, 16}, {SH_HOLES, 2, 16}, {SH_HOLES, 3, 16},
+        {SH_RESOLVE, 1, 48}, {SH_RESOLVE, 2, 48}, {SH_RESOLVE, 3, 16}, {SH_RESOLVE, 4, 16}, {SH_RESOLVE, 5, 16},
+        {SH_RESOLVE, 6, 32},
+        {SH_GUARD_REF, 1, 16}, {SH_GUARD_REF, 2, 16}, {SH_GUARD_MASK, 1, 16}, {SH_GUARD_MASK, 2, 16},
+        {SH_GUARD_GROW, 2, 16}, {SH_GUARD_REC, 1, 16}, {SH_GUARD_REC, 2, 16},
+        {SH_GUARD_APPLY, 2, 16}, {SH_GUARD_APPLY, 3, 48}, {SH_GUARD_APPLY, 4, 48}, {SH_GUARD_APPLY, 5, 32},
+        {SH_GUARD_HEAD, 1, 16}, {SH_GUARD_HEAD, 2, 16}, {SH_GUARD_HEAD, 3, 48}, {SH_GUARD_HEAD, 4, 48},
+        {SH_GUARD_HEAD, 5, 32}, {SH_GUARD_HEAD, 6, 16}, {SH_GUARD_HEAD, 7, 16},
+    };
+    uint32_t at = 0;
+    for (uint32_t i = 0; i < SH_COUNT; i++) {
+        const struct ngs_binding *b = ng_shader_binding(sh_of[i], 0);
+        if (ng_shader_check(file_of[i], (uint32_t)(file_end[i] - file_of[i])) != 0 || !b || b->stride != 16 ||
+            sh_of[i]->table_bytes > TABLE2_STEP || sh_of[i]->address32_hi != shader->address32_hi)
+            return 0;
+        code_off[i] = at;
+        at += (sh_of[i]->code_bytes + MOTION_CODE_ALIGN - 1) & ~(MOTION_CODE_ALIGN - 1);
+    }
+    if (at > OFF_MOTION - OFF_MOTION_CODE)
+        return 0;
+    for (uint32_t i = 0; i < sizeof want / sizeof want[0]; i++) {
+        const struct ngs_binding *b = ng_shader_binding(sh_of[want[i].shader], want[i].binding);
+        if (!b || b->stride != want[i].stride)
+            return 0;
+    }
+    return 1;
+}
+
+static void work_drop(void)
+{
+    if (work && g->fn_munmap && g->fn_release_direct &&
+        ((int32_t (*)(void *, uint64_t))(uintptr_t)g->fn_munmap)(work, work_bytes) == 0)
+        ((release_fn)g->fn_release_direct)(work_phys, work_bytes);
+    g->motion_base = 0;
+    g->motion_bytes = 0;
+    work = 0;
+    work_bytes = work_texels = work_room = 0;
+}
+
+/* the buffers for a render size; 0 when the game has no such memory free, or when they need new memory and the old
+ * may not go yet (may_drop 0) */
+static int work_take(uint32_t w, uint32_t h, int may_drop)
+{
+    const uint64_t texels = (uint64_t)w * h;
+    uint64_t cells = 0;
+    for (uint32_t i = 0, lw = w, lh = h; i < LEVELS; i++, lw = (lw + 1) / 2, lh = (lh + 1) / 2)
+        cells += (uint64_t)lw * lh;
+    /* the Guard's buffer (shaders/motion/guard.comp): a word, two masks of 8x8 blocks, a record per texel */
+    const uint64_t guard = (1 + 2 * (uint64_t)((w + 7) / 8) * ((h + 7) / 8) + texels) * 4;
+    /* the game's UI layer's masks and UI motion are not in it: core/ui.c takes their buffer apart, and only once the
+     * loader names a layer */
+    const uint64_t bytes = (texels * 8 * SLOTS + texels * 4 + cells * 8 + guard + GPU_ALIGN - 1) & ~(uint64_t)(GPU_ALIGN - 1);
+    if (!work || bytes > work_bytes) {
+        if (work && !may_drop)
+            return 0;
+        work_drop();
+        uint64_t free_bytes = 0;
+        int64_t free_at = 0, phys = 0;
+        if (g->fn_avail_direct &&
+            ((avail_fn)g->fn_avail_direct)(0, (int64_t)g->direct_end, GPU_ALIGN, &free_at, &free_bytes) == 0 &&
+            free_bytes < bytes + MOTION_RESERVE)
+            return 0; /* the game keeps what it needs */
+        int32_t rc = -1;
+        for (int32_t type = 0; type <= 12 && rc != 0; type += 12)
+            rc = ((alloc_fn)g->fn_alloc_direct)(0, (int64_t)g->direct_end, bytes, GPU_ALIGN, type, &phys);
+        void *at = 0;
+        if (rc != 0)
+            return 0;
+        if (((map_fn)g->fn_map_direct)(&at, bytes, 0x33, 0, phys, GPU_ALIGN) != 0 || !at) {
+            if (g->fn_release_direct)
+                ((release_fn)g->fn_release_direct)(phys, bytes);
+            return 0;
+        }
+        work = at, work_phys = phys, work_bytes = bytes;
+        work_room = texels;
+        g->motion_phys = (uint64_t)phys, g->motion_bytes = bytes;
+        g->motion_base = (uint64_t)(uintptr_t)at; /* last: from here on the stub gives it back at the stop */
+    }
+    work_texels = texels;
+    snap_bytes = texels * 8 * SLOTS;
+    keys_at = snap_bytes, keys_bytes = texels * 4;
+    field_at = keys_at + keys_bytes, field_bytes = cells * 8;
+    guard_at = field_at + field_bytes, guard_bytes = guard;
+    uint32_t at = 0;
+    for (uint32_t i = 0, lw = w, lh = h; i < LEVELS; i++, lw = (lw + 1) / 2, lh = (lh + 1) / 2) {
+        level_w[i] = lw, level_h[i] = lh, level_at[i] = at;
+        at += lw * lh * 2;
+    }
+    return 1;
+}
+
+/* The render thread's command buffer, in its context (the same struct and steps as the game's own PSSR wrapper
+ * uses): where the next words go (`up`), where they must end (`down`, less the words held back), and a function
+ * of the game that makes room. */
+struct thread_cb {
+    uint32_t *bottom, *top, *up, *down;
+    uint64_t grow, grow_arg;
+    uint32_t held;
+};
+#define CONTEXT_CB      0x12610u
+#define CONTEXT_CHANGED 0x12124u /* a byte: "GPU state was set behind the game's back", as the game sets it around PSSR */
+
+/* called by the upscaler's blob on the render thread, after the game's own function */
+static void after_apply(struct ng_apply *a, uint64_t context)
+{
+    const uint32_t set = snap_set;
+    if (set > 1 || !context || (context & 7) || (a->seq & 1))
+        return;
+    struct thread_cb *cb = (struct thread_cb *)(uintptr_t)(context + CONTEXT_CB);
+    if (!cb->bottom || cb->bottom > cb->up || cb->up > cb->down) {
+        g->snap_refused++;
+        return;
+    }
+    const uint32_t slot = (uint32_t)(snap_count % SLOTS);
+    uint32_t words[NG_DISPATCH_MAX_WORDS];
+    struct ng_words w = { words, words + NG_DISPATCH_MAX_WORDS, 0 };
+    if (ng_emit_dispatch(&w, sh_of[SH_SNAP], code_at(SH_SNAP), (uint64_t)(uintptr_t)snap_table(set, slot),
+                         ng_groups(snap_w, sh_of[SH_SNAP]->workgroup[0]),
+                         ng_groups(snap_h, sh_of[SH_SNAP]->workgroup[1])) != 0)
+        return;
+    const uint64_t need = (uint64_t)(w.at - words);
+    uint64_t room = (uint64_t)(cb->down - cb->up) > cb->held ? (uint64_t)(cb->down - cb->up) - cb->held : 0;
+    if (room < need && cb->grow) {
+        ((void (*)(struct thread_cb *, uint64_t, uint64_t))(uintptr_t)cb->grow)(cb, cb->held + need, cb->grow_arg);
+        room = cb->up <= cb->down && (uint64_t)(cb->down - cb->up) > cb->held ? (uint64_t)(cb->down - cb->up) - cb->held : 0;
+    }
+    if (room < need) {
+        g->snap_refused++;
+        return;
+    }
+    copy(cb->up, words, need * 4);
+    cb->up += need;
+    ui_note(cb->up, cb->down); /* the loader finds the game's UI layer in what the render thread writes from here */
+    *(volatile uint8_t *)(uintptr_t)(context + CONTEXT_CHANGED) = 1;
+    snap_count_set = set;
+    snap_count++;
+    g->snaps++;
+}
+
+/* The stage ends or pauses: no more snapshots, and the render thread is out of after_apply. The work memory stays
+ * (the frame's last snapshot may not have run yet): the stub gives it back at the stop. Returns 1 if snapshots were on:
+ * the caller then lets the game's frames with them pass before NG's memory goes. */
+int motion_end(void)
+{
+    struct ng_apply *a = (struct ng_apply *)((uint8_t *)g + NG_APPLY_OFFSET);
+    const int was_on = a->magic == NG_APPLY_MAGIC && a->fn_after != 0;
+    snap_set = ~0u;
+    if (a->magic == NG_APPLY_MAGIC) {
+        a->fn_after = 0;
+        __asm__ volatile("mfence" : : : "memory"); /* the store is seen before busy is read (core/applystub.c) */
+        for (uint32_t i = 0; i < 100000000u && a->busy; i++)
+            __asm__ volatile("pause");
+    }
+    had_snapshot = 0;
+    ui_rest(); /* nothing of MOTION's looks at the game's images now: its UI layer is named anew before it is read again */
+    return was_on;
+}
+
+/* the work memory is MOTION's (struct ng_shared motion_*, as only one generator holds work memory) */
+int motion_holds(void)
+{
+    return work != 0;
+}
+
+/* core/show.c, for another generator: the snapshots were stopped (motion_end) and nothing of MOTION is in flight. Its
+ * memory goes back; asked again, MOTION takes it anew as at its first frame */
+void motion_drop(void)
+{
+    work_drop();
+    unused = WARP_SETTLE;
+}
+
+/* the snapshot's tables for the game's images as they are now, into the set that is not in use */
+static void snap_stage(uint32_t set, const uint32_t *words, uint32_t w, uint32_t h)
+{
+    for (uint32_t slot = 0; slot < SLOTS; slot++) {
+        struct motion_block block = { 0 };
+        block.render_w = (int32_t)w, block.render_h = (int32_t)h;
+        block.display_w = (int32_t)shown_w, block.display_h = (int32_t)shown_h;
+        block.cur = slot * w * h * 2;
+        copy(snap_block(set, slot), &block, sizeof block);
+        flush(snap_block(set, slot), sizeof block);
+        uint8_t *const table = snap_table(set, slot);
+        bind_block(table, SH_SNAP, 0, snap_block(set, slot));
+        bind_game_image(table, SH_SNAP, 1, words);
+        bind_game_image(table, SH_SNAP, 2, words + 8);
+        bind_buffer(table, SH_SNAP, 3, 0, snap_bytes);
+        flush(table, TABLE2_STEP);
+    }
+}
+
+static void plan_add(uint32_t shader, uint32_t table, uint32_t width, uint32_t height)
+{
+    plan[plan_count++] = (struct pass){ (uint8_t)shader, (uint8_t)table, (uint16_t)plan_place, width, height };
+}
+
+/* the UI passes of a stage (core/ui.c), into the plan */
+static void ui_stage(uint32_t stage, uint32_t j)
+{
+    struct ui_pass p[UI_COUNT];
+    for (uint32_t i = 0, n = ui_passes(stage, plan_place, j, p); i < n; i++)
+        plan_add(SH_COUNT + p[i].shader, p[i].shader, p[i].width, p[i].height);
+}
+
+/* Can MOTION make this frame's added frame (into NG's buffer k, the game's newer frame being its buffer `index`)?
+ * 1: its tables are written, motion_emit puts the passes; 0: the caller shows the mix.
+ * idle: nothing of NG is in flight on the GPU. */
+/* every shader checked and its code in NG's GPU block (once; the region is MOTION's alone). 1 = in place */
+static int code_place(void)
+{
+    static const uint8_t *const files[SH_COUNT] = { ng_motion_resolve, ng_motion_snap, ng_motion_clear, ng_motion_keys,
+                                                    ng_motion_write, ng_motion_down, ng_motion_up, ng_motion_holes,
+                                                    ng_motion_guard_ref, ng_motion_guard_mask, ng_motion_guard_grow,
+                                                    ng_motion_guard_rec, ng_motion_guard_apply, ng_motion_guard_head };
+    static const uint8_t *const ends[SH_COUNT] = { ng_motion_resolve_end, ng_motion_snap_end, ng_motion_clear_end,
+                                                   ng_motion_keys_end, ng_motion_write_end, ng_motion_down_end,
+                                                   ng_motion_up_end, ng_motion_holes_end, ng_motion_guard_ref_end,
+                                                   ng_motion_guard_mask_end, ng_motion_guard_grow_end,
+                                                   ng_motion_guard_rec_end, ng_motion_guard_apply_end,
+                                                   ng_motion_guard_head_end };
+    if (!overlay_shader) /* the tile test's shader: the code's high address bits are checked against it */
+        return 0;
+    if (!code_state) {
+        code_state = 2;
+        for (uint32_t i = 0; i < SH_COUNT; i++)
+            file_of[i] = files[i], file_end[i] = ends[i], sh_of[i] = (const struct ngs_header *)files[i];
+        if (g->gpu_bytes < OFF_MOTION || !shaders_fit())
+            return 0;
+        for (uint32_t i = 0; i < SH_COUNT; i++) {
+            copy((void *)(uintptr_t)code_at(i), (const uint8_t *)sh_of[i] + sh_of[i]->header_bytes, sh_of[i]->code_bytes);
+            flush((void *)(uintptr_t)code_at(i), sh_of[i]->code_bytes);
+        }
+        code_state = 1;
+    }
+    return code_state == 1;
+}
+
+/* the LSFG Guard (core/guard.c) runs MOTION's snapshot and Guard shaders from MOTION's code: MOTION_SNAP, then the
+ * Guard's steps 0..3 and its last step with the head fix. 0 = not usable (the code is placed by the first call) */
+const struct ngs_header *motion_guard_shader(uint32_t which, uint64_t *code)
+{
+    static const uint8_t pick[MOTION_GUARD_COUNT] = { SH_SNAP, SH_GUARD_REF, SH_GUARD_MASK, SH_GUARD_GROW, SH_GUARD_REC,
+                                                      SH_GUARD_HEAD };
+    if (which >= MOTION_GUARD_COUNT || !code_place())
+        return 0;
+    *code = code_at(pick[which]);
+    return sh_of[pick[which]];
+}
+
+int motion_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle)
+{
+    struct ng_apply *a = (struct ng_apply *)((uint8_t *)g + NG_APPLY_OFFSET);
+    if (!overlay_shader || state == 2 || a->magic != NG_APPLY_MAGIC)
+        return 0; /* overlay_shader: set when the tile test passed */
+    if (!state) {
+        state = 2;
+        if (g->gpu_bytes < OFF_MOTION_RING + RING * FRAMES * MOTION_RING_STEP || !code_place() ||
+            RING_TABLES + T_COUNT * TABLE2_STEP > MOTION_RING_STEP || !ui_start(sh_of[SH_RESOLVE], sh_of[SH_GUARD_APPLY]))
+            return 0;
+        settle = WARP_SETTLE;
+        snap_set = ~0u;
+        *(volatile uint64_t *)(gpu + OFF_MOTION) = 0; /* the barrier's fence: its wait reads all 64 bits */
+        flush(gpu + OFF_MOTION, 8);
+        state = 1;
+    }
+    if (settle < WARP_SETTLE)
+        settle++;
+    const uint64_t calls = a->calls;
+    const int called = calls != seen_calls; /* the game called its upscaler since the last flip */
+    g->apply_steps[calls - seen_calls > 2 ? 2 : calls - seen_calls]++;
+    scene_count(a, calls - seen_calls); /* every flip, also when no added frame comes from MOTION below */
+    seen_calls = calls;
+
+    /* what the game's upscaler was given this frame; a change: the other set */
+    uint32_t words[16];
+    copy(words, (const void *)a->words[NG_APPLY_MOTION], 32);
+    copy(words + 8, (const void *)a->words[NG_APPLY_DEPTH], 32);
+    const int described = !(a->seq & 1) && a->words_at[NG_APPLY_MOTION] && words[0] && a->words_at[NG_APPLY_DEPTH] && words[8];
+    int same = snap_set <= 1;
+    for (uint32_t i = 0; i < 16; i++)
+        same = same && words[i] == snap_words[i];
+    int fresh = 0;
+    if (described && !same) {
+        /* The game made its images anew. Snapshots stop; the other set is written for the new images once nothing
+         * reads what it held (and, when the render size grew past the memory, once nothing uses that memory: MOTION
+         * rests for a few frames, the mix is shown, then the memory is taken anew). The game's UI layer may be gone
+         * with them: dropped here, before any way out of this frame, and not read until the loader names it anew */
+        ui_remade();
+        uint32_t w, h;
+        words_size(words, &w, &h);
+        if (snap_set <= 1) {
+            last_set = snap_set;
+            snap_set = ~0u;
+        }
+        had_snapshot = 0;
+        const uint64_t texels = (uint64_t)w * h;
+        const int holds = work && texels <= work_room;
+        /* the old memory goes back only when no snapshot naming it can still wait in the render thread's stream (a
+         * frame ahead of the flip; they stopped `unused` flips ago) and nothing of NG's runs */
+        const int settled = unused >= WARP_SETTLE; /* not `idle`: a GPU one frame late would never be */
+        const int quiet = work ? settled : idle || unused >= WARP_SETTLE;
+        if (w >= 64 && h >= 64 && (holds ? idle || settle >= WARP_SETTLE : quiet) && work_take(w, h, settled)) {
+            const uint32_t set = last_set ^ 1;
+            snap_stage(set, words, w, h);
+            copy(snap_words, words, sizeof words);
+            settle = 0;
+            last_set = set;
+            snap_w = w, snap_h = h;
+            snap_set = set; /* the render thread's next snapshot uses the new set */
+            a->fn_after = (uint64_t)(uintptr_t)&after_apply;
+        } else {
+            unused++;
+            return 0;
+        }
+    } else if (described) {
+        const uint64_t snaps = snap_count;
+        fresh = snaps == snap_used + 1 && snap_count_set == snap_set;
+        if (snaps != snap_used && !fresh)
+            had_snapshot = 0; /* more than one since the last frame: which is which is not known */
+        snap_used = snaps;
+    }
+    if (!work) {
+        unused++;
+        return 0;
+    }
+    unused = 0;
+
+    /* this frame's block and tables */
+    const uint32_t place0 = (frame_no++ % RING) * FRAMES;
+    const uint32_t texel_words = (uint32_t)work_texels * 2;
+    const uint32_t cur = (uint32_t)((snap_used + SLOTS - 1) % SLOTS) * texel_words;
+    const uint32_t before = (uint32_t)((snap_used + SLOTS - 2) % SLOTS) * texel_words;
+    const uint32_t scene = scene_plan(fresh); /* a cut, a menu, or no snapshot: nothing is warped (scene.c) */
+    /* FLAG_COUNTER is not set: no counter is in the game's frames any more. The text layer draws after the resolve,
+     * and the older frame read here is its copy taken before the text went in (core/text.c, text_older) */
+    uint32_t flags = (scene != SCENE_WARP ? FLAG_REAL : 0) | (scene == SCENE_MIX ? FLAG_MIX : 0) | (fresh && had_snapshot ? FLAG_PREV : 0) |
+                     (NG_SW(&cfg, same_place) ? FLAG_SAME : 0) |
+                     ((uint32_t)NG_SW(&cfg, pan_fix) & PAN_MOTION) << FLAG_PAN_SHIFT;
+    const uint64_t older = text_older(index);
+#ifdef NG_DEBUG_BUILD
+    if (NG_SW(&cfg, debug_view) == 8 || NG_SW(&cfg, debug_view) >= 11) /* the resolve's own views: see its end */
+        flags |= FLAG_VIEW | (uint32_t)NG_SW(&cfg, debug_view) << 8;
+#endif
+    plan_count = 0;
+    ui_frame((flags & FLAG_REAL) != 0, described && !same, called, count, cur, level_w[0], level_h[0], older, launch->game_buffer[index],
+             work, snap_bytes);
+    for (uint32_t j = 0; j < count; j++) { /* each added frame: its own time, blocks, tables and buffer */
+        const uint32_t ring = place0 + j, k = buffers[j];
+        plan_place = ring;
+        ui_stage(UI_FIRST, j); /* the game's UI layer's masks first (ps5-mvfg's early timing) */
+        for (uint32_t i = 0; i < PAIRS; i++) {
+            struct motion_block block = { 0 };
+            block.render_w = (int32_t)level_w[0], block.render_h = (int32_t)level_h[0];
+            block.display_w = (int32_t)shown_w, block.display_h = (int32_t)shown_h;
+            block.t = (float)(j + 1) / (float)(count + 1);
+            block.cur = cur, block.prev = before;
+            block.flags = flags | (i == 0 ? FLAG_LEVEL0 : 0);
+            block.fine_w = (int32_t)level_w[i], block.fine_h = (int32_t)level_h[i], block.fine = level_at[i];
+            block.coarse_w = (int32_t)level_w[i + 1], block.coarse_h = (int32_t)level_h[i + 1], block.coarse = level_at[i + 1];
+            copy(ring_block(ring, i), &block, sizeof block);
+        }
+        flush(ring_block(ring, 0), PAIRS * UBO_BYTES);
+        uint8_t *t;
+        if (!(flags & FLAG_REAL)) {
+            const uint32_t rw = level_w[0], rh = level_h[0];
+            t = ring_table(ring, T_CLEAR);
+            bind_block(t, SH_CLEAR, 0, ring_block(ring, 0));
+            bind_buffer(t, SH_CLEAR, 1, keys_at, keys_bytes);
+            bind_buffer(t, SH_CLEAR, 2, field_at, field_bytes);
+            plan_add(SH_CLEAR, T_CLEAR, rw, rh);
+            t = ring_table(ring, T_KEYS);
+            bind_block(t, SH_KEYS, 0, ring_block(ring, 0));
+            bind_buffer(t, SH_KEYS, 1, 0, snap_bytes);
+            bind_buffer(t, SH_KEYS, 2, keys_at, keys_bytes);
+            plan_add(SH_KEYS, T_KEYS, rw, rh);
+            t = ring_table(ring, T_WRITE);
+            bind_block(t, SH_WRITE, 0, ring_block(ring, 0));
+            bind_buffer(t, SH_WRITE, 1, 0, snap_bytes);
+            bind_buffer(t, SH_WRITE, 2, keys_at, keys_bytes);
+            bind_buffer(t, SH_WRITE, 3, field_at, field_bytes);
+            plan_add(SH_WRITE, T_WRITE, rw, rh);
+            for (uint32_t i = 0; i < PAIRS; i++) {
+                t = ring_table(ring, T_DOWN + i);
+                bind_block(t, SH_DOWN, 0, ring_block(ring, i));
+                bind_buffer(t, SH_DOWN, 1, field_at, field_bytes);
+                plan_add(SH_DOWN, T_DOWN + i, level_w[i + 1], level_h[i + 1]);
+            }
+            for (uint32_t j = 0; j < PAIRS; j++) {
+                const uint32_t i = PAIRS - 1 - j;
+                t = ring_table(ring, T_UP + i);
+                bind_block(t, SH_UP, 0, ring_block(ring, i));
+                bind_buffer(t, SH_UP, 1, field_at, field_bytes);
+                plan_add(SH_UP, T_UP + i, level_w[i], level_h[i]);
+            }
+            if (flags & FLAG_PREV) {
+                t = ring_table(ring, T_HOLES);
+                bind_block(t, SH_HOLES, 0, ring_block(ring, 0));
+                bind_buffer(t, SH_HOLES, 1, 0, snap_bytes);
+                bind_buffer(t, SH_HOLES, 2, keys_at, keys_bytes);
+                bind_buffer(t, SH_HOLES, 3, field_at, field_bytes);
+                plan_add(SH_HOLES, T_HOLES, rw, rh);
+            }
+        }
+        ui_stage(UI_BEFORE_RESOLVE, j); /* the HUD check, UI motion */
+        t = ring_table(ring, T_RESOLVE);
+        bind_block(t, SH_RESOLVE, 0, ring_block(ring, 0));
+        bind_frame(t, SH_RESOLVE, 1, older, 0);
+        bind_frame(t, SH_RESOLVE, 2, launch->game_buffer[index], 0);
+        bind_buffer(t, SH_RESOLVE, 3, 0, snap_bytes);
+        bind_buffer(t, SH_RESOLVE, 4, keys_at, keys_bytes);
+        bind_buffer(t, SH_RESOLVE, 5, field_at, field_bytes);
+        bind_frame(t, SH_RESOLVE, 6, launch->block_at[k], 1);
+        ui_bind(t, sh_of[SH_RESOLVE], 7, ring);
+        plan_add(SH_RESOLVE, T_RESOLVE, shown_w, shown_h);
+        /* the Guard: the player from the newer frame, over what the resolve wrote. Not over a working picture */
+        /* Not with 10-bit buffers: its last step leaves the game's UI alone by the 8-bit alpha mark (ps5-mvfg: SDR only) */
+        if (!(flags & (FLAG_REAL | FLAG_VIEW)) && NG_SW(&cfg, guard) && hdr_format() == NG_FMT_RGBA8) {
+            static const uint8_t reads_snap[5] = { 1, 1, 0, 1, 0 };
+            const uint32_t rw = level_w[0], rh = level_h[0], bw = (rw + 7) / 8, bh = (rh + 7) / 8;
+            const uint32_t width[5] = { 1, bw, bw, rw, shown_w }, height[5] = { 1, bh, bh, rh, shown_h };
+            for (uint32_t i = j ? 4 : 0; i < 5; i++) { /* she is found once; each added frame takes her from the records */
+                t = ring_table(ring, T_GUARD_REF + i);
+                bind_block(t, SH_GUARD_REF + i, 0, ring_block(ring, 0));
+                if (reads_snap[i])
+                    bind_buffer(t, SH_GUARD_REF + i, 1, 0, snap_bytes);
+                bind_buffer(t, SH_GUARD_REF + i, 2, guard_at, guard_bytes);
+                plan_add(SH_GUARD_REF + i, T_GUARD_REF + i, width[i], height[i]);
+            }
+            bind_frame(t, SH_GUARD_APPLY, 3, older, 0);
+            bind_frame(t, SH_GUARD_APPLY, 4, launch->game_buffer[index], 0);
+            bind_frame(t, SH_GUARD_APPLY, 5, launch->block_at[k], 1);
+            ui_bind(t, sh_of[SH_GUARD_APPLY], 6, ring);
+        }
+        flush(ring_table(ring, 0), T_COUNT * TABLE2_STEP);
+    }
+    if (flags & FLAG_REAL)
+        g->real_frames++;
+    else
+        g->warp_frames++;
+    had_snapshot = (uint32_t)fresh;
+    return 1;
+}
+
+/* Two passes in a row that may run side by side (the setting fsr3_cost, 4): neither reads nor writes what the other
+ * writes. Proven by their bindings (shaders/motion: resolve.comp, guard.comp, clear.comp):
+ *   the resolve, then the Guard's first step: the resolve reads A, B, the snapshot, the keys, the field and the UI
+ *     layer's buffers and writes only its frame; the Guard's first step reads the snapshot and writes only the Guard's
+ *     buffer, which the resolve does not bind;
+ *   the Guard's last step, then the next added frame's clear: the Guard reads its buffer, A and B and writes the
+ *     added frame; the clear writes only the keys and the field, which the Guard does not bind (the resolve before it,
+ *     which reads them, is behind the barrier before the Guard's first step);
+ *   the resolve, then the next added frame's resolve (a scene change: nothing else is planned): both read the same,
+ *     each writes its own added frame.
+ * Every other pair reads what the one before wrote, or writes what it reads. Pairs only: a third pass is never added
+ * to a group, so no pair of a group is left unchecked. */
+static int beside(const struct pass *a, const struct pass *b)
+{
+    if (a->shader >= SH_COUNT || b->shader >= SH_COUNT) /* the UI passes (core/ui.c): not looked at here */
+        return 0;
+    if (a->shader == SH_RESOLVE && b->shader == SH_GUARD_REF)
+        return a->place == b->place;
+    if ((a->shader == SH_GUARD_APPLY && b->shader == SH_CLEAR) || (a->shader == SH_RESOLVE && b->shader == SH_RESOLVE))
+        return a->place != b->place; /* the next added frame's: its own frame to write */
+    return 0;
+}
+
+/* the passes motion_ready planned, each behind a barrier: it reads what the one before wrote. 0, or fail() was called */
+int motion_emit(struct cb_head *cb)
+{
+    const int pairs = (NG_SW(&cfg, fsr3_cost) & 4) != 0;
+    int joined = 0; /* this pass runs beside the one before: no barrier before it */
+    for (uint32_t i = 0; i < plan_count; i++) {
+        uint32_t words[NG_BARRIER_WORDS + NG_DISPATCH_MAX_WORDS];
+        struct ng_words w = { words, words + sizeof words / sizeof words[0], 0 };
+        const int ui = plan[i].shader >= SH_COUNT; /* a UI pass: its shader, code and table are core/ui.c's */
+        const struct ngs_header *sh = ui ? ui_shader(plan[i].shader - SH_COUNT) : sh_of[plan[i].shader];
+        uint64_t code = ui ? ui_code_at(plan[i].shader - SH_COUNT) : code_at(plan[i].shader);
+        const uint64_t table = ui ? ui_table(plan[i].place, plan[i].table) : (uint64_t)(uintptr_t)ring_table(plan[i].place, plan[i].table);
+        if (!ui) /* the UI passes have no 10-bit variant: ui.c plans none with 10-bit buffers */
+            hdr_shader(sh_of[plan[i].shader], &sh, &code); /* the resolve's 10-bit variant with 10-bit buffers */
+        const int next = pairs && !joined && i + 1 < plan_count && beside(&plan[i], &plan[i + 1]);
+        if (!joined)
+            ng_emit_barrier(&w, (uint64_t)(uintptr_t)gpu + OFF_MOTION, ++barrier_no);
+        joined = next;
+        if (ng_emit_dispatch_ex(&w, sh, code, table, ng_groups(plan[i].width, sh->workgroup[0]),
+                                ng_groups(plan[i].height, sh->workgroup[1]), !next) != 0) {
+            fail(NG_FAIL_CMD_SPACE, -4);
+            return -1;
+        }
+        if (put(cb, words, (uint32_t)(w.at - words)) != 0)
+            return -1;
+    }
+    return 0;
+}

@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""gametab_gen_test.py - the generated rows (games/<game>/gametab_gen.c) read back as the game reads them.
+
+  gametab_gen_test.py <switches.def> <game dir> <gametab_gen.c>
+
+  - the file is current: its rows and texts are what tools/gen_gametab.py makes of switches.def now (and, when the
+    generator's tools are on PATH, the whole file is made again and must be the same)
+  - every data piece is inside NG's places, clear of NG's shared block, of ps5-mvfg's and of every built-in patch line
+  - laid out at base 0x400000 with the code moved to another place of the padding, each hook, the text piece, the
+    text objects (8 entries each, all into the code), the row blocks, the row records, the attribute table, the
+    tab definition and the register piece's page word decode to the rows and texts of the table; every place that
+    holds the page id is listed for the Display layout; the context's stacks are clear of everything else
+  - with VIPATCH_DIR=<VI-Patch tree>: the same reader decodes VI-Patch's own tab from its src/patches.h (array
+    g_names) - the layouts NG writes are the ones VI-Patch's working tab has (that part is marked as derived from it)
+
+Only the PC: nothing is sent anywhere. Disassembly is checked when GNU objdump is found.
+"""
+import os
+import re
+import runpy
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+fails = 0
+BASE = 0x400000
+
+
+def expect(cond, what):
+    global fails
+    if not cond:
+        print("FAIL:", what)
+        fails += 1
+
+
+def parse_c(path):
+    s = open(path).read()
+    arrays = {}
+    for m in re.finditer(r"static const (uint8_t|uint16_t|int32_t|uint32_t) (\w+)\[\d*\] = \{(.*?)\};", s, re.S):
+        nums = [int(x, 0) for x in re.findall(r"-?0x[0-9a-f]+|-?\d+", m.group(3))]
+        arrays[m.group(2)] = bytes(nums) if m.group(1) == "uint8_t" else nums
+    chunks = []
+    body = s[s.index("chunks[] = {"):]
+    body = body[:body.index("};")]
+    for m in re.finditer(r"\{ (0x[0-9a-f]+), (\d+), NG_GT_(\w+), NG_GT_(\w+), (\d+), (\d+), (\d+), (\w+), (\w+), (\w+), (\w+), (\w+), (\w+) \}", body):
+        at, n, kind, route, _, _, _, was, now, ptrs, cptrs, rels, other = m.groups()
+        chunks.append(dict(at=int(at, 16), bytes=int(n), kind=kind, route=route, was=arrays.get(was), now=arrays[now],
+                           ptrs=arrays.get(ptrs, []), cptrs=arrays.get(cptrs, []), rels=arrays.get(rels, []),
+                           other=arrays.get(other)))
+    rows = []
+    body = s[s.index("ng_gametab_row rows[] = {"):]
+    body = body[:body.index("};")]
+    for m in re.finditer(r'\{ "(\w+)", offsetof\(struct ng_cfg, \w+\), (0x[0-9a-f]+), (\d), (\d), (-?\d+), (-?\d+), (\w+) \}', body):
+        name, word, nb, restart, lo, hi, values = m.groups()
+        rows.append(dict(name=name, word=int(word, 16), bytes=int(nb), restart=int(restart), min=int(lo), max=int(hi),
+                         values=arrays.get(values)))
+    consts = {k: int(v, 0) for k, v in re.findall(r"^    \.(\w+) = (0x[0-9a-f]+|\d+),", s, re.M)}
+    strs = dict(re.findall(r'^    \.(\w+) = "([^"]*)",', s, re.M))
+    return chunks, rows, consts, strs, arrays.get("page_at", [])
+
+
+class Mem:
+    def __init__(self):
+        self.m = {}
+
+    def put(self, at, b):
+        for i, x in enumerate(b):
+            self.m[at + i] = x
+
+    def rd(self, at, n):
+        return bytes(self.m.get(at + i, 0) for i in range(n))
+
+    def u32(self, at):
+        return struct.unpack("<I", self.rd(at, 4))[0]
+
+    def u16(self, at):
+        return struct.unpack("<H", self.rd(at, 2))[0]
+
+    def q(self, at):
+        return struct.unpack("<Q", self.rd(at, 8))[0]
+
+    def cstr(self, at):
+        b = bytearray()
+        while self.m.get(at, 0) and len(b) < 4096:
+            b.append(self.m[at])
+            at += 1
+        return b.decode("utf-8")
+
+
+def read_tab(mem, base, blocks, fields_at, vi):
+    """rows as the game reads them: each row block, its attribute object and, through the field table, its record"""
+    A = lambda x: base + x
+    out = []
+    by_off = {}
+    for j in range(len(vi["FIELDS"]) + 1):
+        p, off = mem.q(fields_at + 16 * j), mem.q(fields_at + 16 * j + 8)
+        if not p:
+            break
+        by_off[off] = p - base
+    expect([(w, o) for o, w in sorted(by_off.items())] == [(w, o) for w, o in vi["FIELDS"]], "field table words and offsets")
+    B, R = vi["BLOCK"], vi["ROWREC"]
+    for b in blocks:
+        expect(mem.q(b + B["self18"]) == A(b + 0x18), f"block {b:#x} +0x00")
+        expect(mem.q(b + B["self28"]) == A(b + 0x28), f"block {b:#x} +0x20")
+        expect(mem.q(b + B["attr"]) == A(b + B["attr_vtable"]), f"block {b:#x} +0x28")
+        expect(mem.q(b + B["vtable"]) == A(vi["GAME"]["member_vtable"]), f"block {b:#x} member table")
+        expect(mem.u16(b + B["flag46"]) == 1 and mem.u16(b + B["flag48"]) == 0xFFFF, f"block {b:#x} flags")
+        expect(mem.q(b + 0x08) == 0 and mem.q(b + 0x30) == 0 and mem.q(b + 0x38) == 0, f"block {b:#x} zero words")
+        typ = mem.rd(b + B["type"], 1)[0]
+        attr_vt = mem.q(b + B["attr_vtable"]) - base
+        rec = mem.q(b + B["rowrec"]) - base
+        get = lambda off: mem.u32(rec + off)
+        r = dict(block=b, rec=rec, value=mem.q(b + B["value"]) - base, name=mem.u32(b + B["name"]), type=typ,
+                 attr_vt=attr_vt, **{f: get(o) for f, o in R.items()})
+        expect(r["page"] == r["page2"] and r["page"] != 0, f"block {b:#x} page copies")
+        for o in range(0, vi["ROWREC_BYTES"], 4):  # every other word of the record is zero
+            if o not in R.values():
+                expect(get(o) == 0, f"record {rec:#x}+{o:#x} not zero")
+        if typ == vi["TYPE_BOOL"]:
+            expect(r["kind"] == vi["KIND_TOGGLE"] and r["min"] == r["max"] == r["step"] == 0, f"block {b:#x}: ON/OFF row")
+        else:
+            expect(typ == vi["TYPE_U32"] and r["kind"] == vi["KIND_SLIDER"] and r["step"] == 1 and r["max"] > r["min"],
+                   f"block {b:#x}: number row")
+        out.append(r)
+    return out
+
+
+def disasm(code, at):
+    tool = shutil.which("objdump")  # GNU: it reads a raw binary
+    if not tool:
+        return None
+    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as f:
+        f.write(code)
+    try:
+        args = [tool, "-D", "-b", "binary", "-m", "i386:x86-64", f"--adjust-vma={at:#x}", f.name]
+        r = subprocess.run(args, capture_output=True, text=True)
+        return r.stdout if r.returncode == 0 else None
+    finally:
+        os.unlink(f.name)
+
+
+def rip(mem, at, length):
+    """the address a rip-relative operand of the instruction at `at` (its disp32 at at+length-4) names"""
+    return at + length + struct.unpack("<i", mem.rd(at + length - 4, 4))[0]
+
+
+def main():
+    table, gamedir, gen = sys.argv[1:4]
+    toolpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../tools/gen_gametab.py")
+    tool = runpy.run_path(toolpath)
+    game = runpy.run_path(os.path.join(gamedir, "gametab.py"))
+    vi = runpy.run_path(os.path.join(gamedir, "gametab_vipatch.py"))
+    joaat = tool["joaat"]
+
+    chunks, rows, consts, strs, page_at = parse_c(gen)
+    sw, menus = tool["read_table"](table)
+    want_rows = tool["rows_of"](sw, menus, game)
+    want_texts = tool["texts_of"](want_rows, game)
+    expect([r["name"] for r in rows] == [r["name"] for r in want_rows], "rows as switches.def has them (make gen-gametab)")
+    for r, w in zip(rows, want_rows):
+        expect((r["min"], r["max"], r["values"], bool(r["restart"])) == (w["min"], w["max"], w["values"], w["restart"]),
+               f"row {r['name']}")
+        expect(r["bytes"] == (1 if w["kind"] == "toggle" else 4), f"row {r['name']} width")
+        expect(not w["restart"] or w["desc"].endswith(tool["START_NOTE"]), f"row {r['name']} says it waits for the start")
+    expect(strs.get("tab_title") == "FGNG" and strs.get("section_title") == "FGNG Settings", "the names the owner chose")
+    n, k = len(rows), len(want_texts)
+    if all(shutil.which(t) for t in ("clang", "ld.lld", "llvm-objcopy", "llvm-nm")):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run([sys.executable, "-I", toolpath, table, gamedir, os.path.join(d, "g.c")], check=True,
+                           capture_output=True)
+            expect(open(os.path.join(d, "g.c")).read() == open(gen).read(), "the file is what the generator makes now")
+
+    # places: NG's, proven free; clear of NG's shared blocks and of every built-in patch line
+    lines = []
+    pg = os.path.join(gamedir, "patches_gen.c")
+    if os.path.exists(pg):
+        lines = [(int(a, 16), int(b)) for a, b in re.findall(r"\{ ?(0x[0-9a-f]+), (\d+), b\d+, b\d+", open(pg).read())]
+        expect(any(a == 0x9EC9F08 for a, _ in lines), "the built-in lines are read")
+    places = list(game["DATA"]) + list(game["BSS"])
+    for c in chunks:
+        lo, hi = c["at"], c["at"] + c["bytes"]
+        expect(len(c["now"]) == c["bytes"] and c["bytes"] <= tool["CHUNK_MAX"], f"chunk {lo:#x} size")
+        if c["kind"] in ("HOOK", "CODE"):
+            continue
+        expect(any(a <= lo and hi <= b for a, b in places), f"chunk {lo:#x} inside NG's places")
+        expect(hi <= 0xE7C6000 or lo >= 0xE7C8000, f"chunk {lo:#x} clear of NG's and ps5-mvfg's blocks")
+        for a, b in lines:
+            expect(hi <= a or lo >= a + b, f"chunk {lo:#x} clear of the built-in line at {a:#x}")
+        expect(c["was"] is None, f"chunk {lo:#x}: a free place is all zero")
+
+    # the image at base 0x400000, the code moved to `at`
+    code = [c for c in chunks if c["kind"] == "CODE"][0]
+    origin = code["at"]
+    expect(consts["code_origin"] == origin and consts["code_bytes"] == code["bytes"], "code origin and size")
+    at = 0x8F6BAC0
+    moved = at - origin
+    mem = Mem()
+    for c in chunks:
+        b = bytearray(c["now"])
+        for p in c["ptrs"]:
+            struct.pack_into("<Q", b, p, struct.unpack_from("<Q", b, p)[0] + BASE)
+        for p in c["cptrs"]:
+            struct.pack_into("<Q", b, p, struct.unpack_from("<Q", b, p)[0] + BASE + moved)
+        for p in c["rels"]:
+            struct.pack_into("<i", b, p, struct.unpack_from("<i", b, p)[0] + (-moved if c["kind"] == "CODE" else moved))
+        mem.put(at if c["kind"] == "CODE" else c["at"], bytes(b))
+    cave = (at, at + code["bytes"])
+    for r in code["rels"]:  # each moved rel32 reaches outside the code
+        to = at + r + 4 + struct.unpack("<i", mem.rd(at + r, 4))[0]
+        expect(not cave[0] <= to < cave[1], f"code rel32 at +{r:#x} reaches outside the code")
+
+    # the hooks land in the code: text (jmp), tab (call, only with the own tab), register (call, last)
+    hook = {}
+    hooks = [c for c in chunks if c["kind"] == "HOOK"]
+    expect([c["at"] for c in hooks] == [vi["SITES"][s][0] for s in ("text", "tab", "register")], "hooks: text, tab, register last")
+    for c in hooks:
+        name = [s for s, (a, _) in vi["SITES"].items() if a == c["at"]][0]
+        expect(c["was"] == vi["SITES"][name][1] and c["rels"] == [1], f"hook {name}: the game's bytes")
+        expect(c["route"] == ("OWN_TAB" if name == "tab" else "ALWAYS"), f"hook {name}: layout")
+        op, pad = vi["HOOK_FORMS"][name]
+        expect(c["now"][0] == op and c["now"][5:] == pad, f"hook {name}: form")
+        hook[name] = c["at"] + 5 + struct.unpack("<i", mem.rd(c["at"] + 1, 4))[0]
+        expect(cave[0] <= hook[name] < cave[1], f"hook {name} into NG's code")
+    th = hook["text"]
+    expect(th - at == consts["text_hook"], "text piece offset")
+    expect(mem.rd(th, 3) == bytes.fromhex("4c8d15"), "text piece: lea r10, [rip + keys]")
+    keys_at = rip(mem, th, 7)
+    expect(keys_at == consts["keys_at"], "key list")
+    keys = [mem.u32(keys_at + 4 * i) for i in range(k)]
+    expect(keys == [joaat(s) for s, _ in want_texts], "text keys: joaat of NG's key names, in text order")
+    lea = mem.rd(th, 0x40).find(bytes.fromhex("488d05"))  # lea rax, [rip + objects]
+    objects_at = rip(mem, th + lea, 7) if lea > 0 else 0
+    expect(objects_at == consts["objects_at"], "text objects")
+    text_of = {}
+    vt_seen = set()
+    for i in range(k):
+        o = objects_at + 16 * i
+        vt = mem.q(o) - BASE
+        vt_seen.add(vt)
+        entries = [mem.q(vt + 8 * s) - BASE for s in range(vi["TEXT_VTABLE_SLOTS"])]
+        expect(all(cave[0] <= e < cave[1] for e in entries), f"text object {i}: all {vi['TEXT_VTABLE_SLOTS']} entries are code")
+        get = entries[vi["TEXT_GET_SLOT"]]
+        expect(mem.rd(get, 8) == bytes.fromhex("488b470848894218"), f"text object {i}: entry {vi['TEXT_GET_SLOT']} hands the text over")
+        expect(all(mem.rd(e, 3) == bytes.fromhex("31c0c3") for s, e in enumerate(entries) if s != vi["TEXT_GET_SLOT"]),
+               f"text object {i}: the other entries answer 0")
+        text_of[keys[i]] = mem.cstr(mem.q(o + 8) - BASE)
+    expect(len(vt_seen) == 1, "one text table")
+    expect([text_of.get(joaat(s)) for s, _ in want_texts] == [t for _, t in want_texts], "texts in the data")
+    expect(text_of.get(joaat("ng_tab")) == "FGNG" and text_of.get(joaat("ng_sec_fgng")) == "FGNG Settings", "tab and section")
+
+    # the row blocks: one run, each pointing at its value word
+    block_runs = [c for c in chunks if c["kind"] == "DATA" and c["bytes"] == n * vi["BLOCK_BYTES"]]
+    expect(len(block_runs) == 1, "one run of row blocks")
+    blocks = [block_runs[0]["at"] + vi["BLOCK_BYTES"] * i for i in range(n)] if block_runs else []
+    fields_at = None
+    for a in sorted(mem.m):
+        if mem.q(a) == BASE + vi["FIELDS"][0][0] and mem.q(a + 16) == BASE + vi["FIELDS"][1][0]:
+            fields_at = a
+            break
+    expect(fields_at is not None, "field table found")
+    got = read_tab(mem, BASE, blocks, fields_at, vi)
+    page = consts["page_own"]
+    expect(page == joaat(game["PAGE_KEY"]) and page not in game["GAME_PAGES"] and page != vi["VIPATCH_PAGE"], "FGNG's page id")
+    expect(consts["page_display"] == game["DISPLAY_PAGE"], "the Display page id")
+    rec_pages = set()
+    for r, row, w in zip(got, rows, want_rows):
+        expect(r["value"] == row["word"], f"{row['name']}: block points at its value word")
+        expect(r["name"] == joaat(f"ng_row_{row['name']}"), f"{row['name']}: member name")
+        expect(text_of.get(r["title"]) == w["label"] and text_of.get(r["desc"]) == w["desc"], f"{row['name']}: texts")
+        expect(r["section"] == joaat("ng_sec_fgng") and r["section_order"] == game["SECTION_ORDER"], f"{row['name']}: section")
+        expect(r["page"] == page, f"{row['name']}: page")
+        if w["kind"] != "toggle":
+            expect((r["min"], r["max"]) == (row["min"], row["max"]), f"{row['name']}: range")
+        attr = r["attr_vt"]
+        expect(cave[0] <= mem.q(attr) - BASE < cave[1] and cave[0] <= mem.q(attr + 8) - BASE < cave[1] and
+               mem.q(attr + 16) == BASE + vi["GAME"]["attr_slot2"], f"{row['name']}: attribute table")
+        rec_pages |= {r["rec"] + vi["ROWREC"]["page"], r["rec"] + vi["ROWREC"]["page2"]}
+    orders = [r["order"] for r in got]
+    expect(orders == sorted(orders, reverse=True) and len(set(orders)) == n, "row orders count down in table order")
+    expect(not any(o in vi["VIPATCH_ORDERS"] for o in orders), "row orders clear of VI-Patch's")
+
+    # the tab definition, found by its page word
+    tab = [a for a in sorted(mem.m) if a % 4 == 0 and mem.u32(a) == page and mem.q(a - vi["TABDEF"]["page"]) == BASE + vi["GAME"]["tab_def_ptr"]]
+    expect(len(tab) == 1, "one tab definition")
+    td = tab[0] - vi["TABDEF"]["page"] if tab else 0
+    if tab:
+        expect(text_of.get(mem.u32(td + vi["TABDEF"]["title"])) == "FGNG", "tab title")
+        expect(mem.u32(td + vi["TABDEF"]["name"]) == joaat(game["TAB_NAME"]), "tab name")
+        expect(mem.u32(td + vi["TABDEF"]["unknown"]) == vi["TABDEF_UNKNOWN"], "tab word +0x24")
+
+    # the register piece: compares the page being built with a page word, then the context and the rows
+    rh = hook["register"]
+    body = mem.rd(rh, 0x60)
+    cmp_ = body.find(bytes.fromhex("3b05"))  # cmp eax, [rip + page]
+    page_word = rip(mem, rh + cmp_, 6) if cmp_ > 0 else 0
+    expect(cmp_ > 0 and mem.u32(page_word) == page, "register piece: the page word")
+    expect(body.find(bytes.fromhex("418b8424") + struct.pack("<I", vi["CTX_R12_WORD"])) > 0, "register piece: [r12 + 0x22c]")
+    expect(sorted(page_at) == sorted(rec_pages | {td + vi["TABDEF"]["page"], page_word}), "every page word is listed")
+    ctx_lea = body.find(bytes.fromhex("488d3d"))  # lea rdi, [rip + ctx]
+    ctx = rip(mem, rh + ctx_lea, 7) if ctx_lea > 0 else 0
+    expect(mem.q(ctx) == mem.q(ctx + 8) == BASE + ctx + vi["CTX_USED"], "context: both stacks at +0x20")
+    stack = max(tool["STACK_KEEP"], game["STACK_MIN"], 8 * n)
+    ng_bytes = set()
+    for c in chunks:
+        if c["kind"] in ("DATA", "VALUES") and not (c["at"] <= ctx < c["at"] + c["bytes"]):
+            ng_bytes |= set(range(c["at"], c["at"] + c["bytes"]))
+    expect(not ng_bytes & set(range(ctx, ctx + vi["CTX_USED"] + stack)), "the context's stacks are clear of every other piece")
+    expect(consts["calls_at"] + 8 <= ctx or consts["calls_at"] >= ctx + vi["CTX_USED"] + stack, "the counters are clear of the context")
+    expect(consts["tabs_at"] == consts["calls_at"] + 4, "the two counters")
+    expect(mem.rd(ctx + vi["CTX_USED"], stack) == bytes(stack), "the stacks start zero")
+
+    dis = disasm(mem.rd(at, code["bytes"]), at)
+    if dis:
+        targets = set(int(x, 16) for x in re.findall(r"(?:call|jmp)q?\s+(?:0x)?([0-9a-f]+)", dis))
+        for f in ("alloc", "tab_ctor", "tab_append", "member_add", "settings_init", "text_back"):
+            expect(vi["GAME"][f] in targets, f"code calls the game's {f}")
+        expect(re.search(r"mov\s+\$0x%x,%%r14d" % n, dis) is not None, "register piece: one call per row")
+        expect(not re.search(r"mov\s+\$0x\w+,%esi", dis), "no second argument is made up for the game's allocator")
+    else:
+        print("note: no objdump: the code is not disassembled")
+
+    vdir = os.environ.get("VIPATCH_DIR")
+    if vdir:
+        check_vipatch(vdir, vi, joaat)
+    print(("FAILED" if fails else "ok") + f" gametab_gen_test ({n} rows, {k} texts{', VI-Patch decoded' if vdir else ''})")
+    sys.exit(1 if fails else 0)
+
+
+# DERIVED FROM VI-Patch by ZiZc3 (src/patches.h, array g_names; no licence file): the check below reads VI-Patch's own
+# tab with NG's reader. Its addresses and keys are in games/<game>/gametab_vipatch.py (VIPATCH_TAB); this function
+# is replaced together with that file.
+def check_vipatch(vdir, vi, joaat):
+    """VI-Patch's own tab (src/patches.h g_names) through the same reader: NG's layouts are the ones it uses"""
+    src = open(os.path.join(vdir, "src/patches.h")).read()
+    i = src.index("static const struct pline g_names[]")
+    mem, orig = Mem(), {}
+    for m in re.finditer(r'\{0x([0-9a-f]+),\s*(\d+),\s*"([0-9a-f]*)",\s*"([0-9a-f]*)"\}', src[i:src.index("};", i)]):
+        mem.put(int(m.group(1), 16), bytes.fromhex(m.group(4)))
+        orig[int(m.group(1), 16)] = bytes.fromhex(m.group(3))
+    V = vi["VIPATCH_TAB"]
+    for name, (site, stock) in vi["SITES"].items():
+        expect(orig.get(site) == stock, f"VI-Patch: the game's bytes at {name}")
+        expect(mem.rd(site, len(stock)) == vi["VIPATCH_SITES"][name], f"VI-Patch: its bytes at {name}")
+        op, pad = vi["HOOK_FORMS"][name]
+        expect(mem.rd(site, 1)[0] == op and mem.rd(site + 5, len(pad)) == pad, f"VI-Patch: hook form at {name}")
+    blocks = []
+    for j in range(32):
+        p = mem.q(V["rowtab"] + 8 * j)
+        if not p:
+            break
+        blocks.append(p - BASE)
+    expect(len(blocks) == V["rows"], f"VI-Patch: {V['rows']} rows")
+    rows = read_tab(mem, BASE, blocks, V["fields"], vi)
+    expect(all(r["page"] == vi["VIPATCH_PAGE"] for r in rows), "VI-Patch: page")
+    expect(mem.u32(V["tabdef"] + vi["TABDEF"]["page"]) == vi["VIPATCH_PAGE"], "VI-Patch: tab definition page")
+    expect(mem.u32(V["tabdef"] + vi["TABDEF"]["title"]) == joaat(V["tab_key"]), "VI-Patch: tab title key")
+    expect(mem.u32(V["tabdef"] + vi["TABDEF"]["unknown"]) == vi["TABDEF_UNKNOWN"], "VI-Patch: tab word +0x24")
+    expect(mem.q(V["tabdef"]) == BASE + vi["GAME"]["tab_def_ptr"], "VI-Patch: tab definition pointer")
+    expect(mem.q(V["attr_vtable"] + 16) == BASE + vi["GAME"]["attr_slot2"], "VI-Patch: attribute table entry 2")
+    expect(rows[0]["title"] == joaat(V["first_title_key"]), "VI-Patch: first row's title")
+    expect(mem.q(V["ctx"]) == mem.q(V["ctx"] + 8) == BASE + V["ctx"] + vi["CTX_USED"], "VI-Patch: registration context")
+    # its text objects' table: every entry up to its first string is code, and that is as many as NG's
+    slots = (V["first_string"] - V["text_vtable"]) // 8
+    entries = [mem.q(V["text_vtable"] + 8 * s) for s in range(slots)]
+    expect(slots == vi["TEXT_VTABLE_SLOTS"], f"VI-Patch: text table of {slots} entries, NG's has {vi['TEXT_VTABLE_SLOTS']}")
+    expect(all(0x8F69300 + BASE <= e < 0x8F6C000 + BASE for e in entries), "VI-Patch: every text table entry is code")
+    expect(len(set(entries[:2] + entries[3:])) == 1 and entries[vi["TEXT_GET_SLOT"]] != entries[0], "VI-Patch: entry 2 differs")
+    objs = [mem.q(a) for a in range(V["text_vtable"] - 0x4D0, V["text_vtable"], 16)]
+    expect(BASE + V["text_vtable"] in objs, "VI-Patch: its text objects use that table")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,119 @@
+/* switches.def - the one table of every setting NG reads.
+ *
+ * This file is the single source. From it come:
+ *   - the C settings struct, defaults, limits and the parser table   (common/ng_switch.h includes this file)
+ *   - the shader defines                                             (tools/gen_switches.py -> build/gen/ng_switches.glsl)
+ *   - the user documentation                                         (tools/gen_switches.py -> docs/SWITCHES.md)
+ *   - FGNG's rows in the game's Settings menu                        (tools/gen_gametab.py -> games/<name>/gametab_gen.c)
+ *
+ * NG_SWITCH(name, class, default, min, max, shader, "text")
+ *
+ *   name     the key in /data/ps5-fg-ng/settings.txt and the C field name
+ *   class    USER   a normal user sets it; a row of FGNG's section in the game's Settings menu (with NG_MENU)
+ *            TUNE   picture or behaviour tuning; a row after the USER rows (with NG_MENU)
+ *            DEBUG  exists only in the debug build. In the release build the value is a compile-time constant
+ *                   (the default), so every branch on it is removed by the compiler
+ *   default, min, max   whole numbers only. A fraction is stored as a whole number with the unit in the text
+ *   shader   1 = the value also goes to the shaders (as a constant in the per-frame block), 0 = CPU side only
+ *
+ * NG_MENU(name, "label", "text", "values", when) - the switch's row in the section "FGNG Settings" of the game's own
+ * Settings menu (pause menu > Settings; tools/gen_gametab.py). USER rows first, then TUNE rows, each in table order.
+ * A switch without NG_MENU has no row.
+ *   label    the row's title
+ *   text     the row's description; the values and `when` are added to it
+ *   values   ""                  ON/OFF for 0..1, else a number from min to max
+ *            "A|B|C"             a number from min to max, named in the description (the game's named lists are not
+ *                                decoded: their names come from data the game loads at run time)
+ *            "0:A|110:B|..."     only these values; the row counts 0, 1, 2, ... and the description names them
+ *   when     LIVE  takes effect at once; START  takes effect at the next game start (the description says so)
+ *
+ * Rules:
+ *   - A switch needs a user. No switch to turn a fix back off: a fix that needs an off switch is not finished.
+ *   - Adding a row is the whole job. Nothing else lists switches by hand.
+ */
+#ifndef NG_MENU
+#define NG_MENU(name, label, text, values, when)
+#endif
+
+/* --- user --- */
+NG_SWITCH(enabled,     USER,  1, 0,   1, 0, "Frame generation on (1) or off (0)")
+NG_MENU(enabled, "Frame Generation", "Adds a frame between two frames of the game.", "", LIVE)
+NG_SWITCH(generator,   USER,  0, 0,   2, 0, "Generator: 0 = MOTION, 1 = FSR3, 2 = LSFG")
+NG_MENU(generator, "Generator", "LSFG needs lsfg.ngp and the game started with LSFG chosen.", "MOTION|FSR3|LSFG", LIVE)
+/* lsfg_flow, lsfg_perf and intro have no row: the 21 rows above fill the game memory proven free (games/gta6/gametab.py
+ * BSS; tools/gen_gametab.py refuses a 22nd: "no room for values"). They are set in settings.txt */
+NG_SWITCH(lsfg_flow,   USER,  0, 0, 100, 0, "LSFG optical flow scale in percent: 0 = auto (50 with two added frames, else 100), else 50 to 100 (less counts as 50). Lower is faster and less exact. Read when LSFG starts")
+NG_SWITCH(lsfg_perf,   USER,  1, 0,   1, 0, "LSFG shader set: 1 = performance (two channels, ps5-mvfg's), 0 = quality (four channels, less ghosting, more GPU time). Read when LSFG starts")
+NG_SWITCH(mode,        USER,  0, 0,   3, 0, "Frame rates: 0 = 30 to 60, 1 = 40 to 120, 2 = 60 to 120, 3 = Unlocked: no added frames and no 30 FPS cap, the game's own frames as fast as it runs (ps5-mvfg's UNLOCKED). 1 and 2 need a 120 Hz screen. Takes effect when the game starts")
+NG_MENU(mode, "Frame Rates", "40 and 60 need a 120 Hz screen. Unlocked: no added frames.", "30 to 60|40 to 120|60 to 120|Unlocked", START)
+NG_SWITCH(fps_counter, USER,  1, 0,   3, 1, "On screen, top left: 0 = nothing, 1 = frame rates (R = the game's frames, G = added frames, T = shown frames, per second), 2 = also the generator, sizes, frame time, NG's delay, temperatures, fan and power, 3 = also a graph of the game's last 120 frame times")
+NG_MENU(fps_counter, "FPS Counter", "Top left. R = the game's frames, G = added frames, T = shown frames, per second.", "Off|Frame rates|Also details|Also a graph", LIVE)
+NG_SWITCH(intro,       USER,  1, 0,   1, 0, "While the game shows its logos and loads: FrameGen NextGeneration's name, version and state at the bottom, until the game's world is shown. NG's banners (its version at the start, why a generator did not run) show when this or fps_counter is on: with both 0 NG puts no text on screen")
+NG_SWITCH(sharpen,     USER,  0, 0, 100, 1, "Sharpening strength in percent; 0 = off (40 = low, 68 = medium, 92 = high)")
+NG_MENU(sharpen, "Sharpening", "In percent: 0 = off, 40 = low, 68 = medium, 92 = high.", "", LIVE)
+NG_SWITCH(color,       USER,  0, 0,   3, 1, "Colour and contrast: 0 = off, 1 = subtle, 2 = vivid, 3 = cinema")
+NG_MENU(color, "Colour", "Colour and contrast.", "Off|Subtle|Vivid|Cinema", LIVE)
+NG_SWITCH(scenes,      USER,  0, 0,   2, 0, "Scene changes (menus, pauses, loading screens, camera cuts): 0 = REAL, the added frames there are the nearer game frame; 1 = BLEND, frames are made across them anyway (a menu: the two game frames mixed, never warped); 2 = MIXED, menus REAL and camera cuts BLEND")
+NG_MENU(scenes, "Scene Changes", "Menus, pauses, loading screens, camera cuts. MIXED: menus REAL, cuts BLEND.", "REAL|BLEND|MIXED", LIVE)
+NG_SWITCH(hud,         USER,  0, 0,   2, 0, "MOTION's HUD rules while the game's UI layer is not used: 0 = by the game's UI mark as before, and while a UI layer is named the minimap's rules only while the minimap is seen on screen; 1 = always; 2 = none (soft: no rule by the game's UI mark)")
+NG_MENU(hud, "HUD Rules", "MOTION's HUD rules while the game's UI layer is not used.", "By the game's UI mark|Always|None", LIVE)
+NG_SWITCH(ui_masks,    USER,  1, 0,   2, 0, "MOTION and FSR3 read the game's own UI layer to know exactly what is UI: 0 = off, 1 = on (debug build: 2 = those pixels magenta)")
+NG_MENU(ui_masks, "UI Masks", "MOTION reads the game's own UI layer to know exactly what is UI.", "Off|On|On, UI magenta (debug build)", LIVE)
+/* the game's own patches, applied at the game's start (loader/patch.c, games/<name>/patches.c) */
+NG_SWITCH(upscaler,    USER,  0, 0,   4, 0, "The game's upscaler on a PS5 Pro, set at the game's start: 0 = auto (PSSR 35 % in modes 1, 2 and 3, else as the game ships it), 1 = PSSR as the game ships it, 2 = PSSR 35 %, 3 = PSSR 50 %, 4 = the game's TAA")
+NG_MENU(upscaler, "Upscaler (PS5 Pro)", "Auto: PSSR 35 % above 30 FPS.", "Auto|PSSR as shipped|PSSR 35 %|PSSR 50 %|Game TAA", START)
+NG_SWITCH(graphics,    USER,  0, 0,   2, 0, "Graphics preset on a PS5 Pro, set at the game's start: 0 = auto (PS5 in modes 1, 2 and 3, else the Pro's own), 1 = PS5, 2 = PS5 Pro")
+NG_MENU(graphics, "Graphics (PS5 Pro)", "Auto: PS5 above 30 FPS.", "Auto|PS5|PS5 Pro", START)
+NG_SWITCH(shadows,     USER,  0, 0,   2, 0, "Lighter shadows and volumetrics: 0 = auto (on a base PS5), 1 = on, 2 = the game's own")
+NG_MENU(shadows, "Lighter Shadows", "Shadows and volumetrics. Auto: on a base PS5.", "Auto|On|The game's own", START)
+NG_SWITCH(weather,     USER,  0, 0,   2, 0, "Weather: 0 = as the game ships it, 1 = dynamic weather (all 181 cycles), 2 = story weather fix (the season follows the chapter)")
+NG_MENU(weather, "Weather", "", "As shipped|Dynamic|Story fix", START)
+NG_SWITCH(fov,         USER,  0, 0, 140, 0, "Third person field of view in percent: 0 = the game's own, else 110, 120, 130 or 140")
+NG_MENU(fov, "Field of View", "Third person.", "0:The game's own|110:110 %|120:120 %|130:130 %|140:140 %", START)
+NG_SWITCH(game_fps,    USER,  0, 0,   1, 0, "The game's own FPS, CPU and GPU counter at the bottom of the screen")
+NG_MENU(game_fps, "Game FPS Counter", "The game's own FPS, CPU and GPU counter.", "", START)
+NG_SWITCH(no_blur,     USER,  1, 0,   1, 0, "The game's motion blur off: blur smears what frame generation moves")
+NG_MENU(no_blur, "No Motion Blur", "Blur smears what frame generation moves.", "", START)
+NG_SWITCH(skip_intro,  USER,  0, 0,   1, 0, "Skip the logo movie at the game's start")
+NG_MENU(skip_intro, "Skip Intro", "Skips the logo movie.", "", START)
+NG_SWITCH(xml_patches, USER,  1, 0,   2, 0, "Players' XML patches at the game's start: 0 = none, 1 = every entry in /data/ps5-fg-ng/patches/*.xml, 2 = also every entry of the PS Patch System's PPSA38500.xml. One entry on or off, as ps5-mvfg's xml-<id> switches: a line xml_<id>=1 or xml_<id>=0 in settings.txt (with 1 or 2 here; status.txt lists every entry with its id and state)")
+NG_MENU(xml_patches, "XML Patches", "Players' patches from /data/ps5-fg-ng/patches.", "None|All in the folder|Also the PS Patch System's", START)
+NG_SWITCH(game_menu,   USER,  1, 0,   1, 0, "FGNG's settings in the game's own Settings menu (pause menu): 1 = added at the game's start, 0 = the game's menu is left as it is")
+/* the loader's extras: presets (loader/preset.c) and the tester's report (loader/report.c). No rows: the 21 rows above
+ * fill the game memory proven free (tools/gen_gametab.py refuses a 22nd; reports/int2-ext.json). Set in settings.txt */
+NG_SWITCH(preset,      USER,  0, 0,   4, 0, "Preset, as ps5-mvfg's: 0 = none, 1 = AUTO, 2 = QUALITY, 3 = BALANCED, 4 = PERFORMANCE. It sets generator, sharpen, color, no_blur, hud, ui_masks, scenes, and on a PS5 Pro upscaler and graphics (the values: loader/preset.c). Choosing one while NG runs puts those lines of settings.txt behind a #, except a line changed in the same edit; a line written in settings.txt (or a row changed in the game's menu) wins over the preset afterwards. The mode stays yours")
+NG_SWITCH(report,      USER,  0, 0,   1, 0, "1 = write /data/ps5-fg-ng/report.zip (status, settings, patches, hitches, sensors: what a tester sends back; no personal data), then back to 0. Making the file /data/ps5-fg-ng/report does the same")
+/* ps5-mvfg's Auto-launch OFF (its noauto switch), read at each game start (loader/main.c). No row: the pause menu's 21
+ * rows are full (tools/gen_gametab.py refuses a 22nd), so it is set in settings.txt only */
+NG_SWITCH(auto_launch, USER,  1, 0,   1, 0, "1 = NG goes into each start of the game; 0 = the loader stays but leaves each game start as it is: no game patches, no FGNG tab, no memory taken, no frame generation (a notification says so). Read when the game starts; set it back to 1 here")
+/* ps5-mvfg's launch render size (native/one/patches.inc gp_res_profile_want: profile-balanced, -fast, -perf and the test
+ * sizes profile-s<NN>), games/gta6/patches.c. No row: the pause menu's 21 rows are full (tools/gen_gametab.py refuses a
+ * 22nd), so it is set in settings.txt only */
+NG_SWITCH(render,      USER,  0, 0,  40, 0, "The game's render size, set at the game's start: 0 = as the game ships it (2560 x 1440 at 4K), else NN/60 of 4K for NN 27 to 40: 35 = 2240 x 1260, 33 = 2112 x 1188, 31 = 1984 x 1116 (ps5-mvfg's Balanced, Fast and Perf). Less GPU time per game frame: room for 60 to 120 and for a base PS5. The display stays 4K. A PS5 Pro whose PSSR runs at 35 % or 50 % (upscaler) keeps that; with PSSR as the game ships it, PSSR's share is set too. 1 to 26: none")
+
+/* --- tuning --- */
+NG_SWITCH(pacing,      TUNE,  1, 0,   1, 0, "Even out the time between shown frames")
+NG_MENU(pacing, "Even Pacing", "Even time between shown frames.", "", LIVE)
+NG_SWITCH(queue,       TUNE,  2, 1,   4, 0, "Frames that may wait to be shown before the game is held: lower = less delay, higher = fewer repeats")
+NG_MENU(queue, "Frame Queue", "Lower = less delay, higher = fewer repeats.", "", LIVE)
+NG_SWITCH(hdr,         TUNE,  0, 0,   2, 0, "HDR (10-bit) output: 0 = found by itself (the game must register 10-bit and its frames must look it), 1 = always 10-bit, 2 = always 8-bit")
+NG_MENU(hdr, "HDR Output", "", "Found by itself|Always 10-bit|Always 8-bit", LIVE)
+/* pan_fix and fsr3_cost are engineering switches, TUNE (so settings.txt sets them in the release build too) only until
+ * the console proves each bit (reports/pic1.json console_test_plan, pic1-review.json console_order); then the proven
+ * bits become the fixed behaviour and the switches go. They have no row: not for players, and the 21 rows above fill
+ * the game memory proven free (tools/gen_gametab.py). Defaults: the bits with no scene found worse (pic1-review.json) */
+NG_SWITCH(pan_fix,     TUNE, 10, 0,  63, 0, "Fast-pan fixes, NG's own (ps5-mvfg has none of them), bits; 0 = ps5-mvfg's rules: 1 = MOTION's hold (hold.glsl) not on a thin thing passing over a still place, 2 = its shadow-edge rule (3) not there where both samples see the thing too, 4 = its 'sample like this place' rule (5) not there, 8 = the sky's no-motion vector starts no exit band in fill_fix and carries no gradient, 16 = the UI rules by the mark (6 to 9) not there, 32 = FSR3's shadow hold not there. Each only with the older frame's depth. Default 10 (2 and 8); 1, 4, 16 and 32 have a scene where they are worse and are off until seen on the console")
+NG_SWITCH(fsr3_cost,   TUNE,  2, 0,   7, 0, "GPU time, bits: 1 = FSR3's passes inside one of ps5-mvfg's groups run side by side (no partial flush between them; ps5-mvfg always flushes), 2 = FSR3 flushes only the bytes of each table it wrote, 4 = MOTION's independent pairs (the resolve and the Guard's first step; the Guard's last step and the next added frame's clear; two resolves at a scene change) run side by side. Default 2; 1 and 4 are off until measured on the console")
+/* ps5-mvfg's debugger wait (DBG_WAIT_S, its nodbgwait switch = 0 here): loader/main.c. No row: the pause menu's 21 rows
+ * are full (tools/gen_gametab.py), so it is set in settings.txt only */
+NG_SWITCH(debugger_wait, TUNE, 25, 0, 120, 0, "Seconds NG waits before it puts its core into the game while a debugger payload runs (ps5debug: port 744 taken), so a tool that writes into the game when its world appears has finished first (ps5-mvfg: two at once closed the game). 0 = no wait")
+
+/* --- debug build only --- */
+NG_SWITCH(guard,       DEBUG, 1, 0,   1, 0, "The Character guard of MOTION and LSFG (the player taken from the game's frame inside her outline; LSFG's with the head fix); 0 only to compare")
+NG_SWITCH(same_place,  DEBUG, 0, 0,   1, 0, "MOTION's two same-place rules (ps5-mvfg has them on unless its nostillmean is set); 1 only to compare")
+NG_SWITCH(fsr3_bits_off, DEBUG, 0, 0, 1073741823, 0, "FSR3's resolve rule bits turned off, to measure their GPU time: the sum of 4 and 32 (HUD rules), 262144 (bit 18 fill_fix), 2097152 (bit 21 shadow edge), 134217728 (bit 27 shadow hold), 268435456 (bit 28 car re-light), 536870912 (bit 29 car road); 0 = all on")
+NG_SWITCH(log_level,   DEBUG, 1, 0,   3, 0, "Log detail: 0 = errors, 1 = events, 2 = each frame, 3 = each GPU step")
+NG_SWITCH(debug_view,  DEBUG, 0, 0,  17, 1, "Show a working picture in place of the result (motion, masks, ...; 15 = the UI masks, 16 = UI motion, 17 = the fast-pan fixes' pixels)")
+NG_SWITCH(capture,     DEBUG, 0, 0,   1, 0, "Write the next shown frame to /data/ps5-fg-ng/capture.raw, then reset to 0")
+NG_SWITCH(menu_page,   DEBUG, 0, 0,   1, 0, "Where FGNG's rows go in the game's Settings menu: 0 = its own tab FGNG, 1 = a section FGNG Settings at the top of the Display tab, no tab of its own (console trial)")
+NG_SWITCH(xml_unblock, DEBUG, 0, 0,   1, 0, "XML entries on the places NG sets itself (frame rate, sizes) or on the weather hook may run; testing only")
