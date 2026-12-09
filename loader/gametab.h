@@ -1,21 +1,26 @@
 /* gametab.h - FGNG's rows in the game's own Settings menu (pause menu > Settings): put in at the game's start, then
  * kept in step with settings.txt. SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Where: one section "FGNG Settings" in a tab "FGNG" of its own; with the DEBUG switch menu_page = 1 the same section
- * at the top of the game's Display tab instead, and no tab hook (a console trial). With menu_graphics = 1 (off by
- * default) the tab piece also adds a second tab "FGNG Graphics" with the game's own Graphics page; the loader turns it
- * on while the game runs, only after it has read the game's row pool and found room.
+ * Where: a tab "FGNG Settings" of its own, the rows under their section headers (switches.def NG_SECTION); the first
+ * rows_base in the game's image, the rest in NG's menu block once the loader has filled it and written the code's word
+ * MENU. With the DEBUG switch menu_page = 1 the image's rows at the top of the game's Display tab instead, no tab hook
+ * and no menu block (a console trial). The tab piece also adds a second tab "FGNG Graphics" with the game's own
+ * Graphics page (menu_graphics: a DEBUG switch with default 1, so always in the release build); the loader turns it on
+ * while the game runs, only after it has read the game's row pool and found room.
  *
  * Order in the loader:
  *   1. ng_gametab_prepare (main, before the launch): the settings the rows start with
  *   2. ng_gametab_launch (inject, the game stopped, after the game's patches): every piece all or none through the
  *      patch applier: the texts and records (static data), the row blocks and their values, the code at a place found
  *      in the code padding that leaves NG's own pieces their places, the hooks last. If anything is not as expected
- *      nothing is written and status.txt says why. With menu_graphics = 1, on its own after that: the patch for a
- *      larger row pool, only while the game has not made its pool yet
+ *      nothing is written and status.txt says why. Then the launch block asks the blob for NG's menu block. With
+ *      menu_graphics = 1, on its own after that: the patch for a larger row pool, only while the game has not made its
+ *      pool yet
  *   3. ng_gametab_poll (often, from the launch on): until the game has built FGNG's page, and right after each build,
  *      the rows get the settings and nothing is read from them; they are written only when FGNG's hook still jumps
- *      to its code on a read before and a read after the rows' reads (a game whose memory is going reads as zeros)
+ *      to its code on a read before and a read after the rows' reads (a game whose memory is going reads as zeros).
+ *      Also the menu block, one step a poll: taken by the blob -> checked, filled, read back -> MENU written once the
+ *      Settings menu is closed and the pool holds every row (any refusal leaves MENU 0 and the image's rows working)
  *   4. ng_gametab_tick (main's tick): a row changed in the menu (the same new value on two ticks in a row; a tick
  *      where more than 2 rows changed since the tick before is left) -> the settings and settings.txt; settings.txt
  *      changed from outside -> the row. Also the game's row pool, read for status.txt, and with menu_graphics = 1 the

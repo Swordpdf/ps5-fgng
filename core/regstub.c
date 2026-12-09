@@ -6,7 +6,8 @@
  *
  * What it does on the game's first call: asks whether the screen offers 120 Hz output and requests it if the loader
  * wants it, and takes NG's blocks of
- * direct memory (all or none). On that call and on
+ * direct memory (all or none), then NG's menu block when the loader asked for one (after the blocks, which keep the
+ * first claim on the game's memory; never given back). On that call and on
  * every later call for the same buffers: registers the game's buffers with NG's appended, in the game's one call.
  * If the system refuses that, the game's own call goes through unchanged. The game always gets its answer.
  */
@@ -69,6 +70,33 @@ static inline __attribute__((always_inline)) void take(struct ng_launch *l)
     l->blocks = got;
 }
 
+/* NG's menu block (common/ng_gametab.h): one block of menu_bytes, as the blocks are taken; asked for only when the
+ * loader wrote a size and NG's own blocks were taken. The loader fills it later and reads every answer from here */
+static inline __attribute__((always_inline)) void menu(struct ng_launch *l)
+{
+    if (!l->menu_bytes)
+        return; /* called once per game, with the blocks: menu_taken needs no look */
+    int32_t rc = 1;
+    if (l->blocks) {
+        int64_t phys = 0;
+        rc = ((alloc_fn)l->fn_alloc_direct)(0, (int64_t)l->direct_end, l->menu_bytes, BLOCK_ALIGN, BLOCK_TYPE, &phys);
+        if (rc == 0) {
+            void *at = 0;
+            rc = ((map_fn)l->fn_map_direct)(&at, l->menu_bytes, BLOCK_PROT, 0, phys, BLOCK_ALIGN);
+            if (rc != 0 || !at) {
+                ((release_fn)l->fn_release_direct)(phys, l->menu_bytes);
+                if (rc == 0)
+                    rc = -1;
+            } else {
+                l->menu_phys = (uint64_t)phys;
+                l->menu_at = (uint64_t)(uintptr_t)at;
+            }
+        }
+    }
+    l->menu_rc = rc;
+    l->menu_taken = 1;
+}
+
 __attribute__((section(".text.entry"), used))
 uint64_t ng_regstub(uint64_t handle, uint64_t set_index, uint64_t start_index, uint64_t buffers, uint64_t count,
                     uint64_t attribute, uint64_t a7, uint64_t a8)
@@ -78,6 +106,7 @@ uint64_t ng_regstub(uint64_t handle, uint64_t set_index, uint64_t start_index, u
     if (!l->taken) {
         l->taken = 1;
         take(l);
+        menu(l);
     }
 
     /* 120 Hz, once, before the game's first registration (where the PS Patch System's "120 Hz forced" asks too). The

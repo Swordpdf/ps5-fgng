@@ -640,6 +640,79 @@ static void optional_patches(void)
     EXPECT(result("vi-720p") == 1 && made_result(0, &w) == 3 && strstr(w, "shares bytes with vi-720p"));
     ng_cfg_defaults(&cfg);
 
+    /* the settings vi_* (their rows in the game's menu): each value wants its patch; every one names a switch that
+     * takes the value and an optional patch */
+    EXPECT(set.sw_count == 17);
+    for (unsigned k = 0; k < set.sw_count; k++) {
+        struct ng_cfg c;
+        char v[4];
+        ng_cfg_defaults(&c);
+        snprintf(v, sizeof v, "%d", (int)set.sw[k].value);
+        const int i = ng_patch_find(&set, set.sw[k].id);
+        EXPECT(i >= (int)set.count && ng_cfg_set(&c, set.sw[k].name, (unsigned)strlen(set.sw[k].name), v, (unsigned)strlen(v)) == 0);
+        int32_t got;
+        memcpy(&got, (const char *)&c + set.sw[k].offset, 4);
+        EXPECT(got == set.sw[k].value);
+        memcpy(&cfg, &c, sizeof cfg);
+        stock();
+        launch_lines(&cfg, PRO, "");
+        EXPECT(result(set.sw[k].id) == 1);
+    }
+    ng_cfg_defaults(&cfg);
+    cfg.vi_ultrawide = 2, cfg.vi_dismember = 3, cfg.vi_no_dof = 1;
+    stock();
+    launch_lines(&cfg, PRO, "");
+    EXPECT(result("vi-ultrawide-32-9") == 1 && result("vi-ultrawide-21-9") == 0 && result("vi-dismemberment-100") == 1 &&
+           result("vi-dismemberment-25") == 0 && result("vi-no-depth-of-field") == 1);
+    /* the setting's line wins over the older patch_<id> line: 0 there keeps the patch out, the line is logged */
+    ng_cfg_defaults(&cfg);
+    {
+        char path[700];
+        snprintf(path, sizeof path, "%s/settings-opt.txt", dir);
+        put_file(path, "vi_no_bloom=0\npatch_vi-no-bloom=1\npatch_vi-no-vignette=1\n");
+        stock();
+        ng_patch_prepare(&cfg, NULL, NULL, logf, path);
+        ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+        unlink(path);
+        EXPECT(result("vi-no-bloom") == 0 && result("vi-no-vignette") == 1); /* no line vi_no_vignette: the old line */
+        FILE *lf = fopen(logf, "r");
+        static char log[32768];
+        const size_t ln = lf ? fread(log, 1, sizeof log - 1, lf) : 0;
+        if (lf)
+            fclose(lf);
+        log[ln] = 0;
+        EXPECT(strstr(log, "patch_vi-no-bloom=1: the setting vi_no_bloom decides it (vi_no_bloom=0)") != NULL);
+    }
+    /* the setting not 0 decides too, whatever the older line says */
+    cfg.vi_uncensored = 1;
+    stock();
+    launch_lines(&cfg, PRO, "patch_vi-uncensored=0\n");
+    EXPECT(result("vi-uncensored") == 1);
+    ng_cfg_defaults(&cfg);
+    /* weather = 3: VI-Patch's Weather fix Classic, by the rule, and neither of NG's weather patches */
+    cfg.weather = 3;
+    stock();
+    launch_lines(&cfg, PRO, "");
+    EXPECT(result("vi-weather-fix-classic") == 1 && result("weather") == 0 && result("weather-story") == 0 &&
+           holds("vi-weather-fix-classic", 1));
+    ng_cfg_defaults(&cfg);
+    /* the older lines shown in their settings' rows (main.c reads them after the settings) */
+    {
+        struct ng_cfg c;
+        static const char *t1 = "patch_vi-ultrawide-32-9=1\npatch_vi-gore-dead-bodies=1\npatch_vi-no-dof=1\n";
+        ng_cfg_defaults(&c);
+        ng_patch_alias(&c, t1, (unsigned)strlen(t1));
+        EXPECT(c.vi_ultrawide == 2 && c.vi_gore == 1 && c.vi_no_dof == 0); /* vi-no-dof is no patch's id */
+        static const char *t2 = "vi_ultrawide=0\npatch_vi-ultrawide-32-9=1\npatch_vi-dismemberment-50=1\n"
+                                "patch_vi-dismemberment-100=1\npatch_vi-no-lens-flare=0\n";
+        ng_cfg_defaults(&c);
+        ng_patch_alias(&c, t2, (unsigned)strlen(t2));
+        EXPECT(c.vi_ultrawide == 0 && c.vi_dismember == 2 && c.vi_no_lens_flare == 0); /* the file's own line wins */
+        c.vi_dismember = 3; /* a value the settings already hold is kept */
+        ng_patch_alias(&c, t2, (unsigned)strlen(t2));
+        EXPECT(c.vi_dismember == 3);
+    }
+
     /* every pair of patches of both tables whose lines meet, both wanted: exactly one goes in, the other is refused by
      * the overlap or the one-of-a-kind check and wrote nothing */
     set.rules = two_patches;

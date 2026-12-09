@@ -116,7 +116,7 @@ GPU:
 | Offset | Block | Writers |
 |---|---|---|
 | 0x000 .. 0x800 | `struct ng_shared` (`common/ng_inject.h`): settings, state, counters, sensors | loader and core |
-| 0x800 .. 0x988 | `struct ng_launch` (`common/ng_launch.h`): memory and display buffers from the launch | launch blob, read by the core |
+| 0x800 .. 0x9a8 | `struct ng_launch` (`common/ng_launch.h`): memory and display buffers from the launch, NG's menu block | launch blob, read by the core and the loader |
 | 0x9c0 .. 0x9e8 | `struct ng_pad` (`common/ng_pad.h`): the controller read's blob, for Anti-Lag | loader, blob, core |
 | 0xa00 .. 0xb90 | `struct ng_hitch` (`common/ng_hitch.h`): the hitch ring, 48 entries | core; the loader reads it |
 | 0xc00 .. 0xc80 | `struct ng_text` (`common/ng_text.h`): the text layer's block | core and loader |
@@ -169,8 +169,8 @@ lower render.
 
 ### Settings
 
-`switches/switches.def` is the one table: USER (settings, a pause-menu row with `NG_MENU`), TUNE (tuning; rows
-too), DEBUG (debug build only; constants in the release build). From it come the C struct and parser
+`switches/switches.def` is the one table: USER (settings, a pause-menu row with `NG_MENU` under an `NG_SECTION`),
+TUNE (tuning; rows too), DEBUG (debug build only; constants in the release build). From it come the C struct and parser
 (`common/ng_switch.h`), the shader block, `docs/SWITCHES.md` and the menu rows (`tools/gen_gametab.py`). The loader
 reads `settings.txt` over the defaults, then a `preset` sets what the file does not set itself. The core copies the
 settings from `struct ng_shared` at each frame. Settings marked "at the next start" are read at the launch only.
@@ -179,13 +179,36 @@ settings from `struct ng_shared` at each frame. Settings marked "at the next sta
 
 `tools/gen_gametab.py` builds, at build time, the rows' records, texts and a small piece of code
 (`games/gta6/gametab_gen.c`), with the game's places taken from `games/gta6/gametab.py` (NG's own choices) and
-`games/gta6/gametab_vipatch.py` (facts learnt from VI-Patch, the method's source). It places data only in game
-memory proven zero on the console and refuses more rows than that holds (21 now). At the launch the loader writes
+`games/gta6/gametab_vipatch.py` (facts learnt from VI-Patch, the method's source). The tab is "FGNG Settings"; its rows
+come in the order of the `NG_MENU` lines, each under the header of the `NG_SECTION` line above it (a section is the
+records' section key `ng_sec_<id>` with an order counting down from 0x7FFFFFFF in line order). The first `BASE_ROWS`
+(20) rows go in game memory proven zero on the console, as before; the rest go in NG's menu block (below). The
+generator refuses a page of more rows and section headers than `PAGE_ROWS_MAX` (64; a header is counted as a row,
+since the console has not shown that it takes none). At the launch the loader writes
 code into the code padding and data into those places, checks every byte first, and hooks three sites: the text
 lookup, the tab list and the page register. While the game runs the loader writes the settings into the rows before
 the page is built and reads the rows back only after that, so nothing the game does while it builds reaches
 `settings.txt`. The game writes a row's value word as soon as the player steps the row, without X (seen on the console
 2026-12-09 on a number row and an on/off row); the loader takes a change after two equal reads, about a second.
+
+NG's menu block holds the rows past the first 20: their value words, row blocks, records, and the text objects and
+strings of their titles and descriptions (`common/ng_gametab.h`, the head at +0 with the magic "FGNGMEN1"). Their
+text keys are one run from K0 = joaat("fgng_menu_keys"), title and description of each row, so the text piece
+answers them with one range compare; the generator refuses a run that wraps, holds 0 or meets an image key. The
+loader asks for it at the launch stop (`struct ng_launch` `menu_bytes`, only when NG takes its own blocks at this
+start and the rows have FGNG's own tab); the launch blob takes it at the game's first register call with the same
+direct-memory call as NG's other blocks (type 12, aligned to 128 KiB, read and write for CPU and GPU) and never
+frees it, since the game's menu may point into it for the game's life. One word publishes it: the code's word MENU in
+NG's data (`MCALLS` beside it counts the builds of FGNG's page that added the block's rows). The loader checks the
+address the blob gives (not in the image or the shared block, aligned, the size it asked), that the block reads all
+zero, writes its content with the settings' values, reads all of it back, and only then, with the Settings menu
+closed and the game's row pool holding every row, header and 16 rows to spare, writes MENU, last. The code reads the
+block only through MENU: while it is 0 the register piece adds the image's rows alone and the text piece answers no
+block key, so every refusal leaves the 20 rows working (`status.txt` `game_menu_block=` says taken or refused and
+why, its size and how many rows are on). A later run of the loader never fills a block: it takes the block's rows
+over only when MENU is the block the launch block names and the block holds what this build would write, values
+aside. Not proven on the console yet: that a section header takes no pool row (hence the cap counts it), and the
+whole block path (`work/reports/settings-tab-recipe.md`, its console probes).
 
 A row with named values is a number with the names in its description, unless it borrows a list. The game's Stepper
 rows show their option by name through an option list: a map from option index to a text key, found by the list id
@@ -195,15 +218,18 @@ with FGNG's option names, as it answers NG's own keys. Nothing more is written i
 run-time data, so `games/gta6/gametab.py` `BORROWED_LISTS` (list id: the text keys of options 0, 1, ...) is filled
 only from the read-only console probe `runs/listprobe.py` (the registry of lists, every tab's rows taken away, keys
 that only one list uses), with lists of 2 to 5 options; empty, every row is as before. A named row takes the first
-free list of exactly its option count, USER rows first, and only a row `BORROW_ROWS` names: Generator alone until its
+free list of exactly its option count, in the page's order, and only a row `BORROW_ROWS` names (one of the first 20:
+a block row never takes a list): Generator alone until its
 screen check on the console (`lists-design.md` 4.2 step 8). The generator refuses every list id the game's own row
 attributes name in its code and those the console's census saw (`LISTS_TAKEN`), and a key that two lists share or
 that is one of NG's own. NG answers a borrowed key wherever the game
 asks for it, so a key the game also uses outside the lists would show FGNG's name there: the probe cannot see such
 uses. `status.txt` `game_menu_lists=` names the rows that have a list.
 
-With `menu_graphics=1` (off by default) the tab piece also adds a second tab "FGNG Graphics" with the game's own
-Graphics page (a page with no tab on PS5); FGNG's rows stay in the tab "FGNG". Every row of a page is taken from the
+The tab piece also adds a second tab "FGNG Graphics" with the game's own Graphics page (a page with no tab on PS5);
+FGNG's rows stay in the tab "FGNG Settings". It is always there while NG runs (the owner's decision after its console
+run of 2026-12-09): `menu_graphics` is a DEBUG switch with default 1, a constant in the release build; only the debug
+build can set 0 to compare. Every row of a page is taken from the
 game's row pool (80 rows on the console), and a full pool stops the game. The Settings screen builds one page at a
 time and frees the rows of the page before, so the pool must hold the largest page: the whole Graphics page takes
 about 115 rows. At the launch stop, only while the game has not made its pool yet, the loader puts in a patch that
@@ -213,6 +239,12 @@ without the game's first Graphics structure (80 rows), whose page word it sets t
 Graphics page it reads the pool again and turns the tab off for the game's life when more rows are in use than it
 counted. `status.txt` says which (`game_menu_graphics=`), and whether the pool was made before the launch stop
 (`game_menu_pool_start=`). The page ids, the pool's layout and the patch are in `games/gta6/gametab.py`.
+
+The game's PS5 text data has no titles for the Graphics page's rows, so NG's text hook answers their title keys with
+English titles (`games/gta6/graphics_titles.py`, `docs/GRAPHICS_TITLES.md`; rows whose key is 0 stay blank). The
+image's texts, FGNG's own and these, are one key list, lowest key first and padded with 0xFFFFFFFF to a power of
+two; the text piece finds a key by bisection (at most 34 instructions for a key that is not NG's, then the menu
+block's range compare). The generator refuses a title key twice or one that is any other key NG answers.
 
 ### The intro
 

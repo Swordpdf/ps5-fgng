@@ -13,9 +13,11 @@
  * The frame rate patches stay in the table for the XML checks only: NG lifts the frame limit itself (game.c unlock).
  *
  * VI-Patch's game patches NG does not have in this table are its optional table (games/gta6/patches_vipatch.c,
- * tools/gen_vipatch.py, docs/PATCHES.md): none of them by a rule here, each one only by its own line patch_<id>=1 in
- * settings.txt (loader/patch.c).
+ * tools/gen_vipatch.py, docs/PATCHES.md): each one by its setting vi_* (the table `switches` below; a row of FGNG's tab
+ * in the game's menu) or, while settings.txt has no line for that setting, by its older line patch_<id>=1
+ * (loader/patch.c). The rule here adds one: weather = 3 is VI-Patch's Weather fix Classic.
  */
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -271,6 +273,8 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
         want(set, p, "weather", "setting weather = 1");
     else if (NG_SW(c, weather) == 2)
         want(set, p, "weather-story", "setting weather = 2");
+    else if (NG_SW(c, weather) == 3)
+        want(set, p, "vi-weather-fix-classic", "setting weather = 3");
 
     char render_said[96];
     const char *rs = render_size(set, env, p, pro && up == 1 && pssr != PSSR_NO, pssr == PSSR_RESTORE, render_said,
@@ -294,6 +298,30 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
     if (fov_said[0] && strlen(p->summary) + strlen(fov_said) < sizeof p->summary)
         strcat(p->summary, fov_said);
 }
+
+/* the settings vi_* (switches/switches.def): which optional patch each value wants (ids: docs/PATCHES.md). One
+ * setting per group that takes one patch at a time (ultrawide, Dismemberment) */
+#define SW(field, v, id) { #field, (uint16_t)offsetof(struct ng_cfg, field), v, id }
+static const struct ng_patch_switch switches[] = {
+    SW(vi_no_bloom, 1, "vi-no-bloom"),
+    SW(vi_no_lens_flare, 1, "vi-no-lens-flare"),
+    SW(vi_no_camera_shake, 1, "vi-no-camera-shake"),
+    SW(vi_no_vignette, 1, "vi-no-vignette"),
+    SW(vi_no_dark_edges, 1, "vi-no-dark-edges"),
+    SW(vi_no_dof, 1, "vi-no-depth-of-field"),
+    SW(vi_no_motion_blur, 1, "vi-no-motion-blur"),
+    SW(vi_ultrawide, 1, "vi-ultrawide-21-9"),
+    SW(vi_ultrawide, 2, "vi-ultrawide-32-9"),
+    SW(vi_720p, 1, "vi-720p"),
+    SW(vi_uncensored, 1, "vi-uncensored"),
+    SW(vi_gore, 1, "vi-gore-dead-bodies"),
+    SW(vi_dismember, 1, "vi-dismemberment-25"),
+    SW(vi_dismember, 2, "vi-dismemberment-50"),
+    SW(vi_dismember, 3, "vi-dismemberment-100"),
+    SW(vi_explosion_dismember, 1, "vi-explosion-dismemberment"),
+    SW(vi_no_criminal_profile, 1, "vi-no-criminal-profile"),
+};
+#undef SW
 
 /* what a player's XML patch may not change, besides NG's own hooks (loader/patch.c takes those from game.c) */
 static const struct ng_patch_keep keep[] = {
@@ -338,6 +366,8 @@ const struct ng_patch_set ng_patch_set_gta6 = {
     .opt_count = NG_GTA6_VIPATCH_COUNT,
     .need = ng_gta6_vipatch_need,
     .need_count = NG_GTA6_VIPATCH_NEED_COUNT,
+    .sw = switches,
+    .sw_count = sizeof switches / sizeof switches[0],
     .xml_base = 0x400000,
     .xml_elf = "eboot.bin",
     .keep = keep,

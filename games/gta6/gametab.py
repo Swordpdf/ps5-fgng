@@ -24,12 +24,29 @@ BSS = [(0xE7C5520, 0xE7C5600), (0xE7C56D0, 0xE7C6000)]
 # bytes, the loader moves them to the place it finds
 CODE_ORIGIN = 0x8F69300
 
-# --- the layout the owner chose: the name shown is "FGNG", the rows are one section "FGNG Settings" ---
-TAB_TITLE = "FGNG"
-TAB_NAME = "fgng"
-SECTION_TITLE = "FGNG Settings"
+# --- the layout the owner chose: the tab "FGNG Settings", its rows under the section headers of switches.def ---
+TAB_TITLE = "FGNG Settings"
+TAB_NAME = "fgng"                # its joaat is the tab's identity in the game's tab code: kept from the first build
 PAGE_KEY = "fgng_page"           # FGNG's own tab: a page id of its own (joaat), as VI-Patch's working tab has one
 ROW_ORDER_FIRST = 0x3C8          # counting down: rows show in table order (a section sorts its rows largest first)
+# The first BASE_ROWS rows live in the game's own memory proven free (DATA, BSS above), as every row did before; the
+# rows after them live in NG's menu block (MENU_* below). The BSS holds 21 rows and no more ("no room for values" at
+# 22); 20 leave room for the code's two words of the block (MENU, MCALLS)
+BASE_ROWS = 20
+# The most rows and section headers FGNG's page may have together: the game's row pool holds 80 rows as shipped
+# (console probe P2, work/reports/menu-probes-1.txt) and GRAPHICS_MARGIN of them are kept free. The code reads that a
+# header takes no pool row (the member add keeps sections in the page's own array, 0x52C014C..0x52C01CA, and takes a
+# pool row only after it, 0x52C0231..0x52C0278), but the console has not shown it: each header is counted as a row. The
+# loader publishes the block's rows only when the pool it reads holds rows + headers + GRAPHICS_MARGIN
+PAGE_ROWS_MAX = 64
+# NG's menu block: what the launch blob asks for (a multiple of the 0x20000 alignment of every block it takes,
+# core/regstub.c), and how much of it the generator may fill
+MENU_BYTES = 0x20000
+MENU_CONTENT_MAX = 0x10000
+# The block rows' text keys are one run K0 .. K0 + 2 * rows - 1 (title, description, row by row), K0 = joaat of this:
+# the text piece checks the run with one compare. The generator refuses a run that wraps, holds 0 or one of the keys
+# in the game's image
+MENU_KEY_SEED = "fgng_menu_keys"
 
 # --- what NG read in the game's code (the dump; addresses are offsets from the base) ---
 # The settings pages, by the page-id-to-name switch at 0x8310280: Display is the tab that holds the picture settings
@@ -41,16 +58,18 @@ GAME_PAGES = [0x7A62CA2D, 0x8CB118F1, 0xBD09C566, 0xE1FAE40B, 0xB2A81841, 0x1B24
               0x85556C49, 0x8AD58210, 0xEA7B6536]
 # A section is born from its rows' section attribute {key, order}; the page build (0x52BEE60) sorts sections by
 # order, unsigned, largest first (0x52C2F70, inferred from the sort's compares). The largest under either sign reading
-SECTION_ORDER = 0x7FFFFFFF
+# for the first section of switches.def; section i has SECTION_ORDER_FIRST - i. The base rows come first and the
+# register piece adds them first, so the rows keep table order whether the game sorts by order or keeps insertion order
+SECTION_ORDER_FIRST = 0x7FFFFFFF
 # The member add (0x52C0010) keeps two stacks at the context's +0 and +8 (count at +0x80 of the first, at +0x10 of
 # the second); it pushes only for a member without a page attribute (0x52C2ED3). Every FGNG row has one, so the game
 # writes nothing there; NG still keeps this much zero behind the context
 STACK_MIN = 0x90
 
-# --- the second tab "FGNG Graphics": the game's own Graphics page (the switch menu_graphics, off by default) ---
-# The game's "Graphics" settings page has no tab on PS5. With menu_graphics = 1 the tab piece adds a second tab with
-# this page id after FGNG's own (loader/gametab.c turns it on while the game runs), so the game's page build puts its
-# own Graphics rows there. NG's rows stay in the tab "FGNG": the register piece adds them only to FGNG's own page.
+# --- the second tab "FGNG Graphics": the game's own Graphics page (always on: the DEBUG switch menu_graphics, 1) ---
+# The game's "Graphics" settings page has no tab on PS5. The tab piece adds a second tab with this page id after
+# FGNG's own (loader/gametab.c turns it on while the game runs), so the game's page build puts its own Graphics rows
+# there. NG's rows stay in the tab "FGNG Settings": the register piece adds them only to FGNG's own page.
 GRAPHICS_PAGE = 0x7A62CA2D       # joaat("Graphics"), one of GAME_PAGES
 GRAPHICS_TAB_TITLE = "FGNG Graphics"
 GRAPHICS_TAB_NAME = "fgng_graphics"
@@ -80,7 +99,7 @@ POOL_ROW_BYTES = 0x90            # pool +0x08: the size of one row
 POOL_MARK = 0x1FFFF              # pool +0x28: the word the pool's maker writes there
 # pool +0x0C: how many rows it holds (the game's config, 80 on the console); +0x10: how many are in use (0 while the
 # Settings menu is closed). A full pool stops the game (int 0x41) when a page is built.
-# A larger pool for the whole Graphics page, asked for at NG's launch stop (menu_graphics = 1), and only while the pool
+# A larger pool for the whole Graphics page, asked for at NG's launch stop (with the second tab), and only while the pool
 # pointer still reads 0. The pool's maker 0x2BAF2E0 is reached once: from the startup 0x41EB5B0 (call 0x524F6A0 at
 # 0x41EC191), through 0x2BAF1D0 and the app object's table slot 0x110 (0xA3BCD50; no other code calls that slot, and no
 # other pointer to the maker is in the image). It looks up the config key 0xB74AE5DD twice: the first walk sets ebx to

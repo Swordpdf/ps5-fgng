@@ -1,7 +1,7 @@
 # LSFG (generator 2) in FrameGen NextGeneration (PS5 FGNG)
 
 LSFG is Lossless Scaling's frame generation. ps5-mvfg runs it on the console from the user's own `Lossless.dll`;
-NG does the same with the setting `generator=2` (or the row "Generator" of the pause-menu tab FGNG).
+NG does the same with the setting `generator=2` (or the row "Generator" of the pause-menu tab FGNG Settings).
 
 State: built and tested on the PC with stand-in shaders only. LSFG has not yet run on a console with Lossless
 Scaling's real shaders (see "What is not proven yet" at the end). NG carries nothing of Lossless Scaling: not in this tree, not in

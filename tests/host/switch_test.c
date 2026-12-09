@@ -93,26 +93,41 @@ int main(void)
     EXPECT(cfg.hdr == 0 && ng_cfg_set(&cfg, "hdr", 3, "2", 1) == 0 && cfg.hdr == 2 && ng_cfg_set(&cfg, "hdr", 3, "3", 1) == -3);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 49); /* with hud, ui_masks, menu_page, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost,
+    EXPECT(ng_switch_count == 63); /* with hud, ui_masks, menu_page, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost,
                                     * fsr3_bits_off, preset, report, auto_launch, debugger_wait, menu_graphics, limit_back,
-                                    * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep and
-                                    * haze_fix */
+                                    * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep,
+                                    * haze_fix and the 14 vi_* of VI-Patch's patches */
     /* menu_page: where FGNG's rows go in the game's Settings menu, debug build only */
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 41); /* with hud, ui_masks, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost, preset,
-                                    * report, auto_launch, debugger_wait, menu_graphics, limit_back, render, pair_drop,
-                                    * live_taa, live_render, live_output, lod_bias, live_keep and haze_fix */
+    EXPECT(ng_switch_count == 54); /* with hud, ui_masks, intro, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost, preset,
+                                    * report, auto_launch, debugger_wait, limit_back, render, pair_drop, live_taa,
+                                    * live_render, live_output, lod_bias, live_keep, haze_fix and the 14 vi_* */
     /* the live render's settings: settings.txt only, all off by default (ps5-mvfg's Upscaling page starts OFF) */
     EXPECT(NG_DEF_live_taa == 0 && NG_DEF_live_render == 0 && NG_DEF_live_output == 0 && NG_DEF_lod_bias == 0 &&
            NG_DEF_live_keep == 0 && NG_DEF_haze_fix == 0 && ng_cfg_set(&cfg, "live_render", 11, "3", 1) == -3);
     EXPECT(ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == -1 && NG_SW(&cfg, menu_page) == 0); /* debug build only */
 #endif
-    /* menu_graphics: the second tab FGNG Graphics, a trial set in settings.txt in every build, off by default */
-    EXPECT(NG_DEF_menu_graphics == 0 && ng_cfg_set(&cfg, "menu_graphics", 13, "1", 1) == 0 && NG_SW(&cfg, menu_graphics) == 1 &&
-           ng_cfg_set(&cfg, "menu_graphics", 13, "2", 1) == -3);
+    /* menu_graphics: the second tab FGNG Graphics, always on (the owner's decision): a DEBUG switch with default 1, so
+     * the release build reads the constant 1 whatever the struct or settings.txt hold; the debug build may set 0 */
+    EXPECT(NG_DEF_menu_graphics == 1 && cfg.menu_graphics == 1);
     cfg.menu_graphics = 0;
+#ifdef NG_DEBUG_BUILD
+    EXPECT(NG_SW(&cfg, menu_graphics) == 0 && ng_cfg_set(&cfg, "menu_graphics", 13, "1", 1) == 0 &&
+           NG_SW(&cfg, menu_graphics) == 1 && ng_cfg_set(&cfg, "menu_graphics", 13, "2", 1) == -3);
+#else
+    EXPECT(NG_SW(&cfg, menu_graphics) == 1 && ng_cfg_set(&cfg, "menu_graphics", 13, "0", 1) == -1);
+#endif
+    cfg.menu_graphics = 1;
+    /* the 14 vi_* settings of VI-Patch's patches: off by default, each 0..1 but Ultrawide 0..2 and Dismemberment 0..3;
+     * weather 3 is VI-Patch's Weather fix Classic */
+    EXPECT(NG_DEF_vi_no_bloom == 0 && NG_DEF_vi_ultrawide == 0 && NG_DEF_vi_dismember == 0 &&
+           ng_cfg_set(&cfg, "vi_ultrawide", 12, "2", 1) == 0 && ng_cfg_set(&cfg, "vi_ultrawide", 12, "3", 1) == -3 &&
+           ng_cfg_set(&cfg, "vi_dismember", 12, "3", 1) == 0 && ng_cfg_set(&cfg, "vi_dismember", 12, "4", 1) == -3 &&
+           ng_cfg_set(&cfg, "vi_no_bloom", 11, "2", 1) == -3 && ng_cfg_set(&cfg, "weather", 7, "3", 1) == 0 &&
+           ng_cfg_set(&cfg, "weather", 7, "4", 1) == -3);
+    cfg.vi_ultrawide = cfg.vi_dismember = cfg.weather = 0;
     /* limit_back: the game's frame limit back on a start without 120 Hz, a trial set in settings.txt, off by default
      * (N of the game's frame step is not in the dump) */
     EXPECT(NG_DEF_limit_back == 0 && ng_cfg_set(&cfg, "limit_back", 10, "1", 1) == 0 && NG_SW(&cfg, limit_back) == 1 &&

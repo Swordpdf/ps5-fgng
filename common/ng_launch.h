@@ -55,6 +55,18 @@ struct ng_launch {
     volatile uint64_t handle, set_index, start_index; /* R  of the call NG's buffers ride on */
     volatile uint64_t game_buffer[NG_LAUNCH_GAME_BUFFERS]; /* R  the game's scan-out buffers, as last registered */
     volatile uint64_t attribute[8]; /* R  the game's buffer description at that call (pixel format, size) */
+
+    /* NG's menu block: the rows of FGNG's Settings tab past the ones in the game's image (common/ng_gametab.h). Taken
+     * with NG's blocks at the game's first register call, never given back: the game's menu may show its rows until
+     * the game ends. These fields are after every older one: a game started by an older NG reads 0 here (its loader
+     * wrote the block before them only, into a spare block it found all zero) */
+    uint64_t menu_bytes;           /* L  its size; 0 = not asked (written by loader/gametab.c in the launch stop, and
+                                    *    only when NG takes its blocks at this start) */
+    volatile uint64_t menu_at;     /* R  its address, 0 = not taken */
+    volatile uint64_t menu_phys;   /* R */
+    volatile int32_t menu_rc;      /* R  0 = taken; else the system's refusal, or 1 = not asked for: NG's own blocks
+                                    *    were not taken (they come first) */
+    volatile uint32_t menu_taken;  /* R  1 = decided (once per game): menu_at or menu_rc holds the answer */
 };
 
 /* What the setting `mode` asks of the launch (loader/inject.c). The game's frame limit is lifted in every mode above

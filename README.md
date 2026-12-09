@@ -25,8 +25,10 @@ Tested on a PS5 Pro, 4K output at 120 Hz, SDR (firmware 11.60, GTA VI 01.002.001
   close fix);
 - the UI masks from the game's own UI layer, scene changes (menus, pauses, loading screens, camera cuts);
 - the resident loader over several game starts;
-- the pause-menu tab FGNG with two-way sync: a row changed in the menu is written to `settings.txt`, an edit of
-  `settings.txt` shows in the row.
+- the pause-menu tab FGNG (21 rows, one section) with two-way sync: a row changed in the menu is written to
+  `settings.txt`, an edit of `settings.txt` shows in the row. The tab "FGNG Settings" with its sections and the rows
+  in NG's menu block is new and not yet run on a console;
+- the second tab "FGNG Graphics" (2026-12-09: 76 rows, a pool of 240 rows, no crash).
 
 Not yet tested on a console: HDR (10-bit output), LSFG with Lossless Scaling's real shaders, the text layer (FPS
 counter, stats, graph, banners, intro), the hitch log, the report bundle, the presets, the single patches such as
@@ -73,9 +75,11 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   `settings.txt`, the id from `status.txt`, which lists every entry with its id, file and state. An entry with no
   line of its own follows `xml_patches`; `xml_patches=0` applies none. The folder is for your own patches:
   VI-Patch's game patches are built in (`docs/PATCHES.md`). Those NG's settings do not cover (No Bloom, No Camera
-  Shake, No Vignette, ultrawide, Dismemberment, ...) are off until a line `patch_<id>=1` in `settings.txt` turns one
-  on, at the next game start; two that write the same bytes never both go in.
-- **Pause-menu tab** (see below): FGNG's settings in the game's own Settings menu.
+  Shake, No Vignette, ultrawide, Dismemberment, ...) are off until their row (FGNG Settings > More Game Patches, the
+  settings `vi_*`) or an older line `patch_<id>=1` in `settings.txt` turns one on, at the next game start; two that
+  write the same bytes never both go in.
+- **Pause-menu tab** (see below): FGNG's settings in the game's own Settings menu, tab "FGNG Settings", with a second
+  tab "FGNG Graphics" for the game's hidden Graphics page.
 - **Presets** (`preset`): AUTO, QUALITY, BALANCED, PERFORMANCE, with ps5-mvfg's values (`loader/preset.c`): they set
   the frame rates (`mode`: on a Pro 40 to 120, QUALITY 30 to 60; on a base PS5 30 to 60), the generator, sharpening,
   colour, motion blur, HUD rules, UI masks, scene changes, and on a Pro the upscaler and graphics. A line written in
@@ -144,14 +148,24 @@ The loader is sent once (or put in the payload manager's autoload) and stays, as
 
 ## Settings in the game's menu
 
-Pause menu > Settings > FGNG: one section "FGNG Settings" with a row for each user and tuning setting that has an
-`NG_MENU` line in `switches/switches.def` (`docs/SWITCHES.md`, column "Pause menu"). The rows are made at build
-time by `tools/gen_gametab.py` (the method of adding a tab and rows to the game's menu is VI-Patch's). The 21 rows
-fill the game memory proven free, and the generator refuses a 22nd, so `intro`, `lsfg_flow`, `lsfg_perf`,
-`game_menu`, `menu_graphics`, `preset`, `report`, `auto_launch`, `debugger_wait`, `render` and `pair_drop` have no row: they are set in
-`settings.txt`, as are the XML entries' `xml_<id>` lines. So are
-the engineering switches `pan_fix` and `fsr3_cost`, which have no row by choice: they stay settable in the release build only until the
-console has proven each of their bits. A row that names its choices is a number with the names in its description.
+Pause menu > Settings > FGNG Settings: a row for each user and tuning setting that has an `NG_MENU` line in
+`switches/switches.def`, in the order of those lines, under the section headers of its `NG_SECTION` lines (the
+sections of ps5-mvfg's overlay: Frame Generation with the Preset row first, Tuning, LSFG, Upscaling, Overlay, Game
+Patches, More Game Patches with VI-Patch's patches, Tools; `docs/SWITCHES.md`, column "Pause menu", gives section and
+row). The rows are made at build time by `tools/gen_gametab.py` (the method of adding a tab and rows to the game's
+menu is VI-Patch's). The game memory proven free holds the first 20 rows (Frame Generation to Overlay). The rows
+after them live in NG's menu block, 128 KiB of the console's memory that the launch blob takes with NG's own blocks
+at the game's first register call and never gives back. The loader checks it, fills it, reads it back and only then,
+with the Settings menu closed and the game's row pool large enough for every row and section header and 16 rows to
+spare, turns those rows on; they show from the next opening of the Settings menu. If anything of that is not as
+expected (NG took no memory at this start, the system refused the block, a write did not read back, the pool is too
+small) the tab shows the first 20 rows as before and `status.txt` `game_menu_block=` says why. A later run of the
+loader takes the block's rows over only when they are as this build writes them. `game_menu`, `pair_drop`,
+`debugger_wait` and `limit_back` have no row: they are set in `settings.txt`, as are the XML entries' `xml_<id>`
+lines. So are the engineering switches `pan_fix` and `fsr3_cost`, which have no row by choice: they stay settable in
+the release build only until the console has proven each of their bits. Rows for ps5-mvfg overlay settings NG does
+not have yet (the Pro sharpener, scaling filter, HUD saver, frame-pacing overlay, image-quality options) wait for
+those features. A row that names its choices is a number with the names in its description.
 The build can instead give such a row the game's own Stepper, which shows the names ("MOTION 1 / 3"): it borrows an
 option list of the game's that no screen shows, and NG's text hook answers that list's texts with FGNG's names
 (`games/gta6/gametab.py` `BORROWED_LISTS`; the lists are the game's run-time data, so it stays empty until the console
@@ -159,10 +173,14 @@ probe `listprobe.py` has found free lists, and the first such build gives Genera
 own toggle with its Off and On names. A change in a row takes effect about a second after you step it; no button is needed. Rows marked "Takes effect at the next game start"
 are read when the game starts. The game never saves these rows: the loader keeps them in step with `settings.txt`
 both ways while it runs. `game_menu=0` leaves the game's menu as it is. The debug build's switch `menu_page=1` puts
-the same section at the top of the game's Display tab instead, with no tab of its own (a console trial).
+the first 20 rows at the top of the game's Display tab instead, with no tab of its own and no menu block (a console
+trial).
 
-`menu_graphics=1` in `settings.txt` (off by default, a console trial: back up the game's save first) adds a second
-tab "FGNG Graphics" with the game's own Graphics settings. That page has no tab on PS5. Every row of a settings page
+The second tab "FGNG Graphics" with the game's own Graphics settings is always there while NG runs (the owner's
+decision after its console run of 2026-12-09: 76 rows, a pool of 240 rows, no crash). `menu_graphics` is a debug
+switch: the release build reads the constant 1, and only the debug build can set `menu_graphics=0` to compare
+without it. The loader's safety checks below still refuse the tab when the pool is not as they need. That page has
+no tab on PS5. Every row of a settings page
 comes from a pool of the game that holds 80 rows on the console, and a full pool stops the game. The game builds one
 page at a time, so the pool must hold the largest one, and the whole Graphics page takes about 115 rows. So at the
 game's start, while the game has not made its pool yet, the loader puts in a patch that makes it 3 times larger. When
@@ -171,11 +189,13 @@ leaves out the larger of the page's two structures (80 rows) and shows its 19 ow
 most 14 rows). The loader turns the tab on while the game runs, only while the Settings menu is closed and only when
 the pool holds the page and 16 rows to spare; the tab comes at the next opening of the Settings menu. After each
 build of the Graphics page it reads the pool again, and it turns the tab off until the game starts again when more
-rows are in use than it counted. `menu_graphics=0` takes the tab away at the next opening. `status.txt` says what it
+rows are in use than it counted. `status.txt` says what it
 found: `game_menu_pool=` (how many rows the pool holds, how many are in use, and the most seen in use),
 `game_menu_pool_start=` (whether the game had made its pool before NG's start writes, and whether the patch went in)
 and `game_menu_graphics=` (off, waiting and why, on with the whole page or without the larger structure, refused and
 why, or turned off and why; how often the page was built and how many rows it took).
+The game's PS5 text data has no titles for that page's rows: NG gives them English titles (`docs/GRAPHICS_TITLES.md`
+lists them and which ones are guesses; seven rows whose title key is 0 stay blank).
 
 The loader adds the rows at the game's start, all or none. It adds nothing, and `status.txt` (`game_menu=`) says why,
 when a place is not as the game ships it: VI-Patch's "Unlock hidden settings" is in (it and NG cannot run together),
@@ -195,7 +215,7 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 | `status.txt` | what NG found and does, written every 2 s: versions, game, state, memory, generators, HDR, patches, the pause-menu tab, sensors, `preset=`, `hitches=`, `heat=`, `report=`, each XML entry (`xml_<id>=` with its state, its name and its file), the reads and writes into the game (`game_writes=`, `game_access=`), the loader (`loader=`, `loader_start=`, `next_start=`, `debugger=`, `notifications=`) |
 | `status-prev.txt` | `status.txt` of the game before (a status of no game, or of a start left alone, is not kept) |
 | `patches.txt` | each game patch and XML entry: applied, already in place, or refused and why |
-| `patches/*.xml` | your own XML patches (`xml_patches=1`; one entry on or off: `xml_<id>=` in `settings.txt`). VI-Patch's patches are built in: `patch_<id>=1` in `settings.txt` (`docs/PATCHES.md`) |
+| `patches/*.xml` | your own XML patches (`xml_patches=1`; one entry on or off: `xml_<id>=` in `settings.txt`). VI-Patch's patches are built in: the settings `vi_*` (rows of the pause menu) or the older `patch_<id>=1` lines in `settings.txt` (`docs/PATCHES.md`) |
 | `lsfg.ngp` | LSFG's shaders, made by you from your own Lossless Scaling (`docs/LSFG.md`). Never shared |
 | `core.img` | the core, written by the loader at each start (the core reads LSFG's file next to it) |
 | `hitches.txt`, `hitches-prev.txt` | this game's hitches, and the last game's. At most 256 KiB, then only counted |

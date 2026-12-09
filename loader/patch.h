@@ -49,6 +49,12 @@ struct ng_patch_io {
 void ng_patch_prepare(const struct ng_cfg *cfg, const char *xml_dir, const char *psp_file, const char *log_path,
                       const char *settings_path);
 
+/* The older lines patch_<id>=1 for an optional patch that a setting decides now (common/ng_patch.h struct
+ * ng_patch_switch): while `text` (settings.txt) has no line for that setting and it is 0, it takes the value of its
+ * first patch whose line is 1, so the game's menu row shows what the line turns on. After the settings were read */
+void ng_patch_alias(struct ng_cfg *cfg, const char *text, unsigned len);
+void ng_patch_alias_file(struct ng_cfg *cfg, const char *path);
+
 /* pad: the loader's copy of game->pad_lo .. pad_hi. Marks (non-zero) the places patches write, as many kinds as
  * still leave `bytes` for a stub: built-in patches always, then this start's XML entries, then every entry of the
  * PS Patch System's file (it writes the ones switched on in its own settings after NG's launch hook) */

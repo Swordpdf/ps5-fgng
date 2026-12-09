@@ -14,6 +14,16 @@
   - named rows on borrowed game lists (games/<game>/gametab.py BORROWED_LISTS, filled from the console's probe): with
     made-up lists, which row takes which list, descriptions without the names, the option texts under the lists' keys,
     what the generator refuses, and the whole build read back (kind 2, the list id, the int range)
+  - the tab "FGNG Settings": rows in the order of switches.def's NG_MENU lines under their NG_SECTION headers, the
+    first BASE_ROWS in the game's image; the rest in NG's menu block, read back as the game reads them once the block
+    is at a made-up address (its head, values, row blocks, records, text objects on one run of keys); what the
+    generator refuses (a page past PAGE_ROWS_MAX, a key run that wraps or meets an image key, a rip-relative M_
+    operand, sections it cannot read)
+  - the titles of the tab "FGNG Graphics" (games/<game>/graphics_titles.py): one text per row with a title key, in the
+    one sorted key list with FGNG's texts; every key unique and none of NG's others (what the generator refuses);
+    the text piece run on its bytes (a small reader of objdump's lines): every key of the list gets its object, a
+    key not in it goes on to the game's code, the menu block's keys only while MENU is set; the instructions it
+    takes per lookup counted; with GRAPHICS_TITLES_JSON=<work/reports/graphics-titles.json>: the table is the JSON's
   - with VIPATCH_DIR=<VI-Patch tree>: the same reader decodes VI-Patch's own tab from its src/patches.h (array
     g_names) - the layouts NG writes are the ones VI-Patch's working tab has (that part is marked as derived from it)
 
@@ -48,21 +58,31 @@ def parse_c(path):
     chunks = []
     body = s[s.index("chunks[] = {"):]
     body = body[:body.index("};")]
-    for m in re.finditer(r"\{ (0x[0-9a-f]+), (\d+), NG_GT_(\w+), NG_GT_(\w+), (\d+), (\d+), (\d+), (\w+), (\w+), (\w+), (\w+), (\w+), (\w+) \}", body):
-        at, n, kind, route, _, _, _, was, now, ptrs, cptrs, rels, other = m.groups()
+    chunk = r"\{ (0x[0-9a-f]+), (\d+), NG_GT_(\w+), NG_GT_(\w+), (\d+), (\d+), (\d+), (\w+), (\w+), (\w+), (\w+), (\w+), (\w+), (\d+), (\w+) \}"
+    for m in re.finditer(chunk, body):
+        at, n, kind, route, _, _, _, was, now, ptrs, cptrs, rels, other, _, mptrs = m.groups()
         chunks.append(dict(at=int(at, 16), bytes=int(n), kind=kind, route=route, was=arrays.get(was), now=arrays[now],
                            ptrs=arrays.get(ptrs, []), cptrs=arrays.get(cptrs, []), rels=arrays.get(rels, []),
-                           other=arrays.get(other)))
+                           other=arrays.get(other), mptrs=arrays.get(mptrs, [])))
+    menu_chunks = []
+    if "menu_chunks[] = {" in s:
+        body = s[s.index("menu_chunks[] = {"):]
+        body = body[:body.index("};")]
+        for m in re.finditer(chunk, body):
+            at, n, kind, route, _, _, _, was, now, ptrs, cptrs, rels, other, _, mptrs = m.groups()
+            menu_chunks.append(dict(at=int(at, 16), bytes=int(n), kind=kind, route=route, was=arrays.get(was),
+                                    now=arrays[now], ptrs=arrays.get(ptrs, []), cptrs=arrays.get(cptrs, []),
+                                    rels=arrays.get(rels, []), mptrs=arrays.get(mptrs, [])))
     rows = []
     body = s[s.index("ng_gametab_row rows[] = {"):]
     body = body[:body.index("};")]
-    for m in re.finditer(r'\{ "(\w+)", offsetof\(struct ng_cfg, \w+\), (0x[0-9a-f]+), (\d), (\d), (-?\d+), (-?\d+), (\w+), (0x[0-9a-f]+) \}', body):
-        name, word, nb, restart, lo, hi, values, lid = m.groups()
+    for m in re.finditer(r'\{ "(\w+)", offsetof\(struct ng_cfg, \w+\), (0x[0-9a-f]+), (\d), (\d), (-?\d+), (-?\d+), (\w+), (0x[0-9a-f]+), ([01]) \}', body):
+        name, word, nb, restart, lo, hi, values, lid, space = m.groups()
         rows.append(dict(name=name, word=int(word, 16), bytes=int(nb), restart=int(restart), min=int(lo), max=int(hi),
-                         values=arrays.get(values), list=int(lid, 16)))
+                         values=arrays.get(values), list=int(lid, 16), space=int(space)))
     consts = {k: int(v, 0) for k, v in re.findall(r"^    \.(\w+) = (0x[0-9a-f]+|\d+),", s, re.M)}
     strs = dict(re.findall(r'^    \.(\w+) = "([^"]*)",', s, re.M))
-    return chunks, rows, consts, strs, arrays.get("page_at", [])
+    return chunks, rows, consts, strs, arrays.get("page_at", []), menu_chunks
 
 
 class Mem:
@@ -93,8 +113,10 @@ class Mem:
         return b.decode("utf-8")
 
 
-def read_tab(mem, base, blocks, fields_at, vi, game):
-    """rows as the game reads them: each row block, its attribute object and, through the field table, its record"""
+def read_tab(mem, base, blocks, fields_at, vi, game, gbase=None):
+    """rows as the game reads them: each row block, its attribute object and, through the field table, its record.
+    base: where the blocks' own pointers count from (the game's base, or NG's menu block); gbase: the game's base"""
+    gbase = base if gbase is None else gbase
     A = lambda x: base + x
     out = []
     by_off = {}
@@ -102,18 +124,18 @@ def read_tab(mem, base, blocks, fields_at, vi, game):
         p, off = mem.q(fields_at + 16 * j), mem.q(fields_at + 16 * j + 8)
         if not p:
             break
-        by_off[off] = p - base
+        by_off[off] = p - gbase
     expect([(w, o) for o, w in sorted(by_off.items())] == [(w, o) for w, o in vi["FIELDS"]], "field table words and offsets")
     B, R = vi["BLOCK"], vi["ROWREC"]
     for b in blocks:
         expect(mem.q(b + B["self18"]) == A(b + 0x18), f"block {b:#x} +0x00")
         expect(mem.q(b + B["self28"]) == A(b + 0x28), f"block {b:#x} +0x20")
         expect(mem.q(b + B["attr"]) == A(b + B["attr_vtable"]), f"block {b:#x} +0x28")
-        expect(mem.q(b + B["vtable"]) == A(vi["GAME"]["member_vtable"]), f"block {b:#x} member table")
+        expect(mem.q(b + B["vtable"]) == gbase + vi["GAME"]["member_vtable"], f"block {b:#x} member table")
         expect(mem.u16(b + B["flag46"]) == 1 and mem.u16(b + B["flag48"]) == 0xFFFF, f"block {b:#x} flags")
         expect(mem.q(b + 0x08) == 0 and mem.q(b + 0x30) == 0 and mem.q(b + 0x38) == 0, f"block {b:#x} zero words")
         typ = mem.rd(b + B["type"], 1)[0]
-        attr_vt = mem.q(b + B["attr_vtable"]) - base
+        attr_vt = mem.q(b + B["attr_vtable"]) - gbase
         rec = mem.q(b + B["rowrec"]) - base
         get = lambda off: mem.u32(rec + off)
         # the Stepper's words (games/<game>/gametab.py): the kind attribute's id (the list) and the int range
@@ -165,11 +187,15 @@ def main():
     vi = runpy.run_path(os.path.join(gamedir, "gametab_vipatch.py"))
     joaat, text_key = tool["joaat"], tool["text_key"]
 
-    chunks, rows, consts, strs, page_at = parse_c(gen)
+    chunks, rows, consts, strs, page_at, menu_chunks = parse_c(gen)
     sw, menus = tool["read_table"](table)
     want_rows = tool["rows_of"](sw, menus, game)
     want_texts = tool["texts_of"](want_rows, game)
+    gt = tool["graphics_titles"](gamedir)
+    want_gtexts = tool["graphics_texts_of"](gt, [text_key(x) for x, _ in want_texts])
+    want_table = tool["key_table"](want_texts, want_gtexts)
     expect([r["name"] for r in rows] == [r["name"] for r in want_rows], "rows as switches.def has them (make gen-gametab)")
+    check_order(table, rows, want_rows, consts, game)
     for r, w in zip(rows, want_rows):
         expect((r["min"], r["max"], r["values"], bool(r["restart"]), r["list"]) ==
                (w["min"], w["max"], w["values"], w["restart"], w["list"]), f"row {r['name']}")
@@ -183,8 +209,9 @@ def main():
         expect(len(got_rows) == 1 and got_rows[0]["kind"] == kind and (got_rows[0]["min"], got_rows[0]["max"]) == (0, 1),
                f"values {values!r}: a {kind} row")
         expect(kind == "slider" or got_rows[0]["desc"] == "A row.", f"values {values!r}: no names said")
-    expect(strs.get("tab_title") == "FGNG" and strs.get("section_title") == "FGNG Settings", "the names the owner chose")
-    n, k = len(rows), len(want_texts)
+    expect(strs.get("tab_title") == "FGNG Settings" and "section_title" not in strs, "the name the owner chose")
+    nb, k = consts["rows_base"], len(want_table)  # nb: the rows in the game's image; k: the texts there
+    n = nb
     if all(shutil.which(t) for t in ("clang", "ld.lld", "llvm-objcopy", "llvm-nm")):
         with tempfile.TemporaryDirectory() as d:
             subprocess.run([sys.executable, "-I", toolpath, table, gamedir, os.path.join(d, "g.c")], check=True,
@@ -296,8 +323,13 @@ def main():
     keys_at = rip(mem, th, 7)
     expect(keys_at == consts["keys_at"], "key list")
     keys = [mem.u32(keys_at + 4 * i) for i in range(k)]
-    expect(keys == [text_key(s) for s, _ in want_texts], "text keys: joaat of NG's key names (a borrowed list's own), in text order")
-    lea = mem.rd(th, 0x40).find(bytes.fromhex("488d05"))  # lea rax, [rip + objects]
+    expect(keys == [key for key, _ in want_table] and keys == sorted(set(keys)),
+           "text keys: joaat of NG's key names, a borrowed list's own, the second tab's titles; one list, lowest first")
+    p2 = 1 << (k - 1).bit_length()
+    expect(mem.rd(keys_at + 4 * k, 4 * (p2 - k)) == b"\xff" * (4 * (p2 - k)),
+           "the key list padded with 0xFFFFFFFF to a power of two")
+    expect(consts["texts"] == k and consts["graphics_texts"] == len(want_gtexts), "the texts counted")
+    lea = mem.rd(th, 0x100).find(bytes.fromhex("488d05"))  # lea rax, [rip + objects]
     objects_at = rip(mem, th + lea, 7) if lea > 0 else 0
     expect(objects_at == consts["objects_at"], "text objects")
     text_of = {}
@@ -315,8 +347,14 @@ def main():
         text_of[keys[i]] = mem.cstr(mem.q(o + 8) - BASE)
     expect(len(vt_seen) == 1, "one text table")
     expect([text_of.get(text_key(s)) for s, _ in want_texts] == [t for _, t in want_texts], "texts in the data")
-    expect(text_of.get(joaat("ng_tab")) == "FGNG" and text_of.get(joaat("ng_sec_fgng")) == "FGNG Settings", "tab and section")
+    expect(text_of.get(joaat("ng_tab")) == "FGNG Settings", "tab title text")
+    sections = tool["sections_of"](want_rows)
+    expect(all(text_of.get(joaat(f"ng_sec_{sid}")) == title for sid, title in sections), "every section header's text")
     expect(text_of.get(joaat("ng_tab_graphics")) == "FGNG Graphics", "the second tab's title")
+    expect(all(text_of.get(key) == t for key, t in want_gtexts), "the second tab's titles in the data")
+    expect(text_of.get(0x6896DE76) == "Ambient Lighting Quality" and text_of.get(0xFB0E70C2) == "V-Sync",
+           "the second tab's first and last title")
+    cost = check_text_piece(mem, at, code, th, keys, consts, vi, want_table)
 
     # the row blocks: one run, each pointing at its value word
     block_runs = [c for c in chunks if c["kind"] == "DATA" and c["bytes"] == n * vi["BLOCK_BYTES"]]
@@ -333,11 +371,13 @@ def main():
     expect(page == joaat(game["PAGE_KEY"]) and page not in game["GAME_PAGES"] and page != vi["VIPATCH_PAGE"], "FGNG's page id")
     expect(consts["page_display"] == game["DISPLAY_PAGE"], "the Display page id")
     rec_pages = set()
-    for r, row, w in zip(got, rows, want_rows):
-        expect(r["value"] == row["word"], f"{row['name']}: block points at its value word")
+    sec_index = {sid: i for i, (sid, _) in enumerate(sections)}
+    for r, row, w in zip(got, rows[:nb], want_rows[:nb]):
+        expect(r["value"] == row["word"] and row["space"] == 0, f"{row['name']}: block points at its value word")
         expect(r["name"] == joaat(f"ng_row_{row['name']}"), f"{row['name']}: member name")
         expect(text_of.get(r["title"]) == w["label"] and text_of.get(r["desc"]) == w["desc"], f"{row['name']}: texts")
-        expect(r["section"] == joaat("ng_sec_fgng") and r["section_order"] == game["SECTION_ORDER"], f"{row['name']}: section")
+        expect(r["section"] == joaat(f"ng_sec_{w['section'][0]}") and
+               r["section_order"] == game["SECTION_ORDER_FIRST"] - sec_index[w["section"][0]], f"{row['name']}: section")
         expect(r["page"] == page, f"{row['name']}: page")
         if w["kind"] != "toggle":
             expect((r["min"], r["max"]) == (row["min"], row["max"]), f"{row['name']}: range")
@@ -351,8 +391,10 @@ def main():
         expect(cave[0] <= mem.q(attr) - BASE < cave[1] and cave[0] <= mem.q(attr + 8) - BASE < cave[1] and
                mem.q(attr + 16) == BASE + vi["GAME"]["attr_slot2"], f"{row['name']}: attribute table")
         rec_pages |= {r["rec"] + vi["ROWREC"]["page"], r["rec"] + vi["ROWREC"]["page2"]}
-    orders = [r["order"] for r in got]
-    expect(orders == sorted(orders, reverse=True) and len(set(orders)) == n, "row orders count down in table order")
+    # the menu block's rows, as the game reads them once the block is at a made-up address and MENU names it
+    mgot = check_menu_block(tool, consts, menu_chunks, rows, want_rows, text_of, sections, game, vi, page, fields_at, mem)
+    orders = [r["order"] for r in got + mgot]
+    expect(orders == sorted(orders, reverse=True) and len(set(orders)) == len(rows), "row orders count down in table order")
     expect(not any(o in vi["VIPATCH_ORDERS"] for o in orders), "row orders clear of VI-Patch's")
 
     # the tab definition, found by its page word
@@ -360,7 +402,7 @@ def main():
     expect(len(tab) == 1, "one tab definition")
     td = tab[0] - vi["TABDEF"]["page"] if tab else 0
     if tab:
-        expect(text_of.get(mem.u32(td + vi["TABDEF"]["title"])) == "FGNG", "tab title")
+        expect(text_of.get(mem.u32(td + vi["TABDEF"]["title"])) == "FGNG Settings", "tab title")
         expect(mem.u32(td + vi["TABDEF"]["name"]) == joaat(game["TAB_NAME"]), "tab name")
         expect(mem.u32(td + vi["TABDEF"]["unknown"]) == vi["TABDEF_UNKNOWN"], "tab word +0x24")
     # the second tab's definition: the game's Graphics page, its own name and title, the same rest
@@ -418,13 +460,381 @@ def main():
     else:
         print("note: no objdump: the code is not disassembled")
 
+    # the text piece answers the block's keys through MENU, the register piece adds the block's rows after the image's
+    th_body = mem.rd(th, 0x100)
+    mv = th_body.find(bytes.fromhex("4c8b15"))  # mov r10, [rip + MENU]
+    expect(mv > 0 and rip(mem, th + mv, 7) == consts["menu_word_at"], "text piece: reads MENU")
+    expect(th_body.find(bytes.fromhex("4181eb") + struct.pack("<I", consts["menu_key0"])) > 0, "text piece: key - K0")
+    expect(th_body.find(bytes.fromhex("4181fb") + struct.pack("<I", consts["menu_keys"])) > 0 or
+           (consts["menu_keys"] < 0x80 and th_body.find(bytes.fromhex("4183fb") + bytes([consts["menu_keys"]])) > 0),
+           "text piece: one compare of the run")
+    rbody = mem.rd(rh, 0x100)
+    mv = rbody.find(bytes.fromhex("488b1d"))  # mov rbx, [rip + MENU]
+    expect(mv > 0 and rip(mem, rh + mv, 7) == consts["menu_word_at"], "register piece: reads MENU")
+    expect(rbody.find(bytes.fromhex("41be") + struct.pack("<I", len(rows) - nb)) > 0, "register piece: one call per block row")
+    expect(consts["mcalls_at"] == consts["menu_word_at"] + 8 and
+           any(a <= consts["menu_word_at"] and consts["menu_word_at"] + 16 <= b for a, b in game["BSS"]), "MENU and MCALLS")
+    expect(not [c for c in chunks if c["at"] <= consts["menu_word_at"] < c["at"] + c["bytes"] and
+                c["now"][consts["menu_word_at"] - c["at"]:consts["menu_word_at"] - c["at"] + 8] != bytes(8)],
+           "MENU starts 0: the block's rows are off until the loader publishes them")
+
+    check_refusals(tool, table, gamedir, game)
     check_borrowed(tool, toolpath, table, gamedir, game, vi)
+    check_graphics(tool, table, gamedir, gt, want_texts, want_gtexts, want_rows, game)
 
     vdir = os.environ.get("VIPATCH_DIR")
     if vdir:
         check_vipatch(vdir, vi, game, joaat)
-    print(("FAILED" if fails else "ok") + f" gametab_gen_test ({n} rows, {k} texts{', VI-Patch decoded' if vdir else ''})")
+    print(("FAILED" if fails else "ok") + f" gametab_gen_test ({len(rows)} rows: {nb} in the image, {len(rows) - nb} in the menu block; {k} texts, "
+          f"{len(want_gtexts)} of them the second tab's; text piece {cost}{', VI-Patch decoded' if vdir else ''})")
     sys.exit(1 if fails else 0)
+
+
+def text_piece_lines(code, at):
+    """the code's instructions as objdump's Intel lines: {address: (op, operands, rip or jump target, next address)}"""
+    tool = shutil.which("objdump")
+    if not tool:
+        return None
+    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as f:
+        f.write(code)
+    try:
+        r = subprocess.run([tool, "-D", "-b", "binary", "-m", "i386:x86-64", "-M", "intel", f"--adjust-vma={at:#x}", f.name],
+                           capture_output=True, text=True)
+    finally:
+        os.unlink(f.name)
+    if r.returncode:
+        return None
+    found = []
+    for line in r.stdout.splitlines():
+        m = re.match(r"^\s*([0-9a-f]+):\s+(?:[0-9a-f]{2} )+\s*(\S.*)?$", line)
+        if not m or not m.group(2):  # a long instruction's second line of bytes
+            continue
+        text, _, note = m.group(2).partition("#")
+        op, _, args = text.strip().partition(" ")
+        args = [a.strip() for a in args.strip().split(",")] if args.strip() else []
+        target = int(note.split()[0], 16) if note.strip() else None
+        if op.startswith("j") and args:
+            target = int(args[0], 16)
+        found.append((int(m.group(1), 16), op, args, target))
+    return {a: (op, args, t, found[i + 1][0] if i + 1 < len(found) else None) for i, (a, op, args, t) in enumerate(found)}
+
+
+def run_text_piece(lines, mem, entry, key, back):
+    """the text piece for esi = key, instruction by instruction (only what the piece uses): ("object", rax, count) when
+    it answers, ("game", registers, count) when it goes on to the game's code at `back`"""
+    R = dict(rax=0x5A5A5A5A5A5A5A5A, rsi=key, rdi=0x1111, rdx=0x2222, rcx=0x3333, r8=0x4444, r9=0x5555, r10=0x6666,
+             r11=0x7777, rbp=0x8888, rsp=0x9990)
+    low = dict(eax="rax", esi="rsi", r10d="r10", r11d="r11")
+    zf = cf = None
+    n, pc = 0, entry
+
+    def where(o, target):
+        inner = o[o.index("[") + 1:o.index("]")].replace("-", "+-")
+        if "rip" in inner:
+            return target
+        a = 0
+        for t in inner.split("+"):
+            base, _, scale = t.partition("*")
+            a += (R[base] if base in R else int(base, 0)) * (int(scale) if scale else 1)
+        return a & (1 << 64) - 1
+
+    def get(o, target):
+        if o in R:
+            return R[o]
+        if o in low:
+            return R[low[o]] & 0xFFFFFFFF
+        if "DWORD PTR" in o:
+            return mem.u32(where(o, target))
+        if "QWORD PTR" in o:
+            return mem.q(where(o, target))
+        return int(o, 0) & 0xFFFFFFFF
+
+    def put(o, v):
+        if o in low:
+            R[low[o]] = v & 0xFFFFFFFF
+        else:
+            R[o] = v & (1 << 64) - 1
+
+    while n < 200 and pc in lines:
+        op, a, target, nxt = lines[pc]
+        n += 1
+        pc = nxt
+        if op == "ret":
+            return "object", R["rax"], n
+        if op == "jmp":
+            if target == back:
+                return "game", dict(R), n
+            pc = target
+        elif op.startswith("j"):
+            take = dict(je=zf, jne=not zf, jb=cf, jae=not cf, jbe=cf or zf, ja=not cf and not zf)[op]
+            pc = target if take else nxt
+        elif op == "lea":
+            put(a[0], where(a[1], target))
+        elif op in ("cmp", "sub"):
+            x, y = get(a[0], target), get(a[1], target)
+            zf, cf = x == y, x < y
+            if op == "sub":
+                put(a[0], x - y)
+        elif op == "test":
+            zf, cf = get(a[0], target) & get(a[1], target) == 0, False
+        elif op == "xor":
+            put(a[0], get(a[0], target) ^ get(a[1], target))
+            zf, cf = get(a[0], target) == 0, False
+        elif op == "add":
+            put(a[0], get(a[0], target) + get(a[1], target))
+            zf = cf = None  # the piece reads no flags of an add
+        elif op == "shl":
+            put(a[0], get(a[0], target) << get(a[1], target))
+            zf = cf = None
+        elif op == "mov":
+            put(a[0], get(a[1], target))
+        elif op == "push":
+            R["rsp"] -= 8
+        else:
+            return "unknown " + op, None, n
+    return "lost", None, n
+
+
+def check_text_piece(mem, at, code, th, keys, consts, vi, want_table):
+    """the text piece run on its own bytes: every key of the list gets its object, a key not in it goes on to the
+    game's code with only r10 and r11 changed (and rsp by the game's first pushes), the menu block's run only while
+    MENU is set. Returns what it costs per lookup"""
+    lines = text_piece_lines(mem.rd(at, code["bytes"]), at)
+    if not lines:
+        print("note: no objdump: the text piece is not run")
+        return "not run (no objdump)"
+    back = vi["GAME"]["text_back"]
+    hit = gone = 0
+    for i, key in enumerate(keys):
+        what, rax, count = run_text_piece(lines, mem, th, key, back)
+        expect(what == "object" and rax == consts["objects_at"] + 16 * i, f"text piece: key {key:#010x} gets object {i}")
+        hit = max(hit, count)
+    keyset = set(keys)
+    k0, mk = consts["menu_key0"], consts["menu_keys"]
+    foreign = [0, 1, 0x12345678, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFE, 0xFFFFFFFF, k0, k0 + mk - 1]
+    foreign += [x for key in keys for x in ((key - 1) & 0xFFFFFFFF, (key + 1) & 0xFFFFFFFF) if x not in keyset]
+    for key in foreign:
+        what, regs, count = run_text_piece(lines, mem, th, key, back)
+        expect(what == "game", f"text piece: a key not NG's ({key:#010x}) goes on to the game's code")
+        if what == "game":
+            same = {r: v for r, v in regs.items() if r not in ("r10", "r11", "rsp", "rbp")}
+            expect(same == dict(rax=0x5A5A5A5A5A5A5A5A, rsi=key, rdi=0x1111, rdx=0x2222, rcx=0x3333, r8=0x4444, r9=0x5555)
+                   and regs["rsp"] == 0x9990 - 8 * 3, f"text piece: {key:#010x}: the game's code gets its registers")
+        gone = max(gone, count)
+    # the menu block's run, once MENU names a block
+    MB = 0x7_1234_0000
+    mem.put(consts["menu_word_at"], struct.pack("<Q", MB))
+    for j in (0, mk - 1):
+        what, rax, _ = run_text_piece(lines, mem, th, k0 + j, back)
+        expect(what == "object" and rax == MB + consts["menu_objects"] + 16 * j, f"text piece: block key K0 + {j}")
+    expect(run_text_piece(lines, mem, th, k0 + mk, back)[0] == "game", "text piece: the key after the run is not the block's")
+    expect(run_text_piece(lines, mem, th, keys[0], back)[1] == consts["objects_at"], "text piece: the image's keys with MENU set")
+    mem.put(consts["menu_word_at"], bytes(8))
+    # the bisection: 2 or 3 instructions per step, log2 of the padded list; then the compare, the block's run, the
+    # game's first bytes. A scan of the list one key at a time (as before) took 5 instructions a key
+    steps = (len(keys) - 1).bit_length()
+    expect(gone <= 2 + 3 * steps + 2 + 7 + 5 and hit <= 2 + 3 * steps + 4 + 4,
+           f"text piece: {gone} instructions for a key it passes on, {hit} for one of NG's")
+    return (f"{gone} instructions at most for a key it passes on, {hit} for one of its {len(keys)} keys "
+            f"(a scan of the list one key at a time: about {5 * len(keys) + 14})")
+
+
+def check_graphics(tool, table, gamedir, gt, want_texts, want_gtexts, want_rows, game):
+    """the titles of the tab "FGNG Graphics": the table, its texts, what the generator refuses"""
+    joaat, text_key = tool["joaat"], tool["text_key"]
+    G = gt.get("GRAPHICS_TITLES", [])
+    expect(len(G) == 77, "graphics titles: the 77 rows of the game's Graphics page in the pool")
+    expect(sorted(r[1] for r in G) == list(range(77)), "graphics titles: every pool slot once")
+    expect(sorted(r[0] for r in G if r[0] is not None) == list(range(1, 77)) and [r[1] for r in G if r[0] is None] == [57],
+           "graphics titles: rows 1 to 76 on screen, slot 57 hidden")
+    expect(all(r[3] for r in G), "graphics titles: every row has a title")
+    keyed = [r for r in G if r[2]]
+    expect(len({r[2] for r in keyed}) == len(keyed) == 69, "graphics titles: 69 title keys, each once")
+    expect(sorted(r[1] for r in G if not r[2]) == [32, 33, 36, 37, 51, 57, 63, 64], "graphics titles: the rows with key 0")
+    expect(want_gtexts == [(r[2], r[3]) for r in keyed] + sorted(gt.get("GRAPHICS_OPTION_TEXTS", {}).items()),
+           "graphics titles: one text per keyed row, the title")
+    expect(sorted(r[1] for r in G if not r[4]) == [25, 29, 33, 37, 46, 61], "graphics titles: the six GUESS rows")
+    ng = {text_key(k) for k, _ in want_texts}
+    expect(not ng & {k for k, _ in want_gtexts}, "graphics titles: no key of NG's own")
+    image = sorted(ng | {k for k, _ in want_gtexts})
+    expect(len(tool["menu_texts_of"](want_rows, game, image)) == 2 * (len(want_rows) - game["BASE_ROWS"]),
+           "graphics titles: the menu block's run meets none")
+    # the docs name every guess
+    doc = os.path.join(gamedir, "../../docs/GRAPHICS_TITLES.md")
+    text = open(doc).read() if os.path.exists(doc) else ""
+    for r in G:
+        expect(f"| {r[0] if r[0] is not None else 'hidden'} | {r[1]} | {r[3]} | {'GUESS' if not r[4] else 'proven'} |" in text,
+               f"docs/GRAPHICS_TITLES.md: slot {r[1]} as the table has it")
+    # what the generator does with made-up tables
+    gt_of = lambda titles, options=None: dict(GRAPHICS_TITLES=titles, GRAPHICS_OPTION_TEXTS=options or {})
+    f = tool["graphics_texts_of"]
+    expect(f(gt_of([(5, 4, 0xC0DE1234, "", False, None), (6, 5, 0, "Zero", True, "z")]), []) ==
+           [(0xC0DE1234, "Graphics setting 5")], "graphics titles: no title gives \"Graphics setting N\", key 0 no text")
+    expect(f(gt_of([(1, 0, 0xC0DE0001, "A", True, "a")], {0xC0DE0002: "Low"}), []) == [(0xC0DE0001, "A"), (0xC0DE0002, "Low")],
+           "graphics titles: an option name after the titles")
+    one = (1, 0, 0xC0DE0001, "A", True, "a")
+    for what, call in (("a key twice", lambda: f(gt_of([one, (2, 1, 0xC0DE0001, "B", True, "b")]), [])),
+                       ("a key of NG's own", lambda: f(gt_of([(1, 0, joaat("ng_tab"), "A", True, "a")]), [joaat("ng_tab")])),
+                       ("a borrowed list's key", lambda: f(gt_of([one]), [0xC0DE0001])),
+                       ("an option key that is a title's", lambda: f(gt_of([one], {0xC0DE0001: "Low"}), [])),
+                       ("an option key 0", lambda: f(gt_of([one], {0: "Low"}), [])),
+                       ("a key above u32", lambda: f(gt_of([(1, 0, 1 << 32, "A", True, "a")]), [])),
+                       ("a row twice", lambda: f(gt_of([one, (1, 1, 0xC0DE0002, "B", True, "b")]), [])),
+                       ("a row without proven", lambda: f(gt_of([(1, 0, 0xC0DE0001, "A", None, "a")]), [])),
+                       ("an empty option name", lambda: f(gt_of([one], {0xC0DE0002: ""}), []))):
+        expect(refused(call), f"graphics titles: refused: {what}")
+    expect(not refused(lambda: f(gt, sorted(ng))), "graphics titles: the real table taken")
+    # the whole build refuses a title key in the menu block's run, or one of NG's own
+    if all(shutil.which(t) for t in ("clang", "ld.lld", "llvm-objcopy", "llvm-nm")):
+        for what, key in (("in the menu block's run", joaat(game["MENU_KEY_SEED"]) + 3), ("NG's own", joaat("ng_tab"))):
+            with tempfile.TemporaryDirectory() as d:
+                for name in ("gametab.py", "gametab_vipatch.py", "gametab_caves.S", "graphics_titles.py"):
+                    shutil.copy(os.path.join(gamedir, name), d)
+                with open(os.path.join(d, "graphics_titles.py"), "a") as fh:
+                    fh.write(f"\nGRAPHICS_TITLES = GRAPHICS_TITLES + [(None, 99, {key:#x}, 'X', False, None)]\n")
+                expect(refused(lambda: tool["build"](table, d)), f"graphics titles: the build refuses a key {what}")
+    # the table is the report's (work/reports/graphics-titles.json, outside the tree)
+    jp = os.environ.get("GRAPHICS_TITLES_JSON")
+    if jp:
+        import json
+        J = json.load(open(jp))
+        want = [(None if j["hidden"] else j["order"] + 1, j["pool_slot"], int(j["title_key"], 16), j["title"], j["proven"],
+                 j["member_name"]) for j in J]
+        expect(want == [tuple(r) for r in G], "graphics titles: the table is the JSON's, row by row")
+        print(f"note: graphics titles checked against {os.path.basename(jp)} ({len(J)} rows)")
+
+
+def check_order(table, rows, want_rows, consts, game):
+    """the rows in the order of switches.def's NG_MENU lines, each under the NG_SECTION line above it; the first
+    BASE_ROWS in the game's image, the rest in the menu block"""
+    lines, section = [], None
+    for ln in open(table):
+        m = re.match(r'NG_SECTION\(\s*(\w+)\s*,\s*"([^"]*)"', ln)
+        if m:
+            section = (m.group(1), m.group(2))
+        m = re.match(r"NG_MENU\(\s*(\w+)", ln)
+        if m:
+            lines.append((m.group(1), section))
+    debug = set(re.findall(r"NG_SWITCH\(\s*(\w+)\s*,\s*DEBUG", open(table).read()))
+    lines = [(nm, sec) for nm, sec in lines if nm not in debug]
+    expect([r["name"] for r in want_rows] == [nm for nm, _ in lines], "rows in NG_MENU line order (no sort by class)")
+    expect([tuple(r["section"]) for r in want_rows] == [sec for _, sec in lines], "each row under its NG_SECTION")
+    nb = consts["rows_base"]
+    expect(nb == game["BASE_ROWS"] == 20 and len(rows) > nb, "the first 20 rows in the image, more in the block")
+    expect([r["space"] for r in rows] == [0] * nb + [1] * (len(rows) - nb), "image rows first, then the block's")
+    expect(consts["sections"] == len({sec for _, sec in lines}), "sections counted")
+    expect(len(rows) + consts["sections"] <= consts["page_rows_max"] == game["PAGE_ROWS_MAX"], "the page cap")
+    # the owner's list: a Preset row first, the sections of ps5-mvfg's overlay
+    expect(want_rows[0]["name"] == "preset" and (want_rows[0]["min"], want_rows[0]["max"]) == (0, 4) and
+           want_rows[0]["desc"].endswith("0 = None, 1 = Auto, 2 = Quality, 3 = Balanced, 4 = Performance."),
+           "Preset row first, with its five names")
+    expect(want_rows[0]["section"] == ["fg", "Frame Generation"], "the first section")
+    # the base rows are the ones a refused block leaves: every section of them whole
+    base_secs = {r["section"][0] for r in want_rows[:nb]}
+    expect(not base_secs & {r["section"][0] for r in want_rows[nb:]}, "no section split between the image and the block")
+
+
+def check_menu_block(tool, consts, menu_chunks, rows, want_rows, text_of, sections, game, vi, page, fields_at, mem):
+    """the block written at a made-up address: its head, values, row blocks, records and text objects as the game and
+    the text piece read them"""
+    nb, m = consts["rows_base"], len(rows) - consts["rows_base"]
+    MB = 0x7_1234_0000  # a made-up block address, aligned as the system gives it
+    RG = 0x2000_0000  # where the test's memory holds it (the image is at its offsets, past them nothing)
+    D = MB - RG  # a real address in the block minus D is where the test holds it
+    expect(MB % 0x20000 == 0, "made-up block aligned")
+    expect(consts["menu_bytes"] == game["MENU_BYTES"] == 0x20000 and consts["menu_content"] <= game["MENU_CONTENT_MAX"],
+           "block size")
+    expect(sum(c["bytes"] for c in menu_chunks) == consts["menu_content"] and
+           [c["at"] for c in menu_chunks] == list(range(0, consts["menu_content"], 4096)), "block pieces cover its content")
+    expect(all(c["kind"] == "MENU" and c["route"] == "OWN_TAB" and c["was"] is None and not c["cptrs"] and not c["rels"]
+               for c in menu_chunks), "block pieces: menu kind, own tab, no code pointers")
+    for c in menu_chunks:
+        b = bytearray(c["now"])
+        for p in c["ptrs"]:
+            struct.pack_into("<Q", b, p, struct.unpack_from("<Q", b, p)[0] + BASE)
+        for p in c["mptrs"]:
+            struct.pack_into("<Q", b, p, struct.unpack_from("<Q", b, p)[0] + MB)
+        mem.put(RG + c["at"], bytes(b))
+    head = mem.rd(RG, 0x40)
+    expect(head[:8] == b"FGNGMEN1", "block magic")
+    content, mrows, k0, keys, mvalues, mblocks, mrecs, mobjects, mstrings = struct.unpack_from("<9I", head, 8)
+    expect((content, mrows, k0, keys) == (consts["menu_content"], m, consts["menu_key0"], consts["menu_keys"]) and
+           keys == 2 * m and k0 == tool["joaat"](game["MENU_KEY_SEED"]), "block head")
+    expect(mvalues == 0x40 and mblocks >= mvalues + 4 * m and mblocks % 8 == 0 and mrecs == mblocks + vi["BLOCK_BYTES"] * m
+           and mobjects == mrecs + vi["ROWREC_BYTES"] * m and mstrings == mobjects + 16 * keys and
+           mobjects == consts["menu_objects"] and mstrings < content, "block layout")
+    expect(mem.rd(RG + mvalues, 4 * m) == bytes(4 * m), "the values start 0 (the loader writes them from the settings)")
+    expect(all(rows[nb + j]["word"] == mvalues + 4 * j for j in range(m)), "each block row's word in the block")
+    got = read_tab(mem, D, [RG + mblocks + vi["BLOCK_BYTES"] * j for j in range(m)], fields_at, vi, game, gbase=BASE)
+    sec_index = {sid: i for i, (sid, _) in enumerate(sections)}
+    joaat = tool["joaat"]
+    for j, (r, row, w) in enumerate(zip(got, rows[nb:], want_rows[nb:])):
+        expect(r["value"] == RG + row["word"], f"{row['name']}: block row's value word")
+        expect(r["name"] == joaat(f"ng_row_{row['name']}") and r["page"] == page, f"{row['name']}: member name and page")
+        expect((r["title"], r["desc"]) == (k0 + 2 * j, k0 + 2 * j + 1), f"{row['name']}: its keys in the run")
+        expect(r["section"] == joaat(f"ng_sec_{w['section'][0]}") and
+               r["section_order"] == game["SECTION_ORDER_FIRST"] - sec_index[w["section"][0]], f"{row['name']}: section")
+        # the text piece: key - K0 < 2m, object at MENU + M_OBJECTS + 16 (key - K0); entry 2 of its table hands over
+        for key, want in ((r["title"], w["label"]), (r["desc"], w["desc"])):
+            o = RG + mobjects + 16 * (key - k0)
+            expect(mem.q(o) == mem.q(consts["objects_at"]) and mem.cstr(mem.q(o + 8) - D) == want and
+                   MB + mstrings <= mem.q(o + 8) < MB + content, f"{row['name']}: text {key:#x}")
+            expect(key not in text_of, f"{row['name']}: block key {key:#x} is no image key")
+    return got
+
+
+def check_refusals(tool, table, gamedir, game):
+    """what the generator refuses: the page cap, the key run, a rip-relative block operand, broken sections"""
+    sw, menus = tool["read_table"](table)
+    rows = tool["rows_of"](sw, menus, game)
+    image_keys = [tool["text_key"](x) for x, _ in tool["texts_of"](rows, game)]
+    expect(len(tool["menu_texts_of"](rows, game, image_keys)) == 2 * (len(rows) - game["BASE_ROWS"]), "the run's keys")
+    k0 = tool["joaat"](game["MENU_KEY_SEED"])
+    expect(refused(lambda: tool["menu_texts_of"](rows, game, image_keys + [k0 + 5])), "a run meeting an image key")
+    for top, what in ((0xFFFFFFF0, "a run that wraps past 0xffffffff"), (0, "a run that holds key 0")):
+        g = tool["menu_texts_of"].__globals__  # the seed's joaat made to be `top`
+        was = g["joaat"]
+        g["joaat"] = lambda x, top=top: top if x == "wrap-seed" else was(x)
+        try:
+            expect(refused(lambda: tool["menu_texts_of"](rows, dict(game, MENU_KEY_SEED="wrap-seed"), image_keys)), what)
+        finally:
+            g["joaat"] = was
+    with tempfile.TemporaryDirectory() as d:
+        def gen(text, g=None):
+            p = os.path.join(d, "s.def")
+            open(p, "w").write(text)
+            gd = gamedir
+            if g:  # the game's numbers changed: a copy of the game directory with them
+                gd = os.path.join(d, "g")
+                shutil.rmtree(gd, ignore_errors=True)
+                shutil.copytree(gamedir, gd)
+                with open(os.path.join(gd, "gametab.py"), "a") as f:
+                    f.write("\n" + g + "\n")
+            return lambda: tool["build"](p, gd)
+        base = open(table).read()
+        expect(not refused(gen(base)), "the real table builds")
+        one = "NG_SWITCH(z{i}, USER, 0, 0, 1, 0, \"z\")\n"
+        many = "".join(one.format(i=i) for i in range(30)) + "NG_SECTION(zz, \"Z\")\n" + \
+            "".join(f'NG_MENU(z{i}, "Z{i}", "Z.", "", LIVE)\n' for i in range(30))
+        expect(refused(gen(base + many)), f"rows and headers past PAGE_ROWS_MAX ({game['PAGE_ROWS_MAX']})")
+        expect(refused(gen(base + one.format(i=99) + 'NG_SECTION(zz, "Z")\nNG_SECTION(zy, "Y")\nNG_MENU(z99, "Z", "Z.", "", LIVE)\n')),
+               "an empty section")
+        expect(refused(gen(base + one.format(i=99) + 'NG_SECTION(fg, "Again")\nNG_MENU(z99, "Z", "Z.", "", LIVE)\n')),
+               "a section id twice")
+        expect(refused(gen(base + 'NG_MENU(fov, "Again", "Z.", "", LIVE)\n')), "a row twice")
+        nosec = re.sub(r"^NG_SECTION\(.*\n", "", base, flags=re.M)
+        expect(refused(gen(nosec)), "a row with no section above it")
+        expect(refused(gen(base, "BORROW_ROWS = ['vi_ultrawide']")), "a block row on a borrowed list")
+        expect(refused(gen(base, "BASE_ROWS = 0")), "no row in the image")
+    with tempfile.TemporaryDirectory() as d:
+        caves = open(os.path.join(gamedir, "gametab_caves.S")).read()
+        bad = caves.replace("mov     r10, qword ptr [rip + MENU]", "mov     r10, qword ptr [rip + M_OBJECTS]", 1)
+        expect(bad != caves, "the text piece's MENU load found")
+        gd = os.path.join(d, "g")
+        shutil.copytree(gamedir, gd)
+        open(os.path.join(gd, "gametab_caves.S"), "w").write(bad)
+        if all(shutil.which(t) for t in ("clang", "ld.lld", "llvm-objcopy", "llvm-nm")):
+            expect(refused(lambda: tool["build"](table, gd)), "a block offset read rip-relative")
 
 
 # made-up game lists (BORROWED_LISTS is filled only from the console's probe): ids and keys no game has
@@ -458,14 +868,15 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     expect(len(set(game["LISTS_TAKEN"])) == len(game["LISTS_TAKEN"]) == 59 and
            {0x471B54F1, 0x0D2A5170, 0xC5D95202, 0x74E0EBE7, 0xA24F3F28, 0x5921450D} <= set(game["LISTS_TAKEN"]),
            "LISTS_TAKEN: every list id the game's rows name, the toggle, slider and Graphics lists among them")
-    every = [s["name"] for s in sw if s["name"] in menus and menus[s["name"]]["values"]]
-    game = dict(game, BORROW_ROWS=every)  # from here on every named row may take a list
+    image = {r["name"] for r in plain[:game["BASE_ROWS"]]}  # a Stepper row is one of the image's
+    every = [s["name"] for s in sw if s["name"] in menus and menus[s["name"]]["values"] and s["name"] in image]
+    game = dict(game, BORROW_ROWS=every)  # from here on every named row of the image may take a list
     g = dict(game, BORROWED_LISTS=FAKE_LISTS)
     rows = tool["rows_of"](sw, menus, g)
     by = {r["name"]: r for r in rows}
     was = {r["name"]: r for r in tool["rows_of"](sw, menus, dict(game, BORROWED_LISTS={}))}
-    # each named row takes the lowest list of its exact count that no row before it took; USER rows first
-    want = {"generator": FAKE3, "mode": FAKE4, "upscaler": FAKE5A, "fov": FAKE5B}
+    # each named row takes the lowest list of its exact count that no row before it took, in the page's order
+    want = {"preset": FAKE5A, "mode": FAKE4, "generator": FAKE3, "upscaler": FAKE5B}
     for name, r in by.items():
         lid = want.get(name, 0)
         expect(r["list"] == lid and (r["kind"] == "stepper") == bool(lid), f"made-up lists: {name} on {lid:#x}")
@@ -478,7 +889,8 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
         else:
             expect(r == was[name], f"made-up lists: {name} as without lists")
     expect(by["generator"]["options"] == list(zip(FAKE_LISTS[FAKE3], ["MOTION", "FSR3", "LSFG"])), "made-up lists: generator's names")
-    expect(by["fov"]["values"] == was["fov"]["values"] and by["fov"]["values"][0] == 0, "made-up lists: fov keeps its values")
+    expect(by["preset"]["options"] == list(zip(FAKE_LISTS[FAKE5A], ["None", "Auto", "Quality", "Balanced", "Performance"])),
+           "made-up lists: preset's names")
     expect(by["fps_counter"]["kind"] == "slider" and by["scenes"]["kind"] == "slider", "made-up lists: one row per list")
     texts = tool["texts_of"](rows, g)
     for name in want:
@@ -514,7 +926,7 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
             f.write(f"\nBORROWED_LISTS = {FAKE_LISTS!r}\nBORROW_ROWS = {every!r}\n")
         m = tool["build"](table, d)
         tool["emit"](m, os.path.join(d, "g.c"), d)
-        _, crows, consts, _, _ = parse_c(os.path.join(d, "g.c"))
+        _, crows, consts, _, _, _ = parse_c(os.path.join(d, "g.c"))
         with open(os.path.join(d, "gametab.py"), "a") as f:
             f.write("\nBORROW_ROWS = ['generator', 'enabled']\n")
         expect(refused(lambda: tool["build"](table, d)), "refused: BORROW_ROWS naming a row without named values")
@@ -522,13 +934,15 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     for c in m["chunks"]:
         if c["kind"] in ("DATA", "VALUES"):
             mem.put(c["at"], c["now"])
-    # the game's reading of the rows (pointers here are offsets: base 0)
-    got = read_tab(mem, 0, [m["blocks"] + vi["BLOCK_BYTES"] * i for i in range(len(m["rows"]))], m["at"]["fields"], vi, game)
-    expect([r["list"] for r in got] == [want.get(r["name"], 0) for r in m["rows"]], "build with made-up lists: read as the game")
+    # the game's reading of the image's rows (pointers here are offsets: base 0); the block's never take a list
+    nb = m["base"]
+    got = read_tab(mem, 0, [m["blocks"] + vi["BLOCK_BYTES"] * i for i in range(nb)], m["at"]["fields"], vi, game)
+    expect([r["list"] for r in got] == [want.get(r["name"], 0) for r in m["rows"][:nb]], "build with made-up lists: read as the game")
+    expect(not any(r["list"] for r in m["rows"][nb:]) and not any(r["list"] for r in crows[nb:]), "no block row on a list")
     R = vi["ROWREC"]
-    keys = [mem.u32(m["at"]["keys"] + 4 * i) for i in range(len(m["texts"]))]
+    keys = [mem.u32(m["at"]["keys"] + 4 * i) for i in range(len(m["table"]))]
     text = {k: mem.cstr(mem.q(m["at"]["objects"] + 16 * i + 8)) for i, k in enumerate(keys)}
-    for i, r in enumerate(m["rows"]):
+    for i, r in enumerate(m["rows"][:nb]):
         rec = m["at"][f"rec{i}"]
         lid = want.get(r["name"], 0)
         words = [mem.u32(rec + o) for o in (R["kind"], game["STEPPER_LIST"], R["min"], R["max"], R["step"],
@@ -545,7 +959,8 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
                    f"build with made-up lists: {r['name']}: no list")
         expect(mem.u32(rec + R["desc"]) == joaat(f"ng_{r['name']}_desc") and text.get(joaat(f"ng_{r['name']}_desc")) == r["desc"],
                f"build with made-up lists: {r['name']}: its description")
-    expect(consts["list_texts"] == 17 and consts["texts"] == len(m["texts"]), "build with made-up lists: the option texts counted")
+    expect(consts["list_texts"] == 17 and consts["texts"] == len(m["table"]) == len(m["texts"]) + len(m["gtexts"]),
+           "build with made-up lists: the option texts counted")
 
 
 # DERIVED FROM VI-Patch by ZiZc3 (src/patches.h, array g_names; no licence file): the check below reads VI-Patch's own

@@ -10,7 +10,7 @@ There are three kinds:
 | Kind | Where | Who decides |
 |---|---|---|
 | NG's table | `games/gta6/patches_gen.c` (`tools/gen_patches.py`, from ps5-mvfg) | NG's settings: `upscaler`, `graphics`, `shadows`, `weather`, `fov`, `game_fps`, `no_blur`, `skip_intro`; the close game fix is always on (`games/gta6/patches.c`) |
-| The optional table | `games/gta6/patches_vipatch.c` (`tools/gen_vipatch.py`, from VI-Patch) | one line each in `settings.txt`: `patch_<id>=1` |
+| The optional table | `games/gta6/patches_vipatch.c` (`tools/gen_vipatch.py`, from VI-Patch) | the settings `vi_*` and `weather=3` (rows in the pause menu), or the older lines `patch_<id>=1` in `settings.txt` |
 | Made at the start | `games/gta6/patches.c` | the setting `render` |
 
 The folder `/data/ps5-fg-ng/patches/` (`xml_patches`) is for your own XML patches only. VI-Patch's patches do not
@@ -18,16 +18,50 @@ need its XML: the ones NG can carry are built in.
 
 ## The optional patches (VI-Patch)
 
-Each one is off unless `settings.txt` has its line, read at the game's start:
+Each one is off unless a setting or a line turns it on, read at the game's start. The settings `vi_*` are rows of
+the pause menu (FGNG Settings > More Game Patches) and lines of `settings.txt`; `weather=3` is Weather fix Classic
+(Game Patches > Weather):
+
+```
+vi_no_camera_shake=1
+vi_ultrawide=2
+weather=3
+```
+
+| Setting | Values | The patch it turns on |
+|---|---|---|
+| `vi_no_bloom` | 0, 1 | `vi-no-bloom` |
+| `vi_no_lens_flare` | 0, 1 | `vi-no-lens-flare` |
+| `vi_no_camera_shake` | 0, 1 | `vi-no-camera-shake` |
+| `vi_no_vignette` | 0, 1 | `vi-no-vignette` |
+| `vi_no_dark_edges` | 0, 1 | `vi-no-dark-edges` |
+| `vi_no_dof` | 0, 1 | `vi-no-depth-of-field` |
+| `vi_no_motion_blur` | 0, 1 | `vi-no-motion-blur` |
+| `vi_ultrawide` | 0, 1 = 21:9, 2 = 32:9 | `vi-ultrawide-21-9`, `vi-ultrawide-32-9` |
+| `vi_720p` | 0, 1 | `vi-720p` |
+| `vi_uncensored` | 0, 1 | `vi-uncensored` |
+| `vi_gore` | 0, 1 | `vi-gore-dead-bodies` |
+| `vi_dismember` | 0, 1 = 25 %, 2 = 50 %, 3 = 100 % | `vi-dismemberment-25`, `-50`, `-100` |
+| `vi_explosion_dismember` | 0, 1 | `vi-explosion-dismemberment` |
+| `vi_no_criminal_profile` | 0, 1 | `vi-no-criminal-profile` |
+| `weather` | 3 | `vi-weather-fix-classic` |
+
+The map is `games/gta6/patches.c` (`switches`, and the rule for `weather`). `vi-1080p` has no setting: NG's
+`render=30` is the same size.
+
+The older lines still work:
 
 ```
 patch_vi-no-camera-shake=1
 patch_vi-no-bloom=1
 ```
 
-`patch_<id>=0` or no line is off. A line for a patch of NG's table changes nothing (NG's settings decide those);
-`patches.txt` says so, and lists every optional patch with the line that turns it on. None of them has a row in the
-pause menu (its rows are full).
+`patch_<id>=0` or no line is off. While `settings.txt` has no line for the patch's setting and the setting is 0, the
+line `patch_<id>=1` decides, and the loader shows it in the setting's row (the first such patch of the setting, in
+the order of the table above). Once the file has a line for the setting, or the setting is not 0, the setting
+decides and `patches.txt` says the older line changes nothing. A line for a patch of NG's table changes nothing
+either (NG's settings decide those); `patches.txt` says so, and lists every optional patch with the line that turns
+it on.
 
 | Line | VI-Patch's name | By | Goes with |
 |---|---|---|---|
@@ -79,7 +113,7 @@ field of view (its FOV group) is NG's `fov-*` without the value word NG sets.
 | Mandy replaces Lucia, Vicky replaces Lucia | their code goes at `0x8f69700` and `0x8f69b80`, inside NG's launch and flip stretch (the dump holds NG's code there) | their code (about 1.6 KiB) moved to free padding with every relative address fixed |
 | 120 Hz (payload only) | swaps the game's video-out import while the game is frozen; NG asks for 120 Hz itself (`mode`) | nothing |
 | Custom radio (payload only) | a station of its own: code in memory the payload maps, a player process, the radio wheel's names written while the game runs | NG's loader running a player and writing the wheel at run time |
-| Unlock hidden settings, VI-PATCH tab (payload only) | VI-Patch's own menu: rows NG has no room for (the 21 rows of game memory proven free are FGNG's) | room for rows (`docs/ARCHITECTURE.md`, the pause-menu tab) |
+| Unlock hidden settings, VI-PATCH tab (payload only) | VI-Patch's own menu, which takes the same hook sites as FGNG's tab; its patches are rows of FGNG Settings > More Game Patches instead | nothing: the rows are FGNG's |
 | Third person FOV row, First Person FOV row, Weather / Time / Season rows, Dismemberment slider, Color filter (payload only) | each is a row of VI-Patch's tab whose value the payload reads and writes while the game runs | the rows, and a loader tick per row |
 
 Eizovoid's own patches (github.com/Eizovoid/gta-vi-ps5-patches) are not in the tree NG was made from; VI-Patch

@@ -73,6 +73,16 @@ struct ng_patch_plan {
     char summary[256];              /* one line: console, upscaler, graphics */
 };
 
+/* A setting that turns optional patches on, one patch per value (games/<name>/patches.c): the switch at `offset` with
+ * value `value` wants the optional patch `id`. The setting decides its patches when settings.txt has a line for it or
+ * its value is not 0; else the older lines patch_<id>=1 of its patches still decide (loader/patch.c) */
+struct ng_patch_switch {
+    const char *name;   /* the switch, as in settings.txt */
+    uint16_t offset;    /* of the switch in struct ng_cfg */
+    int32_t value;
+    const char *id;
+};
+
 struct ng_patch_set {
     const char *title_id, *version; /* the same as the game's struct ng_game */
     const struct ng_patch_def *patch;
@@ -85,6 +95,8 @@ struct ng_patch_set {
     unsigned opt_count;
     const struct ng_patch_need *need;
     unsigned need_count;
+    const struct ng_patch_switch *sw; /* the settings for optional patches (their rows in the game's menu) */
+    unsigned sw_count;
 
     /* players' XML patches (the PS Patch System's format) */
     uint32_t xml_base;               /* an XML address is the offset plus this */

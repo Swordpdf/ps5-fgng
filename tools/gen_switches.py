@@ -11,6 +11,7 @@ constant there too, so the shader compiler removes the code behind it.
 import re
 import sys
 
+SECTION = re.compile(r'^NG_SECTION\(\s*(\w+)\s*,\s*"([^"]*)"\s*\)\s*$')
 MENU = re.compile(r'^NG_MENU\(\s*(\w+)\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*(LIVE|START)\s*\)\s*$')
 ROW = re.compile(
     r'^NG_SWITCH\(\s*(\w+)\s*,\s*(USER|TUNE|DEBUG)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*([01])\s*,\s*"([^"]*)"\s*\)\s*$'
@@ -19,12 +20,18 @@ ROW = re.compile(
 
 def read(path):
     rows = []
+    section = ""
     for number, line in enumerate(open(path, encoding="utf-8"), 1):
+        if line.startswith("NG_SECTION("):  # the section header the rows below it go under
+            m = SECTION.match(line.rstrip("\n"))
+            section = m.group(2) if m else ""
+            continue
         if line.startswith("NG_MENU("):  # the switch's row in the game's menu (tools/gen_gametab.py checks it fully)
             m = MENU.match(line.rstrip("\n"))
             row = [r for r in rows if m and r["name"] == m.group(1)]
             if row:
-                row[0]["menu"] = m.group(2) + (" (next start)" if m.group(5) == "START" else "")
+                row[0]["menu"] = (section + " > " if section else "") + m.group(2) + \
+                    (" (next start)" if m.group(5) == "START" else "")
             continue
         if not line.startswith("NG_SWITCH("):
             continue
@@ -62,9 +69,12 @@ def docs(rows):
            "The settings file is `/data/ps5-fg-ng/settings.txt`: one `name=value` per line, `#` starts a comment.",
            "A name that is missing (or behind a `#`) keeps its default, or the value `preset` gives it. A line written in",
            "the file wins over the preset. The loader writes the file at its first run, every line active. The column",
-           "\"Pause menu\" names the setting's row in the game's own Settings menu (pause menu > Settings > FGNG); a row",
-           "changed there writes the same file, and an edit of the file shows in the row. A setting without a row is set",
-           "in the file only. A change in the game's menu takes effect about a second after the row is stepped, without a button.", ""]
+           "\"Pause menu\" names the setting's row in the game's own Settings menu (pause menu > Settings > FGNG Settings,",
+           "as section > row); a row changed there writes the same file, and an edit of the file shows in the row. A",
+           "setting without a row is set in the file only. A change in the game's menu takes effect about a second after the",
+           "row is stepped, without a button. The rows of the sections Game Patches, More Game Patches and Tools need NG's",
+           "menu block (status.txt `game_menu_block=`); without it the tab shows the rows before them. The second tab",
+           "FGNG Graphics, with the game's own Graphics page, is always there while NG runs (`game_menu_graphics=`).", ""]
     for cls in ("USER", "TUNE", "DEBUG"):
         part = [r for r in rows if r["cls"] == cls]
         if not part:

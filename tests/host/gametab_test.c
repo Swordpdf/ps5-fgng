@@ -3,7 +3,10 @@
  * padding has room and leaves NG's own two pieces their places, the texts are there before anything can ask for
  * them, the rows start with the settings, nothing is read from them before the game built FGNG's page or right after
  * it built it again, a row changed in the menu reaches the settings and settings.txt (other lines kept), a change of
- * settings.txt reaches the row, and every refusal leaves the game as it was. SPDX-License-Identifier: GPL-3.0-or-later
+ * settings.txt reaches the row, and every refusal leaves the game as it was. NG's menu block (the rows past the image's):
+ * asked for at the launch, checked all zero, filled and read back, and only then, with the Settings menu closed and the
+ * pool large enough, the code's word MENU written, last; every refusal leaves MENU 0 and the image's rows working; a
+ * later run takes the block over only as this build would write it. SPDX-License-Identifier: GPL-3.0-or-later
  *
  *   gametab_test <scratch dir>
  */
@@ -12,6 +15,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "../../common/ng_launch.h"
 #include "../../common/ng_switch.h"
 #include "../../loader/gametab.h"
 #include "../../loader/patch.h"
@@ -44,12 +48,45 @@ static int empty_reads; /* a game whose memory is going: a read says done and le
 static unsigned empty_after; /* not 0: the reads come back empty from this many reads on (the game goes mid-poll) */
 static unsigned reads, writes; /* every read and every write that was done */
 
+/* NG's menu block, as the launch blob takes it: a region of its own outside the game's image */
+#define MB_AT 0x900000000ull
+#define MB_BYTES 0x20000u
+static uint8_t blk[MB_BYTES];
+static int blk_on;        /* the region exists */
+static int blk_lie;       /* once the block was written, its reads come back with a byte changed (a write that did not
+                           * stick) */
+static int blk_written;
+/* the reads and writes of the block and of the word MENU, in order, while `logging` */
+struct ev {
+    char op;
+    uint64_t at;
+    uint32_t n;
+};
+static struct ev evs[256];
+static unsigned nev, logging;
+
+static void note(char op, uint64_t at, size_t n)
+{
+    if (logging && nev < sizeof evs / sizeof evs[0] &&
+        ((at >= MB_AT && at < MB_AT + MB_BYTES) || at == GAME_BASE + ng_gametab_gta6.menu_word_at))
+        evs[nev++] = (struct ev){ op, at, (uint32_t)n };
+}
+
 static int rd(pid_t pid, uint64_t at, void *buf, size_t n)
 {
     (void)pid;
     reads++;
     if (empty_after && !--empty_after)
         empty_reads = 1;
+    note('r', at, n);
+    if (blk_on && at >= MB_AT && at - MB_AT + n <= MB_BYTES) {
+        if (!empty_reads) {
+            memcpy(buf, blk + (at - MB_AT), n);
+            if (blk_lie && blk_written)
+                ((uint8_t *)buf)[n - 1] ^= 0x40;
+        }
+        return 0;
+    }
     if (at < GAME_BASE || at - GAME_BASE + n > mem_bytes)
         return -1;
     if (!empty_reads)
@@ -60,6 +97,13 @@ static int rd(pid_t pid, uint64_t at, void *buf, size_t n)
 static int wr(pid_t pid, uint64_t at, const void *buf, size_t n)
 {
     (void)pid;
+    note('w', at, n);
+    if (blk_on && at >= MB_AT && at - MB_AT + n <= MB_BYTES) {
+        memcpy(blk + (at - MB_AT), buf, n);
+        blk_written = 1;
+        writes++;
+        return 0;
+    }
     if (at < GAME_BASE || at - GAME_BASE + n > mem_bytes)
         return -1;
     const uint32_t off = (uint32_t)(at - GAME_BASE);
@@ -84,10 +128,20 @@ static const struct ng_gametab_chunk *chunk_at(uint32_t at)
     return NULL;
 }
 
-/* the game as it ships, with NG's launch piece in the padding as the launch leaves it before the rows */
+static struct ng_launch *launch_block(void)
+{
+    return (struct ng_launch *)(mem + G->shared_at + NG_LAUNCH_OFFSET);
+}
+
+/* the game as it ships, with NG's launch piece in the padding as the launch leaves it before the rows, and NG's launch
+ * block as inject.c writes it just before the rows (NG takes its own blocks at this start) */
 static void fresh_game(void)
 {
     memset(mem, 0, mem_bytes);
+    memset(blk, 0, sizeof blk);
+    blk_on = blk_lie = blk_written = 0;
+    const struct ng_launch l = { .magic = NG_LAUNCH_MAGIC, .blocks_want = 6 };
+    memcpy(launch_block(), &l, sizeof l);
     for (unsigned i = 0; i < T->chunks; i++)
         if (T->chunk[i].was)
             memcpy(mem + T->chunk[i].at, T->chunk[i].was, T->chunk[i].bytes);
@@ -119,18 +173,24 @@ static const struct ng_gametab_row *row(const char *name)
     return &T->row[0];
 }
 
+/* a row's value word: in the game's image, or in NG's menu block */
+static uint8_t *word_at(const struct ng_gametab_row *r)
+{
+    return r->space ? blk + r->word : mem + r->word;
+}
+
 static uint32_t word(const char *name)
 {
     const struct ng_gametab_row *r = row(name);
     uint32_t w = 0;
-    memcpy(&w, mem + r->word, r->bytes);
+    memcpy(&w, word_at(r), r->bytes);
     return w;
 }
 
 static void set_word(const char *name, uint32_t w)
 {
     const struct ng_gametab_row *r = row(name);
-    memcpy(mem + r->word, &w, r->bytes);
+    memcpy(word_at(r), &w, r->bytes);
 }
 
 static uint64_t q(uint64_t at)
@@ -327,6 +387,37 @@ static void no_pool(void)
     memset(mem + POOL_AT, 0, 0x30);
 }
 
+/* the code's word MENU */
+static uint64_t menu_word(void)
+{
+    return q(GAME_BASE + T->menu_word_at);
+}
+
+/* the launch blob at the game's first register call (core/regstub.c menu()): with the block asked for, the system's
+ * answer rc (0: the block at `at`) */
+static void blob_takes(int32_t rc, uint64_t at)
+{
+    struct ng_launch *l = launch_block();
+    if (!l->menu_bytes)
+        return;
+    if (!rc) {
+        l->menu_at = at;
+        blk_on = at == MB_AT;
+    }
+    l->menu_rc = rc;
+    l->menu_taken = 1;
+}
+
+/* the block taken, filled and published with a pool of 80 rows, the Settings menu closed; then no pool again */
+static void menu_live(void)
+{
+    blob_takes(0, MB_AT);
+    pool(80, 0, 0x90, 0x1ffff);
+    ng_gametab_poll();
+    no_pool();
+    EXPECT(menu_word() == MB_AT);
+}
+
 static void happy_path(void)
 {
     struct ng_cfg cfg;
@@ -350,26 +441,39 @@ static void happy_path(void)
     EXPECT(stub1 == stub0 && apply1 == apply0);
     EXPECT(at + T->code_bytes <= stub0 || at >= stub0 + STUB_BYTES);
     EXPECT(at + T->code_bytes <= apply0 || at >= apply0 + APPLY_BYTES);
+    /* the menu block asked for in the launch block; taken by the blob, filled and published */
+    EXPECT(launch_block()->menu_bytes == T->menu_bytes && menu_word() == 0);
+    menu_live();
 
-    /* the texts are in before anything can ask: tabs, section, every row's title and description, as NG's objects */
-    const uint64_t tab = text_object(joaat("ng_tab")), sec = text_object(joaat("ng_sec_fgng"));
+    /* the texts are in before anything can ask: tabs, sections, every image row's title and description, as NG's
+     * objects */
+    const uint64_t tab = text_object(joaat("ng_tab")), sec = text_object(joaat("ng_sec_fg"));
     EXPECT(tab && sec && text_object(joaat("ng_sharpen")) && text_object(joaat("ng_sharpen_desc")) && !text_object(0x12345678));
-    EXPECT(tab && !strcmp((const char *)mem + (q(tab + 8) - GAME_BASE), "FGNG"));
-    EXPECT(sec && !strcmp((const char *)mem + (q(sec + 8) - GAME_BASE), "FGNG Settings"));
+    EXPECT(tab && !strcmp((const char *)mem + (q(tab + 8) - GAME_BASE), "FGNG Settings"));
+    EXPECT(sec && !strcmp((const char *)mem + (q(sec + 8) - GAME_BASE), "Frame Generation"));
+    EXPECT(!text_object(joaat("ng_fov")) && !text_object(T->menu_key0)); /* the block's rows: their texts are in the block */
     const uint64_t tab2 = text_object(joaat("ng_tab_graphics")); /* the second tab's title, there before it is turned on */
     EXPECT(tab2 && !strcmp((const char *)mem + (q(tab2 + 8) - GAME_BASE), "FGNG Graphics"));
     unsigned options = 0; /* a row on a borrowed list has a text for each option, under the list's own keys */
     for (unsigned i = 0; i < T->rows; i++)
         options += T->row[i].list ? (unsigned)(T->row[i].max - T->row[i].min + 1) : 0;
-    EXPECT(T->list_texts == options && T->texts == 3 + 2 * T->rows + options);
+    EXPECT(T->list_texts == options && T->texts == 2 + T->sections + 2 * T->rows_base + options + T->graphics_texts);
+    /* the second tab's row titles (games/gta6/graphics_titles.py): the game's PS5 text data has none for them */
+    const uint64_t g0 = text_object(0x6896DE76), g75 = text_object(0xFB0E70C2);
+    EXPECT(T->graphics_texts == 69 && g0 && g75);
+    EXPECT(g0 && !strcmp((const char *)mem + (q(g0 + 8) - GAME_BASE), "Ambient Lighting Quality"));
+    EXPECT(g75 && !strcmp((const char *)mem + (q(g75 + 8) - GAME_BASE), "V-Sync"));
+    EXPECT(!text_object(0) && !text_object(0x0651DD7E)); /* key 0 and a description key: the game's */
+    for (unsigned i = 1; i < T->texts; i++) /* one list, lowest key first: the text piece bisects it */
+        EXPECT(u32(T->keys_at + 4 * (i - 1)) < u32(T->keys_at + 4 * i));
     for (unsigned i = 0; i < T->texts; i++) { /* each object's table: 8 entries, all NG's code */
         const uint64_t vt = q(GAME_BASE + T->objects_at + 16 * i);
         for (int s = 0; s < 8; s++)
             EXPECT(q(vt + 8 * s) >= GAME_BASE + at && q(vt + 8 * s) < GAME_BASE + at + T->code_bytes);
     }
 
-    /* each row block points at its value word; the rows start with the settings */
-    for (unsigned i = 0; i < T->rows; i++) {
+    /* each image row block points at its value word (the block's: in the block); the rows start with the settings */
+    for (unsigned i = 0; i < T->rows_base; i++) {
         int found = 0;
         for (unsigned c = 0; c < T->chunks; c++)
             for (uint32_t b = T->chunk[c].at; T->chunk[c].kind == NG_GT_DATA && b + 0x68 <= T->chunk[c].at + T->chunk[c].bytes; b += 8)
@@ -449,18 +553,28 @@ static void happy_path(void)
     EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.color == 2 && cfg.queue == 3 && word("color") == 2 && word("queue") == 3);
     EXPECT(file_has(settings, "color=2") && file_has(settings, "queue=3"));
 
-    char status[1024];
+    char status[2048], want[200];
     ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, "game_menu=added: section \"FGNG Settings\" in its own tab \"FGNG\"") &&
-           strstr(status, "page built 2 times") && strstr(status, "4 from the menu"));
+    snprintf(want, sizeof want, "game_menu=added: %u rows in its own tab \"FGNG Settings\" of the game's Settings menu (%u in "
+             "the game's memory, %u in NG's menu block)", T->rows, T->rows_base, T->rows - T->rows_base);
+    EXPECT(strstr(status, want) && strstr(status, "page built 2 times") && strstr(status, "4 from the menu"));
+    snprintf(want, sizeof want, "game_menu_block=live at %#llx: its rows show from the next opening of the Settings menu; "
+             "%u of its %#x bytes filled, %u rows on", MB_AT, T->menu_content, T->menu_bytes, T->rows - T->rows_base);
+    EXPECT(strstr(status, want));
     EXPECT(strstr(status, "game_menu_refused=2 looks the game did not answer as a live one") &&
            strstr(status, " 0 ticks with more than 2 rows") && strstr(status, " 0 menu changes lost"));
     EXPECT(options ? strstr(status, "game_menu_lists=") && !strstr(status, "game_menu_lists=none")
                    : strstr(status, "game_menu_lists=none: named rows show a number") != NULL);
 
-    /* the loader sent again while the game runs: it takes the rows over where they are, writes nothing new */
+    /* the loader sent again while the game runs: it takes the rows over where they are, writes nothing new; the
+     * block's rows too (MENU is the launch block's block and holds what this build writes, the values aside) */
+    writes = 0;
     ng_gametab_attach(G, &io);
-    EXPECT(ng_gametab_added() && ng_gametab_code_at() == at);
+    EXPECT(ng_gametab_added() && ng_gametab_code_at() == at && writes == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_menu_block=live at 0x900000000: taken over from an earlier run of the loader"));
+    cfg.fov = 140; /* a block row still follows settings.txt */
+    EXPECT(ng_gametab_tick(&cfg) == 0 && word("fov") == 4);
     cfg.sharpen = 10;
     EXPECT(ng_gametab_tick(&cfg) == 0 && word("sharpen") == 10);
     set_word("sharpen", 12); /* and a menu change after it still reaches settings.txt */
@@ -551,7 +665,8 @@ static void menu_sync(void)
     mem[TEXT_SITE] = site_was;
     /* ... or the game goes after the poll's first look at the hook: the rows read empty, and so does the hook after
      * them: nothing written */
-    empty_after = 4; /* the counter, the tab counter and the hook read as they are */
+    empty_after = 5; /* the counter, the launch block (the menu block not taken yet), the tab counter and the hook read
+                      * as they are */
     EXPECT(ng_gametab_poll() == NG_GT_POLL_REFUSED && writes == 0 && word("sharpen") == 7);
     empty_reads = 0, empty_after = 0;
     /* the game answers: the rows get the settings */
@@ -615,6 +730,266 @@ static void menu_sync(void)
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, " 1 menu changes lost to a page rebuild") && strstr(status, "page built 2 times"));
     EXPECT(strstr(status, "game_menu_refused=8 looks the game did not answer"));
+}
+
+/* a start for the menu block's cases: the rows in, the block asked for; cfg as given */
+static void menu_start(struct ng_cfg *cfg)
+{
+    fresh_game();
+    no_pool();
+    ng_patch_prepare(cfg, NULL, NULL, NULL, NULL);
+    ng_gametab_prepare(cfg, settings);
+    ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
+    EXPECT(ng_gametab_added());
+}
+
+/* the image's 20 rows work whatever the block did: a change either way reaches the other side */
+static void base_rows_work(struct ng_cfg *cfg)
+{
+    built(1);
+    EXPECT(ng_gametab_tick(cfg) == 0);
+    cfg->sharpen = 33;
+    EXPECT(ng_gametab_tick(cfg) == 0 && word("sharpen") == 33);
+    const int32_t other = !cfg->enabled;
+    set_word("enabled", (uint32_t)other);
+    EXPECT(ng_gametab_tick(cfg) == 0 && ng_gametab_tick(cfg) == 1 && cfg->enabled == other);
+}
+
+/* NG's menu block: the order of its writes, and every way it is refused (MENU stays 0, the image's rows work) */
+static void menu_block(void)
+{
+    struct ng_cfg cfg;
+    char status[2048], want[240];
+    ng_cfg_defaults(&cfg);
+    cfg.fov = 120, cfg.weather = 3, cfg.vi_ultrawide = 2;
+    put_file(settings, "fov=120\nweather=3\nvi_ultrawide=2\n");
+    EXPECT(T->rows_base == 20 && T->rows > T->rows_base && T->rows + T->sections <= T->page_rows_max &&
+           T->menu_bytes == 0x20000 && T->menu_content <= 0x10000 && T->mcalls_at == T->menu_word_at + 8);
+    EXPECT(row("fov")->space == 1 && row("vi_ultrawide")->space == 1 && row("intro")->space == 0 && row("preset")->space == 0);
+
+    /* asked for, the blob not there yet: waiting, MENU 0, the image's rows work */
+    menu_start(&cfg);
+    EXPECT(launch_block()->menu_bytes == T->menu_bytes);
+    pool(80, 0, 0x90, 0x1ffff);
+    EXPECT(ng_gametab_poll() == NG_GT_POLL_SETTINGS && menu_word() == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_menu_block=waiting: asked for at the launch") && strstr(status, "0 of its 22 rows on") &&
+           strstr(status, "game_menu=added: 20 rows in its own tab \"FGNG Settings\"") &&
+           strstr(status, "not shown: see game_menu_block="));
+    base_rows_work(&cfg);
+
+    /* taken: checked all zero, written, read back; MENU waits for the pool; then for the Settings menu to close; then
+     * it is written last */
+    menu_start(&cfg);
+    blob_takes(0, MB_AT);
+    nev = 0, logging = 1;
+    ng_gametab_poll();
+    EXPECT(menu_word() == 0 && !memcmp(blk, "FGNGMEN1", 8));
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_menu_block=filled at 0x900000000; waiting: the game's row pool is not made yet"));
+    pool(80, 7, 0x90, 0x1ffff);
+    ng_gametab_poll();
+    EXPECT(menu_word() == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "waiting for the Settings menu to close (7 rows of the game's row pool in use)"));
+    pool(80, 0, 0x90, 0x1ffff);
+    ng_gametab_poll();
+    logging = 0;
+    EXPECT(menu_word() == MB_AT);
+    {
+        /* every piece: read (all zero) before its write, its write, read back after its write, all before MENU's
+         * write, which is the last write and is read back */
+        unsigned menu_w = ~0u, last_blk_w = 0, pieces_ok = 1;
+        for (unsigned i = 0; i < nev; i++) {
+            if (evs[i].op == 'w' && evs[i].at == GAME_BASE + T->menu_word_at) {
+                EXPECT(menu_w == ~0u);
+                menu_w = i;
+            }
+            if (evs[i].op == 'w' && evs[i].at >= MB_AT)
+                last_blk_w = i;
+        }
+        EXPECT(menu_w != ~0u && last_blk_w < menu_w && menu_w + 1 < nev && evs[menu_w + 1].op == 'r' &&
+               evs[menu_w + 1].at == GAME_BASE + T->menu_word_at);
+        for (unsigned c = 0; c < T->menu_chunks; c++) {
+            const uint64_t a = MB_AT + T->menu_chunk[c].at;
+            unsigned zero_r = ~0u, w = ~0u, back = ~0u;
+            for (unsigned i = 0; i < nev; i++)
+                if (evs[i].at == a && evs[i].n == T->menu_chunk[c].bytes) {
+                    if (evs[i].op == 'r' && w == ~0u && zero_r == ~0u)
+                        zero_r = i;
+                    else if (evs[i].op == 'w' && w == ~0u)
+                        w = i;
+                    else if (evs[i].op == 'r' && w != ~0u && back == ~0u)
+                        back = i;
+                }
+            pieces_ok &= zero_r < w && w < back && back < menu_w;
+        }
+        EXPECT(pieces_ok && T->menu_chunks > 0);
+        /* nothing of the block is written while MENU is not yet written, nothing after it */
+        unsigned reads_of_menu_before = 0;
+        for (unsigned i = 0; i < menu_w; i++)
+            reads_of_menu_before += evs[i].at == GAME_BASE + T->menu_word_at;
+        EXPECT(reads_of_menu_before == 0);
+    }
+    /* the block's values are the settings; its head, records and texts as the generator made them */
+    EXPECT(word("fov") == 2 && word("weather") == 3 && word("vi_ultrawide") == 2 && word("vi_no_bloom") == 0);
+    {
+        uint32_t head[9];
+        memcpy(head, blk + 8, sizeof head);
+        EXPECT(head[0] == T->menu_content && head[1] == T->rows - T->rows_base && head[2] == T->menu_key0 &&
+               head[3] == T->menu_keys && head[3] == 2 * head[1]);
+        /* the text piece's answer for the run's first key: the block's object, its text the first block row's title */
+        const uint8_t *o = blk + T->menu_objects;
+        uint64_t text;
+        memcpy(&text, o + 8, 8);
+        EXPECT(T->row[T->rows_base].space && !strcmp(T->row[T->rows_base].name, "no_blur"));
+        EXPECT(text >= MB_AT && text < MB_AT + T->menu_content && !strcmp((const char *)blk + (text - MB_AT), "No Motion Blur"));
+    }
+    ng_gametab_status(status, sizeof status);
+    snprintf(want, sizeof want, "game_menu=added: %u rows in its own tab \"FGNG Settings\"", T->rows);
+    EXPECT(strstr(status, want) && !strstr(status, "not shown"));
+    /* the block's rows both ways once the page was built */
+    built(1);
+    EXPECT(ng_gametab_tick(&cfg) == 0);
+    set_word("vi_ultrawide", 1);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && ng_gametab_tick(&cfg) == 1 && cfg.vi_ultrawide == 1 &&
+           file_has(settings, "vi_ultrawide=1"));
+    cfg.weather = 1;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && word("weather") == 1);
+    /* the code counts its builds with the block's rows */
+    const uint32_t mc = 3;
+    memcpy(mem + T->mcalls_at, &mc, 4);
+    EXPECT(ng_gametab_tick(&cfg) == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "FGNG's page built with them 3 times"));
+
+    /* a later run: MENU 0 while the launch block names a block (an earlier run did not publish): left out */
+    {
+        const uint64_t none = 0;
+        memcpy(mem + T->menu_word_at, &none, 8);
+        writes = 0;
+        ng_gametab_attach(G, &io);
+        EXPECT(ng_gametab_added() && writes == 0 && menu_word() == 0);
+        ng_gametab_status(status, sizeof status);
+        EXPECT(strstr(status, "game_menu_block=refused: an earlier run of the loader took the block but did not publish"));
+        const uint64_t mb = MB_AT;
+        memcpy(mem + T->menu_word_at, &mb, 8);
+    }
+    /* a later run: MENU is not the launch block's block: left out, nothing written there */
+    launch_block()->menu_at = MB_AT + MB_BYTES;
+    writes = 0;
+    ng_gametab_attach(G, &io);
+    EXPECT(writes == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_menu_block=refused: the code's word MENU (0x900000000) is not the launch block's"));
+    launch_block()->menu_at = MB_AT;
+    /* a later run: the block does not hold what this build writes (a value aside): left out, not kept in step */
+    blk[T->menu_objects + 3] ^= 1;
+    writes = 0;
+    ng_gametab_attach(G, &io);
+    EXPECT(writes == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "does not hold what this build writes there"));
+    cfg.weather = 2;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && word("weather") == 1); /* not kept in step */
+    blk[T->menu_objects + 3] ^= 1;
+    /* ... while other values in the block are the player's: taken over, the values read */
+    set_word("fov", 4);
+    ng_gametab_attach(G, &io);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "taken over from an earlier run"));
+    EXPECT(ng_gametab_tick(&cfg) == 0 && word("weather") == 2);
+
+    /* the block's write does not read back: refused, MENU stays 0, the image's rows work */
+    menu_start(&cfg);
+    blob_takes(0, MB_AT);
+    blk_lie = 1;
+    pool(80, 0, 0x90, 0x1ffff);
+    ng_gametab_poll();
+    blk_lie = 0;
+    EXPECT(menu_word() == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_menu_block=refused: the block at 0x900000000 could not be written at +0 (or did not read "
+                          "back): MENU stays 0; 0 of its 22 rows on: FGNG Settings shows its first 20 rows"));
+    no_pool();
+    base_rows_work(&cfg);
+    pool(80, 0, 0x90, 0x1ffff);
+    ng_gametab_poll();
+    EXPECT(menu_word() == 0); /* refused stays refused */
+    no_pool();
+
+    /* the block is not all zero: refused, nothing written into it */
+    menu_start(&cfg);
+    blob_takes(0, MB_AT);
+    blk[0x1000 + 5] = 9;
+    writes = 0;
+    ng_gametab_poll();
+    EXPECT(menu_word() == 0 && blk[0] == 0 && blk[0x1000 + 5] == 9);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "is not all zero at +0x1000: nothing written into it"));
+
+    /* the pool too small for every row, header and the margin: refused, MENU 0 */
+    menu_start(&cfg);
+    blob_takes(0, MB_AT);
+    const uint32_t need = T->rows + T->sections + T->graphics_margin;
+    pool(need - 1, 0, 0x90, 0x1ffff);
+    ng_gametab_poll();
+    EXPECT(menu_word() == 0);
+    ng_gametab_status(status, sizeof status);
+    snprintf(want, sizeof want, "game_menu_block=refused: the game's row pool holds %u rows; with the block's rows FGNG's "
+             "page needs %u (%u rows, %u section headers, %u kept free)", need - 1, need, T->rows, T->sections,
+             T->graphics_margin);
+    EXPECT(strstr(status, want));
+    no_pool();
+    base_rows_work(&cfg);
+
+    /* the system did not give it */
+    menu_start(&cfg);
+    blob_takes((int32_t)0x8002000c, 0);
+    ng_gametab_poll();
+    ng_gametab_status(status, sizeof status);
+    EXPECT(menu_word() == 0 && strstr(status, "game_menu_block=refused: the system did not give it (answer 0x8002000c)"));
+    /* the blob did not ask (NG's own blocks not taken) */
+    menu_start(&cfg);
+    blob_takes(1, 0);
+    ng_gametab_poll();
+    ng_gametab_status(status, sizeof status);
+    EXPECT(menu_word() == 0 && strstr(status, "refused: not asked for by the launch blob"));
+    /* a block inside the game's image, or not aligned: not one NG asked for, nothing written there */
+    for (int k = 0; k < 2; k++) {
+        menu_start(&cfg);
+        const uint64_t bad = k ? MB_AT + 0x1000 : GAME_BASE + 0x100000;
+        blob_takes(0, bad);
+        writes = 0;
+        ng_gametab_poll();
+        ng_gametab_status(status, sizeof status);
+        EXPECT(menu_word() == 0 && strstr(status, "which is not one NG asked for"));
+    }
+    /* NG takes no memory at this start: not asked for, the launch block's word stays 0 */
+    fresh_game();
+    no_pool();
+    launch_block()->blocks_want = 0;
+    ng_gametab_prepare(&cfg, settings);
+    ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(ng_gametab_added() && launch_block()->menu_bytes == 0 && strstr(status, "refused: NG takes no memory at this start"));
+    /* no launch block (its magic not there): not asked for */
+    fresh_game();
+    launch_block()->magic = 0;
+    ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(ng_gametab_added() && launch_block()->menu_bytes == 0 && strstr(status, "launch block could not be read"));
+#ifdef NG_DEBUG_BUILD
+    /* menu_page = 1: the rows on the Display tab, the block's never */
+    cfg.menu_page = 1;
+    menu_start(&cfg);
+    EXPECT(launch_block()->menu_bytes == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "refused: menu_page=1"));
+    cfg.menu_page = 0;
+#endif
+    ng_cfg_defaults(&cfg);
+    put_file(settings, "");
 }
 
 /* another mod in the padding: the code goes elsewhere, the probe's places stay as they would be */
@@ -689,11 +1064,26 @@ static void graphics_route(void)
     const uint32_t grown = 80 * T->pool_grow_times;
     EXPECT(T->page_graphics == 0x7a62ca2d && T->pool_at == 0xafac7b0 && T->pool_row_bytes == 0x90 && T->pool_mark == 0x1ffff);
     EXPECT(T->graphics_rows >= 19 && part <= 80 && whole > 80 && whole <= grown); /* the console's pool: 80 rows (P2) */
-    EXPECT(!strcmp(T->graphics_tab_title, "FGNG Graphics") && !strcmp(T->tab_title, "FGNG"));
+    EXPECT(!strcmp(T->graphics_tab_title, "FGNG Graphics") && !strcmp(T->tab_title, "FGNG Settings"));
 
-    /* off by default: the pool is read for status.txt, nothing of the second tab is written */
+    /* always on (the owner's decision): menu_graphics is a DEBUG switch with default 1; the release build reads the
+     * constant 1 whatever settings.txt says, so 0 there changes nothing: the larger pool's patch still goes in */
     ng_cfg_defaults(&cfg);
-    put_file(settings, "enabled=1\n");
+    EXPECT(NG_SW(&cfg, menu_graphics) == 1);
+    put_file(settings, "enabled=1\nmenu_graphics=0\n");
+#ifndef NG_DEBUG_BUILD
+    cfg.menu_graphics = 0;
+    fresh_game();
+    no_pool();
+    ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
+    ng_gametab_prepare(&cfg, settings);
+    ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
+    EXPECT(ng_gametab_added() && game_words(NG_GT_CAPACITY, 1));
+    cfg.menu_graphics = 1;
+#else
+    /* the debug build may still compare without it: 0 = the pool is read for status.txt, nothing of the second tab is
+     * written */
+    cfg.menu_graphics = 0;
     fresh_game();
     no_pool();
     ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
@@ -706,6 +1096,7 @@ static void graphics_route(void)
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "game_menu_graphics=off (menu_graphics=0)\n") && !strstr(status, "game_menu_pool_start="));
     EXPECT(strstr(status, "game_menu_pool=the game's row pool holds 80 rows, 0 in use at the last look, at most 0 seen"));
+#endif
 
     /* on, and the pool not made yet at the stop: the larger pool's patch goes in, nothing else changes */
     cfg.menu_graphics = 1;
@@ -764,7 +1155,7 @@ static void graphics_route(void)
     EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 2);
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "game_menu_graphics=turned off: right after a build of the Graphics page"));
-    EXPECT(strstr(status, "in its own tab \"FGNG\" of the game's Settings menu") && !strstr(status, "with a second tab"));
+    EXPECT(strstr(status, "in its own tab \"FGNG Settings\" of the game's Settings menu") && !strstr(status, "with a second tab"));
     pool(grown, 0, 0x90, 0x1ffff);
     EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 2);
     ng_gametab_attach(G, &io);
@@ -793,7 +1184,8 @@ static void graphics_route(void)
     EXPECT(strstr(status, "game_menu_pool_start=the patch for a larger pool is not in this game"));
     page_built(T->page_graphics, 80, T->graphics_rows + 1);
     EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 2); /* the smaller count holds for it */
-    /* menu_graphics = 0 while the tab is on: GTAB 0, the tab goes at the next opening */
+#ifdef NG_DEBUG_BUILD
+    /* menu_graphics = 0 while the tab is on (debug build only): GTAB 0, the tab goes at the next opening */
     fresh_game();
     pool(80, 0, 0x90, 0x1ffff);
     ng_gametab_prepare(&cfg, settings);
@@ -806,6 +1198,7 @@ static void graphics_route(void)
     /* and on again in settings.txt while the game runs: no patch at that time, the tab when the menu is closed */
     cfg.menu_graphics = 1;
     EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 1 && game_words(NG_GT_CAPACITY, 0));
+#endif
 
     /* a pool too small even without the first structure: refused, nothing written, and it stays */
     fresh_game();
@@ -987,9 +1380,12 @@ int main(int argc, char **argv)
         printf("FAILED gametab_test: no memory for the stand-in game\n");
         return 1;
     }
-    EXPECT(T->rows > 0 && T->pages == 2 * T->rows + 2 && T->page_own != T->page_display && T->page_display == 0x8cb118f1);
+    /* the page words in the image: each image row's record (2), the tab and the register piece; the block's rows carry
+     * their page in the block (FGNG's own page only) */
+    EXPECT(T->rows > 0 && T->pages == 2 * T->rows_base + 2 && T->page_own != T->page_display && T->page_display == 0x8cb118f1);
     happy_path();
     menu_sync();
+    menu_block();
     other_padding();
     display_route();
     graphics_route();

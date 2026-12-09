@@ -150,6 +150,7 @@ int main(int argc, char **argv)
     EXPECT(seen[2].meta == 1 && seen[2].r0 == 2 && seen[3].r1 == 3 && l->block_at[2] && l->block_at[3]);
     EXPECT(l->game_buffer[0] == 0x1111000 && l->game_buffer[1] == 0x2222000 && l->game_buffer[2] == 0);
     EXPECT(l->attribute[0] == 10 && l->attribute[7] == 17);
+    EXPECT(l->menu_taken == 0 && l->menu_at == 0); /* no menu block asked for: none taken */
     /* the game registers the same buffers again, with a new first one: NG's ride again, nothing new is taken */
     game[0].data = 0x3333000;
     rc = entry(7, 0, 0, (uint64_t)(uintptr_t)game, 2, (uint64_t)(uintptr_t)attr, 0, 0);
@@ -269,6 +270,39 @@ int main(int argc, char **argv)
     /* the start's mode from what the screen was at the last start */
     EXPECT(ng_mode_launch(1, 0) == 0 && ng_mode_launch(2, 0) == 0 && ng_mode_launch(1, 1) == 1 &&
            ng_mode_launch(1, NG_SCREEN_UNKNOWN) == 1 && ng_mode_launch(3, 0) == 3 && ng_mode_launch(0, 1) == 0);
+
+    /* 7. NG's menu block (loader/gametab.c asks with menu_bytes): taken after NG's blocks, the same way, once */
+    start(argv[1]);
+    l->menu_bytes = 0x20000;
+    rc = entry(7, 0, 0, (uint64_t)(uintptr_t)game, 2, (uint64_t)(uintptr_t)attr, 0, 0);
+    EXPECT(rc == 0 && seen_count == 4 && l->blocks == 4 && l->expanded == 1 && allocs == 5 && maps == 5);
+    EXPECT(l->menu_taken == 1 && l->menu_rc == 0 && l->menu_at != 0 && l->menu_phys == 0x500000000ull &&
+           held == 4 * 33423360ll + 0x20000);
+    const uint64_t menu_at = l->menu_at;
+    rc = entry(7, 0, 0, (uint64_t)(uintptr_t)game, 2, (uint64_t)(uintptr_t)attr, 0, 0);
+    EXPECT(allocs == 5 && l->menu_at == menu_at); /* once per game */
+    /* NG's blocks refused: the menu block is not asked for (1), nothing more taken */
+    start(argv[1]);
+    l->menu_bytes = 0x20000;
+    refuse_alloc_at = 3;
+    rc = entry(7, 0, 0, (uint64_t)(uintptr_t)game, 2, (uint64_t)(uintptr_t)attr, 0, 0);
+    EXPECT(rc == 0 && l->blocks == 0 && allocs == 3 && held == 0 && l->menu_taken == 1 && l->menu_rc == 1 && l->menu_at == 0);
+    /* the menu block refused by the system: NG's blocks stay, the answer is kept */
+    start(argv[1]);
+    l->menu_bytes = 0x20000;
+    refuse_alloc_at = 5;
+    rc = entry(7, 0, 0, (uint64_t)(uintptr_t)game, 2, (uint64_t)(uintptr_t)attr, 0, 0);
+    EXPECT(rc == 0 && l->blocks == 4 && l->expanded == 1 && l->menu_taken == 1 && l->menu_rc == (int32_t)0x80020023 &&
+           l->menu_at == 0 && held == 4 * 33423360ll);
+    refuse_alloc_at = 0;
+    /* ... or it cannot be mapped: given back */
+    start(argv[1]);
+    l->menu_bytes = 0x20000;
+    refuse_map_at = 5;
+    rc = entry(7, 0, 0, (uint64_t)(uintptr_t)game, 2, (uint64_t)(uintptr_t)attr, 0, 0);
+    EXPECT(rc == 0 && l->blocks == 4 && l->menu_taken == 1 && l->menu_rc == (int32_t)0x80020016 && l->menu_at == 0 &&
+           releases == 1 && held == 4 * 33423360ll);
+    refuse_map_at = 0;
 
     printf("%s launch_test\n", fails ? "FAILED" : "ok");
     return fails != 0;

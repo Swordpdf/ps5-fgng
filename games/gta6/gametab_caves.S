@@ -14,21 +14,52 @@
  * registers, calls the allocator as the game's own tab code does (edi = 0x40, nothing else set) and clears the
  * object's first 0x18 bytes before the constructor as it does, and can add a second tab of NG's (the game's Graphics
  * page, "FGNG Graphics") the same way; NG's rows sit in one run of blocks, so no pointer table.
+ *
+ * NG's own, not in VI-Patch's caves: the rows after the first NROWS live in NG's menu block (MROWS of them, in one run
+ * of blocks from M_BLOCKS; their texts one run of keys MKEY0 .. MKEY0 + MKEYS - 1, text objects from M_OBJECTS). The
+ * code reaches the block only through the word MENU, which the loader sets last, after it filled the block and read it
+ * back: while MENU is 0 the pieces do what they did without the block. The generator refuses a rip-relative M_ operand.
  */
     .intel_syntax noprefix
     .text
 
 /* The game's text lookup, entered by a jump at its first byte; esi = the key. NG's keys get NG's text object; every
- * other key goes to the game's own code. */
+ * other key goes to the game's own code. The image's keys are one list, lowest first, padded with 0xFFFFFFFF to
+ * NKEYS_P2 (a power of two): a bisection in log2(NKEYS_P2) steps finds the first key not below esi (each step looks at
+ * the last key of the lower half it may skip), then one compare. Only r10 and r11 change before the game's code. The
+ * menu block's keys are one run: one compare, only while MENU is set */
+.macro bisect step
+.if \step
+    cmp     esi, dword ptr [r10 + r11 * 4 + (\step - 1) * 4]
+    jbe     .Lbisect\@
+    add     r11d, \step
+.Lbisect\@:
+    bisect  (\step / 2)
+.endif
+.endm
     .globl text_hook
 text_hook:
     lea     r10, [rip + TEXT_KEYS]
     xor     r11d, r11d
-1:  cmp     esi, dword ptr [r10 + r11 * 4]
-    je      2f
-    inc     r11d
-    cmp     r11d, NKEYS
-    jb      1b
+    bisect  (NKEYS_P2 / 2)
+    cmp     esi, dword ptr [r10 + r11 * 4]
+    jne     7f
+    cmp     r11d, NKEYS                     /* a pad's 0xFFFFFFFF is no key */
+    jb      2f
+7:
+.if MROWS
+    mov     r10, qword ptr [rip + MENU]     /* the menu block: 0 = not filled yet */
+    test    r10, r10
+    jz      8f
+    mov     r11d, esi
+    sub     r11d, MKEY0
+    cmp     r11d, MKEYS
+    jae     8f
+    shl     r11, 4
+    lea     rax, [r10 + r11 + M_OBJECTS]
+    ret
+8:
+.endif
     push    rbp                             /* the game's first 8 bytes, then on in the game */
     mov     rbp, rsp
     push    r15
@@ -173,6 +204,21 @@ reg_hook:
     add     rbx, BLOCK_BYTES
     dec     r14d
     jnz     1b
+.if MROWS
+    mov     rbx, qword ptr [rip + MENU]     /* the menu block's rows, after the image's: 0 = not filled yet */
+    test    rbx, rbx
+    jz      4f
+    add     rbx, M_BLOCKS
+    mov     r14d, MROWS
+5:  lea     rdi, [rip + CTX]
+    mov     rsi, rbx
+    call    GAME_MEMBER_ADD
+    add     rbx, BLOCK_BYTES
+    dec     r14d
+    jnz     5b
+    inc     dword ptr [rip + MCALLS]
+4:
+.endif
     inc     dword ptr [rip + CALLS]
 2:  mov     rax, r15
     pop     r15

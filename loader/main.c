@@ -104,7 +104,10 @@ static int write_file(const char *path, const char *text, size_t len)
  * understood, or -1 if there is no file (cfg then holds the defaults). */
 static int load_settings(struct ng_cfg *cfg)
 {
-    return ng_settings_load(NG_SETTINGS, cfg, ng_extras_model());
+    const int skipped = ng_settings_load(NG_SETTINGS, cfg, ng_extras_model());
+    /* an older line patch_<id>=1 shows in its setting's row while the file has no line for that setting */
+    ng_patch_alias_file(cfg, NG_SETTINGS);
+    return skipped;
 }
 
 static int waiting_shown; /* the waiting status is written once for each wait */

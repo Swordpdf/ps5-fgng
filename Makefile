@@ -159,9 +159,11 @@ $(foreach f,$(FLAVOURS),$(eval $(call GAMETAB_TEST,$(f))))
 
 # the generated file decoded again: its records as the game reads them, and current with switches.def (made
 # again and compared when the generator's tools are on PATH)
-# (VIPATCH_DIR=<VI-Patch tree> also decodes VI-Patch's own tab with the same reader)
+# (VIPATCH_DIR=<VI-Patch tree> also decodes VI-Patch's own tab with the same reader; GRAPHICS_TITLES_JSON=<the report's
+# graphics-titles.json> checks games/gta6/graphics_titles.py against it)
 $(BUILD)/host/gametab_gen_test.ok: tests/host/gametab_gen_test.py tools/gen_gametab.py games/gta6/gametab_gen.c \
                                    games/gta6/gametab.py games/gta6/gametab_vipatch.py games/gta6/gametab_caves.S \
+                                   games/gta6/graphics_titles.py docs/GRAPHICS_TITLES.md \
                                    games/gta6/patches_gen.c games/gta6/patches_vipatch.c switches/switches.def
 	@mkdir -p $(@D)
 	$(PY) tests/host/gametab_gen_test.py switches/switches.def games/gta6 games/gta6/gametab_gen.c

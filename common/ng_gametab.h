@@ -4,6 +4,11 @@
  * The loader writes the pieces at the game's start through the patch applier: each one must hold the game's bytes
  * (all zero where `was` is NULL), all or none (loader/gametab.c). Addresses are offsets from the game's base. The
  * texts are static data among the pieces: nothing is allocated in the game.
+ *
+ * The rows after the first rows_base live in NG's menu block: memory the launch blob takes with NG's own at the game's
+ * first register call (common/ng_launch.h menu_*, core/regstub.c). Its content is menu_chunk (at = the offset in the
+ * block), which the loader writes into the block once it is there; the code reads the block only through the u64 at
+ * menu_word_at, which the loader writes last.
  */
 #ifndef NG_GAMETAB_H
 #define NG_GAMETAB_H
@@ -16,6 +21,7 @@ enum {
     NG_GT_CODE,   /* the code pieces, made for code_origin; the loader puts them where it finds room in the padding */
     NG_GT_HOOK,   /* a jump or call into them, in place of the game's bytes (written last) */
     NG_GT_GAME,   /* a word of the game's own data, written only where the game's bytes (`was`) are read */
+    NG_GT_MENU,   /* the menu block's content: at = the offset in the block (struct ng_gametab menu_chunk) */
 };
 
 enum {
@@ -39,6 +45,9 @@ struct ng_gametab_chunk {
     const uint16_t *rels;  /* 4-byte rel32 fields: in CODE (to anything outside it) less how far the code moved,
                             * in a HOOK (into the code) plus it */
     const uint8_t *other;  /* hooks: VI-Patch's bytes at the same place, to say why NG stands aside; may be NULL */
+    uint16_t mptr_count;   /* NG_GT_MENU: 8-byte pointers into the block (offsets from its start): the loader adds the
+                            * block's address */
+    const uint16_t *mptrs;
 };
 
 struct ng_gametab_row {
@@ -51,22 +60,35 @@ struct ng_gametab_row {
     const int32_t *values;  /* NULL: the row shows the switch's value; else the switch's value for row value 0, 1, ... */
     uint32_t list;          /* 0: a number or ON/OFF row; else the game's option list its Stepper borrows (the names
                              * through NG's text hook, games/<name>/gametab.py BORROWED_LISTS) */
+    uint8_t space;          /* where `word` is: 0 = an offset from the game's base, 1 = from the menu block's start */
 };
 
 struct ng_gametab {
-    const char *title_id, *version, *tab_title, *section_title, *graphics_tab_title;
+    const char *title_id, *version, *tab_title, *graphics_tab_title;
     const struct ng_gametab_chunk *chunk;
     unsigned chunks;
     const struct ng_gametab_row *row;
     unsigned rows;
+    unsigned rows_base;            /* row[0 .. rows_base) live in the game's image, the rest in NG's menu block */
+    unsigned sections;             /* section headers of FGNG's page */
+    unsigned page_rows_max;        /* the generator's cap on rows + section headers */
+    /* NG's menu block: its content, the size the blob takes (0 = no block rows), the bytes the loader fills; the
+     * code's u64 MENU (0, or the block's address) and u32 MCALLS (builds that added the block's rows); the block's run
+     * of text keys and where its text objects start */
+    const struct ng_gametab_chunk *menu_chunk;
+    unsigned menu_chunks;
+    uint32_t menu_bytes, menu_content;
+    uint32_t menu_word_at, mcalls_at;
+    uint32_t menu_key0, menu_keys, menu_objects;
     uint32_t code_origin, code_bytes;
     uint32_t text_hook;            /* the text piece's offset in the code: the text site's jump finds the code */
     uint32_t page_own, page_display; /* FGNG's own page id (its tab), the game's Display page (menu_page = 1) */
     const uint32_t *page_at;       /* every u32 that holds FGNG's page id */
     unsigned pages;
     uint32_t calls_at, tabs_at;    /* u32 counters the code keeps: builds of FGNG's page, tabs added */
-    unsigned texts;                /* for the tests: the key list and the text objects */
+    unsigned texts;                /* for the tests: the key list (lowest key first) and the text objects */
     unsigned list_texts;           /* of them the borrowed lists' option names (the game's raw keys) */
+    unsigned graphics_texts;       /* of them the titles of the second tab's rows (games/<name>/graphics_titles.py) */
     uint32_t keys_at, objects_at;
     /* the second tab "FGNG Graphics" with the game's Graphics page (menu_graphics = 1): the page id; the code's four
      * u32 words {GTAB: the loader's 1 adds the tab, builds of the Graphics page, the page built last, second tabs

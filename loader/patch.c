@@ -63,6 +63,7 @@ static struct {
     char line_id[NG_PATCH_CHOICES][NG_CFG_PATCH_ID]; /* settings.txt's patch_<id> lines (ng_cfg_patch_choices) */
     uint8_t line_on[NG_PATCH_CHOICES];
     unsigned lines;
+    struct ng_cfg given; /* settings.txt parsed over a struct of UNSET: which settings it sets itself */
     char log[32768];
     size_t log_n;
 } P;
@@ -286,10 +287,21 @@ int ng_patch_keep_name(char (*names)[NG_PATCH_NAME], int *n, const char *name)
     return dropped;
 }
 
-/* settings.txt's xml_<id> and patch_<id> lines (common/ng_switch.h ng_cfg_xml_choices, ng_cfg_patch_choices) */
+#define UNSET ((int32_t)0x80808080) /* no setting's value: every minimum is 0 or more */
+
+static int32_t sw_value(const struct ng_cfg *cfg, const struct ng_patch_switch *w)
+{
+    int32_t v;
+    memcpy(&v, (const char *)cfg + w->offset, 4);
+    return v;
+}
+
+/* settings.txt's xml_<id> and patch_<id> lines (common/ng_switch.h ng_cfg_xml_choices, ng_cfg_patch_choices), and
+ * which settings it sets itself */
 static void read_choices(const char *path)
 {
     static char text[8192];
+    memset(&P.given, 0x80, sizeof P.given);
     const int fd = path ? open(path, O_RDONLY) : -1;
     if (fd < 0)
         return;
@@ -298,7 +310,39 @@ static void read_choices(const char *path)
     if (n > 0) {
         P.choices = ng_cfg_xml_choices(text, (unsigned)n, P.choice_id, P.choice_on, NG_PATCH_CHOICES);
         P.lines = ng_cfg_patch_choices(text, (unsigned)n, P.line_id, P.line_on, NG_PATCH_CHOICES);
+        ng_cfg_parse(&P.given, text, (unsigned)n);
     }
+}
+
+void ng_patch_alias(struct ng_cfg *cfg, const char *text, unsigned len)
+{
+    static struct ng_cfg given;
+    static char id[NG_PATCH_CHOICES][NG_CFG_PATCH_ID];
+    static uint8_t on[NG_PATCH_CHOICES];
+    memset(&given, 0x80, sizeof given);
+    ng_cfg_parse(&given, text, len);
+    const unsigned lines = ng_cfg_patch_choices(text, len, id, on, NG_PATCH_CHOICES);
+    for (unsigned s = 0; s < ng_patch_set_count; s++)
+        for (unsigned k = 0; k < ng_patch_sets[s]->sw_count; k++) {
+            const struct ng_patch_switch *w = &ng_patch_sets[s]->sw[k];
+            if (sw_value(&given, w) != UNSET || sw_value(cfg, w) != 0)
+                continue; /* the file sets it, or an earlier value of the table took it */
+            for (unsigned c = 0; c < lines; c++)
+                if (on[c] && !strcmp(id[c], w->id))
+                    memcpy((char *)cfg + w->offset, &w->value, 4);
+        }
+}
+
+void ng_patch_alias_file(struct ng_cfg *cfg, const char *path)
+{
+    static char text[8192];
+    const int fd = path ? open(path, O_RDONLY) : -1;
+    if (fd < 0)
+        return;
+    const ssize_t n = read(fd, text, sizeof text);
+    close(fd);
+    if (n > 0)
+        ng_patch_alias(cfg, text, (unsigned)n);
 }
 
 void ng_patch_prepare(const struct ng_cfg *cfg, const char *xml_dir, const char *psp_file, const char *log_path,
@@ -307,6 +351,7 @@ void ng_patch_prepare(const struct ng_cfg *cfg, const char *xml_dir, const char 
     ng_patch_reset();
     P.prepared = 1;
     P.cfg = *cfg;
+    memset(&P.given, 0x80, sizeof P.given);
     snprintf(P.log_path, sizeof P.log_path, "%s", log_path ? log_path : "");
     read_choices(settings_path);
     say("NG game patches. Settings: upscaler %d, graphics %d, shadows %d, weather %d, fov %d, game_fps %d, no_blur %d, "
@@ -757,13 +802,40 @@ static int needed(const struct ng_patch_set *set, const char *id)
     return 0;
 }
 
-/* the optional patches (common/ng_patch.h opt): each one wanted by its line patch_<id>=1 in settings.txt, before the
- * game's rules run; one another needs is wanted with it and goes in first */
+/* the setting of the set's table that decides the optional patch `id` now (it has a line in settings.txt, or a value
+ * not 0), or NULL: then its line patch_<id> decides */
+static const struct ng_patch_switch *decided_by(const struct ng_patch_set *set, const char *id)
+{
+    for (unsigned k = 0; k < set->sw_count; k++) {
+        const struct ng_patch_switch *w = &set->sw[k];
+        if (!strcmp(w->id, id) && (sw_value(&P.given, w) != UNSET || sw_value(&P.cfg, w) != 0))
+            return w;
+    }
+    return NULL;
+}
+
+/* the optional patches (common/ng_patch.h opt): each one wanted by its setting (set->sw, the rows vi_* of the game's
+ * menu) or, while that setting has no line and is 0, by its line patch_<id>=1 in settings.txt, before the game's
+ * rules run; one another needs is wanted with it and goes in first */
 static void optional(void)
 {
     const struct ng_patch_set *set = P.set;
+    for (unsigned k = 0; k < set->sw_count; k++) {
+        const struct ng_patch_switch *w = &set->sw[k];
+        const int i = ng_patch_find(set, w->id);
+        if (i >= (int)set->count && i < NG_PATCH_MAX && sw_value(&P.cfg, w) == w->value) {
+            snprintf(P.with[i], sizeof P.with[i], "setting %s = %d", w->name, (int)w->value);
+            P.plan.want[i] = 1, P.plan.note[i] = P.with[i];
+        }
+    }
     for (unsigned c = 0; c < P.lines; c++) {
         const char *id = P.line_id[c];
+        const struct ng_patch_switch *by = decided_by(set, id);
+        if (by) {
+            say("settings.txt: patch_%s=%d: the setting %s decides it (%s=%d)\n", id, P.line_on[c], by->name, by->name,
+                (int)sw_value(&P.cfg, by));
+            continue;
+        }
         const int i = ng_patch_find(set, id);
         if (i < 0 || (unsigned)i < set->count || needed(set, id)) {
             say("settings.txt: patch_%s=%d: %s\n", id, P.line_on[c],

@@ -4,7 +4,11 @@
   gen_gametab.py <switches.def> <game dir> <out.c>        (needs clang, ld.lld, llvm-objcopy, llvm-nm)
   gen_gametab.py --rows <switches.def> <game dir>         the rows and texts only, as JSON (for the tests)
 
-Every USER switch with an NG_MENU line becomes a row of the one section "FGNG Settings", then every TUNE one. A row
+Every switch with an NG_MENU line becomes a row of the tab "FGNG Settings", in the order of the NG_MENU lines, under
+the NG_SECTION header above it. The first BASE_ROWS rows (games/<game>/gametab.py) live in the game's own memory
+proven free; the rows after them live in NG's menu block, which the launch blob takes at the game's first register
+call (core/regstub.c): the output holds that block's content as pieces the loader writes into it (menu_chunks), and
+the code reaches the block only through the word MENU the loader sets last. A row
 with named values is a number with the names in its description, or, when the game dir's BORROWED_LISTS has a list of
 the game's with as many options and BORROW_ROWS names the row, the game's Stepper on that list, which shows the names (NG's text hook answers the
 list's text keys). The game dir holds gametab.py (NG's choices and NG's own reading of the game) and gametab_vipatch.py with
@@ -12,7 +16,9 @@ gametab_caves.S (how the game takes rows and adds a tab: derived from VI-Patch, 
 with every piece the loader writes at the game's start (loader/gametab.c): the row records, the row blocks, the two
 tab definitions (FGNG's, and "FGNG Graphics" for the game's Graphics page, added only while the loader turns it on),
 the lookup tables, the texts, the code pieces and the three hooks, and the game's own words NG changes for the second
-tab. Pointers in the file are offsets from the game's base (the loader adds the base); pointers into the code, the
+tab. The texts in the game's image are FGNG's own and the titles of the second tab's rows (games/<game>/graphics_titles.py:
+the game's PS5 text data has none for them); the text piece finds a key in one sorted key list by bisection. Pointers in the file are offsets from the game's base (the loader adds the base; in the menu block's pieces, the
+pointers listed as `mptrs` are offsets from the block's start, and the loader adds the block's address); pointers into the code, the
 code's rel32 fields to anything outside it and the hooks' rel32 are listed, because the loader puts the code where it
 finds room. The output is kept in the tree.
 """
@@ -25,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 
+SECTION = re.compile(r'^NG_SECTION\(\s*(\w+)\s*,\s*"([^"]*)"\s*\)\s*$')
 SWITCH = re.compile(r'^NG_SWITCH\(\s*(\w+)\s*,\s*(USER|TUNE|DEBUG)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*[01]\s*,')
 MENU = re.compile(r'^NG_MENU\(\s*(\w+)\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*(LIVE|START)\s*\)\s*$')
 START_NOTE = "Takes effect at the next game start."
@@ -33,6 +40,8 @@ START_NOTE = "Takes effect at the next game start."
 APPLY_NOTE = ""
 CHUNK_MAX = 4096        # the most one patch line may write (loader/xml.h NG_XML_LINE)
 STACK_KEEP = 0xA0       # zero kept behind the context's first 0x20 bytes, at the least (as VI-Patch's tab has it)
+MENU_MAGIC = b"FGNGMEN1"  # the menu block's first 8 bytes
+MENU_HEAD = 0x40        # the block's head: magic, content bytes, rows, first key, keys, then where each part starts
 
 
 def joaat(s):
@@ -47,8 +56,11 @@ def joaat(s):
 
 
 def read_table(path):
+    """the switches in table order, and the rows {name: label, text, values, when, section (id, title)} in the order of
+    their NG_MENU lines"""
     switches, menus = {}, {}
     order = []
+    section, sections, filled = None, set(), set()
     for number, line in enumerate(open(path, encoding="utf-8"), 1):
         line = line.rstrip("\n")
         m = SWITCH.match(line)
@@ -56,6 +68,16 @@ def read_table(path):
             name, cls, d, lo, hi = m.groups()
             switches[name] = dict(name=name, cls=cls, default=int(d), min=int(lo), max=int(hi))
             order.append(name)
+        elif line.startswith("NG_SECTION("):
+            m = SECTION.match(line)
+            if not m or not re.fullmatch(r"[a-z0-9_]+", m.group(1)) or not m.group(2):
+                sys.exit(f"{path}:{number}: cannot read this NG_SECTION line (an id of a-z, 0-9 and _, a title)")
+            if m.group(1) in sections:
+                sys.exit(f"{path}:{number}: section {m.group(1)} twice")
+            if section and section[0] not in filled:
+                sys.exit(f"{path}:{number}: section {section[0]} has no rows")
+            section = m.groups()
+            sections.add(section[0])
         elif line.startswith("NG_MENU("):
             m = MENU.match(line)
             if not m:
@@ -63,7 +85,14 @@ def read_table(path):
             name, label, text, values, when = m.groups()
             if name not in switches:
                 sys.exit(f"{path}:{number}: NG_MENU for {name}: no such switch above it")
-            menus[name] = dict(label=label, text=text, values=values, when=when)
+            if name in menus:
+                sys.exit(f"{path}:{number}: NG_MENU for {name} twice")
+            if not section:
+                sys.exit(f"{path}:{number}: NG_MENU for {name}: no NG_SECTION above it")
+            menus[name] = dict(label=label, text=text, values=values, when=when, section=section)
+            filled.add(section[0])
+    if section and section[0] not in filled:
+        sys.exit(f"{path}: section {section[0]} has no rows")
     return [switches[n] for n in order], menus
 
 
@@ -92,14 +121,15 @@ def borrowed_lists(game):
 
 
 def rows_of(switches, menus, game):
-    """the rows in table order: USER rows, then TUNE rows"""
+    """the rows in the order of their NG_MENU lines, each with its section (id, title)"""
     rows = []
-    for s in switches:
-        m = menus.get(s["name"])
-        if not m or s["cls"] == "DEBUG":
+    by_name = {s["name"]: s for s in switches}
+    for name, m in menus.items():
+        s = by_name.get(name)
+        if not s or s["cls"] == "DEBUG":
             continue
-        r = dict(name=s["name"], label=m["label"], restart=m["when"] == "START", values=None, tune=s["cls"] == "TUNE",
-                 list=0, options=[], text=m["text"])
+        r = dict(name=s["name"], label=m["label"], restart=m["when"] == "START", values=None,
+                 section=list(m.get("section", ("ng", "FGNG"))), list=0, options=[], text=m["text"])
         names = [v for v in m["values"].split("|")] if m["values"] else []
         if names and all(":" in v for v in names):
             pairs = [(int(v.split(":", 1)[0]), v.split(":", 1)[1]) for v in names]
@@ -128,16 +158,19 @@ def rows_of(switches, menus, game):
             sys.exit(f"NG_MENU {s['name']}: the game's rows count from 0")
         r["said"] = said
         rows.append(r)
-    rows.sort(key=lambda r: r["tune"])  # stable: table order inside each part
     # Named rows on a borrowed game list become Steppers: the list's option i is the row's value i, its key's text is
     # NG's name i. The list must count exactly the row's options (what the Stepper counts to is not known), from 0.
     # Only the rows BORROW_ROWS names take one (Generator alone until its screen check on the console)
     lists = borrowed_lists(game)
     may = set(game.get("BORROW_ROWS", []))
-    for r in rows:
+    first = base_rows(rows, game)
+    for i, r in enumerate(rows):
         named = r.pop("named", None)
         if not named or r["kind"] != "slider" or r["min"] != 0 or r["name"] not in may:
             continue
+        if i >= first:  # the menu block's rows have only their own run of text keys, not a list's
+            sys.exit(f"BORROW_ROWS: {r['name']} is a row of NG's menu block: a Stepper row must be one of the first "
+                     f"{first} (BASE_ROWS)")
         for j, (lid, keys) in enumerate(lists):
             if len(keys) == len(named):
                 r.update(kind="stepper", list=lid, options=list(zip(keys, named)))
@@ -152,16 +185,33 @@ def rows_of(switches, menus, game):
     return rows
 
 
+def base_rows(rows, game):
+    """how many of the rows live in the game's image: the first BASE_ROWS (all of them without BASE_ROWS)"""
+    return min(len(rows), game.get("BASE_ROWS", len(rows)))
+
+
+def sections_of(rows):
+    """the sections in the order their first rows come: [(id, title)]"""
+    out = []
+    for r in rows:
+        if tuple(r["section"]) not in out:
+            if any(i == r["section"][0] for i, _ in out):
+                sys.exit(f"section {r['section'][0]}: its rows are not together")
+            out.append(tuple(r["section"]))
+    return out
+
+
 def text_key(key):
     """a text's u32 key: NG's own are joaat of a name, a borrowed list's are the game's raw keys"""
     return key if isinstance(key, int) else joaat(key)
 
 
 def texts_of(rows, game):
-    """(key, text) in the order of the key list: a key string (NG's), or a u32 (a borrowed list's option)"""
-    t = [("ng_tab", game["TAB_TITLE"]), ("ng_sec_fgng", game["SECTION_TITLE"]),
-         ("ng_tab_graphics", game["GRAPHICS_TAB_TITLE"])]
-    for r in rows:
+    """the texts in the game's image, (key, text) in the order of the key list: a key string (NG's), or a u32 (a
+    borrowed list's option). The tab, every section's header, the second tab, then the image's rows"""
+    t = [("ng_tab", game["TAB_TITLE"])] + [(f"ng_sec_{i}", title) for i, title in sections_of(rows)] + \
+        [("ng_tab_graphics", game["GRAPHICS_TAB_TITLE"])]
+    for r in rows[:base_rows(rows, game)]:
         t.append((f"ng_{r['name']}", r["label"]))
         t.append((f"ng_{r['name']}_desc", r["desc"]))
         t += [(k, name) for k, name in r["options"]]
@@ -175,6 +225,66 @@ def texts_of(rows, game):
     return t
 
 
+def graphics_texts_of(gt, other_keys):
+    """the second tab's texts: (key, text) for each row of GRAPHICS_TITLES with a title key (0 is every empty lookup:
+    such a row stays blank), then GRAPHICS_OPTION_TEXTS by key. A row with a key and no title is "Graphics setting N",
+    N its row on screen. Refused: a key twice, 0 or above u32, or one of other_keys (every other key NG answers)"""
+    other = set(other_keys)
+    out, seen, rows = [], set(), set()
+    for entry in gt.get("GRAPHICS_TITLES", []):
+        if len(entry) != 6:
+            sys.exit(f"GRAPHICS_TITLES: {entry!r}: (row on screen, pool slot, title key, title, proven, member)")
+        row, slot, key, title, proven, member = entry
+        if row is not None and (not isinstance(row, int) or row < 1 or row in rows):
+            sys.exit(f"GRAPHICS_TITLES: row {row!r} is not a row number from 1, or comes twice")
+        rows.add(row)
+        if not isinstance(proven, bool) or not isinstance(key, int) or not 0 <= key <= 0xFFFFFFFF:
+            sys.exit(f"GRAPHICS_TITLES: slot {slot}: key {key!r} is not a u32, or proven {proven!r} is not True or False")
+        if key:
+            out.append((key, title or f"Graphics setting {row if row is not None else slot + 1}"))
+    out += sorted(gt.get("GRAPHICS_OPTION_TEXTS", {}).items())
+    for key, text in out:
+        if not isinstance(key, int) or not 0 < key <= 0xFFFFFFFF:
+            sys.exit(f"GRAPHICS_OPTION_TEXTS: key {key!r} is not a u32 above 0")
+        if key in seen:
+            sys.exit(f"the second tab's text key {key:#010x} twice: NG would answer it with one text")
+        if key in other:
+            sys.exit(f"the second tab's text key {key:#010x} is one NG answers already (its own, a borrowed list's)")
+        if not isinstance(text, str) or not text or "\0" in text:
+            sys.exit(f"the second tab's text for {key:#010x}: {text!r} is not a text")
+        seen.add(key)
+    return out
+
+
+def graphics_titles(gamedir):
+    """games/<game>/graphics_titles.py, or nothing"""
+    p = os.path.join(gamedir, "graphics_titles.py")
+    return runpy.run_path(p) if os.path.exists(p) else {}
+
+
+def key_table(texts, gtexts):
+    """every text of the image as (u32 key, text), lowest key first: the list the text piece bisects"""
+    return sorted([(text_key(k), t) for k, t in texts] + list(gtexts))
+
+
+def menu_texts_of(rows, game, image_keys):
+    """the menu block's texts: (key, text), title then description of each block row, the keys one run from K0 =
+    joaat(MENU_KEY_SEED). Refused: a run that wraps or holds 0 or a key of the image's (image_keys: u32s)"""
+    extra = rows[base_rows(rows, game):]
+    if not extra:
+        return []
+    k0 = joaat(game["MENU_KEY_SEED"])
+    n = 2 * len(extra)
+    if k0 == 0 or k0 + n - 1 > 0xFFFFFFFF:
+        sys.exit(f"the menu block's text keys {k0:#x} + {n}: the run wraps or holds 0")
+    if any(k0 <= k < k0 + n for k in image_keys):
+        sys.exit(f"the menu block's text keys {k0:#x} + {n}: a key of the game's image is inside the run")
+    t = []
+    for i, r in enumerate(extra):
+        t += [(k0 + 2 * i, r["label"]), (k0 + 2 * i + 1, r["desc"])]
+    return t
+
+
 class Image:
     """bytes at game offsets, and where pointers are (each holds an offset; the loader adds the base, and for a
     pointer into NG's code also how far the code moved)"""
@@ -183,6 +293,7 @@ class Image:
         self.mem = {}
         self.ptrs = set()
         self.cptrs = set()
+        self.mptrs = set()  # the menu block's image only: pointers into the block (the loader adds its address)
 
     def put(self, at, b):
         for i, x in enumerate(b):
@@ -200,6 +311,10 @@ class Image:
     def cptr(self, at, rva):
         self.put(at, struct.pack("<Q", rva))
         self.cptrs.add(at)
+
+    def mptr(self, at, off):
+        self.put(at, struct.pack("<Q", off))
+        self.mptrs.add(at)
 
 
 def place_data(items, pieces):
@@ -225,8 +340,12 @@ def tool(name):
     sys.exit(f"{name} not found (source toolchain-local/env.sh)")
 
 
-CONSTANTS = ("NKEYS", "TABDEF_BYTES", "TAB_LIST_CURRENT", "TAB_FRAME_REMEMBERED", "TAB_OBJECT_BYTES", "CTX_R12_WORD",
-             "NROWS", "BLOCK_BYTES", "GRAPHICS_PAGE")
+CONSTANTS = ("NKEYS", "NKEYS_P2", "TABDEF_BYTES", "TAB_LIST_CURRENT", "TAB_FRAME_REMEMBERED", "TAB_OBJECT_BYTES", "CTX_R12_WORD",
+             "NROWS", "BLOCK_BYTES", "GRAPHICS_PAGE", "MROWS", "MKEY0", "MKEYS", "M_BLOCKS", "M_OBJECTS")
+# the menu block's two words (writable, zero at the start): MENU (u64: 0, or the block's address once the loader has
+# filled it; the code reads the block only through it) and MCALLS (u32: builds of FGNG's page that added the block's
+# rows)
+MWORDS = ("MENU", "MCALLS")
 # the second tab's words (writable, zero at the start): GTAB (the loader sets it to turn the tab "FGNG Graphics" on),
 # GCALLS (builds of the Graphics page), LAST_PAGE (the page built last), GTABS (second tabs added)
 GWORDS = ("GTAB", "GCALLS", "LAST_PAGE", "GTABS")
@@ -234,6 +353,9 @@ GWORDS = ("GTAB", "GCALLS", "LAST_PAGE", "GTABS")
 
 def assemble(src, syms, origin, scratch):
     """numbers go in as .set lines, addresses as linker symbols (calls and rip-relative loads to them)"""
+    for number, line in enumerate(open(src), 1):
+        if re.search(r"rip\s*\+\s*M_", line):
+            sys.exit(f"{src}:{number}: the menu block is reached only through MENU, never rip-relative")
     head = "".join(f"    .set {k}, {v:#x}\n" for k, v in sorted(syms.items()) if k in CONSTANTS)
     defs = [f"--defsym={k}={v:#x}" for k, v in sorted(syms.items()) if k not in CONSTANTS]
     s = os.path.join(scratch, "caves.S")
@@ -291,15 +413,25 @@ def build(table, gamedir):
     game = runpy.run_path(os.path.join(gamedir, "gametab.py"))
     vi = runpy.run_path(os.path.join(gamedir, "gametab_vipatch.py"))
     rows = rows_of(switches, menus, game)
-    texts = texts_of(rows, game)
-    n, k = len(rows), len(texts)
-    if not n:
+    if not rows:
         sys.exit("no NG_MENU rows")
+    if game["BASE_ROWS"] < 1:
+        sys.exit("BASE_ROWS: at least one row in the game's image")
+    texts = texts_of(rows, game)
+    gtexts = graphics_texts_of(graphics_titles(gamedir), [text_key(x) for x, _ in texts])
+    table = key_table(texts, gtexts)
+    sections = sections_of(rows)
+    n, k = base_rows(rows, game), len(table)  # n: the rows in the game's image; k: the texts there
+    keys_p2 = 1 << max(0, k - 1).bit_length()  # the key list, padded with 0xFFFFFFFF to a power of two for the bisection
+    extra = rows[n:]
+    m = len(extra)  # the rows in NG's menu block
+    mtexts = menu_texts_of(rows, game, [x for x, _ in table])
     named = {s["name"] for s in switches if s["name"] in menus and menus[s["name"]]["values"]}
     if not set(game.get("BORROW_ROWS", [])) <= named:
         sys.exit(f"BORROW_ROWS: {sorted(set(game['BORROW_ROWS']) - named)} are not rows with named values")
-    if n > vi["VIPATCH_TAB"]["rows"]:
-        sys.exit(f"{n} rows: more than the {vi['VIPATCH_TAB']['rows']} a working tab is known to have (the game's row pool)")
+    if len(rows) + len(sections) > game["PAGE_ROWS_MAX"]:
+        sys.exit(f"{len(rows)} rows and {len(sections)} section headers: more than the {game['PAGE_ROWS_MAX']} the game's "
+                 f"row pool holds for FGNG's page (PAGE_ROWS_MAX)")
     for i, r in enumerate(rows):
         r["order"] = game["ROW_ORDER_FIRST"] - i
         if r["order"] in vi["VIPATCH_ORDERS"]:
@@ -313,12 +445,14 @@ def build(table, gamedir):
         sys.exit("internal: the rows' page is not in the field table")
 
     # --- the writable places: counters, then the context with its stacks; the values; the row blocks ---
+    # the menu block's rows go through the same context; like the image's they carry a page, so the game pushes
+    # nothing for them (STACK_MIN); 8 bytes for each of them would not fit NG's free data
     stack = max(STACK_KEEP, game["STACK_MIN"], 8 * n)
     ctx_bytes = (vi["CTX_USED"] + stack + 15) // 16 * 16
     bss = place_data([("ctx", 16 + ctx_bytes, 16), ("values", 4 * n, 8), ("blocks", vi["BLOCK_BYTES"] * n, 8),
-                      ("gwords", 4 * len(GWORDS), 8)], game["BSS"])
+                      ("gwords", 4 * len(GWORDS), 8), ("mwords", 16, 8)], game["BSS"])
     calls, tabs, ctx = bss["ctx"], bss["ctx"] + 4, bss["ctx"] + 16
-    values, blocks, gwords = bss["values"], bss["blocks"], bss["gwords"]
+    values, blocks, gwords, mwords = bss["values"], bss["blocks"], bss["gwords"], bss["mwords"]
     for name, lo, hi in (("values", values, values + 4 * n), ("blocks", blocks, blocks + vi["BLOCK_BYTES"] * n)):
         if lo < ctx + ctx_bytes and ctx < hi:
             sys.exit(f"internal: {name} inside the context's {ctx_bytes:#x} bytes")
@@ -328,19 +462,36 @@ def build(table, gamedir):
     # --- read-only data ---
     strings = b""
     offs = []
-    for _, t in texts:
+    for _, t in table:
         offs.append(len(strings))
         strings += t.encode("utf-8") + b"\0"
     items = [("fields", 16 * len(vi["FIELDS"]) + 16, 8), ("tabdef", vi["TABDEF_BYTES"], 16),
              ("tabdef2", vi["TABDEF_BYTES"], 16), ("attr_vt", 24, 8),
-             ("text_vt", 8 * vi["TEXT_VTABLE_SLOTS"], 8), ("keys", 4 * k, 8), ("objects", 16 * k, 8),
+             ("text_vt", 8 * vi["TEXT_VTABLE_SLOTS"], 8), ("keys", 4 * keys_p2, 8), ("objects", 16 * k, 8),
              ("strings", len(strings), 8), ("page", 4, 4)]
     items += [(f"rec{i}", vi["ROWREC_BYTES"], 8) for i in range(n)]
     at = place_data(items, game["DATA"])
 
+    # --- NG's menu block: its layout, as offsets from its start (the loader fills it once the blob has taken it) ---
+    mvalues = MENU_HEAD
+    mblocks = (mvalues + 4 * m + 7) // 8 * 8
+    mrecs = mblocks + vi["BLOCK_BYTES"] * m
+    mobjects = mrecs + vi["ROWREC_BYTES"] * m
+    mstrings = mobjects + 16 * len(mtexts)
+    mstr, moffs = b"", []
+    for _, t in mtexts:
+        moffs.append(len(mstr))
+        mstr += t.encode("utf-8") + b"\0"
+    mcontent = (mstrings + len(mstr) + 7) // 8 * 8 if m else 0
+    k0 = mtexts[0][0] if m else 0
+    if mcontent > game["MENU_CONTENT_MAX"] or game["MENU_CONTENT_MAX"] > game["MENU_BYTES"] or \
+            game["MENU_BYTES"] % 0x20000 or not game["MENU_BYTES"]:
+        sys.exit(f"the menu block: {mcontent} bytes of content, {game['MENU_CONTENT_MAX']} may be filled of a block of "
+                 f"{game['MENU_BYTES']:#x} (a multiple of 0x20000)")
+
     g = vi["GAME"]
     syms = {
-        "TEXT_KEYS": at["keys"], "NKEYS": k, "TEXT_OBJECTS": at["objects"], "FIELDS": at["fields"], "CALLS": calls,
+        "TEXT_KEYS": at["keys"], "NKEYS": k, "NKEYS_P2": keys_p2, "TEXT_OBJECTS": at["objects"], "FIELDS": at["fields"], "CALLS": calls,
         "TABS": tabs, "TABDEF": at["tabdef"], "TABDEF_BYTES": vi["TABDEF_BYTES"], "PAGE": at["page"],
         "TAB_LIST_CURRENT": vi["TAB_LIST_CURRENT"], "TAB_FRAME_REMEMBERED": vi["TAB_FRAME_REMEMBERED"],
         "TAB_OBJECT_BYTES": vi["TAB_OBJECT_BYTES"], "CTX": ctx, "CTX_R12_WORD": vi["CTX_R12_WORD"], "BLOCKS": blocks,
@@ -350,6 +501,8 @@ def build(table, gamedir):
         "GAME_TEXT_BACK": g["text_back"],
     }
     syms.update({w: gwords + 4 * i for i, w in enumerate(GWORDS)})
+    syms.update({"MENU": mwords, "MCALLS": mwords + 8, "MROWS": m, "MKEY0": k0, "MKEYS": 2 * m, "M_BLOCKS": mblocks,
+                 "M_OBJECTS": mobjects})
     origin = game["CODE_ORIGIN"]
     code, sym, rels = code_with_rels(os.path.join(gamedir, "gametab_caves.S"), syms, origin)
 
@@ -361,26 +514,35 @@ def build(table, gamedir):
     img.ptr(ctx + 8, ctx + vi["CTX_USED"])
     img.put(ctx + 16, bytes(ctx_bytes - 16))
     B = vi["BLOCK"]
+    mimg = Image()  # the menu block's content: offsets from its start
+    section_index = {sid: j for j, (sid, _) in enumerate(sections)}
     for i, r in enumerate(rows):
-        b = blocks + vi["BLOCK_BYTES"] * i
-        img.ptr(b + B["self18"], b + 0x18)
-        img.put(b + 0x08, bytes(8))
-        img.ptr(b + B["value"], values + 4 * i)
-        img.ptr(b + B["vtable"], g["member_vtable"])
-        img.ptr(b + B["self28"], b + 0x28)
-        img.ptr(b + B["attr"], b + B["attr_vtable"])
-        img.put(b + 0x30, bytes(16))
-        img.u32(b + B["name"], joaat(f"ng_row_{r['name']}"))
-        img.put(b + B["type"], bytes([vi["TYPE_BOOL"] if r["kind"] == "toggle" else vi["TYPE_U32"], 0]))
-        img.put(b + B["flag46"], struct.pack("<H", 1))
-        img.put(b + B["flag48"], struct.pack("<H", 0xFFFF) + bytes(B["attr_vtable"] - B["flag48"] - 2))
-        img.ptr(b + B["attr_vtable"], at["attr_vt"])
-        img.ptr(b + B["rowrec"], at[f"rec{i}"])
+        if i < n:  # in the game's image
+            X, b, value, rec_at, own = img, blocks + vi["BLOCK_BYTES"] * i, values + 4 * i, at[f"rec{i}"], img.ptr
+            title, desc = joaat(f"ng_{r['name']}"), joaat(f"ng_{r['name']}_desc")
+        else:  # in NG's menu block: pointers within it are the block's own
+            j = i - n
+            X, b, value, rec_at, own = mimg, mblocks + vi["BLOCK_BYTES"] * j, mvalues + 4 * j, mrecs + vi["ROWREC_BYTES"] * j, mimg.mptr
+            title, desc = k0 + 2 * j, k0 + 2 * j + 1
+        r["space"], r["word"] = int(i >= n), value
+        own(b + B["self18"], b + 0x18)
+        X.put(b + 0x08, bytes(8))
+        own(b + B["value"], value)
+        X.ptr(b + B["vtable"], g["member_vtable"])
+        own(b + B["self28"], b + 0x28)
+        own(b + B["attr"], b + B["attr_vtable"])
+        X.put(b + 0x30, bytes(16))
+        X.u32(b + B["name"], joaat(f"ng_row_{r['name']}"))
+        X.put(b + B["type"], bytes([vi["TYPE_BOOL"] if r["kind"] == "toggle" else vi["TYPE_U32"], 0]))
+        X.put(b + B["flag46"], struct.pack("<H", 1))
+        X.put(b + B["flag48"], struct.pack("<H", 0xFFFF) + bytes(B["attr_vtable"] - B["flag48"] - 2))
+        X.ptr(b + B["attr_vtable"], at["attr_vt"])
+        own(b + B["rowrec"], rec_at)
         rec = bytearray(vi["ROWREC_BYTES"])
         kind = dict(toggle=vi["KIND_TOGGLE"], slider=vi["KIND_SLIDER"], stepper=game.get("KIND_STEPPER"))[r["kind"]]
-        fields = dict(page=page, page2=page, section=joaat("ng_sec_fgng"), section_order=game["SECTION_ORDER"],
-                      title=joaat(f"ng_{r['name']}"), desc=joaat(f"ng_{r['name']}_desc"),
-                      kind=kind, order=r["order"],
+        fields = dict(page=page, page2=page, section=joaat(f"ng_sec_{r['section'][0]}"),
+                      section_order=game["SECTION_ORDER_FIRST"] - section_index[r["section"][0]],
+                      title=title, desc=desc, kind=kind, order=r["order"],
                       min=0 if r["kind"] == "toggle" else r["min"], max=0 if r["kind"] == "toggle" else r["max"],
                       step=0 if r["kind"] == "toggle" else 1)
         for f, v in fields.items():
@@ -394,8 +556,9 @@ def build(table, gamedir):
                 sys.exit("internal: the Stepper's words are not where the field table has them")
             for o, v in zip(extra, (r["list"], r["min"], r["max"])):
                 struct.pack_into("<I", rec, o, v)
-        img.put(at[f"rec{i}"], bytes(rec))
-        pages += [at[f"rec{i}"] + R["page"], at[f"rec{i}"] + R["page2"]]
+        X.put(rec_at, bytes(rec))
+        if i < n:  # the block's rows go only into FGNG's own tab: their page stays FGNG's
+            pages += [rec_at + R["page"], rec_at + R["page2"]]
     # lookup tables, tab definition, page word, texts
     for j, (word, off) in enumerate(vi["FIELDS"]):
         img.ptr(at["fields"] + 16 * j, word)
@@ -420,11 +583,24 @@ def build(table, gamedir):
     img.ptr(at["attr_vt"] + 16, g["attr_slot2"])
     for j in range(vi["TEXT_VTABLE_SLOTS"]):
         img.cptr(at["text_vt"] + 8 * j, origin + (sym["text_get"] if j == vi["TEXT_GET_SLOT"] else sym["text_none"]))
-    img.put(at["keys"], b"".join(struct.pack("<I", text_key(key)) for key, _ in texts))
+    img.put(at["keys"], b"".join(struct.pack("<I", key) for key, _ in table) + b"\xff" * (4 * (keys_p2 - k)))
     for j in range(k):
         img.ptr(at["objects"] + 16 * j, at["text_vt"])
         img.ptr(at["objects"] + 16 * j + 8, at["strings"] + offs[j])
     img.put(at["strings"], strings)
+    img.put(mwords, bytes(16))
+    # the menu block's head, values, texts (the row blocks and records are in above)
+    if m:
+        mimg.put(0, MENU_MAGIC + struct.pack("<9I", mcontent, m, k0, 2 * m, mvalues, mblocks, mrecs, mobjects, mstrings))
+        mimg.put(len(MENU_MAGIC) + 36, bytes(MENU_HEAD - len(MENU_MAGIC) - 36))
+        mimg.put(mvalues, bytes(4 * m))
+        mimg.put(mvalues + 4 * m, bytes(mblocks - mvalues - 4 * m))
+        for j in range(len(mtexts)):
+            mimg.ptr(mobjects + 16 * j, at["text_vt"])
+            mimg.mptr(mobjects + 16 * j + 8, mstrings + moffs[j])
+        mimg.put(mstrings, mstr + bytes(mcontent - mstrings - len(mstr)))
+        if sorted(mimg.mem) != list(range(mcontent)):
+            sys.exit("internal: the menu block's content has a hole or runs past its end")
 
     # the hooks: a jump or call into the pieces in place of the game's bytes
     hooks = []
@@ -456,6 +632,7 @@ def build(table, gamedir):
     chunks.append(dict(kind="VALUES", at=values, now=bytes(4 * n), ptrs=[], cptrs=[], rels=[], was=None, route="ALWAYS"))
     chunks += runs(blocks, blocks + vi["BLOCK_BYTES"] * n)
     chunks += runs(gwords, gwords + 4 * len(GWORDS))
+    chunks += runs(mwords, mwords + 16)
     chunks.append(dict(kind="CODE", at=origin, now=code, ptrs=[], cptrs=[], rels=rels, was=None, route="ALWAYS"))
     for h in hooks:
         chunks.append(dict(kind="HOOK", at=h["at"], now=h["now"], ptrs=[], cptrs=[], rels=[1], was=h["was"],
@@ -485,8 +662,18 @@ def build(table, gamedir):
     covered = sum(len(c["now"]) for c in chunks if c["kind"] == "DATA")
     if covered < len(img.mem) or any(len(c["now"]) > CHUNK_MAX for c in chunks):
         sys.exit("internal: the pieces do not cover the image")
-    return dict(rows=rows, texts=texts, chunks=chunks, game=game, page=page, values=values, calls=calls, tabs=tabs,
-                gwords=gwords,
+    # the menu block's pieces, in its order: at = the offset in the block
+    menu_chunks = []
+    for a0 in range(0, mcontent, CHUNK_MAX):
+        a1 = min(a0 + CHUNK_MAX, mcontent)
+        menu_chunks.append(dict(kind="MENU", at=a0, now=bytes(mimg.mem[a] for a in range(a0, a1)),
+                                ptrs=sorted(p - a0 for p in mimg.ptrs if a0 <= p < a1),
+                                mptrs=sorted(p - a0 for p in mimg.mptrs if a0 <= p < a1), cptrs=[], rels=[], was=None,
+                                route="OWN_TAB"))
+    return dict(rows=rows, texts=texts, gtexts=gtexts, table=table, keys_p2=keys_p2, chunks=chunks, game=game, page=page, values=values, calls=calls, tabs=tabs,
+                gwords=gwords, mwords=mwords, base=n, sections=sections, mtexts=mtexts, menu_chunks=menu_chunks,
+                menu=dict(content=mcontent, rows=m, key0=k0, values=mvalues, blocks=mblocks, recs=mrecs, objects=mobjects,
+                          strings=mstrings),
                 code=code, sym=sym, rels=rels, origin=origin, at=at, blocks=blocks, ctx=ctx, ctx_bytes=ctx_bytes,
                 pages=sorted(pages))
 
@@ -513,10 +700,12 @@ def emit(m, out, gamedir):
          " * attribute table and what the code pieces do come from VI-Patch's src/patches.h, array g_names (see",
          f" * games/{gid}/gametab_vipatch.py). Not published before VI-Patch's author agrees.",
          " *",
-         f" * \"{game['SECTION_TITLE']}\" in the game's Settings menu, {len(m['rows'])} rows, in the tab \"{game['TAB_TITLE']}\" (or, with the",
-         f" * DEBUG switch menu_page, on the game's Display tab); with menu_graphics, a second tab \"{game['GRAPHICS_TAB_TITLE']}\"",
-         " * shows the game's Graphics page. Pointers hold offsets from the game's base; `ptrs` lists",
-         " * them, `cptrs` the ones into the code, `rels` the rel32 fields that change with the code's place. */",
+         f" * The tab \"{game['TAB_TITLE']}\" in the game's Settings menu: {len(m['rows'])} rows under {len(m['sections'])} section headers, the",
+         f" * first {m['base']} in the game's image, the other {len(m['rows']) - m['base']} in NG's menu block (or, with the DEBUG switch menu_page, the",
+         f" * first {m['base']} on the game's Display tab); a second tab \"{game['GRAPHICS_TAB_TITLE']}\" shows the game's Graphics page.",
+         " * Pointers hold offsets from the game's base; `ptrs` lists them, `cptrs` the ones into the code, `rels` the",
+         " * rel32 fields that change with the code's place; in the menu block's pieces `mptrs` lists the offsets from the",
+         " * block's start. */",
          "#include <stddef.h>", "",
          '#include "../../common/ng_gametab.h"', '#include "../../common/ng_switch.h"', ""]
     for i, c in enumerate(m["chunks"]):
@@ -534,17 +723,32 @@ def emit(m, out, gamedir):
         arr = lambda what: f"{what[:-1]}{i}" if c[what] else "NULL"
         L.append(f"    {{ {c['at']:#x}, {len(c['now'])}, NG_GT_{c['kind']}, NG_GT_{c['route']}, {len(c['ptrs'])}, "
                  f"{len(c['cptrs'])}, {len(c['rels'])}, {'was%d' % i if c['was'] is not None else 'NULL'}, now{i}, "
-                 f"{arr('ptrs')}, {arr('cptrs')}, {arr('rels')}, {'vip%d' % i if c.get('vipatch') is not None else 'NULL'} }},")
+                 f"{arr('ptrs')}, {arr('cptrs')}, {arr('rels')}, {'vip%d' % i if c.get('vipatch') is not None else 'NULL'}, 0, NULL }},")
     L.append("};")
     L.append("")
+    for i, c in enumerate(m["menu_chunks"]):
+        L += c_bytes(f"mnow{i}", c["now"])
+        for what in ("ptrs", "mptrs"):
+            if c[what]:
+                L.append(f"static const uint16_t m{what[:-1]}{i}[{len(c[what])}] = {{ " + ", ".join(str(p) for p in c[what]) + " };")
+    if m["menu_chunks"]:
+        L.append("")
+        L.append("/* NG's menu block: its content, at = the offset in the block */")
+        L.append("static const struct ng_gametab_chunk menu_chunks[] = {")
+        for i, c in enumerate(m["menu_chunks"]):
+            arr = lambda what: f"m{what[:-1]}{i}" if c[what] else "NULL"
+            L.append(f"    {{ {c['at']:#x}, {len(c['now'])}, NG_GT_MENU, NG_GT_OWN_TAB, {len(c['ptrs'])}, 0, 0, NULL, mnow{i}, "
+                     f"{arr('ptrs')}, NULL, NULL, NULL, {len(c['mptrs'])}, {arr('mptrs')} }},")
+        L.append("};")
+        L.append("")
     for i, r in enumerate(m["rows"]):
         if r["values"]:
             L.append(f"static const int32_t values{i}[] = {{ " + ", ".join(str(v) for v in r["values"]) + " };")
     L.append("static const struct ng_gametab_row rows[] = {")
     for i, r in enumerate(m["rows"]):
-        L.append(f"    {{ \"{r['name']}\", offsetof(struct ng_cfg, {r['name']}), {m['values'] + 4 * i:#x}, "
+        L.append(f"    {{ \"{r['name']}\", offsetof(struct ng_cfg, {r['name']}), {r['word']:#x}, "
                  f"{1 if r['kind'] == 'toggle' else 4}, {int(r['restart'])}, {r['min']}, {r['max']}, "
-                 f"{'values%d' % i if r['values'] else 'NULL'}, {r['list']:#x} }}, /* {r['label']} */")
+                 f"{'values%d' % i if r['values'] else 'NULL'}, {r['list']:#x}, {r['space']} }}, /* {r['label']} */")
     L.append("};")
     L.append("")
     L.append("/* every place that holds FGNG's page id: FGNG's own, or the Display tab's with menu_page = 1 */")
@@ -554,17 +758,33 @@ def emit(m, out, gamedir):
     for key, t in m["texts"]:
         name = f"{key:#010x} (a borrowed list's)" if isinstance(key, int) else key
         L.append(f" *   {name}: {t}".replace("*/", "* /"))
+    for key, t in m["gtexts"]:
+        L.append(f" *   {key:#010x} ({game['GRAPHICS_TAB_TITLE']}): {t}".replace("*/", "* /"))
+    for key, t in m["mtexts"]:
+        L.append(f" *   {key:#010x} (the menu block's): {t}".replace("*/", "* /"))
     L.append(" */")
     L.append(f"const struct ng_gametab ng_gametab_{gid} = {{")
     L.append(f"    .title_id = {c_str(game['TITLE_ID'])},")
     L.append(f"    .version = {c_str(game['VERSION'])},")
     L.append(f"    .tab_title = {c_str(game['TAB_TITLE'])},")
-    L.append(f"    .section_title = {c_str(game['SECTION_TITLE'])},")
     L.append(f"    .graphics_tab_title = {c_str(game['GRAPHICS_TAB_TITLE'])},")
     L.append("    .chunk = chunks,")
     L.append("    .chunks = sizeof chunks / sizeof chunks[0],")
     L.append("    .row = rows,")
     L.append("    .rows = sizeof rows / sizeof rows[0],")
+    L.append(f"    .rows_base = {m['base']},")
+    L.append(f"    .sections = {len(m['sections'])},")
+    L.append(f"    .page_rows_max = {game['PAGE_ROWS_MAX']},")
+    if m["menu_chunks"]:
+        L.append("    .menu_chunk = menu_chunks,")
+        L.append("    .menu_chunks = sizeof menu_chunks / sizeof menu_chunks[0],")
+    L.append(f"    .menu_bytes = {game['MENU_BYTES']:#x},")
+    L.append(f"    .menu_content = {m['menu']['content']:#x},")
+    L.append(f"    .menu_word_at = {m['mwords']:#x},")
+    L.append(f"    .mcalls_at = {m['mwords'] + 8:#x},")
+    L.append(f"    .menu_key0 = {m['menu']['key0']:#x},")
+    L.append(f"    .menu_keys = {len(m['mtexts'])},")
+    L.append(f"    .menu_objects = {m['menu']['objects']:#x},")
     L.append(f"    .code_origin = {m['origin']:#x},")
     L.append(f"    .code_bytes = {len(m['code'])},")
     L.append(f"    .text_hook = {m['sym']['text_hook']:#x},")
@@ -574,7 +794,8 @@ def emit(m, out, gamedir):
     L.append("    .pages = sizeof page_at / sizeof page_at[0],")
     L.append(f"    .calls_at = {m['calls']:#x},")
     L.append(f"    .tabs_at = {m['tabs']:#x},")
-    L.append(f"    .texts = {len(m['texts'])},")
+    L.append(f"    .texts = {len(m['table'])},")
+    L.append(f"    .graphics_texts = {len(m['gtexts'])},")
     L.append(f"    .list_texts = {sum(len(r['options']) for r in m['rows'])},")
     L.append(f"    .keys_at = {m['at']['keys']:#x},")
     L.append(f"    .objects_at = {m['at']['objects']:#x},")
@@ -597,14 +818,18 @@ def main():
         switches, menus = read_table(sys.argv[2])
         game = runpy.run_path(os.path.join(sys.argv[3], "gametab.py"))
         rows = rows_of(switches, menus, game)
-        print(json.dumps(dict(rows=rows, texts=texts_of(rows, game))))
+        texts = texts_of(rows, game)
+        gtexts = graphics_texts_of(graphics_titles(sys.argv[3]), [text_key(k) for k, _ in texts])
+        print(json.dumps(dict(rows=rows, texts=texts, graphics_texts=gtexts,
+                              menu_texts=menu_texts_of(rows, game, [k for k, _ in key_table(texts, gtexts)]))))
         return
     if len(sys.argv) != 4:
         sys.exit(__doc__)
     m = build(sys.argv[1], sys.argv[2])
     emit(m, sys.argv[3], sys.argv[2])
-    print(f"{sys.argv[3]}: {len(m['rows'])} rows ({sum(r['kind'] == 'stepper' for r in m['rows'])} on borrowed lists), "
-          f"{len(m['texts'])} texts, code {len(m['code'])} bytes "
+    print(f"{sys.argv[3]}: {len(m['rows'])} rows ({m['base']} in the image, {len(m['rows']) - m['base']} in the menu block of "
+          f"{m['menu']['content']} bytes; {sum(r['kind'] == 'stepper' for r in m['rows'])} on borrowed lists), "
+          f"{len(m['sections'])} sections, {len(m['table'])} texts in the image ({len(m['gtexts'])} of them the second tab's), code {len(m['code'])} bytes "
           f"({len(m['rels'])} rel32 fields move with it), context {m['ctx']:#x}")
 
 
