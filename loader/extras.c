@@ -30,8 +30,10 @@ static int as_base; /* the setting as_base as settings.txt said it at this game'
 
 static int real_model(void)
 {
-    static int model = -1;
-    if (model < 0)
+    /* asked again while it is not known: before a game runs this process can see another budget (seen 2026-12-09:
+     * "console not known" kept from the loader's start, so AUTO gave a Pro the base PS5's mode) */
+    static int model = NG_MODEL_UNKNOWN;
+    if (model == NG_MODEL_UNKNOWN)
         model = ng_patch_model((long long)sceKernelGetDirectMemorySize());
     return model;
 }
