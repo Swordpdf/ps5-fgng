@@ -1390,6 +1390,9 @@ int main(int argc, char **argv)
             refuse_extra = round == 2;
             start(&t, argv[1], argv[2]);
             t.s->launch_at = (uint64_t)(uintptr_t)&l;
+            /* the counter is off by default: this run checks its numbers */
+            t.s->cfg.enabled = 1, t.s->cfg.queue = 2, t.s->cfg.guard = 1, t.s->cfg.fps_counter = 1;
+            t.s->cfg_set = 1;
             t.s->tsc_hz = 3000000; /* a second is short here: the counter's numbers change often */
             shown = wrong_index = wrong_bytes = 0;
             int rate_wrong = 0;

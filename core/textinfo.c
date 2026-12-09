@@ -105,11 +105,6 @@ static const char *gen_name(uint32_t gen)
     return gen == TI_GEN_MOTION ? "MOTION" : gen == TI_GEN_FSR3 ? "FSR3" : gen == TI_GEN_LSFG ? "LSFG" : gen == TI_GEN_MIX ? "MIX" : "OFF";
 }
 
-static const char *generator_name(uint32_t generator)
-{
-    return generator == 1 ? "FSR3" : generator == 2 ? "LSFG" : "MOTION";
-}
-
 /* --- frame times --- */
 void ti_time(struct ti_times *t, uint64_t ticks, uint64_t tsc_hz)
 {
@@ -303,37 +298,14 @@ static void banner(struct text_draft *d, const struct text_view *v)
     tg_put(d, cols - 3 - b.n, row + 1, b.s, v->banner == NG_BANNER_START ? PAL_BANNER_TEXT : PAL_BANNER_WARN, 1);
 }
 
-/* bottom centre: the name, the version and rates, the state, what was applied at the start */
+/* bottom centre: the logo, for now the name alone (owner's decision 2026-12-09; version, state and patches are in
+ * status.txt and in the FGNG tab). A refusal still gets its line: the player must see that NG is not doing its job */
 static void intro(struct text_draft *d, const struct text_view *v)
 {
-    struct line t[5];
-    uint32_t colour[5] = { PAL_INTRO_TITLE, PAL_INTRO_TEXT, PAL_INTRO_TEXT, PAL_INTRO_DIM, PAL_INTRO_WARN }, n = 0;
+    struct line t[2];
+    uint32_t colour[2] = { PAL_INTRO_TITLE, PAL_INTRO_WARN }, n = 0;
     l_start(&t[n]);
-    l_add(&t[n++], "FrameGen NextGeneration");
-    l_start(&t[n]);
-    l_add(&t[n], "PS5 FGNG ");
-    l_add(&t[n], v->version);
-    l_add(&t[n], " - ");
-    l_add(&t[n++], ti_mode_text(v->mode));
-    l_start(&t[n]);
-    if (v->running) {
-        l_add(&t[n], "GAME LOADING - FRAME GEN READY: ");
-        l_add(&t[n], v->generator != 0 && v->gen == TI_GEN_MOTION ? "MOTION" : generator_name(v->generator));
-    } else {
-        l_add(&t[n], "GAME LOADING - FRAME GEN IS OFF IN THE SETTINGS");
-    }
-    n++;
-    l_start(&t[n]);
-    l_add(&t[n], "GAME PATCHES IN: ");
-    l_num(&t[n], (int32_t)v->patches_on);
-    if (v->patches_refused)
-        l_add(&t[n], "  REFUSED: "), l_num(&t[n], (int32_t)v->patches_refused);
-    if (v->xml_on || v->xml_refused) {
-        l_add(&t[n], "  XML: "), l_num(&t[n], (int32_t)v->xml_on);
-        if (v->xml_refused)
-            l_add(&t[n], " ("), l_num(&t[n], (int32_t)v->xml_refused), l_add(&t[n], " REFUSED)");
-    }
-    n++;
+    l_add(&t[n++], "FGNG");
     if (v->refusal) {
         l_start(&t[n]);
         l_add(&t[n++], ti_banner_text(v->refusal));

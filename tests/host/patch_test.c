@@ -187,8 +187,8 @@ static void built_in(void)
     EXPECT(result("pssr-35") == 1 && holds("pssr-35", 1));
     EXPECT(result("pssr-jitter") == 1 && result("pssr-lodbias") == 1 && result("ps5-preset") == 1);
     EXPECT(result("closefix") == 1 && result("noblur") == 1 && result("gpumem") == 1);
-    EXPECT(result("pssr-off") == 0 && result("lightgfx") == 0 && result("fx-lifetime") == 0 && result("skipintro") == 0);
-    EXPECT(holds("lightgfx", 0) && holds("skipintro", 0));
+    EXPECT(result("pssr-off") == 0 && result("lightgfx") == 0 && result("fx-lifetime") == 0 && result("skipintro") == 1);
+    EXPECT(holds("lightgfx", 0) && holds("skipintro", 1)); /* skip_intro is on by default */
     EXPECT(status_has("patch_pssr-35=applied") && status_has("patch_plan=PS5 Pro, direct memory 13654 MiB; PSSR check as"));
     /* the next start of the same game: everything is there already, nothing is written */
     writes = 0;
@@ -569,6 +569,7 @@ static void xml_apply(void)
     set.print = print, set.print_sum = sum, set.print_count = 1;
 
     ng_cfg_defaults(&cfg);
+    cfg.xml_patches = 1; /* off by default */
     fail_lo = 0x100800, fail_hi = 0x100801, fail_left = 1; /* the second line of "fails" */
     ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
     ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);

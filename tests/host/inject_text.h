@@ -227,8 +227,7 @@ static void text_intro_session(struct session *t, const char *stub, const char *
         }
     }
     EXPECT(early == 0 && bad == 0 && intro_frames > 300 && tx->intro == TI_INTRO_SHOW);
-    EXPECT(text_grid_has("FRAMEGEN NEXTGENERATION") && text_grid_has("PS5 FGNG NG-TEST - 30 TO 60 FPS") &&
-           text_grid_has("GAME LOADING - FRAME GEN READY: MOTION") && text_grid_has("GAME PATCHES IN: 3  XML: 1"));
+    EXPECT(text_grid_has("FGNG") && !text_grid_has("GAME LOADING") && !text_grid_has("NG-TEST")); /* the logo alone */
     EXPECT(!text_grid_has("R ") && tx->banner == 0); /* fps_counter 0; the version banner waits for the intro */
     if (fails)
         printf("  intro: early %d frames %d bad %d state %u mix %u real %u\n", early, intro_frames, bad, tx->intro,

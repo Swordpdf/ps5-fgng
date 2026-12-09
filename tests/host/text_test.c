@@ -239,19 +239,18 @@ static void banner_intro_tests(void)
     EXPECT(ti_compose(&d, &v) == 1);
     int title = -1;
     for (uint32_t r = 40; r < TEXT_ROWS; r++)
-        if (row_has(r, "FRAMEGEN NEXTGENERATION"))
+        if (row_has(r, "FGNG"))
             title = (int)r;
     EXPECT(title > 50 && title < 67);
     if (title > 0) {
         const uint32_t r = (uint32_t)title;
-        EXPECT(colour_of(r, "FRAMEGEN") == PAL_INTRO_TITLE && row_has(r + 2, "PS5 FGNG 1.0.0-BETA1 - 30 TO 60 FPS"));
-        EXPECT(row_has(r + 3, "GAME LOADING - FRAME GEN READY: FSR3"));
-        EXPECT(row_has(r + 4, "GAME PATCHES IN: 6  REFUSED: 1  XML: 2"));
-        EXPECT(row_has(r + 5, "THE GAME'S MOTION IS NOT REACHABLE") && colour_of(r + 5, "THE") == PAL_INTRO_WARN);
+        /* the logo alone: no version, state or patch counts; a refusal keeps its line */
+        EXPECT(colour_of(r, "FGNG") == PAL_INTRO_TITLE && !row_has(r + 2, "PS5 FGNG") && !row_has(r + 3, "GAME LOADING"));
+        EXPECT(row_has(r + 2, "THE GAME'S MOTION IS NOT REACHABLE") && colour_of(r + 2, "THE") == PAL_INTRO_WARN);
         /* centred */
         const char *t = row_text(r);
-        const uint32_t at = (uint32_t)(strstr(t, "FRAMEGEN") - t);
-        EXPECT(at == (192 - 23) / 2);
+        const uint32_t at = (uint32_t)(strstr(t, "FGNG") - t);
+        EXPECT(at == (192 - 4) / 2);
     }
     EXPECT((uint8_t)(d.grid.head.palette[PAL_INTRO_TEXT] >> 24) == 200 && d.grid.head.boxes == 1 &&
            (d.grid.head.box[0].c0 >> 24) == (230 * 200 + 127) / 255);

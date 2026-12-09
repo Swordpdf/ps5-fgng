@@ -3,9 +3,11 @@
  *
  * ps5-mvfg's built-in presets (m3b3/menu.inc mp_builtin, by Sword) in NG's settings. Each of his starts from AUTO's
  * values and changes some; the table below holds the result. -1 = the preset leaves that setting alone.
+ * The mode is his: AUTO 40 to 120 on a Pro, else 30 to 60; QUALITY 30 to 60; the other two as AUTO (owner's decision
+ * 2026-12-09: a base PS5 stays at 30 to 60 until 60 is proven to hold there). His AUTO also asks for a 120 Hz screen:
+ * the loader does not know the screen before the game starts, so that part is not here yet.
+ * Sharpening: his AUTO and BALANCED have LOW (40) on a Pro; NG has 0 (owner's decision 2026-12-09).
  * What NG does not take from him:
- *   - the mode (his AUTO: 40 to 120 on a Pro with a 120 Hz screen, else 30 to 60; QUALITY: 30 to 60): the mode stays
- *     the user's;
  *   - the HUD: his AUTO picks ALWAYS in HDR. The settings are read before the game says HDR, so NG keeps DETECT (0);
  *   - his base PS5 upscaling (BALANCED: no upscaling; PERFORMANCE: the game's TAA from 1080p, kept): NG has no such
  *     setting on a base PS5. His Guard (NG: debug only), LSFG flow, anti-lag and timing: not NG settings.
@@ -40,8 +42,9 @@ struct row {
 
 /*                    PS5 Pro: AUTO QUAL BAL PERF     base PS5: AUTO QUAL BAL PERF */
 static const struct row rows[] = {
+    ROW(mode,      {  1,  0,  1,  1 }, { 0, 0, 0, 0 }), /* a Pro: 40 to 120, QUALITY 30 to 60; a base PS5: 30 to 60 */
     ROW(generator, {  0,  0,  0,  1 }, { 0, 0, 0, 1 }), /* PERFORMANCE: FSR3, the lightest generator */
-    ROW(sharpen,   { 40, 68, 40,  0 }, { 0, 0, 0, 0 }), /* a base PS5 keeps its GPU time */
+    ROW(sharpen,   {  0, 68,  0,  0 }, { 0, 0, 0, 0 }), /* a base PS5 keeps its GPU time */
     ROW(color,     {  0,  3,  0,  0 }, { 0, 0, 0, 0 }), /* QUALITY: cinema */
     ROW(no_blur,   {  1,  1,  1,  1 }, { 1, 1, 1, 1 }),
     ROW(hud,       {  0,  0,  0,  0 }, { 0, 0, 0, 0 }),

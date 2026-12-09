@@ -83,9 +83,9 @@ int main(void)
     int32_t block[16];
     int count = ng_cfg_shader_block(&cfg, block, 16);
 #ifdef NG_DEBUG_BUILD
-    EXPECT(count == 4 && block[0] == 1 && block[1] == 77 && block[2] == 0 && block[3] == 0);
+    EXPECT(count == 4 && block[0] == 0 && block[1] == 77 && block[2] == 0 && block[3] == 0);
 #else
-    EXPECT(count == 3 && block[0] == 1 && block[1] == 77 && block[2] == 0);
+    EXPECT(count == 3 && block[0] == 0 && block[1] == 77 && block[2] == 0);
 #endif
     EXPECT(ng_cfg_shader_block(&cfg, block, 0) == -1);
 

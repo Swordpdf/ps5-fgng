@@ -180,24 +180,31 @@ static void test_presets(void)
     char line[1024];
     ng_cfg_defaults(&def);
     /* none: nothing changes */
-    set(&cfg, "sharpen=10\n");
-    EXPECT(ng_preset_apply(&cfg, "sharpen=10\n", 11, NG_MODEL_PRO) == 0 && cfg.sharpen == 10 && cfg.generator == 0);
+    set(&cfg, "preset=0\nsharpen=10\n");
+    EXPECT(ng_preset_apply(&cfg, "preset=0\nsharpen=10\n", 20, NG_MODEL_PRO) == 0 && cfg.sharpen == 10 && cfg.generator == 0);
     EXPECT(ng_preset_status(line, sizeof line) > 0 && strstr(line, "preset=0 (none"));
 
-    /* PERFORMANCE on a Pro: FSR3, no sharpening, PSSR 35 %, PS5 graphics; the mode stays */
-    const char *t = "preset=4\nmode=1\n";
+    /* PERFORMANCE on a Pro: FSR3, no sharpening, PSSR 35 %, PS5 graphics, 40 to 120 */
+    const char *t = "preset=4\n";
     set(&cfg, t);
-    EXPECT(ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO) == 9);
+    EXPECT(ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO) == 10);
     EXPECT(cfg.generator == 1 && cfg.sharpen == 0 && cfg.upscaler == 2 && cfg.graphics == 1 && cfg.no_blur == 1 &&
            cfg.mode == 1 && cfg.ui_masks == 1 && cfg.scenes == 0);
-    EXPECT(ng_preset_status(line, sizeof line) > 0 && strstr(line, "preset=4 PERFORMANCE for a PS5 Pro: sets generator=1 ") &&
+    EXPECT(ng_preset_status(line, sizeof line) > 0 && strstr(line, "preset=4 PERFORMANCE for a PS5 Pro: sets mode=1 generator=1 ") &&
            strstr(line, " upscaler=2 graphics=1\n") && !strstr(line, "settings.txt sets itself"));
 
     /* a setting written in the file wins, also when it is the default's value */
     t = "preset=2\nsharpen=0\n  color = 1 # mine\n";
     set(&cfg, t);
-    EXPECT(ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO) == 7);
-    EXPECT(cfg.sharpen == 0 && cfg.color == 1 && cfg.upscaler == 1 && cfg.graphics == 2);
+    EXPECT(ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO) == 8);
+    EXPECT(cfg.sharpen == 0 && cfg.color == 1 && cfg.upscaler == 1 && cfg.graphics == 2 && cfg.mode == 0);
+    /* the mode written in the file wins over the preset's */
+    t = "preset=1\nmode=2\n";
+    set(&cfg, t);
+    EXPECT(ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO) == 7 && cfg.mode == 2);
+    t = "preset=2\nsharpen=0\n  color = 1 # mine\n";
+    set(&cfg, t);
+    ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO);
     EXPECT(ng_preset_status(line, sizeof line) > 0 && strstr(line, "settings.txt sets itself: sharpen color\n"));
     /* a line behind # or out of range is no setting of the user's: the preset sets it */
     t = "preset=2\n#sharpen=0\ncolor=9\n";
@@ -208,18 +215,22 @@ static void test_presets(void)
     /* a base PS5: no upscaler or graphics (Pro settings), QUALITY gives AUTO's values; an unknown model is a base PS5 */
     t = "preset=2\n";
     set(&cfg, t);
-    EXPECT(ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_BASE) == 7);
-    EXPECT(cfg.sharpen == 0 && cfg.color == 0 && cfg.upscaler == 0 && cfg.graphics == 0);
+    EXPECT(ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_BASE) == 8);
+    EXPECT(cfg.sharpen == 0 && cfg.color == 0 && cfg.upscaler == 0 && cfg.graphics == 0 && cfg.mode == 0);
     EXPECT(ng_preset_status(line, sizeof line) > 0 && strstr(line, "base PS5 (QUALITY is a PS5 Pro's"));
     t = "preset=3\n";
     set(&cfg, t);
     ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_UNKNOWN);
     EXPECT(cfg.upscaler == 0 && cfg.graphics == 0 && cfg.sharpen == 0);
-    /* AUTO on a Pro: ps5-mvfg's sharpness LOW; the Upscaling page left alone */
+    /* AUTO on a Pro: 40 to 120, no sharpening; the Upscaling page left alone. On a base PS5: 30 to 60 */
+    t = "preset=1\n";
+    set(&cfg, t);
+    ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_BASE);
+    EXPECT(cfg.mode == 0);
     t = "preset=1\nupscaler=3\n";
     set(&cfg, t);
     ng_preset_apply(&cfg, t, (unsigned)strlen(t), NG_MODEL_PRO);
-    EXPECT(cfg.sharpen == 40 && cfg.upscaler == 3 && cfg.graphics == 0);
+    EXPECT(cfg.sharpen == 0 && cfg.mode == 1 && cfg.upscaler == 3 && cfg.graphics == 0);
 
     /* every value of every preset is inside its setting's limits */
     for (int p = 1; p < NG_PRESET_COUNT; p++)
@@ -238,16 +249,18 @@ static void test_presets(void)
     /* the first-run file, no preset chosen: every line active, as without presets (review: no '#sharpen=0') */
     static char out[8192];
     ng_cfg_defaults(&cfg);
+    EXPECT(cfg.preset == 1); /* the default: AUTO */
+    cfg.preset = 0;
     int n = ng_preset_print(&cfg, NULL, 0, out, sizeof out);
     EXPECT(n > 0 && strstr(out, "\nsharpen=0\n") && strstr(out, "\ngenerator=0\n") && strstr(out, "\nmode=0\n") &&
            strstr(out, "\npreset=0\n") && strstr(out, "\nreport=0\n") && count_lines(out, "#") == 1);
     /* with a preset chosen: the preset's settings behind a #, so it decides them */
     cfg.preset = 3;
     n = ng_preset_print(&cfg, NULL, 0, out, sizeof out);
-    EXPECT(n > 0 && strstr(out, "\n#sharpen=0\n") && strstr(out, "\n#generator=0\n") && strstr(out, "\nmode=0\n") &&
+    EXPECT(n > 0 && strstr(out, "\n#sharpen=0\n") && strstr(out, "\n#generator=0\n") && strstr(out, "\n#mode=0\n") &&
            strstr(out, "\npreset=3\n"));
     set(&cfg, out);
-    EXPECT(ng_preset_apply(&cfg, out, (unsigned)n, NG_MODEL_PRO) == 9 && cfg.upscaler == 2 && cfg.graphics == 2);
+    EXPECT(ng_preset_apply(&cfg, out, (unsigned)n, NG_MODEL_PRO) == 10 && cfg.upscaler == 2 && cfg.graphics == 2);
     /* written again from a file that sets sharpen: that line stays open */
     const char *mine = "sharpen=20\n";
     EXPECT(ng_preset_print(&cfg, mine, (unsigned)strlen(mine), out, sizeof out) > 0 && strstr(out, "\nsharpen=") &&
@@ -294,8 +307,9 @@ static void test_presets(void)
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.sharpen == 7 && cfg.upscaler == 2);
     EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, "# mine\npreset=3\nsharpen=7\ncolor=0\n"));
     /* the first-run file, then preset=4 chosen, with color=2 changed in the same edit: the preset's other lines go
-     * behind a #, color stays as written; mode is not the preset's */
+     * behind a #, color stays as written */
     ng_cfg_defaults(&def);
+    def.preset = 0;
     n = ng_preset_print(&def, NULL, 0, out, sizeof out);
     put_file("settings.txt", out);
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.preset == 0 && cfg.sharpen == 0);
@@ -309,11 +323,11 @@ static void test_presets(void)
         p[7] = '2';
     put_file("settings.txt", out);
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0);
-    EXPECT(cfg.preset == 4 && cfg.generator == 1 && cfg.sharpen == 0 && cfg.upscaler == 2 && cfg.graphics == 1 && cfg.color == 2);
+    EXPECT(cfg.preset == 4 && cfg.generator == 1 && cfg.sharpen == 0 && cfg.upscaler == 2 && cfg.graphics == 1 && cfg.color == 2 && cfg.mode == 1);
     EXPECT(file_text("settings.txt", out, sizeof out) > 0 && strstr(out, "\n#generator=0\n") && strstr(out, "\n#sharpen=0\n") &&
            strstr(out, "\n#upscaler=0\n") && strstr(out, "\n#graphics=0\n") && strstr(out, "\n#no_blur=1\n") &&
-           strstr(out, "\ncolor=2\n") && strstr(out, "\nmode=0\n") && strstr(out, "\npreset=4\n"));
-    EXPECT(ng_preset_status(line, sizeof line) > 0 && strstr(line, "; 8 lines of settings.txt put behind a # when it was chosen") &&
+           strstr(out, "\ncolor=2\n") && strstr(out, "\n#mode=0\n") && strstr(out, "\npreset=4\n"));
+    EXPECT(ng_preset_status(line, sizeof line) > 0 && strstr(line, "; 9 lines of settings.txt put behind a # when it was chosen") &&
            strstr(line, "settings.txt sets itself: color"));
     /* read again: nothing more changes; then a line the player writes wins again */
     long before = file_text("settings.txt", out, sizeof out);
