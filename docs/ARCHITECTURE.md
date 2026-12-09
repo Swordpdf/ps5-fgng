@@ -132,7 +132,7 @@ still points into that piece (below).
 
 ### Live render size (ps5-mvfg's Upscaling page)
 
-On the game's TAA (base PS5, or a Pro with `upscaler=4` or `as_base=1`), settings `live_taa`, `live_render`,
+On the game's TAA (base PS5, or a Pro with `upscaler=4`), settings `live_taa`, `live_render`,
 `live_output`, `lod_bias` and `live_keep` change the render and output size while the game runs, as ps5-mvfg's
 `upscale_live.inc` and `lod_bias.inc` do. The upscaler's piece in the padding holds a second blob, `core/sizestub.c`, after the apply
 blob. `loader/live.c` (each tick of the resident loop) puts it into entry 10 of the TAA upscaler's table, the size
