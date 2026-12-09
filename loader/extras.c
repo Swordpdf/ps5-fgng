@@ -20,6 +20,7 @@ int64_t sceKernelGetDirectMemorySize(void);
 
 #define NG_DIR       "/data/ps5-fg-ng"
 #define NG_SETTINGS_PATH NG_DIR "/settings.txt"
+#define NG_CONSOLE_PATH NG_DIR "/state/console.txt" /* "pro" or "base": the console, once known */
 
 static int in_game;
 static long long sampled_at;
@@ -30,11 +31,25 @@ static int as_base; /* the setting as_base as settings.txt said it at this game'
 
 static int real_model(void)
 {
-    /* asked again while it is not known: before a game runs this process can see another budget (seen 2026-12-09:
-     * "console not known" kept from the loader's start, so AUTO gave a Pro the base PS5's mode) */
+    /* Before a game runs this process sees another budget, so the answer is "not known" just when the presets need
+     * it: the mode is chosen before the game starts (seen 2026-12-09: AUTO gave a Pro the base PS5's mode). A console
+     * does not change, so the first good answer is kept in state/console.txt and read from there until then; the very
+     * first start on a console still runs as not known. Asked again while it is not known */
     static int model = NG_MODEL_UNKNOWN;
-    if (model == NG_MODEL_UNKNOWN)
+    if (model == NG_MODEL_UNKNOWN) {
         model = ng_patch_model((long long)sceKernelGetDirectMemorySize());
+        char said[16] = "";
+        const int fd = open(NG_CONSOLE_PATH, model == NG_MODEL_UNKNOWN ? O_RDONLY : O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd >= 0) {
+            if (model == NG_MODEL_UNKNOWN) {
+                if (read(fd, said, sizeof said - 1) > 0)
+                    model = !strncmp(said, "pro", 3) ? NG_MODEL_PRO : !strncmp(said, "base", 4) ? NG_MODEL_BASE : NG_MODEL_UNKNOWN;
+            } else if (write(fd, model == NG_MODEL_PRO ? "pro\n" : "base\n", model == NG_MODEL_PRO ? 4 : 5) < 0) {
+                /* not kept: asked again at the next loader start */
+            }
+            close(fd);
+        }
+    }
     return model;
 }
 
