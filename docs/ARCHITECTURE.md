@@ -122,7 +122,17 @@ memory proven zero on the console and refuses more rows than that holds (21 now)
 code into the code padding and data into those places, checks every byte first, and hooks three sites: the text
 lookup, the tab list and the page register. While the game runs the loader writes the settings into the rows before
 the page is built and reads the rows back only after that, so nothing the game does while it builds reaches
-`settings.txt`.
+`settings.txt`. The game writes a row's value word only when the player presses X (the row keeps the value it shows
+apart until then), so the loader sees a change only after X, and each description says "Press X to apply.".
+
+With `menu_graphics=1` (off by default) the loader also gives FGNG's tab the game's Graphics page id while the game
+runs, so the game's own Graphics rows show in the tab. Every row of a page is taken from the game's row pool (80 rows
+on the console), and a full pool stops the game. So the loader first sets the page word of the game's larger Graphics
+structure (80 rows) to 0, which leaves it off the page, and then changes FGNG's page words. It does this only while
+no row of the pool is in use (the Settings menu is closed) and when the pool holds FGNG's rows, the 33 Graphics rows
+counted at most and a margin of 16. After each build of the tab it reads the pool again and gives the tab FGNG's own
+page back when more rows are in use than it counted. The page ids and the pool's layout are in
+`games/gta6/gametab.py`.
 
 ### Frame times
 

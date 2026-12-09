@@ -164,6 +164,15 @@ def main():
                f"row {r['name']}")
         expect(r["bytes"] == (1 if w["kind"] == "toggle" else 4), f"row {r['name']} width")
         expect(not w["restart"] or w["desc"].endswith(tool["START_NOTE"]), f"row {r['name']} says it waits for the start")
+        expect(w["desc"].endswith(tool["APPLY_NOTE"] + (" " + tool["START_NOTE"] if w["restart"] else "")),
+               f"row {r['name']} says that X applies a change")
+    # a plain on/off row named "Off|On" is a toggle (the game's own Off and On names), as one with no names
+    plain = dict(name="t", cls="USER", default=0, min=0, max=1)
+    for values, kind in (("Off|On", "toggle"), ("off|on", "toggle"), ("", "toggle"), ("On|Off", "slider"), ("No|Yes", "slider")):
+        got_rows = tool["rows_of"]([plain], {"t": dict(label="T", text="A row.", values=values, when="LIVE")}, game)
+        expect(len(got_rows) == 1 and got_rows[0]["kind"] == kind and (got_rows[0]["min"], got_rows[0]["max"]) == (0, 1),
+               f"values {values!r}: a {kind} row")
+        expect(kind == "slider" or got_rows[0]["desc"] == "A row. " + tool["APPLY_NOTE"], f"values {values!r}: no names said")
     expect(strs.get("tab_title") == "FGNG" and strs.get("section_title") == "FGNG Settings", "the names the owner chose")
     n, k = len(rows), len(want_texts)
     if all(shutil.which(t) for t in ("clang", "ld.lld", "llvm-objcopy", "llvm-nm")):
@@ -182,13 +191,31 @@ def main():
     for c in chunks:
         lo, hi = c["at"], c["at"] + c["bytes"]
         expect(len(c["now"]) == c["bytes"] and c["bytes"] <= tool["CHUNK_MAX"], f"chunk {lo:#x} size")
-        if c["kind"] in ("HOOK", "CODE"):
+        if c["kind"] in ("HOOK", "CODE", "GAME"):
             continue
         expect(any(a <= lo and hi <= b for a, b in places), f"chunk {lo:#x} inside NG's places")
         expect(hi <= 0xE7C6000 or lo >= 0xE7C8000, f"chunk {lo:#x} clear of NG's and ps5-mvfg's blocks")
         for a, b in lines:
             expect(hi <= a or lo >= a + b, f"chunk {lo:#x} clear of the built-in line at {a:#x}")
         expect(c["was"] is None, f"chunk {lo:#x}: a free place is all zero")
+
+    # the game's Graphics rows (menu_graphics = 1): one game word, written only where the game's bytes are read
+    game_words = [c for c in chunks if c["kind"] == "GAME"]
+    expect([(c["at"], c["was"], c["now"], c["route"]) for c in game_words] ==
+           [(a, was, now, "GRAPHICS") for a, was, now in game["GRAPHICS_OFF"]], "the Graphics words as gametab.py has them")
+    expect([(c["at"], c["was"], c["now"]) for c in game_words] == [(0xAB99510, bytes.fromhex("2dca627a"), bytes(4))],
+           "one Graphics word: the first Graphics structure's page word, Graphics to 0")
+    expect(all(c["route"] != "GRAPHICS" or c["kind"] == "GAME" for c in chunks), "only game words wait for the Graphics rows")
+    for c in game_words:
+        lo, hi = c["at"], c["at"] + c["bytes"]
+        expect(not any(a < hi and lo < b for a, b in places), f"Graphics word {lo:#x} outside NG's places")
+        for a, b in lines:
+            expect(hi <= a or lo >= a + b, f"Graphics word {lo:#x} clear of the built-in line at {a:#x}")
+    expect(consts["page_graphics"] == game["GRAPHICS_PAGE"] == joaat("Graphics") and consts["page_graphics"] in game["GAME_PAGES"]
+           and consts["page_graphics"] not in (consts["page_own"], consts["page_display"]), "the Graphics page id")
+    expect((consts["graphics_rows"], consts["graphics_margin"]) == (game["GRAPHICS_ROWS"], game["GRAPHICS_MARGIN"]) and
+           consts["graphics_rows"] >= 19, "the Graphics rows counted")
+    expect((consts["pool_at"], consts["pool_row_bytes"], consts["pool_mark"]) == (0xAFAC7B0, 0x90, 0x1FFFF), "the row pool")
 
     # the image at base 0x400000, the code moved to `at`
     code = [c for c in chunks if c["kind"] == "CODE"][0]
@@ -198,6 +225,8 @@ def main():
     moved = at - origin
     mem = Mem()
     for c in chunks:
+        if c["kind"] == "GAME":
+            continue
         b = bytearray(c["now"])
         for p in c["ptrs"]:
             struct.pack_into("<Q", b, p, struct.unpack_from("<Q", b, p)[0] + BASE)
@@ -298,6 +327,7 @@ def main():
     expect(cmp_ > 0 and mem.u32(page_word) == page, "register piece: the page word")
     expect(body.find(bytes.fromhex("418b8424") + struct.pack("<I", vi["CTX_R12_WORD"])) > 0, "register piece: [r12 + 0x22c]")
     expect(sorted(page_at) == sorted(rec_pages | {td + vi["TABDEF"]["page"], page_word}), "every page word is listed")
+    expect(consts["page_word_at"] == page_word, "the register piece's page word, for a later run of the loader")
     ctx_lea = body.find(bytes.fromhex("488d3d"))  # lea rdi, [rip + ctx]
     ctx = rip(mem, rh + ctx_lea, 7) if ctx_lea > 0 else 0
     expect(mem.q(ctx) == mem.q(ctx + 8) == BASE + ctx + vi["CTX_USED"], "context: both stacks at +0x20")

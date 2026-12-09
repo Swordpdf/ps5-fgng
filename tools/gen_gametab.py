@@ -24,6 +24,9 @@ import tempfile
 SWITCH = re.compile(r'^NG_SWITCH\(\s*(\w+)\s*,\s*(USER|TUNE|DEBUG)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*[01]\s*,')
 MENU = re.compile(r'^NG_MENU\(\s*(\w+)\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*(LIVE|START)\s*\)\s*$')
 START_NOTE = "Takes effect at the next game start."
+# The game keeps a changed row to itself until the player presses X: only then does it write the row's value word,
+# which is all NG reads (loader/gametab.c). Every row says so, before START_NOTE.
+APPLY_NOTE = "Press X to apply."
 CHUNK_MAX = 4096        # the most one patch line may write (loader/xml.h NG_XML_LINE)
 STACK_KEEP = 0xA0       # zero kept behind the context's first 0x20 bytes, at the least (as VI-Patch's tab has it)
 
@@ -76,6 +79,11 @@ def rows_of(switches, menus, game):
                     sys.exit(f"NG_MENU {s['name']}: value {v} outside {s['min']}..{s['max']}")
             r.update(kind="slider", min=0, max=len(pairs) - 1, values=[v for v, _ in pairs])
             said = ", ".join(f"{i} = {n}" for i, (_, n) in enumerate(pairs))
+        elif [v.lower() for v in names] == ["off", "on"] and (s["min"], s["max"]) == (0, 1):
+            # A plain on/off row is a toggle: the game shows a toggle with its own list of names, Off and On (list
+            # "on_off", 0x471B54F1, which the game gives every bool row without a kind of its own), as for "".
+            r.update(kind="toggle", min=0, max=1)
+            said = ""
         elif names:
             if any(":" in v for v in names) or len(names) != s["max"] - s["min"] + 1:
                 sys.exit(f"NG_MENU {s['name']}: {len(names)} names for {s['min']}..{s['max']}")
@@ -89,7 +97,8 @@ def rows_of(switches, menus, game):
             said = ""
         if r["min"] < 0:
             sys.exit(f"NG_MENU {s['name']}: the game's rows count from 0")
-        r["desc"] = " ".join(x for x in (m["text"], said + "." if said else "", START_NOTE if r["restart"] else "") if x)
+        r["desc"] = " ".join(x for x in (m["text"], said + "." if said else "", APPLY_NOTE,
+                                         START_NOTE if r["restart"] else "") if x)
         rows.append(r)
     rows.sort(key=lambda r: r["tune"])  # stable: table order inside each part
     return rows
@@ -370,6 +379,19 @@ def build(table, gamedir):
     for h in hooks:
         chunks.append(dict(kind="HOOK", at=h["at"], now=h["now"], ptrs=[], cptrs=[], rels=[1], was=h["was"],
                            name=h["name"], vipatch=h["vipatch"], route="OWN_TAB" if h["name"] == "tab" else "ALWAYS"))
+    # the game's Graphics rows (menu_graphics = 1): words of the game's own data, written while the game runs
+    gpage = game["GRAPHICS_PAGE"]
+    if gpage not in game["GAME_PAGES"] or gpage in (page, game["DISPLAY_PAGE"]):
+        sys.exit("the Graphics page id must be one of the game's pages, and neither FGNG's own nor the Display page")
+    ours = [(c["at"], c["at"] + len(c["now"])) for c in chunks if c["kind"] != "CODE"]
+    for a, was, now in game["GRAPHICS_OFF"]:
+        if len(was) != len(now) or not was or was == now:
+            sys.exit(f"Graphics word {a:#x}: the game's bytes and NG's must differ and be as long")
+        if any(lo < a + len(was) and a < hi for lo, hi in list(game["DATA"]) + list(game["BSS"]) + ours):
+            sys.exit(f"Graphics word {a:#x}: inside NG's own places")
+        chunks.append(dict(kind="GAME", at=a, now=now, was=was, ptrs=[], cptrs=[], rels=[], route="GRAPHICS"))
+    if game["GRAPHICS_ROWS"] <= 0 or game["GRAPHICS_MARGIN"] < 0:
+        sys.exit("GRAPHICS_ROWS must be above 0 and GRAPHICS_MARGIN not below 0")
     covered = sum(len(c["now"]) for c in chunks if c["kind"] == "DATA")
     if covered < len(img.mem) or any(len(c["now"]) > CHUNK_MAX for c in chunks):
         sys.exit("internal: the pieces do not cover the image")
@@ -401,7 +423,8 @@ def emit(m, out, gamedir):
          f" * games/{gid}/gametab_vipatch.py). Not published before VI-Patch's author agrees.",
          " *",
          f" * \"{game['SECTION_TITLE']}\" in the game's Settings menu, {len(m['rows'])} rows, in the tab \"{game['TAB_TITLE']}\" (or, with the",
-         " * DEBUG switch menu_page, on the game's Display tab). Pointers hold offsets from the game's base; `ptrs` lists",
+         " * DEBUG switch menu_page, on the game's Display tab; with menu_graphics, the tab also shows the game's Graphics",
+         " * rows). Pointers hold offsets from the game's base; `ptrs` lists",
          " * them, `cptrs` the ones into the code, `rels` the rel32 fields that change with the code's place. */",
          "#include <stddef.h>", "",
          '#include "../../common/ng_gametab.h"', '#include "../../common/ng_switch.h"', ""]
@@ -433,7 +456,8 @@ def emit(m, out, gamedir):
                  f"{'values%d' % i if r['values'] else 'NULL'} }}, /* {r['label']} */")
     L.append("};")
     L.append("")
-    L.append("/* every place that holds the page id: FGNG's own, or the Display tab's with menu_page = 1 */")
+    L.append("/* every place that holds the page id: FGNG's own, the Display tab's with menu_page = 1, or the Graphics page's")
+    L.append(" * with menu_graphics = 1 */")
     L.append("static const uint32_t page_at[] = { " + ", ".join(f"{p:#x}" for p in m["pages"]) + " };")
     L.append("")
     L.append("/* the texts, as the data holds them (for people reading this file):")
@@ -461,6 +485,13 @@ def emit(m, out, gamedir):
     L.append(f"    .texts = {len(m['texts'])},")
     L.append(f"    .keys_at = {m['at']['keys']:#x},")
     L.append(f"    .objects_at = {m['at']['objects']:#x},")
+    L.append(f"    .page_graphics = {game['GRAPHICS_PAGE']:#x},")
+    L.append(f"    .page_word_at = {m['at']['page']:#x},")
+    L.append(f"    .graphics_rows = {game['GRAPHICS_ROWS']},")
+    L.append(f"    .graphics_margin = {game['GRAPHICS_MARGIN']},")
+    L.append(f"    .pool_at = {game['POOL_PTR']:#x},")
+    L.append(f"    .pool_row_bytes = {game['POOL_ROW_BYTES']:#x},")
+    L.append(f"    .pool_mark = {game['POOL_MARK']:#x},")
     L.append("};")
     with open(out, "w") as f:
         f.write("\n".join(L) + "\n")

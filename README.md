@@ -133,15 +133,27 @@ Pause menu > Settings > FGNG: one section "FGNG Settings" with a row for each us
 `NG_MENU` line in `switches/switches.def` (`docs/SWITCHES.md`, column "Pause menu"). The rows are made at build
 time by `tools/gen_gametab.py` (the method of adding a tab and rows to the game's menu is VI-Patch's). The 21 rows
 fill the game memory proven free, and the generator refuses a 22nd, so `intro`, `lsfg_flow`, `lsfg_perf`,
-`game_menu`, `preset`, `report`, `auto_launch`, `debugger_wait` and `render` have no row: they are set in
+`game_menu`, `menu_graphics`, `preset`, `report`, `auto_launch`, `debugger_wait` and `render` have no row: they are set in
 `settings.txt`, as are the XML entries' `xml_<id>` lines. So are
 the engineering switches `pan_fix` and `fsr3_cost`, which have no row by choice: they stay settable in the release build only until the
 console has proven each of their bits. A row that names its choices is a number with the names in its description
-(the game's named lists take their names from data it loads at run time, not decoded). Rows marked "Takes effect
-at the next game start" are read when the game starts. The game never saves these rows: the loader keeps them in
-step with `settings.txt` both ways while it runs. `game_menu=0` leaves the game's menu as it is. The debug build's
-switch `menu_page=1` puts the same section at the top of the game's Display tab instead, with no tab of its own (a
-console trial).
+(the game's named lists take their names from data it loads at run time, not decoded). An on/off row is the game's
+own toggle with its Off and On names. A change in a row takes effect when you press X: the game keeps it to itself
+until then, so every description ends with "Press X to apply.". Rows marked "Takes effect at the next game start"
+are read when the game starts. The game never saves these rows: the loader keeps them in step with `settings.txt`
+both ways while it runs. `game_menu=0` leaves the game's menu as it is. The debug build's switch `menu_page=1` puts
+the same section at the top of the game's Display tab instead, with no tab of its own (a console trial).
+
+`menu_graphics=1` in `settings.txt` (off by default, a console trial: back up the game's save first) also shows the
+game's own Graphics settings in the FGNG tab, below "FGNG Settings". That page has no tab on PS5. Every row of a
+settings page comes from a pool of the game that holds 80 rows on the console, and a full pool stops the game. The
+full Graphics page would need more than that, so the loader leaves out the larger of its two structures (80 rows) and
+shows its 19 own rows and the smaller structure (at most 14 rows). It turns this on while the game runs, only while
+the Settings menu is closed and only when the pool holds FGNG's rows, those Graphics rows and 16 rows to spare. Right
+after each build of the tab it reads the pool again, and it gives the tab FGNG's own page back when more rows are in
+use than it counted. `status.txt` says what it found: `game_menu_pool=` (how many rows the pool holds, how many are in
+use, and the most seen in use) and `game_menu_graphics=` (off, waiting and why, on, refused and why, or turned off and
+why).
 
 The loader adds the rows at the game's start, all or none. It adds nothing, and `status.txt` (`game_menu=`) says why,
 when a place is not as the game ships it: VI-Patch's "Unlock hidden settings" is in (it and NG cannot run together),

@@ -22,6 +22,7 @@
  *   label    the row's title
  *   text     the row's description; the values and `when` are added to it
  *   values   ""                  ON/OFF for 0..1, else a number from min to max
+ *            "Off|On"            for 0..1: the same ON/OFF row as "" (the game's own Off and On names)
  *            "A|B|C"             a number from min to max, named in the description (the game's named lists are not
  *                                decoded: their names come from data the game loads at run time)
  *            "0:A|110:B|..."     only these values; the row counts 0, 1, 2, ... and the description names them
@@ -107,6 +108,8 @@ NG_SWITCH(fsr3_cost,   TUNE,  2, 0,   7, 0, "GPU time, bits: 1 = FSR3's passes i
 /* ps5-mvfg's debugger wait (DBG_WAIT_S, its nodbgwait switch = 0 here): loader/main.c. No row: the pause menu's 21 rows
  * are full (tools/gen_gametab.py), so it is set in settings.txt only */
 NG_SWITCH(debugger_wait, TUNE, 25, 0, 120, 0, "Seconds NG waits before it puts its core into the game while a debugger payload runs (ps5debug: port 744 taken), so a tool that writes into the game when its world appears has finished first (ps5-mvfg: two at once closed the game). 0 = no wait")
+/* A console trial, off by default; no row, set in settings.txt (loader/gametab.c, docs/ARCHITECTURE.md) */
+NG_SWITCH(menu_graphics, TUNE, 0, 0,  1, 0, "The game's own Graphics settings (a page with no tab on PS5) in the FGNG tab, below FGNG Settings: 1 = on, read at the game's start. The loader turns them on while the game runs, and only while the Settings menu is closed and the game's row pool has room for them (status.txt, game_menu_graphics=). The first of the game's two Graphics structures (80 rows) is left out: it would not fit. A trial: back up the game's save first. menu_page=1 wins over it")
 
 /* --- debug build only --- */
 NG_SWITCH(guard,       DEBUG, 1, 0,   1, 0, "The Character guard of MOTION and LSFG (the player taken from the game's frame inside her outline; LSFG's with the head fix); 0 only to compare")

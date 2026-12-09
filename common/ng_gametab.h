@@ -15,17 +15,20 @@ enum {
     NG_GT_VALUES, /* the rows' value words: the loader fills them from the settings */
     NG_GT_CODE,   /* the code pieces, made for code_origin; the loader puts them where it finds room in the padding */
     NG_GT_HOOK,   /* a jump or call into them, in place of the game's bytes (written last) */
+    NG_GT_GAME,   /* a word of the game's own data, written only where the game's bytes (`was`) are read */
 };
 
 enum {
     NG_GT_ALWAYS,  /* in both layouts */
     NG_GT_OWN_TAB, /* only when the rows have their own tab (the tab hook) */
+    NG_GT_GRAPHICS, /* not at the launch: written while the game runs, when the loader turns the game's Graphics rows on
+                     * (menu_graphics = 1) */
 };
 
 struct ng_gametab_chunk {
     uint32_t at, bytes;    /* CODE: at = code_origin, the place the bytes are made for */
     uint8_t kind;          /* NG_GT_* */
-    uint8_t route;         /* NG_GT_ALWAYS or NG_GT_OWN_TAB */
+    uint8_t route;         /* NG_GT_ALWAYS, NG_GT_OWN_TAB or NG_GT_GRAPHICS */
     uint16_t ptr_count, cptr_count, rel_count;
     const uint8_t *was;    /* the game's bytes; NULL = all zero */
     const uint8_t *now;    /* NG's; a pointer holds an offset from the game's base */
@@ -60,6 +63,13 @@ struct ng_gametab {
     uint32_t calls_at, tabs_at;    /* u32 counters the code keeps: builds of FGNG's page, tabs added */
     unsigned texts;                /* for the tests: the key list and the text objects */
     uint32_t keys_at, objects_at;
+    /* the game's Graphics rows in FGNG's tab (menu_graphics = 1): the Graphics page id, the register piece's page word
+     * (it tells a later run of the loader which page the tab has), and how many of the game's rows that page takes
+     * at most, with the margin kept free in the row pool */
+    uint32_t page_graphics, page_word_at;
+    uint32_t graphics_rows, graphics_margin;
+    /* the game's row pool: the u64 that points at it, the row size and the mark word at +0x28 it must hold */
+    uint32_t pool_at, pool_row_bytes, pool_mark;
 };
 
 extern const struct ng_gametab *const ng_gametabs[];

@@ -7,7 +7,8 @@ A name that is missing (or behind a `#`) keeps its default, or the value `preset
 the file wins over the preset. The loader writes the file at its first run, every line active. The column
 "Pause menu" names the setting's row in the game's own Settings menu (pause menu > Settings > FGNG); a row
 changed there writes the same file, and an edit of the file shows in the row. A setting without a row is set
-in the file only.
+in the file only. A change in the game's menu takes effect when X is pressed: the game keeps it to itself
+until then, and each row's description says so.
 
 ## Settings
 
@@ -50,6 +51,7 @@ in the file only.
 | `pan_fix` | 10 | 0 to 63 | - | Fast-pan fixes, NG's own (ps5-mvfg has none of them), bits; 0 = ps5-mvfg's rules: 1 = MOTION's hold (hold.glsl) not on a thin thing passing over a still place, 2 = its shadow-edge rule (3) not there where both samples see the thing too, 4 = its 'sample like this place' rule (5) not there, 8 = the sky's no-motion vector starts no exit band in fill_fix and carries no gradient, 16 = the UI rules by the mark (6 to 9) not there, 32 = FSR3's shadow hold not there. Each only with the older frame's depth. Default 10 (2 and 8); 1, 4, 16 and 32 have a scene where they are worse and are off until seen on the console |
 | `fsr3_cost` | 2 | 0 to 7 | - | GPU time, bits: 1 = FSR3's passes inside one of ps5-mvfg's groups run side by side (no partial flush between them; ps5-mvfg always flushes), 2 = FSR3 flushes only the bytes of each table it wrote, 4 = MOTION's independent pairs (the resolve and the Guard's first step; the Guard's last step and the next added frame's clear; two resolves at a scene change) run side by side. Default 2; 1 and 4 are off until measured on the console |
 | `debugger_wait` | 25 | 0 to 120 | - | Seconds NG waits before it puts its core into the game while a debugger payload runs (ps5debug: port 744 taken), so a tool that writes into the game when its world appears has finished first (ps5-mvfg: two at once closed the game). 0 = no wait |
+| `menu_graphics` | 0 | 0 to 1 | - | The game's own Graphics settings (a page with no tab on PS5) in the FGNG tab, below FGNG Settings: 1 = on, read at the game's start. The loader turns them on while the game runs, and only while the Settings menu is closed and the game's row pool has room for them (status.txt, game_menu_graphics=). The first of the game's two Graphics structures (80 rows) is left out: it would not fit. A trial: back up the game's save first. menu_page=1 wins over it |
 
 ## Debug build only
 

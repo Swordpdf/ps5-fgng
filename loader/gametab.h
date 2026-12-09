@@ -2,7 +2,9 @@
  * kept in step with settings.txt. SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Where: one section "FGNG Settings" in a tab "FGNG" of its own; with the DEBUG switch menu_page = 1 the same section
- * at the top of the game's Display tab instead, and no tab hook (a console trial).
+ * at the top of the game's Display tab instead, and no tab hook (a console trial). With menu_graphics = 1 (off by
+ * default) the loader also gives FGNG's tab the game's Graphics page id while the game runs, so the game's own
+ * Graphics rows show below FGNG's rows; it does so only after it has read the game's row pool and found room.
  *
  * Order in the loader:
  *   1. ng_gametab_prepare (main, before the launch): the settings the rows start with
@@ -15,7 +17,9 @@
  *      to its code on a read before and a read after the rows' reads (a game whose memory is going reads as zeros)
  *   4. ng_gametab_tick (main's tick): a row changed in the menu (the same new value on two ticks in a row; a tick
  *      where more than 2 rows changed since the tick before is left) -> the settings and settings.txt; settings.txt
- *      changed from outside -> the row
+ *      changed from outside -> the row. Also the game's row pool, read for status.txt, and with menu_graphics = 1 the
+ *      Graphics rows turned on when the pool has room and the Settings menu is closed (or off again when a build of
+ *      FGNG's page took more rows than counted)
  *   5. ng_gametab_status (main): lines for status.txt
  */
 #ifndef NG_LOADER_GAMETAB_H
