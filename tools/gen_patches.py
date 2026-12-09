@@ -85,7 +85,7 @@ def rel32(b, at):
 
 
 # The game's own FPS counter keeps a 36-byte routine of ps5-mvfg's at 0x8f69480 (his 0x09369480), in the code padding.
-# That is the stretch NG's own launch blob and flip stub need (0x8f69300..0x8f6a000: they fill it but for 0x54
+# That is the stretch NG's own launch blob and flip stub start in (0x8f69300 up: they fill it but for 0x54
 # bytes), so the routine moves to 0x8f6bf40, free padding between VI-Patch's hidden settings (0x8f6b880) and its field
 # of view piece (0x8f6bfa8). Two numbers change: the call to it (e8 rel32) and its one RIP-relative load
 # (lea rax, [rip + d32]); both are checked to point where they did before.

@@ -1341,7 +1341,7 @@ static void refusals(void)
 
     /* no room left for the code once NG's own two pieces have theirs */
     fresh_game();
-    memset(mem + 0x8f6bac0, 0x90, 0x8f6bf00 - 0x8f6bac0);
+    memset(mem + 0x8f6a800, 0x90, 0x8f6bf00 - 0x8f6a800);
     memcpy(pad_was, mem + G->pad_lo, G->pad_hi - G->pad_lo);
     ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
     ng_gametab_status(status, sizeof status);
@@ -1350,7 +1350,7 @@ static void refusals(void)
 
     /* no room even for NG's own pieces: the rows are left out, so frame generation keeps its place */
     fresh_game();
-    memset(mem + 0x8f69800, 0x90, 0x8f6a000 - 0x8f69800);
+    memset(mem + 0x8f69800, 0x90, 0x8f6bf00 - 0x8f69800);
     memcpy(pad_was, mem + G->pad_lo, G->pad_hi - G->pad_lo);
     ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
     ng_gametab_status(status, sizeof status);

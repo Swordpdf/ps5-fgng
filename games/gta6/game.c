@@ -92,9 +92,8 @@ const struct ng_game ng_game_gta6 = {
         { 0x8f6a400, 506 }, /* VI-Patch: weather fix */
         { 0x8f6b880, 79 },  /* VI-Patch: hidden settings */
         { 0x8f6bfa8, 80 },  /* VI-Patch: field of view */
-        /* ps5-mvfg's usual places: an NG stub must not sit where its pieces would go on the next start */
-        { 0x8f6a000, 0x1000 },
-        { 0x8f6b000, 0x800 },
+        /* ps5-mvfg's places are not kept free: its pieces go all over this padding (0x8f692e0 up), NG does not
+         * run beside it, and NG's own pieces (about 5 KiB with the game tab) need the room */
     },
 
     .shared_at = 0xe7c7000,

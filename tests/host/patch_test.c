@@ -1072,7 +1072,18 @@ static void xml_apply(void)
         ng_patch_mark_pad(g, pad, 1996);
         const uint32_t probe = ng_place(g, pad, 1996);
         EXPECT(probe && probe + 1996 <= 0x8f6a000);
-        /* a PS Patch System entry over NG's usual stretch: the launch blob goes to the other free stretch */
+        /* every piece of NG at the largest size the Makefile lets it have (the launch blob, the flip stub, the
+         * upscaler's piece with Anti-Lag's blob, the game tab's code) finds a place beside the built-in patches */
+        memset(pad, 0, sizeof pad);
+        ng_patch_mark_pad(g, pad, 0x800);
+        static const uint32_t pieces[] = { 0x600, 0x800, 0x480, 0x400 };
+        for (unsigned k = 0; k < sizeof pieces / sizeof pieces[0]; k++) {
+            const uint32_t piece = ng_place(g, pad, pieces[k]);
+            EXPECT(piece != 0);
+            if (piece)
+                memset(pad + (piece - g->pad_lo), 0xcc, pieces[k]);
+        }
+        /* a PS Patch System entry over NG's usual stretch: the launch blob goes behind it */
         snprintf(big, sizeof big, "%s<Metadata Name=\"wide\">%s", head, "<Line Type=\"bytes\" Address=\"0x09369400\" Value=\"");
         for (int k = 0; k < 0x800; k++)
             strcat(big, "90");
@@ -1086,13 +1097,13 @@ static void xml_apply(void)
         ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
         memset(pad, 0, sizeof pad);
         ng_patch_mark_pad(g, pad, 1164);
-        EXPECT(ng_place(g, pad, 1164) == 0x8f6b900 && pad[0x8f69500 - g->pad_lo] != 0);
-        /* and over that one too: no room clear of it, so it gives way (built-in places still kept) */
+        EXPECT(ng_place(g, pad, 1164) == 0x8f69c40 && pad[0x8f69500 - g->pad_lo] != 0);
+        /* and over the rest of the padding too: no room clear of it, so it gives way (built-in places still kept) */
         pf = fopen(psp, "w");
         if (pf) {
             fputs(big, pf);
-            fputs("<Line Type=\"bytes\" Address=\"0x0936b900\" Value=\"", pf);
-            for (int k = 0; k < 0x600; k++)
+            fputs("<Line Type=\"bytes\" Address=\"0x09369c00\" Value=\"", pf);
+            for (int k = 0; k < 0x2300; k++)
                 fputs("90", pf);
             fputs("\"/></Metadata></Patch>\n", pf);
             fclose(pf);
