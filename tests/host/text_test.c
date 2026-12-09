@@ -341,6 +341,17 @@ static void banner_intro_tests(void)
     ti_intro_step(&in, 5, 1, 0, 0, 1, 1, -1);
     EXPECT(ti_intro_step(&in, 5 + TI_LOOK_MS - 1, 1, 0, 0, 1, 1, -1) == 0 && in.state == TI_INTRO_LOOK);
     EXPECT(ti_intro_step(&in, 5 + TI_LOOK_MS, 1, 0, 0, 1, 1, -1) == 0 && in.end == NG_INTRO_UNMEASURED);
+    /* not shown at all (10-bit frames while frame generation waits, core/text.c): only before the first frame it may
+     * draw in; once it looked, the call changes nothing */
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 5, 0, 0, 0, 1, 1, -1);
+    ti_intro_skip(&in, NG_INTRO_DEPTH);
+    EXPECT(in.state == TI_INTRO_DONE && in.end == NG_INTRO_DEPTH && in.shown_ms == 0 && in.black_ms == 0);
+    EXPECT(ti_intro_step(&in, 40, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_DONE && in.end == NG_INTRO_DEPTH);
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 5, 1, 0, 0, 1, 1, -1);
+    ti_intro_skip(&in, NG_INTRO_DEPTH);
+    EXPECT(in.state == TI_INTRO_LOOK && in.end == NG_INTRO_NOT_YET);
     /* the time limit */
     memset(&in, 0, sizeof in);
     ti_intro_step(&in, 5, 1, 0, 0, 1, 1, -1);

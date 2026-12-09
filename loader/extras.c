@@ -16,41 +16,57 @@
 #include "live.h"
 #include "patch.h"
 #include "report.h"
+#include "screen.h"
 #include "timeline.h"
 
 int64_t sceKernelGetDirectMemorySize(void);
 
 #define NG_DIR       "/data/ps5-fg-ng"
 #define NG_SETTINGS_PATH NG_DIR "/settings.txt"
-#define NG_CONSOLE_PATH NG_DIR "/state/console.txt" /* "pro" or "base": the console, once known */
+#define NG_CONSOLE_PATH NG_DIR "/state/console.txt" /* "pro" or "base": the console, once known (loader/screen.c) */
 
 static int in_game;
 static long long sampled_at;
 static const struct ng_game *game_seen;
 static char report_said[160];
+static struct ng_console_start console; /* this game start's, decided at its launch stop (ng_extras_launch_start) */
+static int known = NG_MODEL_UNKNOWN; /* the console as known in this loader's life */
 
 int ng_extras_model(void)
 {
-    /* Before a game runs this process sees another budget, so the answer is "not known" just when the presets need
-     * it: the mode is chosen before the game starts (seen 2026-12-09: AUTO gave a Pro the base PS5's mode). A console
-     * does not change, so the first good answer is kept in state/console.txt and read from there until then; the very
-     * first start on a console still runs as not known. Asked again while it is not known */
-    static int model = NG_MODEL_UNKNOWN;
-    if (model == NG_MODEL_UNKNOWN) {
-        model = ng_patch_model((long long)sceKernelGetDirectMemorySize());
-        char said[16] = "";
-        const int fd = open(NG_CONSOLE_PATH, model == NG_MODEL_UNKNOWN ? O_RDONLY : O_WRONLY | O_CREAT | O_TRUNC, 0666);
-        if (fd >= 0) {
-            if (model == NG_MODEL_UNKNOWN) {
-                if (read(fd, said, sizeof said - 1) > 0)
-                    model = !strncmp(said, "pro", 3) ? NG_MODEL_PRO : !strncmp(said, "base", 4) ? NG_MODEL_BASE : NG_MODEL_UNKNOWN;
-            } else if (write(fd, model == NG_MODEL_PRO ? "pro\n" : "base\n", model == NG_MODEL_PRO ? 4 : 5) < 0) {
-                /* not kept: asked again at the next loader start */
-            }
-            close(fd);
-        }
+    /* At a game's launch stop the model is read with the game there and decided for that start (loader/screen.c
+     * ng_console_decide): the presets of that start follow it while the game runs. Else (no game yet, or a start NG
+     * made no launch in) the console as known: this process's reading when it is plausible, which before a game runs
+     * it is not (seen 2026-12-09), else state/console.txt. Asked again while it is not known */
+    if (console.decided)
+        return console.start;
+    if (known == NG_MODEL_UNKNOWN) {
+        known = ng_patch_model((long long)sceKernelGetDirectMemorySize());
+        if (known == NG_MODEL_UNKNOWN)
+            known = ng_console_read(NG_CONSOLE_PATH);
+        else
+            (void)ng_console_keep(NG_CONSOLE_PATH, known); /* not kept: asked again at the next loader start */
     }
-    return model;
+    return known;
+}
+
+int ng_extras_launch_start(struct ng_start_made *m, struct ng_cfg *made, const char *settings_path, int now, int told,
+                           int screen)
+{
+    const int mode = ng_start_decide(m, made, &console, NG_CONSOLE_PATH, settings_path, now, told, screen);
+    if (console.model != NG_MODEL_UNKNOWN)
+        known = console.model;
+    return mode;
+}
+
+int ng_extras_told_seen(int told)
+{
+    return ng_console_seen(&console, told);
+}
+
+void ng_extras_new_start(void)
+{
+    console.decided = 0; /* the console as known, until this start's launch stop decides */
 }
 
 static int settings_now(struct ng_cfg *cfg);
@@ -76,9 +92,10 @@ static void report(const struct ng_cfg *cfg)
 {
     static char head[4096];
     const int model = ng_extras_model();
-    int n = snprintf(head, sizeof head, "console: %s (direct memory %lld MiB)\n",
+    int n = snprintf(head, sizeof head, "console: %s (direct memory %lld MiB)%s\n",
                      model == NG_MODEL_PRO ? "PS5 Pro" : model == NG_MODEL_BASE ? "base PS5" : "not known",
-                     (long long)sceKernelGetDirectMemorySize() >> 20);
+                     (long long)sceKernelGetDirectMemorySize() >> 20,
+                     console.decided && console.told ? ", the base PS5's side: the game was told base PS5 by another tool" : "");
     for (unsigned i = 0; i < ng_game_count; i++)
         if (!game_seen || ng_games[i] == game_seen)
             n += snprintf(head + n, sizeof head - (size_t)n, "game profile: %s %s, game version %s%s\n", ng_games[i]->name,
@@ -155,7 +172,10 @@ static int add(int n, int part, size_t cap)
 
 int ng_extras_status(char *out, size_t cap)
 {
-    int n = add(0, ng_preset_status(out, cap), cap);
+    if (!console.decided)
+        console.model = ng_extras_model();
+    int n = add(0, ng_console_status(out, cap, &console), cap);
+    n = add(n, ng_preset_status(out + n, cap - (size_t)n), cap);
     n = add(n, ng_hitch_status(out + n, cap - (size_t)n), cap);
     n = add(n, ng_heat_status(out + n, cap - (size_t)n), cap);
     n = add(n, ng_live_status(out + n, cap - (size_t)n), cap);

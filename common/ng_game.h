@@ -31,6 +31,11 @@ struct ng_game {
     uint32_t register_stub, register_slot;
     uint32_t display_bytes;
 
+    /* the game's "is a PS5 Pro" check: its import stub (16 bytes), read at the launch stop. When another tool made it
+     * answer "no" (xor eax, eax; ret at its start) NG takes the base PS5's side for that start (loader/screen.c
+     * ng_console_decide) and writes nothing there. 0 = not known for this game */
+    uint32_t pro_check;
+
     /* The game's own budget of GPU memory: a 64-bit constant at several places of its code. NG lowers it at
      * launch by what it takes for itself, or the game runs out of memory later. All places must hold
      * budget_value, or none is changed and NG takes no memory. budget_at ends with 0 */

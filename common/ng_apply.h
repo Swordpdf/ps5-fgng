@@ -61,6 +61,30 @@ struct ng_apply {
 
 _Static_assert(NG_APPLY_OFFSET + sizeof(struct ng_apply) <= 0x1000, "struct ng_apply must fit the spare data");
 
+#ifndef NG_APPLY_MID_COPY
+#define NG_APPLY_MID_COPY(a) ((void)(a)) /* tests/host/apply_test.c: a call of the blob in the middle of the copy */
+#endif
+
+/* The motion and depth images' 16 descriptor words (motion first) as one call of the blob wrote them, read on another
+ * thread than the blob's: seq before the copy and after it, even and the same (a seqlock). The blob may run its whole
+ * odd-to-even write while the words are copied; a copy that mixes two calls' words passes a test of seq after it, and
+ * gives a descriptor of the new address with the old size or layout. x86 keeps loads in order with loads, so the
+ * compiler's barriers are enough. 1 = `words` describes both images; 0 = none given, or the blob wrote meanwhile (the
+ * next flip reads again) */
+static inline int ng_apply_words(const struct ng_apply *a, uint32_t words[16])
+{
+    const uint32_t seq = a->seq;
+    __asm__ volatile("" ::: "memory");
+    for (int i = 0; i < 8; i++)
+        words[i] = a->words[NG_APPLY_MOTION][i];
+    NG_APPLY_MID_COPY(a);
+    for (int i = 0; i < 8; i++)
+        words[8 + i] = a->words[NG_APPLY_DEPTH][i];
+    const int given = a->words_at[NG_APPLY_MOTION] && a->words_at[NG_APPLY_DEPTH];
+    __asm__ volatile("" ::: "memory");
+    return !(seq & 1) && a->seq == seq && given && words[0] && words[8];
+}
+
 /* the blob: the loader patches the address of struct ng_apply over this value */
 #define NG_APPLYSTUB_PLACEHOLDER 0x5a5a474e3341505aull
 

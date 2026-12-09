@@ -25,6 +25,7 @@ const struct ng_game ng_game_gta6 = {
     .register_stub = 0x8f678e0,
     .register_slot = 0xa3eaa28,
     .display_bytes = 33423360, /* 3840 x 2176 x 4 */
+    .pro_check = 0x8f67550, /* PSSR's availability check (games/gta6/patches.c PSSR_CHECK) */
 
     /* 6236 MiB, lowered by 1 GiB: the places and the value ps5-mvfg uses ("GPU memory -1 GiB"), proven there.
      * NG takes 128 MiB now; a smaller cut is to be tried once the rest runs */

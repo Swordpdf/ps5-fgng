@@ -97,8 +97,8 @@
 _Static_assert(OFF_HDR_TABLE + HDR_TABLES * TABLE2_STEP <= OFF_HDR_CODE, "HDR's tables run into its code");
 _Static_assert(OFF_HDR_CODE % MOTION_CODE_ALIGN == 0 && OFF_HDR_CODE < OFF_HDR_END, "HDR's code place");
 /* FSR3's places (core/fsr3.c), inside 0x140000 .. 0x1bffff: its shaders' code (256-byte steps), then its barrier's
- * fence, the prep's blocks (0x100 on) and tables (0x400 on, two sets of three), then a ring of places (four frames of
- * the game), each with 0x1000 of blocks and its tables: to 0x179000 */
+ * fence, then a ring of places (four frames of the game), each with 0x1000 of blocks and its tables: to 0x179000; then
+ * the prep's blocks and tables (two sets of a ring of twelve, fsr3.c PREP_RING): to 0x17c800 */
 #define OFF_FSR3_CODE    0x140000u
 #define OFF_FSR3         0x160000u
 #define OFF_FSR3_RING    0x161000u
@@ -299,6 +299,7 @@ void hdr_poll(void);
 void hdr_watch(void);
 int hdr_paused(void);
 int hdr_pending(void);
+int hdr_may_be_ten(uint32_t fmt);
 uint32_t hdr_format(void);
 void hdr_tables(void);
 void hdr_runs(struct run *runs, uint32_t count);

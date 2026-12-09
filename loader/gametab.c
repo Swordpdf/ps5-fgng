@@ -75,6 +75,7 @@ static struct {
                        * widget cannot give */
     unsigned too_many; /* ticks left because more than 2 rows changed since the tick before */
     unsigned lost; /* menu changes not taken yet when the page was built again: the settings went back in */
+    unsigned took; /* menu changes the poll took at a rebuild, not yet handed to a tick's cfg */
     uint32_t calls, calls_seen, tabs;
     /* the second tab "FGNG Graphics" (menu_graphics = 1) */
     int graphics; /* NG_GR_* */
@@ -802,6 +803,45 @@ static void menu_step(const struct ng_gametab *t)
         menu_publish(t);
 }
 
+static int write_settings(const struct ng_cfg *cfg, const uint8_t *changed);
+
+/* The page built again before a changed row's second read. A row whose word still holds the value the tick before
+ * read is that second read (the build left the player's value in it): taken into S.cfg and settings.txt, as the tick
+ * takes it. Read as push_rows reads, between two answers of FGNG's hook. Returns the rows taken */
+static unsigned take_pending(const struct ng_gametab *t)
+{
+    uint32_t now[NG_GT_ROWS];
+    uint8_t changed[NG_GT_ROWS] = { 0 };
+    unsigned waiting = 0, taken = 0;
+    for (unsigned r = 0; r < t->rows; r++)
+        waiting += S.pending_set[r];
+    if (!S.calls_seen || !waiting || !hook_answers(t))
+        return 0;
+    for (unsigned r = 0; r < t->rows; r++) {
+        now[r] = 0;
+        if (S.pending_set[r] && S.io.rd(S.io.pid, S.io.base + t->row[r].word, &now[r], t->row[r].bytes) != 0)
+            return 0;
+    }
+    if (!hook_answers(t))
+        return 0;
+    for (unsigned r = 0; r < t->rows; r++) {
+        const struct ng_gametab_row *row = &t->row[r];
+        if (!S.pending_set[r] || now[r] != S.pending[r] || now[r] < (uint32_t)row->min || now[r] > (uint32_t)row->max)
+            continue;
+        S.pending_set[r] = 0;
+        const int32_t v = from_row(row, now[r]);
+        if (*field(&S.cfg, row) != v) {
+            *field(&S.cfg, row) = v;
+            changed[r] = 1;
+            taken++;
+            S.from_menu++;
+        }
+    }
+    if (taken && write_settings(&S.cfg, changed) != 0)
+        S.file_failed++;
+    return taken;
+}
+
 enum ng_gametab_poll_result ng_gametab_poll(void)
 {
     const struct ng_gametab *t = S.tab;
@@ -826,14 +866,16 @@ enum ng_gametab_poll_result ng_gametab_poll(void)
         S.io.rd(S.io.pid, S.io.base + t->mcalls_at, &S.mcalls, 4);
     if (calls == S.calls_seen && calls != 0)
         return NG_GT_POLL_BUILT; /* built, and not again since the last look */
-    /* not built yet, or built again since the last look: the rows get the settings */
+    /* not built yet, or built again since the last look: the rows get the settings, with a change the build left in
+     * its row taken first */
+    S.took += take_pending(t);
     if (push_rows(t, &S.cfg) < 0) {
         S.closing++;
         forget_pending();
         return NG_GT_POLL_REFUSED;
     }
-    /* built again before a changed row's second read: the settings went back in and that change is lost (the simple
-     * rule: the page's build wins); status.txt counts it */
+    /* built again before a changed row's second read, and the build changed the row: the settings went back in and
+     * that change is lost (the page's build wins); status.txt counts it */
     for (unsigned r = 0; r < t->rows; r++)
         S.lost += S.pending_set[r];
     forget_pending();
@@ -857,27 +899,36 @@ static int write_settings(const struct ng_cfg *cfg, const uint8_t *changed)
     in[n] = 0;
     uint8_t done[NG_GT_ROWS] = { 0 };
     size_t o = 0;
-    for (char *p = in; *p;) {
-        char *end = strchr(p, '\n');
-        const size_t len = end ? (size_t)(end - p) + 1 : strlen(p);
+    /* by length, as the settings are parsed (common/ng_switch.c): a NUL byte in the file stops nothing, and every line
+     * that does not change is copied as it is */
+    for (char *p = in; p < in + n;) {
+        char *end = memchr(p, '\n', (size_t)(in + n - p));
+        const size_t len = end ? (size_t)(end - p) + 1 : (size_t)(in + n - p);
         const char *q = p;
-        while (*q == ' ' || *q == '\t')
+        while (q < p + len && (*q == ' ' || *q == '\t'))
             q++;
         int hit = -1;
         for (unsigned r = 0; r < t->rows && hit < 0; r++) {
             const size_t k = strlen(t->row[r].name);
-            if (changed[r] && !strncmp(q, t->row[r].name, k) && (q[k] == '=' || q[k] == ' ' || q[k] == '\t'))
+            if (changed[r] && (size_t)(p + len - q) > k && !memcmp(q, t->row[r].name, k) &&
+                (q[k] == '=' || q[k] == ' ' || q[k] == '\t'))
                 hit = (int)r;
         }
-        int w;
         if (hit >= 0) {
-            w = snprintf(out + o, sizeof out - o, "%s=%d\n", t->row[hit].name, (int)*field((struct ng_cfg *)cfg, &t->row[hit]));
+            const int w = snprintf(out + o, sizeof out - o, "%s=%d\n", t->row[hit].name,
+                                   (int)*field((struct ng_cfg *)cfg, &t->row[hit]));
+            if (w < 0 || (size_t)w >= sizeof out - o)
+                return -1;
+            o += (size_t)w;
             done[hit] = 1;
-        } else
-            w = snprintf(out + o, sizeof out - o, "%.*s%s", (int)len, p, end ? "" : "\n");
-        if (w < 0 || (size_t)w >= sizeof out - o)
-            return -1;
-        o += (size_t)w;
+        } else {
+            if (len + 1 >= sizeof out - o)
+                return -1;
+            memcpy(out + o, p, len);
+            o += len;
+            if (!end)
+                out[o++] = '\n';
+        }
         p += len;
     }
     for (unsigned r = 0; r < t->rows; r++)
@@ -1090,9 +1141,15 @@ int ng_gametab_tick(struct ng_cfg *cfg)
     if (!S.added || !t)
         return 0;
     S.cfg = *cfg; /* what main's tick read from settings.txt */
+    S.took = 0;   /* one a poll took between ticks is in settings.txt, which main's tick read */
     const enum ng_gametab_poll_result polled = ng_gametab_poll();
     if (polled == NG_GT_POLL_SETTINGS || polled == NG_GT_POLL_BUILT)
         graphics_step(t);
+    if (S.took) { /* a change taken at a rebuild (take_pending): cfg follows at once */
+        S.took = 0;
+        *cfg = S.cfg;
+        return 1;
+    }
     if (polled != NG_GT_POLL_BUILT)
         return 0; /* the page was not built yet, or built again: the rows got the settings, nothing is the player's;
                    * or the game did not answer as a live one: nothing more is read from it */

@@ -165,6 +165,8 @@ int ti_picture(uint32_t samples, uint32_t lit);
  * Returns the alpha, 0..255; the logo is laid out in TI_INTRO_LOOK, TI_INTRO_SHOW and TI_INTRO_FADE */
 uint32_t ti_intro_step(struct ti_intro *s, uint32_t ms, int can_draw, uint32_t calls, uint64_t total, int on, int hooked,
                        int picture);
+/* the intro will not be shown (end: enum ng_intro_end): only while it waits for its first frame, before it looked */
+void ti_intro_skip(struct ti_intro *s, uint32_t end);
 
 /* the banner: each reason once, START after the intro (stage-ending reasons at once), TI_BANNER_MS each (refusals
  * TI_REFUSAL_MS), the last TI_BANNER_FADE_MS fading */

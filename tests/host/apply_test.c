@@ -15,6 +15,9 @@
 #include <string.h>
 #include <sys/mman.h>
 
+struct ng_apply;
+static void apply_mid(const struct ng_apply *a);
+#define NG_APPLY_MID_COPY(a) apply_mid(a) /* the render thread's call while the flip thread copies (ng_apply_words) */
 #include "../../common/ng_apply.h"
 
 static int fails;
@@ -27,6 +30,19 @@ static int fails;
     } while (0)
 
 typedef uint64_t (*apply_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+
+static apply_fn mid_blob; /* set: the blob runs once in the middle of ng_apply_words's copy */
+static uint64_t mid_input;
+static int mid_calls;
+
+static void apply_mid(const struct ng_apply *a)
+{
+    (void)a;
+    if (mid_blob) {
+        mid_calls++;
+        mid_blob(1, 0, mid_input, 4, 5, 6);
+    }
+}
 
 /* the stand-in upscaler object: as the game's fallback upscaler, its last field of view at 0xa0, the limit at 0xa4 */
 static uint8_t upscaler[0x100] __attribute__((aligned(16)));
@@ -173,6 +189,42 @@ int main(int argc, char **argv)
     blob(1, up, input_at, 4, 5, 6);
     EXPECT(mode_seen == 0 && p.lod_active == 0);
     EXPECT(game_calls > 0 && got[1] == up);
+
+    /* the flip thread's copy of the motion and depth words (common/ng_apply.h ng_apply_words) while the render thread
+     * runs the blob: the game made its images anew, and the blob wrote all of their words between the copy of the
+     * motion words and the copy of the depth words. The copy is a mix of two calls (old motion, new depth) and seq is
+     * even again after it: taken as a description before, now refused, and the next read gives the new words whole.
+     * The game's chain to each image's words: object +8, +0x28, +0x18 (core/applystub.c note) */
+    {
+        static uint64_t obj[2][2], x[2][6], y[2][4];
+        static uint32_t gw[2][8]; /* [0] depth, [1] motion */
+        static uint8_t in2[0x60] __attribute__((aligned(16)));
+        for (int k = 0; k < 2; k++) {
+            obj[k][1] = (uint64_t)(uintptr_t)x[k], x[k][5] = (uint64_t)(uintptr_t)y[k], y[k][3] = (uint64_t)(uintptr_t)gw[k];
+            for (int i = 0; i < 8; i++)
+                gw[k][i] = 0x10000000u * (uint32_t)(k + 1) + (uint32_t)i;
+        }
+        memcpy(in2 + 0x08, &(uint64_t){ (uint64_t)(uintptr_t)obj[0] }, 8); /* depth */
+        memcpy(in2 + 0x28, &(uint64_t){ (uint64_t)(uintptr_t)obj[1] }, 8); /* motion */
+        p.lod_mode = 0;
+        blob(1, 0, (uint64_t)(uintptr_t)in2, 4, 5, 6);
+        uint32_t words[16];
+        EXPECT(ng_apply_words(&p, words) == 1 && words[0] == 0x20000000u && words[7] == 0x20000007u &&
+               words[8] == 0x10000000u && words[15] == 0x10000007u && mid_calls == 0);
+        for (int k = 0; k < 2; k++)
+            for (int i = 0; i < 8; i++)
+                gw[k][i] = 0x30000000u * (uint32_t)(k + 1) + (uint32_t)i; /* the new images */
+        mid_blob = blob, mid_input = (uint64_t)(uintptr_t)in2;
+        const uint32_t seq = p.seq;
+        EXPECT(ng_apply_words(&p, words) == 0 && mid_calls == 1 && p.seq == seq + 2 && !(p.seq & 1));
+        EXPECT(words[0] == 0x20000000u && words[8] == 0x30000000u); /* the mix it refused */
+        mid_blob = 0;
+        EXPECT(ng_apply_words(&p, words) == 1 && words[0] == 0x60000000u && words[8] == 0x30000000u && words[15] == 0x30000007u);
+        /* an odd seq (the blob inside its write): refused */
+        p.seq++;
+        EXPECT(ng_apply_words(&p, words) == 0);
+        p.seq++;
+    }
 
     printf("%s apply_test\n", fails ? "FAILED" : "ok");
     return fails != 0;

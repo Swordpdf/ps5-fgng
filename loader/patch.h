@@ -3,7 +3,7 @@
  *
  * Order in the loader:
  *   1. ng_patch_prepare (main, before the launch): the settings (with settings.txt's xml_<id> and patch_<id> lines),
- *      the XML files read
+ *      the XML files read; ng_patch_decide (main, in the launch stop): the settings and the model as decided there
  *   2. ng_patch_mark_pad (inject, before a stub is placed): every place a patch writes in the code padding is
  *      marked taken in the loader's copy, so NG's stubs keep clear of it
  *   3. ng_patch_launch (inject, the game stopped, after NG's own writes): the optional patches a patch_<id>=1 line asks
@@ -54,6 +54,12 @@ void ng_patch_prepare(const struct ng_cfg *cfg, const char *xml_dir, const char 
  * first patch whose line is 1, so the game's menu row shows what the line turns on. After the settings were read */
 void ng_patch_alias(struct ng_cfg *cfg, const char *text, unsigned len);
 void ng_patch_alias_file(struct ng_cfg *cfg, const char *path);
+
+/* At the launch stop, after ng_patch_prepare: the settings as read with the console known (the preset applied, the
+ * mode this start is made for) and the model the rules see (NG_MODEL_*: the base PS5's when told_base, the game's "is
+ * a PS5 Pro" check answering "no" already). Without it the rules see the model by the direct memory and the settings
+ * ng_patch_prepare was given */
+void ng_patch_decide(const struct ng_cfg *cfg, int model, int told_base);
 
 /* pad: the loader's copy of game->pad_lo .. pad_hi. Marks (non-zero) the places patches write, as many kinds as
  * still leave `bytes` for a stub: built-in patches always, then this start's XML entries, then every entry of the

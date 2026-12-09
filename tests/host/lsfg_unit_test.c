@@ -21,6 +21,8 @@
 #include "../../core/core.h"
 #include "../../common/ng_lsfg_file.h"
 
+unsigned long long ngp_hashed; /* bytes ngp_fnv64 hashed, here and in core/lsfg.c (built with NGP_FNV64_COUNTED) */
+
 static int fails;
 #define EXPECT(cond) \
     do { \
@@ -190,15 +192,18 @@ int main(int argc, char **argv)
         maps = unmaps = releases = 0, opens = closes = 0, read_bytes = 0;
     }
     /* asked again: read anew from the start, never more than a part in one frame */
-    uint64_t most = 0;
+    uint64_t most = 0, most_hashed = 0;
     int frames = 0, got;
     do {
-        const uint64_t was = read_bytes;
+        const uint64_t was = read_bytes, hashed_was = ngp_hashed;
         got = lsfg_ready(buffers, 1, 0, 1);
         most = read_bytes - was > most ? read_bytes - was : most;
+        most_hashed = ngp_hashed - hashed_was > most_hashed ? ngp_hashed - hashed_was : most_hashed;
         frames++;
     } while (got == 0 && g->lsfg_state == 6 && frames < 100);
     EXPECT(frames == 1 + (int)((n + 4095) / 4096) && most <= 4096 && read_bytes == n && opens == 1 && closes == 1);
+    /* the file's sum a step a frame too: the last frame hashed no more than a step (before: the whole file twice) */
+    EXPECT(most_hashed <= 4096 && n > 8192);
     if (fails)
         printf("  read: frames %d most %llu bytes %llu of %zu opens %d closes %d\n", frames, (unsigned long long)most,
                (unsigned long long)read_bytes, n, opens, closes);

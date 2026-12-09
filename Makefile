@@ -50,7 +50,7 @@ $(BUILD)/debug/gen/ng_switches.glsl: switches/switches.def tools/gen_switches.py
 # --- host tests ---
 test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/gpu_test.ok $(BUILD)/host/place_test.ok \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/patch_test.ok) $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/gametab_test.ok) \
-      $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
+      $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok
 
 # core/layout.h: the test builds as it is, and fails to build with each region moved into its neighbour, by a static
@@ -75,6 +75,14 @@ $(BUILD)/host/layout_test.ok: tests/host/layout_test.c $(wildcard core/*.h commo
 $(BUILD)/host/fence_test.ok: tests/host/fence_test.c loader/fence.h loader/access.h
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/fence_test.c
+	$(@:.ok=)
+	@touch $@
+
+# a slot NG may have pointed at its blob is never taken as the game's; the launch's changes all or none; settings and
+# the stop request written again until one went in (loader/undo.h)
+$(BUILD)/host/undo_test.ok: tests/host/undo_test.c loader/undo.h common/ng_inject.h common/ng_game.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/undo_test.c
 	$(@:.ok=)
 	@touch $@
 
@@ -231,7 +239,7 @@ $(BUILD)/host/lsfg_import_test.ok: tests/host/lsfg_import_test.py tools/lsfg_imp
 $(BUILD)/host/lsfg_unit_test.ok: tests/host/lsfg_unit_test.c core/lsfg.c gpu/ng_gpu_words.c $(wildcard core/*.h common/*.h gpu/*.h) \
                                  switches/switches.def $(BUILD)/host/lsfg_import_test.ok
 	@mkdir -p $(@D)
-	$(HOSTCC) -O1 -g $(WARN) -DLSFG_READ_STEP=4096u -o $(@:.ok=) tests/host/lsfg_unit_test.c core/lsfg.c gpu/ng_gpu_words.c
+	$(HOSTCC) -O1 -g $(WARN) -DLSFG_READ_STEP=4096u -DNGP_FNV64_COUNTED -o $(@:.ok=) tests/host/lsfg_unit_test.c core/lsfg.c gpu/ng_gpu_words.c
 	$(@:.ok=) $(BUILD)/host/lsfg_test.ngp
 	@touch $@
 

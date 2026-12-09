@@ -281,7 +281,9 @@ static void built_in(void)
     EXPECT(result("pssr-off") == 3 && result("ps5-preset-taa") == 3 && strstr(why("ps5-preset-taa"), "needs pssr-off"));
     EXPECT(result("fx-lifetime") == 3 && holds("ps5-preset-taa", 0));
 
-    /* a copy with PSSR's check switched off whose import is linked to a system library: put back, then PSSR 35 % */
+    /* a copy whose PSSR check answers "no" (another tool told the game base PS5), its import linked to a system library:
+     * never put back (no pssr-on: the owner's rule of 2026-12-09), so PSSR's settings are refused even with a Pro's
+     * model given. The loader takes the base PS5's side for such a start anyway (below, and loader/screen.c) */
     ng_cfg_defaults(&cfg);
     cfg.mode = 1;
     stock();
@@ -289,7 +291,30 @@ static void built_in(void)
     const uint64_t system_fn = 0x900000000ull;
     memcpy(mem + 0xa3ea860, &system_fn, 8);
     launch(&cfg, PRO, 0);
-    EXPECT(result("pssr-on") == 1 && !memcmp(mem + 0x8f67550, pssr_stock, 16) && result("pssr-35") == 1);
+    EXPECT(result("pssr-on") == 0 && !memcmp(mem + 0x8f67550, (const uint8_t[]){ 0x31, 0xc0, 0xc3 }, 3) &&
+           !memcmp(mem + 0x8f67553, pssr_stock + 3, 13) && result("pssr-35") == 3 && holds("pssr-35", 0));
+    EXPECT(status_has("PSSR check answers \"no\" (another tool's): left as it is"));
+    /* the same start as the loader makes it (loader/main.c decided): the console read as a Pro at the launch stop, the
+     * game told base PS5: the base PS5's side (its patches on by themselves, PSSR's refused), nothing written to the check */
+    cfg.upscaler = 2;
+    stock();
+    memcpy(mem + 0x8f67550, (const uint8_t[]){ 0x31, 0xc0, 0xc3 }, 3);
+    ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
+    ng_patch_decide(&cfg, NG_MODEL_BASE, 1);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(result("pssr-on") == 0 && !memcmp(mem + 0x8f67550, (const uint8_t[]){ 0x31, 0xc0, 0xc3 }, 3) &&
+           !memcmp(mem + 0x8f67553, pssr_stock + 3, 13));
+    EXPECT(result("gpumem") == 1 && result("lightgfx") == 1 && result("fx-lifetime") == 1 && result("pssr-35") == 3 &&
+           strstr(why("pssr-35"), "not a PS5 Pro") && result("ps5-preset") == 0);
+    EXPECT(status_has("patch_plan=base PS5's side (the game was told base PS5), direct memory 13654 MiB; PSSR check answers"));
+    /* the model decided at the launch stop wins over the direct memory: a Pro read there, nothing told */
+    ng_cfg_defaults(&cfg);
+    cfg.mode = 1;
+    stock();
+    ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
+    ng_patch_decide(&cfg, NG_MODEL_PRO, 0);
+    ng_patch_launch(&ng_game_gta6, &io, 4ll << 30, 0, 0x8f69300, 1164);
+    EXPECT(result("pssr-35") == 1 && result("ps5-preset") == 1 && result("lightgfx") == 0);
     /* the same, but the backport fixed the slot to its own "no": PSSR cannot come back, its settings are refused */
     stock();
     memcpy(mem + 0x8f67550, (const uint8_t[]){ 0x31, 0xc0, 0xc3 }, 3);
@@ -1114,6 +1139,48 @@ static void xml_apply(void)
         EXPECT(ng_place(g, pad, 1164) == 0x8f69300 && pad[0x8f69500 - g->pad_lo] == 0 && pad[0x8f6bf40 - g->pad_lo] != 0);
         unlink(psp);
     }
+
+    /* a later entry over the lines of one already in place (all of it, or one line of an applied one): refused, as
+     * over one NG wrote. Before, only the lines NG wrote were kept, and the later entry went over the others */
+    snprintf(path, sizeof path, "%s/05.xml", ngdir);
+    snprintf(big, sizeof big, "%s%s%s%s%s</Patch>\n", head, ENTRY("stock bytes", LINE("bytes", "0x00500c00", "0000")),
+             ENTRY("half", LINE("bytes", "0x00500d00", "0000") LINE("bytes", "0x00500d10", "77")),
+             ENTRY("over stock", LINE("bytes", "0x00500c01", "ab")), ENTRY("over half", LINE("bytes", "0x00500d01", "99")));
+    put_file(path, big);
+    cfg.xml_patches = 1;
+    stock();
+    for (int i = 0; i < 64; i++)
+        mem[0x700000 + i] = (uint8_t)(i * 7);
+    ng_patch_prepare(&cfg, ngdir, NULL, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("stock bytes", &w) == 4);
+    EXPECT(xml_state("half", &w) == 3 && mem[0x100d10] == 0x77);
+    EXPECT(xml_state("over stock", &w) == 5 && strstr(w, "overlaps your \"stock bytes\"") && mem[0x100c01] == 0);
+    EXPECT(xml_state("over half", &w) == 5 && strstr(w, "overlaps your \"half\"") && mem[0x100d01] == 0);
+    unlink(path);
+
+    /* an entry of the PS Patch System's file copied into patches/: the folder's, so xml_patches 1 applies it */
+    snprintf(big, sizeof big, "%s%s</Patch>\n", head, ENTRY("psp padding", LINE("bytes", "0x09369c00", "c3c3c3c3")));
+    put_file(psp, big);
+    snprintf(path, sizeof path, "%s/06.xml", ngdir);
+    put_file(path, big);
+    stock();
+    for (int i = 0; i < 64; i++)
+        mem[0x700000 + i] = (uint8_t)(i * 7);
+    ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("psp padding", &w) == 3 && mem[0x8f69c00] == 0xc3);
+    ng_patch_status(status, sizeof status);
+    EXPECT(strstr(status, "\"psp padding\" in patches/06.xml") != NULL);
+    unlink(path);
+    /* only in the PS Patch System's file: still off at level 1 */
+    stock();
+    for (int i = 0; i < 64; i++)
+        mem[0x700000 + i] = (uint8_t)(i * 7);
+    ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("psp padding", &w) == 1 && mem[0x8f69c00] == 0);
+    unlink(psp);
     set.print = ng_patch_set_gta6.print, set.print_sum = ng_patch_set_gta6.print_sum, set.print_count = ng_patch_set_gta6.print_count;
 }
 

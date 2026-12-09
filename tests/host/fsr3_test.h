@@ -30,6 +30,14 @@ enum { T_LUMA, T_DOWN, T_SEARCH, T_SCALE, T_OF_CLEAR, T_OF_SCATTER, T_OF_RESOLVE
 static char fsr3_log[1024];
 static int fsr3_log_n, fsr3_bad;
 static uint64_t fsr3_prep_dm, fsr3_prep_seq;     /* the last prep: the slot it wrote, its block's seq */
+static const uint32_t *fsr3_prep_block;          /* ... and its block, where a GPU that runs it later reads it */
+/* a GPU some frames behind the render thread: each prep's block as the GPU would read it 1 to 8 preps later. The
+ * render thread writes the block when it records the frame; a block written over before its prep ran gives that prep
+ * a later frame's tag and cut */
+#define F3_LAG 8
+static const uint32_t *fsr3_lag_block[F3_LAG];
+static uint32_t fsr3_lag_seq[F3_LAG];
+static int fsr3_lag_n, fsr3_late_bad;
 static uint64_t fsr3_dm_of[3];                   /* the slot each prep tag (seq % 3) went to */
 static uint64_t fsr3_resolve_a, fsr3_resolve_b, fsr3_resolve_out[2], fsr3_resolve_dm[2];
 static uint32_t fsr3_resolve_flags, fsr3_resolves;
@@ -76,7 +84,7 @@ static int fsr3_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
     case T_PREP: /* tables: 0 ubo, 1 motion @16, 2 depth @64, 3 dm @112 */
         if (gx < 1280 || gy < 720 || t[4] != 0x11110000u || !f3_image_at(t + 28) || block[7] + 1 < 3)
             return -41;
-        fsr3_prep_dm = f3_image_at(t + 28), fsr3_prep_seq = block[7];
+        fsr3_prep_dm = f3_image_at(t + 28), fsr3_prep_seq = block[7], fsr3_prep_block = block;
         fsr3_dm_of[(block[7] + 1) % 3] = fsr3_prep_dm;
         break;
     case T_SKEYS: /* 1 dm @16 */
@@ -235,7 +243,7 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
     text_hdr_passes = 0, ui_checks_hdr = ui_check_fmt_bad = 0;
     const int side0 = hz_side_by_side - hz_side_motion, hazards0 = hz_hazards;
     blends = warps = motion_passes = 0;
-    fsr3_bad = 0, fsr3_resolves = 0, text_in_inputs = 0;
+    fsr3_bad = 0, fsr3_resolves = 0, text_in_inputs = 0, fsr3_lag_n = 0, fsr3_late_bad = 0;
     int text_before = 0; /* the frame before drew the text into the game's frame: the older one is its copy */
     for (int i = 0; i < 3000 && (apply_from < 0 || i < apply_from + 900); i++) {
         if (apply_from < 0 && t->s->copy == NG_COPY_SHOWING && t->s->show_flips > 20) {
@@ -256,8 +264,19 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
                 ((void (*)(struct ng_apply *, uint64_t))(uintptr_t)apply->fn_after)(apply, (uint64_t)(uintptr_t)context);
                 if (render_cb->up != render_words) {
                     fsr3_log_n = 0, fsr3_log[0] = 0;
+                    fsr3_prep_block = NULL;
                     preps++;
                     bad_preps += gpu_run(render_words, render_cb->up) != 1 || strcmp(fsr3_log, "h") != 0;
+                    /* the preps recorded before this one, read late: each block still holds its own frame's seq */
+                    for (int k = 1; fsr3_prep_block && k <= F3_LAG && k <= fsr3_lag_n; k++) {
+                        const int at = (fsr3_lag_n - k) % F3_LAG;
+                        fsr3_late_bad += fsr3_lag_block[at][7] != fsr3_lag_seq[at];
+                    }
+                    if (fsr3_prep_block) { /* MOTION's snapshot in FSR3's place: no prep */
+                        fsr3_lag_block[fsr3_lag_n % F3_LAG] = fsr3_prep_block;
+                        fsr3_lag_seq[fsr3_lag_n % F3_LAG] = (uint32_t)fsr3_prep_seq;
+                        fsr3_lag_n++;
+                    }
                 }
             }
             apply->busy--;
@@ -328,6 +347,7 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
     if (fsr3_flips) {
         /* the first, the menu's five and the frame after it, the cut: the game's frame as it is; the rest from FSR3 */
         EXPECT(wrong == 0 && fsr3_bad == 0 && bad_preps == 0 && preps > 800);
+        EXPECT(fsr3_late_bad == 0 && fsr3_lag_n == preps); /* a prep read up to F3_LAG frames late reads its own block */
         EXPECT(first == 3 + pending && idle == 5 && active == fsr3_flips - 8 - pending && active > 800 && pending_wrong == 0);
         EXPECT(fsr3_hdr_set ? text_hdr_passes > 800 : 1); /* the text layer's 10-bit variant (core/text.c) */
         /* 10-bit buffers: every frame FSR3 read and wrote in the format the resolve's bit 7 says, and bit 7 in each

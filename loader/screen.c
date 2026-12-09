@@ -25,6 +25,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../common/ng_patch.h"
+#include "preset.h"
 #include "screen.h"
 
 static const char *mode_name(int mode)
@@ -164,4 +166,115 @@ int ng_screen_step_back(uint8_t put[4], const uint8_t have[4], const uint8_t lif
     if (!memcmp(have, put, 4))
         return 0;
     return memcmp(have, lifted, 4) ? -1 : 1;
+}
+
+/* --- the console's model --- */
+
+int ng_console_read(const char *path)
+{
+    char said[16] = "";
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return NG_MODEL_UNKNOWN;
+    const ssize_t n = read(fd, said, sizeof said - 1);
+    close(fd);
+    if (n <= 0)
+        return NG_MODEL_UNKNOWN;
+    return !strncmp(said, "pro", 3) ? NG_MODEL_PRO : !strncmp(said, "base", 4) ? NG_MODEL_BASE : NG_MODEL_UNKNOWN;
+}
+
+int ng_console_keep(const char *path, int model)
+{
+    if ((model != NG_MODEL_PRO && model != NG_MODEL_BASE) || ng_console_read(path) == model)
+        return 0;
+    char tmp[300];
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp)
+        return -1;
+    const char *text = model == NG_MODEL_PRO ? "pro\n" : "base\n";
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0)
+        return -1;
+    const ssize_t w = write(fd, text, strlen(text));
+    close(fd);
+    if (w != (ssize_t)strlen(text) || rename(tmp, path) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    return 1;
+}
+
+int ng_console_told_base(const uint8_t check[16])
+{
+    static const uint8_t no[3] = { 0x31, 0xc0, 0xc3 }; /* xor eax, eax; ret */
+    return !memcmp(check, no, sizeof no);
+}
+
+int ng_console_decide(struct ng_console_start *c, const char *path, int now, int told)
+{
+    const int wrote = c->decided ? c->wrote : 0; /* a second launch stop of the same start (the lookups waited) */
+    const int late = c->decided ? c->told_late : 0;
+    c->decided = 1;
+    c->now = now;
+    c->kept = ng_console_read(path);
+    c->model = now != NG_MODEL_UNKNOWN ? now : c->kept;
+    c->told = told != 0;
+    c->start = c->told ? NG_MODEL_BASE : c->model;
+    c->told_late = late && !c->told;
+    c->wrote = ng_console_keep(path, now);
+    if (!c->wrote)
+        c->wrote = wrote;
+    return c->start;
+}
+
+int ng_console_seen(struct ng_console_start *c, int told)
+{
+    if (!c->decided || c->told || c->told_late || told != 1)
+        return 0;
+    c->told_late = 1;
+    return 1;
+}
+
+int ng_start_decide(struct ng_start_made *m, struct ng_cfg *made, struct ng_console_start *c, const char *console_path,
+                    const char *settings_path, int now, int told, int screen)
+{
+    m->model = ng_console_decide(c, console_path, now, told); /* state/console.txt when `now` is not plausible */
+    m->told = c->told;
+    m->skipped = ng_settings_load(settings_path, m->cfg, m->model);
+    m->mode = NG_SW(m->cfg, mode), m->by_preset = ng_preset_sets("mode");
+    *made = *m->cfg;
+    made->mode = ng_mode_launch(m->mode, screen);
+    return m->mode;
+}
+
+static const char *model_name(int model)
+{
+    return model == NG_MODEL_PRO ? "PS5 Pro" : model == NG_MODEL_BASE ? "base PS5" : "not known";
+}
+
+int ng_console_status(char *out, size_t cap, const struct ng_console_start *c)
+{
+    int n;
+    if (!c->decided)
+        n = snprintf(out, cap, "console=%s (no launch stop at this start: the console as known before it)\n", model_name(c->model));
+    else if (c->told && c->model != NG_MODEL_BASE)
+        n = snprintf(out, cap, "console=%s, the game was told base PS5 by another tool: NG takes the base PS5's side\n",
+                     model_name(c->model));
+    else
+        n = snprintf(out, cap, "console=%s (%s%s)%s\n", model_name(c->model),
+                     c->now != NG_MODEL_UNKNOWN ? "read at the game's start"
+                     : c->kept != NG_MODEL_UNKNOWN ? "not readable at the game's start: state/console.txt"
+                                                  : "not readable at the game's start, no state/console.txt",
+                     c->wrote > 0 ? ", kept in state/console.txt" : c->wrote < 0 ? ", state/console.txt could NOT be written" : "",
+                     c->model == NG_MODEL_UNKNOWN ? ": the presets take it as a base PS5"
+                     : c->told ? "; the game's Pro check answers \"no\" too" : "");
+    /* told after the launch stop: the presets, the patches and the mode were made for the side the stop decided */
+    if (n > 0 && (size_t)n < cap && c->decided && c->told_late) {
+        out[--n] = 0;
+        const int more = snprintf(out + n, cap - (size_t)n, "%s\n", c->start == NG_MODEL_PRO
+                                  ? "; the game was told base PS5 by another tool only after NG's launch stop: this start "
+                                    "keeps the PS5 Pro's side (presets, patches, mode) while the game runs as a base PS5"
+                                  : "; the game's Pro check answers \"no\" too (another tool's write after NG's launch stop)");
+        n = more > 0 ? n + more : -1;
+    }
+    return n > 0 && (size_t)n < cap ? n : 0;
 }

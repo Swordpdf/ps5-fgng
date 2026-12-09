@@ -46,6 +46,7 @@ struct entry {
 static struct {
     int prepared, ran;
     struct ng_cfg cfg;
+    int decided, model, told; /* ng_patch_decide: the model the rules see (else by the direct memory), told base PS5 */
     char log_path[128];
     const struct ng_patch_set *set;
     struct ng_patch_plan plan;
@@ -170,6 +171,36 @@ static int hits_blocked(const struct entry *u, uint32_t off, uint32_t bytes, voi
     return 0;
 }
 
+/* an entry's state from its file and settings.txt: not usable (why), off or wanted, and its own xml_<id> line */
+static void entry_rules(struct entry *u, const struct ng_patch_set *set, int psp)
+{
+    const int level = NG_SW(&P.cfg, xml_patches), unblock = NG_SW(&P.cfg, xml_unblock);
+    const struct ng_xml_entry *e = &u->e;
+    u->state = X_NA;
+    u->why[0] = 0;
+    if (e->bad || e->unsupported)
+        snprintf(u->why, sizeof u->why, "%s%s", e->unsupported ? "not supported here: " : "", e->why);
+    else if (!e->lines)
+        snprintf(u->why, sizeof u->why, "it has no lines");
+    else if (e->appver[0] && strcmp(e->appver, set->version))
+        snprintf(u->why, sizeof u->why, "made for version %s, not %s", e->appver, set->version);
+    else if (e->appelf[0] && strcasecmp(e->appelf, set->xml_elf))
+        snprintf(u->why, sizeof u->why, "it patches %s, not %s", e->appelf, set->xml_elf);
+    else if (!unblock && each_line(u, hits_crash, (void *)set))
+        snprintf(u->why, sizeof u->why, "%s", set->crash_why);
+    else if (!unblock && each_line(u, hits_blocked, (void *)set))
+        snprintf(u->why, sizeof u->why, "%s", set->blocked_why);
+    else
+        u->state = level == 0 || (psp && level < 2) ? X_OFF : X_WANT;
+    /* ps5-mvfg's xml-<id>: one entry on or off by its own line (xml_patches 0 still means none) */
+    u->chosen = -1;
+    for (unsigned c = 0; c < P.choices; c++)
+        if (P.choice_id[c] == e->id)
+            u->chosen = P.choice_on[c];
+    if (u->chosen >= 0 && level != 0 && (u->state == X_OFF || u->state == X_WANT))
+        u->state = u->chosen ? X_WANT : X_OFF;
+}
+
 static void load_file(const char *path, const char *shown, int psp)
 {
     if (P.files >= NG_PATCH_FILES) {
@@ -221,44 +252,33 @@ static void load_file(const char *path, const char *shown, int psp)
     snprintf(f->shown, sizeof f->shown, "%s", shown);
     f->buf = b, f->len = got, f->psp = psp, f->set = set;
 
-    const int level = NG_SW(&P.cfg, xml_patches), unblock = NG_SW(&P.cfg, xml_unblock);
     size_t pos = 0;
     int listed = 0, twice = 0;
     while (P.ents < NG_PATCH_ENTRIES && ng_xml_next_entry(b, got, &pos, &P.ent[P.ents].e)) {
         struct entry *u = &P.ent[P.ents];
-        int seen = 0;
-        for (int k = 0; k < P.ents && !seen; k++)
-            seen = P.ent[k].e.id == u->e.id;
-        if (seen) { /* the same entry in two files: once */
+        int seen = -1;
+        for (int k = 0; k < P.ents && seen < 0; k++)
+            if (P.ent[k].e.id == u->e.id)
+                seen = k;
+        if (seen >= 0) { /* the same entry in two files: once */
             twice++;
+            /* one in the PS Patch System's file is also in patches/: it is the folder's, and xml_patches 1 (every
+             * entry of the folder's files) takes it. Its rules run again from this copy (the version and the file it
+             * patches are not part of the id) */
+            struct entry *k = &P.ent[seen];
+            if (!psp && P.file[k->file].psp) {
+                k->e = u->e;
+                k->file = fi;
+                entry_rules(k, set, 0);
+                say("  xml_%08x \"%s\": also in %s, taken as the folder's: %s%s\n", k->e.id, k->e.name, shown,
+                    k->state == X_NA ? "not usable: " : k->state == X_WANT ? "on" : "off",
+                    k->state == X_NA ? k->why : k->chosen >= 0 ? " (its line in settings.txt)" : "");
+            }
             continue;
         }
         u->file = fi;
-        u->state = X_NA;
-        u->why[0] = 0;
-        const struct ng_xml_entry *e = &u->e;
-        if (e->bad || e->unsupported)
-            snprintf(u->why, sizeof u->why, "%s%s", e->unsupported ? "not supported here: " : "", e->why);
-        else if (!e->lines)
-            snprintf(u->why, sizeof u->why, "it has no lines");
-        else if (e->appver[0] && strcmp(e->appver, set->version))
-            snprintf(u->why, sizeof u->why, "made for version %s, not %s", e->appver, set->version);
-        else if (e->appelf[0] && strcasecmp(e->appelf, set->xml_elf))
-            snprintf(u->why, sizeof u->why, "it patches %s, not %s", e->appelf, set->xml_elf);
-        else if (!unblock && each_line(u, hits_crash, (void *)set))
-            snprintf(u->why, sizeof u->why, "%s", set->crash_why);
-        else if (!unblock && each_line(u, hits_blocked, (void *)set))
-            snprintf(u->why, sizeof u->why, "%s", set->blocked_why);
-        else
-            u->state = level == 0 || (psp && level < 2) ? X_OFF : X_WANT;
-        /* ps5-mvfg's xml-<id>: one entry on or off by its own line (xml_patches 0 still means none) */
-        u->chosen = -1;
-        for (unsigned c = 0; c < P.choices; c++)
-            if (P.choice_id[c] == e->id)
-                u->chosen = P.choice_on[c];
-        if (u->chosen >= 0 && level != 0 && (u->state == X_OFF || u->state == X_WANT))
-            u->state = u->chosen ? X_WANT : X_OFF;
-        say("  xml_%08x \"%s\": %s%s\n", e->id, e->name, u->state == X_NA ? "not usable: " : u->state == X_WANT ? "on" : "off",
+        entry_rules(u, set, psp);
+        say("  xml_%08x \"%s\": %s%s\n", u->e.id, u->e.name, u->state == X_NA ? "not usable: " : u->state == X_WANT ? "on" : "off",
             u->state == X_NA ? u->why : u->chosen >= 0 ? " (its line in settings.txt)" : "");
         P.ents++;
         listed++;
@@ -305,8 +325,11 @@ static void read_choices(const char *path)
     const int fd = path ? open(path, O_RDONLY) : -1;
     if (fd < 0)
         return;
-    const ssize_t n = read(fd, text, sizeof text);
+    ssize_t n = read(fd, text, sizeof text);
     close(fd);
+    if (n == (ssize_t)sizeof text) /* cut by the read: its last line, which may be cut, is not taken (loader/preset.c) */
+        while (n > 0 && text[n - 1] != '\n')
+            n--;
     if (n > 0) {
         P.choices = ng_cfg_xml_choices(text, (unsigned)n, P.choice_id, P.choice_on, NG_PATCH_CHOICES);
         P.lines = ng_cfg_patch_choices(text, (unsigned)n, P.line_id, P.line_on, NG_PATCH_CHOICES);
@@ -387,6 +410,19 @@ void ng_patch_prepare(const struct ng_cfg *cfg, const char *xml_dir, const char 
         load_file(path, shown, 0);
     }
     write_log();
+}
+
+void ng_patch_decide(const struct ng_cfg *cfg, int model, int told_base)
+{
+    if (!P.prepared)
+        ng_cfg_defaults(&P.cfg);
+    P.prepared = 1;
+    P.cfg = *cfg;
+    P.decided = 1, P.model = model, P.told = told_base != 0;
+    say("at the game's start: console %s%s; settings: upscaler %d, graphics %d, shadows %d, mode %d\n",
+        model == NG_MODEL_PRO ? "PS5 Pro" : model == NG_MODEL_BASE ? "base PS5" : "not known",
+        P.told ? " (the game was told base PS5 by another tool: the base PS5's side)" : "", NG_SW(cfg, upscaler),
+        NG_SW(cfg, graphics), NG_SW(cfg, shadows), NG_SW(cfg, mode));
 }
 
 /* --- the code padding --- */
@@ -659,6 +695,20 @@ static void xml_refuse(struct entry *u, const char *fmt, ...)
     say("xml \"%s\": refused: %s\n", u->e.name, u->why);
 }
 
+/* every line of entry k that is in the game now, also the ones that held its bytes already: a later entry that would
+ * change any of them overlaps it (one that writes the same bytes changes nothing and is let be). Returns the new count */
+static int keep_lines(const struct entry *u, int k, int ndone)
+{
+    const struct file *f = &P.file[u->file];
+    size_t pos = u->e.body;
+    char lwhy[NG_XML_WHY];
+    while (ndone < NG_PATCH_RANGES && ng_xml_entry_line(&u->e, f->buf, &pos, &line_buf, lwhy, sizeof lwhy) == NG_XML_OK) {
+        done[ndone].at = line_buf.addr - P.set->xml_base, done[ndone].bytes = line_buf.len, done[ndone].ent = k;
+        ndone++;
+    }
+    return ndone;
+}
+
 static void apply_xml(const struct ng_game *g, const struct ng_patch_io *io, uint32_t stub_at, uint32_t stub_bytes)
 {
     const struct ng_patch_set *set = P.set;
@@ -710,13 +760,17 @@ static void apply_xml(const struct ng_game *g, const struct ng_patch_io *io, uin
                 break;
             }
             bad = 0;
+            if (ndone + line >= NG_PATCH_RANGES) { /* every line of it is kept below, also one already in place */
+                xml_refuse(u, "too large to apply safely (over %u bytes or %u lines)", NG_PATCH_UNDO_BYTES, NG_PATCH_UNDO_LINES);
+                bad = 1;
+                break;
+            }
             if (!memcmp(cur, l->bytes, l->len)) { /* writes what is there: changes nothing, whoever owns it */
                 same++;
                 continue;
             }
             undo_need += l->len;
-            if (undo_need > NG_PATCH_UNDO_BYTES || line - same >= (int)NG_PATCH_UNDO_LINES ||
-                ndone + (line - same) >= NG_PATCH_RANGES) {
+            if (undo_need > NG_PATCH_UNDO_BYTES || line - same >= (int)NG_PATCH_UNDO_LINES) {
                 xml_refuse(u, "too large to apply safely (over %u bytes or %u lines)", NG_PATCH_UNDO_BYTES, NG_PATCH_UNDO_LINES);
                 bad = 1;
                 break;
@@ -744,6 +798,7 @@ static void apply_xml(const struct ng_game *g, const struct ng_patch_io *io, uin
         if (same == line) {
             u->state = X_ALREADY;
             say("xml \"%s\" (%s, %d lines): already in place\n", u->e.name, f->shown, line);
+            ndone = keep_lines(u, k, ndone);
             continue;
         }
         /* then the writes; what each line overwrites is kept first */
@@ -786,8 +841,7 @@ static void apply_xml(const struct ng_game *g, const struct ng_patch_io *io, uin
                                   : "line %d could not be written and putting it back FAILED: close the game", failed);
             continue;
         }
-        for (uint32_t i = 0; i < nundo && ndone < NG_PATCH_RANGES; i++, ndone++)
-            done[ndone].at = undo[i].at, done[ndone].bytes = undo[i].bytes, done[ndone].ent = k;
+        ndone = keep_lines(u, k, ndone);
         u->state = X_APPLIED;
         say("  applied\n");
     }
@@ -882,7 +936,8 @@ void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, l
     }
     const struct ng_patch_env env = {
         .cfg = &P.cfg,
-        .model = model_of(direct_bytes),
+        .model = P.decided ? P.model : model_of(direct_bytes),
+        .told_base = P.decided && P.told,
         .direct_mib = direct_bytes >> 20,
         .budget_places = budget_places,
         .pid = io->pid,

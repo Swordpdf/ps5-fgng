@@ -275,9 +275,7 @@ void guard_frame(const uint32_t *buffers, uint32_t count, uint32_t index, int id
         had_snapshot = 0;
     }
     uint32_t words[16];
-    copy(words, (const void *)a->words[NG_APPLY_MOTION], 32);
-    copy(words + 8, (const void *)a->words[NG_APPLY_DEPTH], 32);
-    const int described = !(a->seq & 1) && a->words_at[NG_APPLY_MOTION] && words[0] && a->words_at[NG_APPLY_DEPTH] && words[8];
+    const int described = ng_apply_words(a, words); /* one call's words, never a mix of two (common/ng_apply.h) */
     int same = snap_set <= 1;
     for (uint32_t i = 0; i < 16; i++)
         same = same && words[i] == snap_words[i];

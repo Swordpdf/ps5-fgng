@@ -77,6 +77,14 @@ _Static_assert(sizeof(struct fsr3_block) == UBO_BYTES, "fsr3 block size");
 #define TAG_BASE 3u   /* frame tags start here, so that "the frame before" of the first is no wrapped number */
 #define SLOTS 3u      /* his dm ring; the render thread is a frame ahead of the flip (core/motion.c SLOTS) */
 #define RING FRAME_RING /* core.h: core/show.c keeps fewer frames in flight */
+/* The prep's block and table for each frame the render thread records, a ring of PREP_RING a set (a multiple of
+ * SLOTS: place k always writes dm[k % SLOTS]). after_apply writes the block with the CPU when the frame is recorded,
+ * and the GPU reads it only when it runs that frame: with SLOTS places, a render thread three frames ahead of the GPU
+ * wrote a frame's block over (a later frame's tag and cut) before its prep ran. Sword's push constants are a block
+ * of their own for each recorded dispatch, in the memory of the command buffer it is recorded in (his driver,
+ * ps5vk_draw.c): kept until the GPU ran it. PREP_RING frames is that as far as a GPU lags behind the render thread */
+#define PREP_RING (4u * SLOTS)
+#define OFF_FSR3_PREP (OFF_FSR3_RING + RING * FSR3_RING_STEP) /* the blocks, then the tables from + 0x800 */
 #define PLAN_MAX 40u
 #define WORK_ALIGN 0x10000u
 
@@ -104,7 +112,8 @@ _Static_assert(sizeof(struct fsr3_block) == UBO_BYTES, "fsr3 block size");
 #define COST_GROUPS  1u /* no partial flush between the passes of one of his groups */
 #define COST_FLUSH   2u /* each table flushed as far as its shader's table reaches */
 
-_Static_assert(0x400 + 2 * SLOTS * FSR3_TABLE_STEP <= OFF_FSR3_RING - OFF_FSR3, "fsr3 prep tables");
+_Static_assert(2 * PREP_RING * UBO_BYTES <= 0x800 && OFF_FSR3_PREP + 0x800 + 2 * PREP_RING * FSR3_TABLE_STEP <= FSR3_END,
+               "fsr3 prep blocks and tables");
 _Static_assert(PLAN_MAX * UBO_BYTES <= 0x1000 && 0x1000 + PLAN_MAX * FSR3_TABLE_STEP <= FSR3_RING_STEP, "fsr3 place");
 _Static_assert(OFF_FSR3_RING + RING * FSR3_RING_STEP <= FSR3_END, "fsr3 places end in their region");
 /* the most passes a frame plans: with two added frames 36 of his (fsr3_ready: 3 + 2 + 2 + 3 + 3 + 8 x 2 + 5 + 2) and
@@ -159,14 +168,14 @@ static uint64_t code_at(uint32_t shader)
     return (uint64_t)(uintptr_t)gpu + OFF_FSR3_CODE + code_off[shader];
 }
 
-static uint8_t *prep_block(uint32_t set, uint32_t slot)
+static uint8_t *prep_block(uint32_t set, uint32_t place)
 {
-    return gpu + OFF_FSR3 + 0x100 + (set * SLOTS + slot) * UBO_BYTES;
+    return gpu + OFF_FSR3_PREP + (set * PREP_RING + place) * UBO_BYTES;
 }
 
-static uint8_t *prep_table(uint32_t set, uint32_t slot)
+static uint8_t *prep_table(uint32_t set, uint32_t place)
 {
-    return gpu + OFF_FSR3 + 0x400 + (set * SLOTS + slot) * FSR3_TABLE_STEP;
+    return gpu + OFF_FSR3_PREP + 0x800 + (set * PREP_RING + place) * FSR3_TABLE_STEP;
 }
 
 static uint8_t *ring_block(uint32_t place, uint32_t n)
@@ -376,19 +385,19 @@ static void after_apply(struct ng_apply *a, uint64_t context)
         return;
     }
     const uint64_t number = snap_count;
-    const uint32_t slot = (uint32_t)(number % SLOTS);
-    /* his pass 11 for frame `number`: it tags its slot with pc.seq + 1. Block `slot` of this set was last read by the
-     * prep three frames ago */
+    const uint32_t place = (uint32_t)(number % PREP_RING); /* its dm slot: number % SLOTS */
+    /* his pass 11 for frame `number`: it tags its slot with pc.seq + 1. Block `place` of this set was last read by
+     * the prep PREP_RING frames ago */
     struct fsr3_block block = { 0 };
     block.flags = a->cut ? F_STALE | F_CUT : 0; /* the slot's tag carries the cut */
     block.num_levels = OF_LEVELS, block.dir = gens_max, block.w = MW, block.h = MH;
     block.seq = (uint32_t)(number + TAG_BASE - 1);
     block.rw = snap_w, block.rh = snap_h, block.pass = S_PREP;
-    copy(prep_block(set, slot), &block, sizeof block);
-    flush(prep_block(set, slot), sizeof block);
+    copy(prep_block(set, place), &block, sizeof block);
+    flush(prep_block(set, place), sizeof block);
     uint32_t words[NG_DISPATCH_MAX_WORDS];
     struct ng_words w = { words, words + NG_DISPATCH_MAX_WORDS, 0 };
-    if (ng_emit_dispatch(&w, sh_of[S_PREP], code_at(S_PREP), (uint64_t)(uintptr_t)prep_table(set, slot),
+    if (ng_emit_dispatch(&w, sh_of[S_PREP], code_at(S_PREP), (uint64_t)(uintptr_t)prep_table(set, place),
                          ng_groups(MW, sh_of[S_PREP]->workgroup[0]), ng_groups(MH, sh_of[S_PREP]->workgroup[1])) != 0)
         return;
     const uint64_t need = (uint64_t)(w.at - words);
@@ -414,9 +423,10 @@ static void after_apply(struct ng_apply *a, uint64_t context)
 /* the prep's tables for the game's images as they are now, into the set that is not in use */
 static void prep_stage(uint32_t set, const uint32_t *words)
 {
-    for (uint32_t slot = 0; slot < SLOTS; slot++) {
-        uint8_t *const t = prep_table(set, slot);
-        bind_block(t, S_PREP, prep_block(set, slot));
+    for (uint32_t place = 0; place < PREP_RING; place++) {
+        uint8_t *const t = prep_table(set, place);
+        const uint32_t slot = place % SLOTS;
+        bind_block(t, S_PREP, prep_block(set, place));
         bind_game_image(t, S_PREP, 1, words);
         bind_game_image(t, S_PREP, 2, words + 8);
         bind_write(t, S_PREP, 3, &dm[slot]);
@@ -665,9 +675,7 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
 
     /* what the game's upscaler was given this frame; a change: the other set */
     uint32_t words[16];
-    copy(words, (const void *)a->words[NG_APPLY_MOTION], 32);
-    copy(words + 8, (const void *)a->words[NG_APPLY_DEPTH], 32);
-    const int described = !(a->seq & 1) && a->words_at[NG_APPLY_MOTION] && words[0] && a->words_at[NG_APPLY_DEPTH] && words[8];
+    const int described = ng_apply_words(a, words); /* one call's words, never a mix of two (common/ng_apply.h) */
     int same = snap_set <= 1;
     for (uint32_t i = 0; i < 16; i++)
         same = same && words[i] == snap_words[i];

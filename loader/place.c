@@ -1,6 +1,8 @@
 /* place.c - see place.h. SPDX-License-Identifier: GPL-3.0-or-later */
 #include "place.h"
 
+#include <string.h>
+
 static int taken(const struct ng_game *game, const uint8_t *pad, uint32_t at)
 {
     if (pad[at - game->pad_lo] != 0)
@@ -36,4 +38,68 @@ uint32_t ng_place(const struct ng_game *game, const uint8_t *pad, uint32_t bytes
         start = (bad + 1 + NG_PLACE_MARGIN + NG_PLACE_ALIGN - 1) / NG_PLACE_ALIGN * NG_PLACE_ALIGN;
     }
     return 0;
+}
+
+/* each of the two stretches: its start and length */
+static void stretch(const struct ng_place_hold *h, int i, uint64_t *at, uint32_t *bytes)
+{
+    *at = i ? h->at + h->pad_from : h->at;
+    *bytes = i ? h->pad : h->piece;
+}
+
+static int all_held(pid_t pid, ng_place_rd rd, uint64_t at, uint32_t bytes)
+{
+    static uint8_t now[NG_PLACE_HELD_MAX];
+    if (!bytes || bytes > sizeof now || rd(pid, at, now, bytes) != 0)
+        return 0;
+    for (uint32_t i = 0; i < bytes; i++)
+        if (now[i] != NG_PLACE_HELD)
+            return 0;
+    return 1;
+}
+
+int ng_place_hold(const struct ng_place_hold *h, pid_t pid, ng_place_wr wr)
+{
+    static uint8_t held[NG_PLACE_HELD_MAX];
+    memset(held, NG_PLACE_HELD, sizeof held);
+    int rc = 0;
+    for (int i = 0; i < 2; i++) {
+        uint64_t at;
+        uint32_t bytes;
+        stretch(h, i, &at, &bytes);
+        if (bytes > sizeof held || (bytes && wr(pid, at, held, bytes) != 0))
+            rc = -1;
+    }
+    return rc;
+}
+
+int ng_place_still_held(const struct ng_place_hold *h, pid_t pid, ng_place_rd rd)
+{
+    if (!h->piece)
+        return 0;
+    for (int i = 0; i < 2; i++) {
+        uint64_t at;
+        uint32_t bytes;
+        stretch(h, i, &at, &bytes);
+        if ((bytes || !i) && !all_held(pid, rd, at, bytes))
+            return 0;
+    }
+    return 1;
+}
+
+int ng_place_clear(const struct ng_place_hold *h, pid_t pid, ng_place_rd rd, ng_place_wr wr, int piece_free)
+{
+    static const uint8_t zero[NG_PLACE_HELD_MAX];
+    int cleared = 0;
+    for (int i = 0; i < 2; i++) {
+        uint64_t at;
+        uint32_t bytes;
+        stretch(h, i, &at, &bytes);
+        const int in = i ? h->pad_in : h->piece_in;
+        if (!bytes || bytes > sizeof zero || (!i && !piece_free) || (!in && !all_held(pid, rd, at, bytes)))
+            continue;
+        if (wr(pid, at, zero, bytes) == 0)
+            cleared |= 1 << i;
+    }
+    return cleared;
 }

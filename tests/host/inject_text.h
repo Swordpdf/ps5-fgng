@@ -611,13 +611,14 @@ static void text_loader_tests(void)
             most.intro_shown_ms = way ? ~0u : 0, most.intro_black_ms = way == 2 ? ~0u : 0;
             const int n = ng_text_status(line, sizeof line, &most);
             longest = n > longest ? n : longest;
-            cut += n <= 0 || (e == NG_INTRO_NOT_YET) != (strstr(line, "text_intro=not over yet, lit 4294967295 of 1000\n") != NULL);
+            cut += n <= 0 || (e == NG_INTRO_NOT_YET) != (strstr(line, "text_intro=not over yet, lit 4294967295 of 1000; NG could "
+                                                                       "draw before frame generation (the core went in early)\n") != NULL);
             cut += e != NG_INTRO_NOT_YET && !way && !strstr(line, ", never shown, lit ");
             cut += e != NG_INTRO_NOT_YET && way == 2 && !strstr(line, ", shown 4294967295 ms, black 4294967295 ms after ");
         }
     most.magic = 0;
     const int none = ng_text_status(line, sizeof line, &most);
-    EXPECT(longest == 265 && longest < NG_TEXT_STATUS_MAX && cut == 0 && none > 0 && none < NG_TEXT_STATUS_MAX);
+    EXPECT(longest == 329 && longest < NG_TEXT_STATUS_MAX && cut == 0 && none > 0 && none < NG_TEXT_STATUS_MAX);
     if (fails)
         printf("  status lines: longest %d (room %d) cut %d\n", longest, NG_TEXT_STATUS_MAX, cut);
 }
@@ -657,6 +658,124 @@ static void text_unlocked_session(struct session *t, const char *stub, const cha
     EXPECT(flip_rate == 1);
 }
 
+/* The core went in early for the logo (loader/main.c, struct ng_shared fg_hold 1): the probe and the tests, then the
+ * logo on the game's own flips over its black screen, with no flip rate, no added frame, no banner, and the upscaler's
+ * hook not in yet. When the loader lets frame generation come (fg_hold 0, the hook in): the measure, then the stage,
+ * and the logo stays up through both. 10-bit frames while held: no logo (their depth is decided only on the stage) */
+static void text_held_session(struct session *t, const char *stub, const char *core)
+{
+    struct scene_run r;
+    text_launch(0x8000000022000000ull);
+    text_start(t, stub, core, &r, 1, 0, 0);
+    struct ng_text *tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
+    r.apply->magic = 0;
+    t->s->fg_hold = 1;
+    text_in_inputs = 0;
+    /* the controller's blob is not in yet (it comes with the release, after the core's Anti-Lag started) */
+    struct ng_pad *pad = (struct ng_pad *)((uint8_t *)t->s + NG_PAD_OFFSET);
+    memset(pad, 0, sizeof *pad);
+    /* held for longer than the logo's time limit without the upscaler's hook (the black screen with ps5debug's wait):
+     * while held the logo keeps the limit of a hooked game, so it stays up. The core's milliseconds, as core/text.c
+     * counts them */
+    const uint64_t per_ms = t->s->tsc_hz / 1000;
+    uint64_t show_from = 0;
+    uint32_t held_ms = 0;
+    int held = 0, bad = 0, shown = 0;
+    for (int i = 0; i < 100000 && (i < 600 || held_ms < TI_INTRO_BLIND_MS + 2000u); i++) {
+        text_n = 0;
+        scene_step(&r, 0, 0, 0, -1);
+        if (t->s->copy != NG_COPY_HELD)
+            continue;
+        held++;
+        bad += text_n > 1 || (text_n && text_into[0] != text_l.game_buffer[(r.frame - 1) & 1]);
+        shown += tx->intro == TI_INTRO_SHOW && text_n == 1;
+        if (!show_from && tx->intro == TI_INTRO_SHOW)
+            show_from = rdtsc_now();
+        held_ms = show_from ? (uint32_t)((rdtsc_now() - show_from) / per_ms) : 0;
+    }
+    EXPECT(held > 250 && bad == 0 && shown > 250 && rate_calls == 0 && t->s->show_flips == 0 && t->s->mix_frames == 0 &&
+           t->s->warp_frames == 0);
+    EXPECT(tx->intro == TI_INTRO_SHOW && tx->intro_end != NG_INTRO_BLIND && held_ms >= TI_INTRO_BLIND_MS + 2000u);
+    EXPECT(tx->intro == TI_INTRO_SHOW && tx->banner == 0 && tx->intro_early == 1 && t->s->probe_pass == 100);
+    EXPECT(pad->fn_before == 0);
+    if (fails)
+        printf("  held: frames %d bad %d shown %d rate calls %d show flips %u intro %u end %u for %u ms banner %u early %u\n",
+               held, bad, shown, rate_calls, t->s->show_flips, tx->intro, tx->intro_end, held_ms, tx->banner,
+               tx->intro_early);
+    /* the loader's waits are over: the upscaler's hook and the controller's blob in (its block as loader/inject.c
+     * writes it: no function yet), frame generation comes; the logo does not go away meanwhile, and the core gives the
+     * controller's blob Anti-Lag's function within a few flips */
+    r.apply->magic = NG_APPLY_MAGIC;
+    pad->magic = NG_PAD_MAGIC;
+    t->s->fg_hold = 0;
+    int measured = 0, gaps = 0, showing = 0, pad_flips = -1;
+    for (int i = 0; i < 300; i++) {
+        text_n = 0;
+        scene_step(&r, 0, 0, 0, -1);
+        measured += t->s->copy == NG_COPY_MEASURE;
+        gaps += tx->intro == TI_INTRO_SHOW && !text_n;
+        showing += t->s->copy == NG_COPY_SHOWING;
+        if (pad_flips < 0 && pad->fn_before)
+            pad_flips = i + 1;
+    }
+    EXPECT(measured > 30 && gaps == 0 && showing > 150 && tx->intro == TI_INTRO_SHOW && rate_calls > 0 &&
+           t->s->show_flips > 100 && text_in_inputs == 0);
+    EXPECT(pad_flips > 0 && pad_flips <= 30 && pad->fn_before != 0);
+    if (fails)
+        printf("  released: Anti-Lag's function given after %d flips\n", pad_flips);
+    char line[NG_TEXT_STATUS_MAX];
+    ng_text_status(line, sizeof line, tx);
+    if (fails)
+        printf("  released: measured %d gaps %d showing %d intro %u rate calls %d show flips %u text read %d\n", measured,
+               gaps, showing, tx->intro, rate_calls, t->s->show_flips, text_in_inputs);
+    /* the world: the logo fades as without the hold */
+    const double t0 = text_now();
+    while (text_now() - t0 < 20.0 && tx->intro != TI_INTRO_DONE)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    ng_text_status(line, sizeof line, tx);
+    EXPECT(tx->intro_end == NG_INTRO_WORLD && strstr(line, "; NG could draw before frame generation (the core went in early)\n"));
+    if (fails)
+        printf("  %s", line);
+    text_stop(t, core);
+    /* the stub took the core's function out of the controller's blob at the stop, and it is not given again */
+    EXPECT(pad->fn_before == 0);
+    for (int i = 0; i < 10; i++)
+        frame(t, core);
+    EXPECT(pad->fn_before == 0);
+    memset(pad, 0, sizeof *pad);
+
+    /* held and stopped (the loader's stop file while it waits): the stub takes the core out from the hold */
+    text_launch(0x8000000022000000ull);
+    text_start(t, stub, core, &r, 1, 0, 0);
+    t->s->fg_hold = 1;
+    for (int i = 0; i < 1000 && t->s->copy != NG_COPY_HELD; i++)
+        scene_step(&r, 0, 0, 0, -1);
+    for (int i = 0; i < 30; i++)
+        scene_step(&r, 0, 0, 0, -1);
+    EXPECT(t->s->copy == NG_COPY_HELD);
+    text_stop(t, core);
+
+    /* 10-bit frames (hdr 0: found by itself) while held: no text pass, the intro ends saying why */
+    text_launch(0x8100000022000000ull);
+    text_start(t, stub, core, &r, 1, 0, 0);
+    tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
+    t->s->fg_hold = 1;
+    const int sdr0 = text_passes, hdr0 = text_hdr_passes;
+    for (int i = 0; i < 1000 && t->s->copy != NG_COPY_HELD; i++)
+        scene_step(&r, 0, 0, 0, -1);
+    for (int i = 0; i < 100; i++)
+        scene_step(&r, 0, 0, 0, -1);
+    ng_text_status(line, sizeof line, tx);
+    EXPECT(t->s->copy == NG_COPY_HELD && text_passes == sdr0 && text_hdr_passes == hdr0 && tx->intro == TI_INTRO_DONE &&
+           tx->intro_end == NG_INTRO_DEPTH && tx->intro_early == 0);
+    EXPECT(strstr(line, "\ntext_intro=ended by the game's 10-bit frames, whose depth NG decides only once frame generation "
+                        "runs, never shown, lit 0 of 1000\n") != NULL);
+    if (fails)
+        printf("  held 10-bit: copy %u passes %d / %d intro %u end %u\n  %s", t->s->copy, text_passes - sdr0,
+               text_hdr_passes - hdr0, tx->intro, tx->intro_end, line);
+    text_stop(t, core);
+}
+
 static void text_tests(struct session *t, const char *stub, const char *core)
 {
     text_loader_tests();
@@ -671,6 +790,7 @@ static void text_tests(struct session *t, const char *stub, const char *core)
     text_hdr_session(t, stub, core);
     text_hdr_pause_session(t, stub, core);
     text_unlocked_session(t, stub, core);
+    text_held_session(t, stub, core);
     for (int i = 0; i < 8; i++)
         munmap(text_mem[i], text_l.block_bytes), text_mem[i] = 0;
 }

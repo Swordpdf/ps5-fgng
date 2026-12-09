@@ -29,6 +29,7 @@ static const struct ngs_header *blend_shader;
 uint32_t copy_height, shown_w, shown_h, overlay_ok, mix_base, rate_set, copy_progress_at;
 uint64_t rate_handle; /* the display handle rate_set belongs to */
 static uint32_t refused, launch_seen, display_ok;
+static uint32_t held; /* 1 = frame generation waited for the loader (NG_COPY_HELD) before it measured */
 static uint32_t ui_told; /* the registration core/ui.c was last told of (ui_remade) */
 static uint32_t show_mode; /* the mode this start runs (mode_run) when the stage started: modes apply at the start */
 static uint32_t unlocked;  /* Unlocked (mode 3) when the core first showed: no stage for the core's life (show_unlocked) */
@@ -255,6 +256,13 @@ uint32_t flip_status(uint64_t handle)
 }
 
 static uint32_t draining; /* flips since the snapshots were stopped for the stage's end; 0 = not ending */
+/* A registration NG cannot ride: the system refused the larger one (core/regstub.c: expanded 0), or the game's new
+ * buffers do not fit (display_fits: display_ok 0). Each flip of the game is then skipped, and before, the stage stayed
+ * SHOWING with NG's flip rate, no pacing and MOTION's snapshots on. After LOST_FLIPS of the game's flips skipped in a
+ * row so, the stage ends as with `enabled` 0 (PAUSED: the game's rate back) and comes back once a registration fits.
+ * Not at once: a flip skipped now and then (a set of buffers made anew) is no reason to end */
+#define LOST_FLIPS 60u
+static uint32_t skipped_run, lost;
 
 /* the end of the stage, whatever the reason: the game's flip rate is as it was, nothing of NG is in flight */
 static void show_end(uint64_t handle, uint32_t how)
@@ -330,9 +338,11 @@ static void antilag_before(struct ng_pad *p, int32_t handle)
 }
 
 /* once, when the stage can run: the controller's blob calls the core from here on (the stub takes it out at the stop) */
+static uint32_t al_started;
 static void antilag_start(void)
 {
     ng_al_init(&al, g->tsc_hz);
+    al_started = 1;
     struct ng_pad *const p = pad_block();
     if (p)
         p->fn_before = (uint64_t)(uintptr_t)antilag_before;
@@ -341,6 +351,11 @@ static void antilag_start(void)
 /* the setting, and what it does now, for status.txt */
 static void antilag_status(void)
 {
+    /* the core went in early (struct ng_shared fg_hold): the controller's hook comes with the loader's release, after
+     * antilag_start. Not after the stop: the stub took the function out then */
+    struct ng_pad *const p = al_started && !g->stop ? pad_block() : 0;
+    if (p && !p->fn_before)
+        p->fn_before = (uint64_t)(uintptr_t)antilag_before;
     const int on = NG_SW(&cfg, anti_lag) != 0;
     ng_al_set(&al, on);
     g->al_state = !on ? NG_AL_OFF : !pad_block() ? NG_AL_NO_HOOK : !g->fn_usleep ? NG_AL_NO_SLEEP
@@ -383,7 +398,7 @@ static int gen_holds(uint32_t gen)
 static uint32_t gen_pick(const uint32_t *blocks, uint32_t added, uint32_t index, uint32_t sent, uint32_t finished, int *made)
 {
     const int idle = sent == finished;
-    const int ten_bit = g->hdr_on || (g->hdr_format >> 56) == 0x81;
+    const int ten_bit = hdr_may_be_ten((uint32_t)(g->hdr_format >> 56)); /* core/hdr.c: not with hdr=2, nor tested 8-bit */
     const int32_t setting = generator_setting();
     if (setting != 1)
         fsr3_unchosen();
@@ -454,10 +469,29 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         tile_test_check(words, done, now);
         return;
     }
-    const int ours = display_ok && launch->expanded && handle == launch->handle && index < 2 && launch->game_buffer[index];
+    /* paused after a registration that did not fit: a later one is judged on its own, without writing the tables
+     * (the SHOWING path writes them before anything of NG's goes out) */
+    const uint32_t fits = g->copy == NG_COPY_PAUSED && launch->expand_calls != launch_seen
+                              ? (uint32_t)display_fits(launch, &(struct ng_image){ 0 })
+                              : display_ok;
+    const int ours = fits && launch->expanded && handle == launch->handle && index < 2 && launch->game_buffer[index];
     if (handle == launch->handle && index < 2)
         text_renewed((uint32_t)index); /* the game drew this buffer anew: no text of NG's in it now */
+    /* the core went in early for the intro's logo: frame generation waits for the loader (struct ng_shared fg_hold). The
+     * game's own flips as they are, at the game's own rate, with the text layer on them; nothing else of NG's runs */
+    if (g->copy == NG_COPY_MEASURE && g->fg_hold) {
+        g->copy = NG_COPY_HELD;
+        held = 1;
+    } else if (g->copy == NG_COPY_HELD && !g->fg_hold && !g->stop) {
+        g->copy = NG_COPY_MEASURE; /* the loader's waits are over: frame generation comes */
+    }
+    if (g->copy == NG_COPY_HELD) {
+        text_side(cb, (uint32_t)index, ours, now);
+        return;
+    }
     if (g->copy == NG_COPY_MEASURE) {
+        if (held)
+            text_side(cb, (uint32_t)index, ours, now); /* a logo still up stays through the measure */
         frame_time_measure(handle, now, ours);
         return;
     }
@@ -505,7 +539,8 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         return;
     }
     const int off = g->stay && (!NG_SW(&cfg, enabled) || hdr_paused()); /* hdr_paused: core/hdr.c, his pause */
-    if (g->stop || refused || off || (!g->stay && sent >= SHOW_FLIPS)) {
+    lost |= g->stay && skipped_run >= LOST_FLIPS && launch->expand_calls == launch_seen && (!display_ok || !launch->expanded);
+    if (g->stop || refused || off || lost || (!g->stay && sent >= SHOW_FLIPS)) {
         if (sent != finished)
             return;
         /* The snapshots sit in the game's own command buffers, and no marker of NG's tells when the GPU has run the
@@ -516,7 +551,8 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         if (draining && draining++ <= MOTION_DRAIN)
             return;
         draining = 0;
-        show_end(handle, refused ? NG_COPY_REFUSED : off && !g->stop ? NG_COPY_PAUSED : NG_COPY_DONE);
+        show_end(handle, refused ? NG_COPY_REFUSED : (off || lost) && !g->stop ? NG_COPY_PAUSED : NG_COPY_DONE);
+        lost = skipped_run = 0;
         return;
     }
     if (launch->expand_calls != launch_seen) {
@@ -532,8 +568,10 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     }
     if (!ours) {
         g->show_skipped++;
+        skipped_run += handle == launch->handle;
         return;
     }
+    skipped_run = 0;
     /* Every ring of tables has FRAME_RING places and this frame would write the place of the frame FRAME_RING before
      * it: with that frame still on the GPU (its end marker not back), this frame of the game is shown as it is, and
      * nothing of NG's is written (core.h FRAME_RING). The text layer is left out too, on purpose: text_side works

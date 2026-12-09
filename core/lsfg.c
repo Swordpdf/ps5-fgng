@@ -134,6 +134,7 @@ static uint64_t work_bytes, work_phys;
 /* the file's read (ST_READING): open from start() until read_more() has it all, or LSFG's memory goes back */
 static int fd = -1;
 static uint64_t read_done, file_at; /* file_at: where the file goes in `work` */
+static uint64_t read_sum;           /* the whole-file sum of the read_done bytes so far (read_more, a step a frame) */
 static uint32_t read_set, run_flow;
 
 /* the images: the frame's mip levels, then per level alpha's, beta's, gamma's and delta's (Sword's chain) */
@@ -469,7 +470,9 @@ void lsfg_unchosen(void)
 }
 
 /* the file into `work` at file_at, as the loader checked it, READ_STEP bytes a frame (verify finding: one read of the
- * whole file stalled the game's flip thread). 0: not all read yet; 1: all of it, checked; -1: W_READ (g->lsfg_file
+ * whole file stalled the game's flip thread). Its sum is taken with each step, so the last frame hashes no more than
+ * one step; the header's body_sum is not hashed again: bytes with the loader's whole-file sum are the bytes it checked
+ * (loader/lsfg.c ran ngp_check with the body). 0: not all read yet; 1: all of it, checked; -1: W_READ (g->lsfg_file
  * says more). The file is closed at the end either way */
 static int read_more(void)
 {
@@ -481,13 +484,13 @@ static int read_more(void)
         n = ((read_fn)g->fn_read)(fd, to + read_done, left < room ? left : room);
         if (n <= 0)
             break;
+        read_sum = ngp_fnv64(read_sum, to + read_done, (uint64_t)n);
         read_done += (uint64_t)n, step += (uint64_t)n;
     }
     if (n > 0 && read_done < g->lsfg_file_bytes)
         return 0; /* the next frame reads on */
     read_close();
-    if (read_done != g->lsfg_file_bytes || ngp_fnv64(NGP_FNV64_START, to, read_done) != g->lsfg_file_sum ||
-        ngp_check(to, read_done, read_done, NGS_MAGIC, 1) != NGP_OK) {
+    if (read_done != g->lsfg_file_bytes || read_sum != g->lsfg_file_sum || ngp_check(to, read_done, read_done, NGS_MAGIC, 0) != NGP_OK) {
         g->lsfg_file = NGP_CHANGED;
         return -1;
     }
@@ -586,7 +589,7 @@ static int start(uint32_t count)
     fd = ((open_fn)g->fn_open)((const char *)g->lsfg_path, 0);
     if (fd < 0)
         return finish(W_READ, 0);
-    read_done = 0;
+    read_done = 0, read_sum = NGP_FNV64_START;
     state = ST_READING; /* lsfg_ready reads it, READ_STEP bytes a frame, then finish() */
     return 0;
 }

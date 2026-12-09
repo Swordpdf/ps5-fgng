@@ -414,8 +414,9 @@ int ng_life_keep_prev(void)
     path(prev, sizeof prev, "status-prev.txt");
     if (read_text(st, b, sizeof b) <= 0)
         return 0;
-    /* a status of no game, or of a start left alone, is not kept: the game before it stays in status-prev.txt */
-    if (strstr(b, "\nstate=waiting-for-game\n") || strstr(b, "\nstate=left-alone\n"))
+    /* a status of no game (waiting, or stopped after a wait no game came in: game=none), or of a start left alone,
+     * is not kept: the game before it stays in status-prev.txt */
+    if (strstr(b, "\nstate=waiting-for-game\n") || strstr(b, "\nstate=left-alone\n") || strstr(b, "\ngame=none\n"))
         return 0;
     return rename(st, prev) == 0;
 }
@@ -455,5 +456,71 @@ int ng_life_status(char *out, size_t cap)
                            (int)L.self, L.instance, L.start[0] ? L.start : "no game start yet",
                            L.skip[0] ? L.skip : "NG goes in", dbg, L.sent, L.held, NG_NOTE_REPEAT_S, NG_NOTE_BURST,
                            NG_NOTE_WINDOW_S, L.last[0] ? "; last: " : "", L.last);
+    return n > 0 && (size_t)n < cap ? n : 0;
+}
+
+/* --- the waits after the launch, while the core is in early for the logo --- */
+
+void ng_life_hold_begin(struct ng_life_hold *h, long long now_ms)
+{
+    memset(h, 0, sizeof *h);
+    h->t0_ms = now_ms;
+    h->until_ms = now_ms + NG_LIFE_DRAW_WAIT_MS;
+    h->debugger_s = -1;
+    h->in_ms = h->free_ms = -1;
+}
+
+int ng_life_hold_step(struct ng_life_hold *h, long long now_ms, int (*taken)(int port), int debugger_s)
+{
+    if (h->stage == NG_HOLD_OVER)
+        return 1;
+    if (now_ms < h->until_ms)
+        return 0;
+    if (h->stage == NG_HOLD_DRAW && taken(NG_DEBUGGER_PORT)) { /* as loader/main.c debugger_wait */
+        h->debugger_s = debugger_s;
+        ng_life_debugger(debugger_s);
+        if (debugger_s > 0) {
+            h->stage = NG_HOLD_DEBUGGER;
+            h->until_ms = now_ms + debugger_s * 1000ll;
+            return 2;
+        }
+    }
+    h->stage = NG_HOLD_OVER;
+    return 1;
+}
+
+int ng_life_hold_status(char *out, size_t cap, const struct ng_life_hold *h)
+{
+    char waits[64] = "10 s";
+    if (h->debugger_s > 0)
+        snprintf(waits, sizeof waits, "10 s, then %d s for a debugger payload", h->debugger_s);
+    int n;
+    switch (h->early) {
+    case NG_EARLY_OFF:
+        n = snprintf(out, cap, "core_early=no: intro=0, the core went in after the waits\n");
+        break;
+    case NG_EARLY_NOT_FRESH:
+        n = snprintf(out, cap, "core_early=no: not a game start NG launched\n");
+        break;
+    case NG_EARLY_UNLINKED:
+        n = snprintf(out, cap, "core_early=no: the game's flip was not linked within 10 s of the launch, the core went in "
+                               "after the waits\n");
+        break;
+    case NG_EARLY_IN:
+        n = snprintf(out, cap, "core_early=in %lld ms after the launch for the logo; frame generation held until %lld ms "
+                               "(the waits: %s)\n", h->in_ms, h->free_ms, waits);
+        break;
+    case NG_EARLY_ENDED:
+        n = snprintf(out, cap, "core_early=in %lld ms after the launch for the logo; the core ended before frame generation "
+                               "came (its probe try 0)\n", h->in_ms);
+        break;
+    case NG_EARLY_STOPPED:
+        n = snprintf(out, cap, "core_early=in %lld ms after the launch for the logo; the stop file came before frame "
+                               "generation\n", h->in_ms);
+        break;
+    default:
+        n = snprintf(out, cap, "core_early=no: no core at this start\n");
+        break;
+    }
     return n > 0 && (size_t)n < cap ? n : 0;
 }

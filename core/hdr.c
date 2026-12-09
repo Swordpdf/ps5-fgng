@@ -68,6 +68,7 @@ static uint32_t on, votes, sampled, high, full; /* high: top bytes >= 0xc0; full
 static uint32_t found;                          /* the test's path before usable(): what the game's frames are */
 static uint32_t voted;                          /* the path has had a definite answer (or the setting forced it) */
 static uint32_t veto_votes;                     /* 10-bit answers in a row on an 8-bit registration */
+static uint32_t eight_votes;                    /* 8-bit answers in a row on this 0x81 registration (up to VOTES) */
 static int32_t reg_on = -1;                     /* the settled answer for the last registration; -1 = not yet */
 static uint32_t reg_calls, reg_seen;            /* the registration (launch->expand_calls) reg_on belongs to */
 static uint64_t reg_change_at;                  /* when it changed after the first one seen (0 = not since) */
@@ -167,6 +168,9 @@ static void poll(int showing)
         if (reg_seen)
             reg_change_at = ticks() | 1;
         reg_seen = 1, reg_calls = launch->expand_calls, reg_on = -1;
+        /* the test's answers were about the buffers registered before: none yet for these */
+        sampled = high = full = 0, eight_votes = 0;
+        g->hdr_test = NG_HDR_TEST_NONE;
     }
     if (want != want_before) { /* the setting changed: what the path settles on from now is learnt anew, from the test */
         want_before = want;
@@ -182,6 +186,7 @@ static void poll(int showing)
         const int d = buffer_test();
         if (d != -2) {
             g->hdr_test = d < 0 ? NG_HDR_TEST_UNSURE : (uint32_t)d;
+            eight_votes = d != 0 ? 0 : eight_votes < VOTES ? eight_votes + 1 : eight_votes;
             voted |= d >= 0;
             if (d < 0 || (uint32_t)d == on)
                 votes = 0;
@@ -191,7 +196,7 @@ static void poll(int showing)
         why = on ? NG_HDR_TESTED : NG_HDR_UNDECIDED;
     } else if (kind == 0x80u) {
         /* never 10-bit; the test only for the veto (his: 8-bit registered, the detector asked all the same) */
-        tested = 1, on = 0, votes = 0, voted = 1;
+        tested = 1, on = 0, votes = 0, voted = 1, eight_votes = 0;
         const int d = buffer_test();
         if (d != -2) {
             g->hdr_test = d < 0 ? NG_HDR_TEST_UNSURE : (uint32_t)d;
@@ -203,7 +208,7 @@ static void poll(int showing)
         why = format ? NG_HDR_UNREADABLE : NG_HDR_NONE;
     }
     if (!tested) {
-        sampled = high = full = 0; /* a test starts afresh when it is asked again */
+        sampled = high = full = 0, eight_votes = 0; /* a test starts afresh when it is asked again */
         g->hdr_test = NG_HDR_TEST_NONE;
     }
     found = on;
@@ -249,6 +254,18 @@ int hdr_paused(void)
 int hdr_pending(void)
 {
     return !NG_SW(&cfg, hdr) && votes > 0;
+}
+
+/* the game's frames are 10-bit, or may be: what keeps a generator with no 10-bit path (LSFG; core/show.c gen_pick)
+ * out. `fmt` is the top byte of the registered format. Not with the setting hdr=2 (always 8-bit: his forced switches
+ * clear the veto too), nor on a 0x81 registration whose buffer test said 8-bit VOTES times in a row since it was
+ * registered (the Pro at 13.00 that registers 0x81 over 8-bit frames): NG's passes read those frames as 8-bit, and
+ * so does LSFG. Untested, unsure, one answer only, or an answer about the buffers registered before: may be 10-bit
+ * (an answer of 0 is also what the zeroed block and the last registration's test leave in hdr_test) */
+int hdr_may_be_ten(uint32_t fmt)
+{
+    return g->hdr_on || (fmt == 0x81u && g->hdr_why != NG_HDR_FORCED_OFF &&
+                         (eight_votes < VOTES || launch->expand_calls != reg_calls));
 }
 
 uint32_t hdr_format(void)

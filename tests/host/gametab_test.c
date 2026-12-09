@@ -223,7 +223,7 @@ static void put_file(const char *path, const char *text)
     }
 }
 
-/* `line` is a whole line of the file */
+/* `line` is a whole line of the file (searched by length: past a NUL byte too) */
 static int file_has(const char *path, const char *line)
 {
     static char text[8192];
@@ -235,8 +235,11 @@ static int file_has(const char *path, const char *line)
     fclose(f);
     text[n + 1] = '\n', text[n + 2] = 0;
     char want[128];
-    snprintf(want, sizeof want, "\n%s\n", line);
-    return strstr(text, want) != NULL;
+    const size_t k = (size_t)snprintf(want, sizeof want, "\n%s\n", line);
+    for (size_t i = 0; i + k <= n + 2; i++)
+        if (!memcmp(text + i, want, k))
+            return 1;
+    return 0;
 }
 
 /* the text piece as the game meets it: the object for a key, or 0 when it goes on to the game's own lookup */
@@ -718,18 +721,49 @@ static void menu_sync(void)
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, " 1 ticks with more than 2 rows"));
 
-    /* the page built again while a change waits for its second read: the build wins (the settings go back in), the
-     * change is counted as lost, and the same value set again starts over at its first read */
+    /* the page built again while a change waits for its second read, and the build left the player's value in the
+     * row: the rebuild's read is that second read, the change is taken (before, the settings went back in and it was
+     * lost: the row jumped back under the player's hand) */
     set_word("sharpen", 33);
     EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.sharpen == 20);
     built(1);
-    EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.sharpen == 20 && word("sharpen") == 20 && file_has(settings, "sharpen=20"));
-    set_word("sharpen", 33);
-    EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.sharpen == 20);
-    EXPECT(ng_gametab_tick(&cfg) == 1 && cfg.sharpen == 33 && file_has(settings, "sharpen=33"));
+    EXPECT(ng_gametab_tick(&cfg) == 1 && cfg.sharpen == 33 && word("sharpen") == 33 && file_has(settings, "sharpen=33"));
+    EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.sharpen == 33 && word("sharpen") == 33);
+    /* ... the same with the poll alone (the loader's other loops): settings.txt has it, the next tick's cfg follows */
+    set_word("sharpen", 44);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.sharpen == 33);
+    built(1);
+    EXPECT(ng_gametab_poll() == NG_GT_POLL_SETTINGS && word("sharpen") == 44 && file_has(settings, "sharpen=44"));
+    cfg.sharpen = 44; /* main's tick reads settings.txt */
+    EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.sharpen == 44 && word("sharpen") == 44);
+    /* ... and a build that wrote its own value into the row: the build wins (the settings go back in), the change is
+     * counted as lost, and the same value set again starts over at its first read */
+    set_word("sharpen", 50);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.sharpen == 44);
+    built(1);
+    set_word("sharpen", 0);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.sharpen == 44 && word("sharpen") == 44 && file_has(settings, "sharpen=44"));
+    set_word("sharpen", 50);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.sharpen == 44);
+    EXPECT(ng_gametab_tick(&cfg) == 1 && cfg.sharpen == 50 && file_has(settings, "sharpen=50"));
     ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, " 1 menu changes lost to a page rebuild") && strstr(status, "page built 2 times"));
+    EXPECT(strstr(status, " 1 menu changes lost to a page rebuild") && strstr(status, "page built 4 times"));
     EXPECT(strstr(status, "game_menu_refused=8 looks the game did not answer"));
+
+    /* a NUL byte in settings.txt (an editor that pads with them): the loader parses past it, and a change from the menu
+     * keeps every line after it (before, the file was cut at the NUL) */
+    {
+        static const char with_nul[] = "sharpen=50\ncolor=0\n\0\0\nscenes=0\nqueue=2\nxml_patches=1\n";
+        FILE *f = fopen(settings, "wb");
+        if (f) {
+            fwrite(with_nul, 1, sizeof with_nul - 1, f);
+            fclose(f);
+        }
+        set_word("sharpen", 60);
+        EXPECT(ng_gametab_tick(&cfg) == 0);
+        EXPECT(ng_gametab_tick(&cfg) == 1 && cfg.sharpen == 60);
+        EXPECT(file_has(settings, "sharpen=60") && file_has(settings, "queue=2") && file_has(settings, "xml_patches=1"));
+    }
 }
 
 /* a start for the menu block's cases: the rows in, the block asked for; cfg as given */

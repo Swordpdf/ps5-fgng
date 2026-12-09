@@ -9,8 +9,24 @@
 #include "preset.h"
 #include "sensors.h"
 
-/* the console model as the game patches see it (NG_MODEL_*), for the presets */
+/* the console model the presets are read with (NG_MODEL_*): this game start's once its launch stop decided it, else
+ * the console as known (state/console.txt) */
 int ng_extras_model(void);
+
+struct ng_start_made;
+
+/* At the launch stop, with the game there: what this start is made for (loader/screen.c ng_start_decide), from `now`
+ * (the model by the direct memory the loader reads there, NG_MODEL_UNKNOWN when not plausible) and `told` (the game's
+ * "is a PS5 Pro" check answers "no" already: the base PS5's side). Keeps state/console.txt (ng_console_decide).
+ * Returns the setting `mode` as read with that model */
+int ng_extras_launch_start(struct ng_start_made *m, struct ng_cfg *made, const char *settings_path, int now, int told,
+                           int screen);
+
+/* The game's "is a PS5 Pro" check as read after the launch stop (ng_inject_result told_now): ng_console_seen */
+int ng_extras_told_seen(int told);
+
+/* A new game start: the model is the console as known again until its launch stop */
+void ng_extras_new_start(void);
 
 /* After NG's launch hook went into a game that starts now (not one that ran already): ps5-mvfg's Upscaling page at a
  * start, live_taa, live_render and live_output as loader/live.c ng_live_start says */

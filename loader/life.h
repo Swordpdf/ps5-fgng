@@ -114,13 +114,41 @@ void ng_note(int kind, const char *fmt, ...) __attribute__((format(printf, 2, 3)
 void ng_life_quiet(int quiet);
 
 /* --- status --- */
-/* status.txt is moved to status-prev.txt unless it is only a waiting status. 1 = moved */
+/* status.txt is moved to status-prev.txt unless it is only a waiting status, one of a start left alone, or one that
+ * names no game (game=none). 1 = moved */
 int ng_life_keep_prev(void);
 /* port taken by another process (tested by binding it, as ps5-mvfg: the debugger never sees NG) */
 int ng_life_port_taken(int port);
 void ng_life_debugger(int waited_s); /* for the status: NG waited this long for a debugger's tool (-1: no debugger) */
 /* the loader's lines for status.txt; returns the length written (< cap) */
 int ng_life_status(char *out, size_t cap);
+
+/* --- the waits after the launch, while the core is in early for the logo ---
+ * After its launch the game first shows a black screen (the intro skipped: skip_intro). Frame generation goes in only
+ * after the waits: 10 s for the game to link the rest of its imports and begin to draw, then, while a debugger payload
+ * runs (ps5debug's port taken), the setting debugger_wait (ps5-mvfg's DBG_WAIT_S: such a tool writes into the game when
+ * its world appears, and his module's memory, shaders and hooks at that moment crashed the game). With intro=1 the core
+ * goes in as soon as the game's flip is linked, draws only the logo, and frame generation waits (struct ng_shared
+ * fg_hold) for the end of these same waits, counted from the launch's end (loader/main.c) */
+#define NG_LIFE_DRAW_WAIT_MS 10000
+enum { NG_HOLD_DRAW, NG_HOLD_DEBUGGER, NG_HOLD_OVER };
+enum { NG_EARLY_NOT_ASKED, NG_EARLY_OFF, NG_EARLY_NOT_FRESH, NG_EARLY_UNLINKED, NG_EARLY_IN, NG_EARLY_ENDED, NG_EARLY_STOPPED };
+struct ng_life_hold {
+    long long t0_ms;    /* the launch's end */
+    long long until_ms; /* the end of the wait going on */
+    int stage;          /* NG_HOLD_* */
+    int debugger_s;     /* -1 = no debugger payload seen at the end of the 10 s, else the seconds waited for it */
+    int early;          /* NG_EARLY_*: what the core did */
+    long long in_ms;    /* after t0: the core's hook went in early (-1 = not) */
+    long long free_ms;  /* after t0: frame generation was let come (-1 = not) */
+};
+void ng_life_hold_begin(struct ng_life_hold *h, long long now_ms);
+/* once in a while (the loader's 500 ms): 0 = waiting, 1 = the waits are over, 2 = a debugger payload runs: waiting
+ * h->debugger_s more seconds from now (ng_life_debugger told). taken: ng_life_port_taken, asked once at the end of the
+ * 10 s; debugger_s: the setting debugger_wait */
+int ng_life_hold_step(struct ng_life_hold *h, long long now_ms, int (*taken)(int port), int debugger_s);
+/* status.txt: the line core_early=. Returns the length written (< cap) */
+int ng_life_hold_status(char *out, size_t cap, const struct ng_life_hold *h);
 
 /* host tests */
 void ng_life_reset(void);

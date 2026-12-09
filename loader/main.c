@@ -197,6 +197,10 @@ static struct ng_sensors sensors = { -1, -1, -1, -1, -1, -1 };
 static struct ng_screen_run screen; /* this start's frame rates: the mode set, the screen, the mode it runs */
 static double game_fps, shown_fps; /* over the last second or so, while the core stays */
 
+/* The waits after the launch (loader/life.c): with intro=1 the core goes in early, for the logo over the game's black
+ * screen, and frame generation waits for their end (loader/inject.c ng_inject_probe `held`) */
+static struct ng_life_hold hold_wait;
+
 static int write_status(const char *state, int code)
 {
     const struct ng_shared *p = &r.shared;
@@ -302,7 +306,10 @@ static int write_status(const char *state, int code)
                       (unsigned long long)l->attribute[7]);
     if (n > 0 && (size_t)n < sizeof text - 1024) {
         static const char *const names[NG_APPLY_IMAGES] = { "colour", "depth", "motion" };
-        n += snprintf(text + n, sizeof text - (size_t)n, "upscaler_hooked=%d calls=%llu cut=%u fov_bits=%#x\n", r.apply_hooked,
+        n += snprintf(text + n, sizeof text - (size_t)n, "upscaler_hooked=%d%s calls=%llu cut=%u fov_bits=%#x\n", r.apply_hooked,
+                      r.place_lost ? " (its place in the game's code padding was written by another tool while frame "
+                                     "generation waited)"
+                                   : "",
                       (unsigned long long)r.apply.calls, r.apply.cut, r.apply.fov);
         for (int i = 0; i < NG_APPLY_IMAGES; i++)
             n += image_line(text + n, sizeof text - (size_t)n, names[i], &r.apply, i);
@@ -365,6 +372,8 @@ static int write_status(const char *state, int code)
         n += ng_extras_status(text + n, sizeof text - (size_t)n);
     if (n > 0 && (size_t)n < sizeof text - 1024) /* one loader, the start left alone or not, notifications (loader/life.c) */
         n += ng_life_status(text + n, sizeof text - (size_t)n);
+    if (n > 0 && (size_t)n < sizeof text - 256) /* the core in early for the intro's logo, or not (loader/life.c) */
+        n += ng_life_hold_status(text + n, sizeof text - (size_t)n, &hold_wait);
     if (n < 0 || (size_t)n >= sizeof text)
         return -1;
     return write_file(NG_STATUS, text, (size_t)n);
@@ -374,6 +383,15 @@ static int write_status(const char *state, int code)
 static uint64_t flips0, shown0;
 static struct timespec t0;
 static unsigned calls, captures;
+
+/* The game's "is a PS5 Pro" check as the probe's stops read it, after the launch stop decided this start: a tool that
+ * told the game "base PS5" only then (the PS Patch System may write after NG's launch stop) is noted in status.txt,
+ * console= (loader/screen.c ng_console_seen); the start keeps the side it was made for */
+static void told_seen(const struct ng_inject_result *res)
+{
+    if (ng_extras_told_seen(res->told_now))
+        ng_bb("the game was told base PS5 by another tool after NG's launch stop: this start keeps the side it was made for");
+}
 
 /* Twice a second while the core stays in the game: the settings file again, the status file, the rates. To end:
  * make the file NG_STOP (it is removed), or close the game. */
@@ -399,6 +417,7 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
         ng_text_sensors(&sensors);   /* for the stats on screen: loader/inject.c writes them into the game */
     }
     ng_extras_tick(res, &sensors, cfg); /* hitches, sensor history, report (loader/extras.c) */
+    told_seen(res);
     /* screen.mode and by_preset stay as the launch read them: mode takes effect at the start, and a row changed since
      * must not change what status.txt says of this start */
     screen.display_ms = p->vblank_ticks && p->tsc_hz ? (double)p->vblank_ticks * 1000.0 / (double)p->tsc_hz : 0.0;
@@ -423,6 +442,24 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
         return 1;
     }
     return 0;
+}
+
+/* In the launch stop (loader/inject.c), the game there and held, nothing written yet: `now` the console's model as this
+ * process reads it there, `told` 1 when another tool told the game "base PS5" (its "is a PS5 Pro" check answers "no").
+ * Before a game runs the model cannot be read (the very first start on a console took the base PS5's mode, seen
+ * 2026-12-09): so the settings are read again here with the model this start is made for (the preset for that console),
+ * and the patches' and the menu rows' settings follow. Returns the setting `mode` (inject.c makes the start for it) */
+static int decided(int now, int told)
+{
+    struct ng_start_made m = { .cfg = &boot.cfg };
+    struct ng_cfg made;
+    ng_extras_launch_start(&m, &made, NG_SETTINGS, now, told, screen.known); /* loader/screen.c ng_start_decide */
+    if (m.skipped >= 0)
+        skipped = m.skipped;
+    screen.mode = m.mode, screen.by_preset = m.by_preset;
+    ng_patch_decide(&made, m.model, m.told);
+    ng_gametab_prepare(&boot.cfg, NG_SETTINGS);
+    return screen.mode;
 }
 
 /* A game is starting (or runs with NG's launch block from an earlier loader), nothing is written yet: 1 = NG goes in
@@ -470,6 +507,33 @@ static int debugger_wait(const struct ng_cfg *cfg)
     return 1;
 }
 
+static long long now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* asked twice a second while the core is in early: 0 = frame generation waits, 1 = it may come, -1 = end */
+static int held_step(void)
+{
+    if (unlink(NG_STOP) == 0) {
+        ng_bb("stop file seen while frame generation waited: about to end");
+        stop_asked = 1;
+        return -1;
+    }
+    const int s = NG_SW(&boot.cfg, debugger_wait);
+    const int r = ng_life_hold_step(&hold_wait, now_ms(), ng_life_port_taken, s);
+    if (r == 2) {
+        ng_bb("frame generation waits %d s more: ps5debug's port is taken", s);
+        ng_note(NG_NOTE_INFO, "frame generation comes in %d seconds (a debugger payload is running). Keep playing.", s);
+        return 0;
+    }
+    if (r == 1 && hold_wait.free_ms < 0)
+        hold_wait.free_ms = now_ms() - hold_wait.t0_ms;
+    return r;
+}
+
 /* a start that ended without NG: one notification with the reason (the starts left alone said theirs already) */
 static void say_why(int launch, int code)
 {
@@ -498,6 +562,7 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     boot.abi = NG_ABI_VERSION;
     boot.firmware = kernel_get_fw_version() >> 16; /* 0x13000000 -> 0x1300 */
     boot.console = NG_CONSOLE_UNKNOWN;
+    ng_extras_new_start(); /* the console as known until this start's launch stop (decided()) */
 
     skipped = load_settings(&boot.cfg);
     NG_LOG(1, &boot.cfg, "loader start, firmware %x, settings: %d lines skipped", boot.firmware, skipped);
@@ -513,7 +578,8 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
      * draw and puts the core in. A game that runs already: only NG's own launch block from an earlier loader is
      * taken over; anything else gets nothing written into it (TOO_LATE) */
     /* the mode the start is made for: a 120 Hz mode on a screen that offered none at the last start starts as 30 to 60
-     * (loader/screen.c); the patches' autos follow it. The setting stays as set (the menu rows show it) */
+     * (loader/screen.c); the patches' autos follow it. The setting stays as set (the menu rows show it). What is
+     * prepared here is the console as known before the game runs; the launch stop decides it again (decided()) */
     memset(&screen, 0, sizeof screen);
     screen.known = ng_screen_read(NG_SCREEN);
     screen.mode = NG_SW(&boot.cfg, mode), screen.by_preset = ng_preset_sets("mode"), screen.launch = -1, screen.l = &lr.launch;
@@ -521,10 +587,12 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     made.mode = ng_mode_launch(screen.mode, screen.known);
     ng_patch_prepare(&made, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, NG_PATCH_LOG, NG_SETTINGS); /* applied by the launch */
     ng_gametab_prepare(&boot.cfg, NG_SETTINGS);
-    ng_bb("waiting for a game start (mode %d, made for %d: 120 Hz screen %d at the last start)", screen.mode, (int)made.mode,
-          screen.known);
-    launch_code = ng_inject_launch(&lr, NG_LAUNCH_WAIT_S, waiting, starting, screen.mode, screen.known,
+    ng_bb("waiting for a game start (mode %d as known before the game, made for %d: 120 Hz screen %d at the last start)",
+          screen.mode, (int)made.mode, screen.known);
+    launch_code = ng_inject_launch(&lr, NG_LAUNCH_WAIT_S, waiting, starting, decided, screen.known,
                                    NG_SW(&boot.cfg, limit_back));
+    if (lr.mode_launch < 0) /* no launch stop (NG's launch block from an earlier loader): the mode as known before */
+        lr.mode_launch = ng_mode_launch(screen.mode, screen.known);
     if (launch_code == NG_INJ_OK && lr.already && !starting()) /* taken over: the same choice as at a start */
         launch_code = NG_INJ_LEFT;
     if (launch_code == NG_INJ_LEFT)
@@ -551,15 +619,40 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     const int fresh = launch_code == NG_INJ_OK && !lr.already;
     if (fresh)
         ng_extras_launched(); /* the live render's settings at a start (loader/live.c) */
+    ng_life_hold_begin(&hold_wait, now_ms()); /* the waits count from the launch's end */
+    hold_wait.early = !fresh ? NG_EARLY_NOT_FRESH : !NG_SW(&boot.cfg, intro) ? NG_EARLY_OFF : NG_EARLY_NOT_ASKED;
+    int waited = 0; /* the waits after the launch are over */
     ng_text_begin(NG_VERSION); /* the patches are in now: their counts go on screen */
     /* the core only with NG's launch block: without it the core cannot show a frame of its own, and a game past its
      * start gets nothing written (TOO_LATE) */
     if (ng_life_core_may_go(launch_code))
         for (int tries = 0; tries < (fresh ? 8 : 1); tries++) {
-            if (fresh)
-                ng_bb("about to wait 10 s for the game to draw before the core goes in");
-            int left = 0;
-            for (int s = 0; fresh && s < 20 && !left; s++) { /* 10 s: the game links the rest of its imports and begins to draw */
+            /* intro=1 at a start NG launched: the core goes in as soon as the game's flip is linked (it is linked at the
+             * game's first flip, of its black screen), for the logo only; frame generation keeps the waits below. In
+             * 10 s at most: else the core goes in after the waits, as without the logo */
+            int early = tries == 0 && hold_wait.early == NG_EARLY_NOT_ASKED, left = 0;
+            if (early) {
+                ng_bb("about to wait up to 10 s for the game's flip to be linked: the core goes in early for the logo");
+                int linked = 0;
+                while (!left && !linked && now_ms() < hold_wait.until_ms) {
+                    usleep(500000);
+                    left = lr.pid > 0 && ng_inject_gone(lr.pid); /* before the menu rows' poll, which reads and writes the game */
+                    if (!left)
+                        ng_gametab_poll();
+                    linked = !left && ng_inject_flip_linked(lr.pid);
+                }
+                early = linked;
+                hold_wait.early = linked ? NG_EARLY_IN : NG_EARLY_UNLINKED;
+                hold_wait.in_ms = linked ? now_ms() - hold_wait.t0_ms : -1;
+                ng_bb("the game's flip %s after %lld ms", linked ? "is linked: the core goes in for the logo"
+                                                                : "is not linked: the core goes in after the waits",
+                      now_ms() - hold_wait.t0_ms);
+            }
+            if (fresh && !early && !left)
+                ng_bb("about to wait %s 10 s for the game to draw before the core goes in", tries ? "another" : "the rest of the");
+            /* 10 s: the game links the rest of its imports and begins to draw. At the first try from the launch's end */
+            const long long until = tries ? now_ms() + NG_LIFE_DRAW_WAIT_MS : hold_wait.until_ms;
+            while (fresh && !early && !left && now_ms() < until) {
                 usleep(500000);
                 left = lr.pid > 0 && ng_inject_gone(lr.pid); /* asked before the menu rows' poll, which reads and writes the game */
                 if (!left)
@@ -571,17 +664,23 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
                 snprintf(r.why, sizeof r.why, "the game ended before NG's core went in");
                 break;
             }
-            if (tries == 0 && !debugger_wait(&boot.cfg)) {
+            if (!early && !waited && !debugger_wait(&boot.cfg)) {
                 snprintf(r.why, sizeof r.why, "the game ended, or the stop file was made, while NG waited for the debugger's tool");
                 break;
             }
-            ng_bb("probe try %d: about to put the core in", tries);
-            code = ng_inject_probe(&r, NG_CORE_IMG, &boot.cfg, tick);
+            waited |= !early;
+            ng_bb("probe try %d: about to put the core in%s", tries, early ? " for the logo, frame generation held" : "");
+            code = ng_inject_probe(&r, NG_CORE_IMG, &boot.cfg, tick, early ? held_step : NULL);
             core_in |= r.core_in;
+            told_seen(&r);
+            if (early) {
+                waited = hold_wait.stage == NG_HOLD_OVER;
+                hold_wait.early = r.early_free ? NG_EARLY_IN : stop_asked ? NG_EARLY_STOPPED : NG_EARLY_ENDED;
+            }
             ng_bb("probe try %d ended: code %d, core in %d, hook left %d, %s", tries, code, r.core_in, r.hooked,
                   r.why[0] ? r.why : "ok");
             NG_LOG(1, &boot.cfg, "probe try %d: code %d, %s", tries, code, r.why);
-            if (code == NG_INJ_OK || code == NG_INJ_GAME_GONE || code == NG_INJ_WRITE || r.hooked)
+            if (code == NG_INJ_OK || code == NG_INJ_GAME_GONE || code == NG_INJ_WRITE || r.hooked || stop_asked)
                 break;
             if (code == NG_INJ_INTERNAL && ng_inject_stale(lr.pid)) /* only a new loader helps: no 10 s waits more */
                 break;

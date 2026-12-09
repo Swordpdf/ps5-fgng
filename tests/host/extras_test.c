@@ -375,6 +375,32 @@ static void test_presets(void)
     before = (long)strlen(out);
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.generator == 0 && cfg.sharpen == 30);
     EXPECT(file_text("settings.txt", out, sizeof out) == before);
+
+    /* a settings.txt of 8 KiB or more: the read's last line, cut at 8 KiB ("sharpen=100" read as "sharpen=10"), is
+     * left out, as everything after it, and status.txt says so */
+    {
+        static char big[9000];
+        size_t k = (size_t)sprintf(big, "preset=0\n");
+        const size_t at = 8192 - strlen("sharpen=10");
+        while (at - k > 100) {
+            big[k] = '#';
+            memset(big + k + 1, 'x', 78);
+            big[k + 79] = '\n';
+            k += 80;
+        }
+        big[k] = '#';
+        memset(big + k + 1, 'x', at - k - 2);
+        big[at - 1] = '\n';
+        strcpy(big + at, "sharpen=100\ncolor=1\n");
+        put_file("settings.txt", big);
+        ng_cfg_defaults(&def);
+        EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) >= 0 && cfg.preset == 0);
+        EXPECT(cfg.sharpen == def.sharpen && cfg.color == def.color);
+        EXPECT(ng_preset_status(line, sizeof line) > 0 && strstr(line, "settings.txt is 8 KiB or more") && line[strlen(line) - 1] == '\n');
+        put_file("settings.txt", "preset=0\nsharpen=100\n");
+        EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.sharpen == 100);
+        EXPECT(ng_preset_status(line, sizeof line) > 0 && !strstr(line, "8 KiB"));
+    }
     (void)def;
 }
 
@@ -562,6 +588,118 @@ static struct ng_launch answered(uint32_t want, int32_t supported, int32_t rc)
     return l;
 }
 
+/* The console decided at the launch stop (loader/screen.c ng_console_decide, as loader/main.c decided() uses it): the
+ * very first start on a PS5 Pro (no state/console.txt, and before the game the loader's reading is not plausible) gets
+ * the Pro's preset and mode; the file keeps the answer for a reading that is not plausible. A game whose "is a PS5
+ * Pro" check answers "no" already (another tool told it base PS5) takes the base PS5's side for that start, and the
+ * file is not written from that */
+static void test_console(void)
+{
+    char line[512];
+    struct ng_console_start c;
+    struct ng_cfg cfg;
+    unlink(path("console.txt"));
+    ng_cfg_defaults(&cfg);
+    EXPECT(cfg.preset == NG_PRESET_AUTO); /* AUTO by default: the model decides the mode */
+    put_file("console-settings.txt", "preset=1\n");
+    /* before the game: no file, the loader's reading not plausible: not known, the base PS5's mode (the old way) */
+    EXPECT(ng_console_read(path("console.txt")) == NG_MODEL_UNKNOWN);
+    EXPECT(ng_settings_load(path("console-settings.txt"), &cfg, NG_MODEL_UNKNOWN) == 0 && cfg.mode == 0);
+    /* the launch stop on a Pro (13654 MiB read there): the Pro's mode, 40 to 120, and the file written */
+    memset(&c, 0, sizeof c);
+    int model = ng_console_decide(&c, path("console.txt"), NG_MODEL_PRO, 0);
+    EXPECT(model == NG_MODEL_PRO && c.wrote == 1 && ng_console_read(path("console.txt")) == NG_MODEL_PRO);
+    EXPECT(ng_settings_load(path("console-settings.txt"), &cfg, model) == 0 && cfg.mode == 1 && ng_preset_sets("mode"));
+    EXPECT(ng_mode_launch(cfg.mode, NG_SCREEN_UNKNOWN) == 1 && ng_mode_lifts(1) && ng_mode_asks_120hz(1));
+    EXPECT(ng_console_status(line, sizeof line, &c) > 0 &&
+           !strcmp(line, "console=PS5 Pro (read at the game's start, kept in state/console.txt)\n"));
+    /* the next start: read there again, the same: the file stays as it is */
+    c.decided = 0;
+    EXPECT(ng_console_decide(&c, path("console.txt"), NG_MODEL_PRO, 0) == NG_MODEL_PRO && c.wrote == 0);
+    /* a start whose reading is not plausible: the file's answer */
+    c.decided = 0;
+    EXPECT(ng_console_decide(&c, path("console.txt"), NG_MODEL_UNKNOWN, 0) == NG_MODEL_PRO && c.wrote == 0);
+    EXPECT(ng_console_status(line, sizeof line, &c) > 0 && strstr(line, "not readable at the game's start: state/console.txt"));
+    /* the game's "is a PS5 Pro" check: as the game ships it (its import stub), and as another tool left it */
+    static const uint8_t stock[16] = { 0xff, 0x25, 0x0a, 0x33, 0x48, 0x01, 0x68, 0x06,
+                                       0x01, 0x00, 0x00, 0xe9, 0x80, 0xef, 0xff, 0xff };
+    uint8_t off[16];
+    memcpy(off, stock, sizeof off);
+    memcpy(off, (const uint8_t[]){ 0x31, 0xc0, 0xc3 }, 3);
+    EXPECT(!ng_console_told_base(stock) && ng_console_told_base(off));
+    /* told base PS5 on a Pro: the base PS5's preset and mode for this start, the file still says pro */
+    c.decided = 0;
+    model = ng_console_decide(&c, path("console.txt"), NG_MODEL_PRO, ng_console_told_base(off));
+    EXPECT(model == NG_MODEL_BASE && c.model == NG_MODEL_PRO && c.wrote == 0 && ng_console_read(path("console.txt")) == NG_MODEL_PRO);
+    EXPECT(ng_settings_load(path("console-settings.txt"), &cfg, model) == 0 && cfg.mode == 0);
+    EXPECT(ng_console_status(line, sizeof line, &c) > 0 &&
+           !strcmp(line, "console=PS5 Pro, the game was told base PS5 by another tool: NG takes the base PS5's side\n"));
+    /* never written from that answer: with no file and no reading, told: base side, still no file */
+    unlink(path("console.txt"));
+    c.decided = 0;
+    EXPECT(ng_console_decide(&c, path("console.txt"), NG_MODEL_UNKNOWN, 1) == NG_MODEL_BASE && c.wrote == 0 &&
+           ng_console_read(path("console.txt")) == NG_MODEL_UNKNOWN);
+    /* a base PS5 read at the launch stop: written, its mode; a second stop of the same start keeps saying so */
+    c.decided = 0;
+    EXPECT(ng_console_decide(&c, path("console.txt"), NG_MODEL_BASE, 0) == NG_MODEL_BASE && c.wrote == 1 &&
+           ng_console_read(path("console.txt")) == NG_MODEL_BASE);
+    EXPECT(ng_console_decide(&c, path("console.txt"), NG_MODEL_BASE, 0) == NG_MODEL_BASE && c.wrote == 1);
+    EXPECT(ng_settings_load(path("console-settings.txt"), &cfg, NG_MODEL_BASE) == 0 && cfg.mode == 0);
+    put_file("console.txt", "something\n");
+    EXPECT(ng_console_read(path("console.txt")) == NG_MODEL_UNKNOWN);
+
+    /* the launch stop's decision as loader/main.c decided() makes it (ng_start_decide): a first start on a Pro, no
+     * state/console.txt: the Pro's preset and mode, and the patches see the Pro, not told */
+    unlink(path("console.txt"));
+    struct ng_cfg made;
+    struct ng_start_made m = { .cfg = &cfg };
+    memset(&c, 0, sizeof c);
+    ng_cfg_defaults(&cfg);
+    EXPECT(ng_start_decide(&m, &made, &c, path("console.txt"), path("console-settings.txt"), NG_MODEL_PRO, 0,
+                           NG_SCREEN_UNKNOWN) == 1);
+    EXPECT(m.model == NG_MODEL_PRO && m.told == 0 && m.skipped == 0 && m.mode == 1 && m.by_preset == 1 && cfg.mode == 1 &&
+           made.mode == 1 && made.preset == NG_PRESET_AUTO && ng_console_read(path("console.txt")) == NG_MODEL_PRO);
+    /* the same on a screen known to offer no 120 Hz: the setting stays 1, the patches see the start as 30 to 60 */
+    c.decided = 0;
+    EXPECT(ng_start_decide(&m, &made, &c, path("console.txt"), path("console-settings.txt"), NG_MODEL_PRO, 0, 0) == 1 &&
+           made.mode == 0 && cfg.mode == 1);
+    /* the game told base PS5: the base PS5's preset and mode, the patches see the base PS5 and `told` */
+    c.decided = 0;
+    EXPECT(ng_start_decide(&m, &made, &c, path("console.txt"), path("console-settings.txt"), NG_MODEL_PRO, 1,
+                           NG_SCREEN_UNKNOWN) == 0);
+    EXPECT(m.model == NG_MODEL_BASE && m.told == 1 && m.mode == 0 && m.by_preset == 1 && made.mode == 0 && c.model == NG_MODEL_PRO &&
+           ng_console_read(path("console.txt")) == NG_MODEL_PRO);
+    /* no settings file: the defaults, said by skipped -1 (the loader wrote the file at its start: loader/main.c) */
+    c.decided = 0;
+    EXPECT(ng_start_decide(&m, &made, &c, path("console.txt"), path("no-such-settings.txt"), NG_MODEL_PRO, 0,
+                           NG_SCREEN_UNKNOWN) == cfg.mode && m.skipped == -1 && m.model == NG_MODEL_PRO);
+
+    /* told only after the launch stop (the PS Patch System may write after it): the start keeps the Pro's side, the
+     * status says so; state/console.txt stays as it is */
+    c.decided = 0;
+    EXPECT(ng_console_decide(&c, path("console.txt"), NG_MODEL_PRO, ng_console_told_base(stock)) == NG_MODEL_PRO);
+    EXPECT(ng_console_seen(&c, -1) == 0 && ng_console_seen(&c, 0) == 0 && c.told_late == 0);
+    EXPECT(ng_console_seen(&c, ng_console_told_base(off)) == 1 && c.told_late == 1 && ng_console_seen(&c, 1) == 0);
+    EXPECT(c.start == NG_MODEL_PRO && ng_console_read(path("console.txt")) == NG_MODEL_PRO);
+    EXPECT(ng_console_status(line, sizeof line, &c) > 0 &&
+           !strcmp(line, "console=PS5 Pro (read at the game's start); the game was told base PS5 by another tool only after "
+                         "NG's launch stop: this start keeps the PS5 Pro's side (presets, patches, mode) while the game runs as "
+                         "a base PS5\n"));
+    /* a new start: decided again, nothing late yet; told at its launch stop: nothing late either */
+    c.decided = 0;
+    ng_console_decide(&c, path("console.txt"), NG_MODEL_PRO, 1);
+    EXPECT(c.told_late == 0 && ng_console_seen(&c, 1) == 0 && c.told_late == 0);
+    /* not decided (no launch stop at this start): nothing to compare with */
+    c.decided = 0;
+    EXPECT(ng_console_seen(&c, 1) == 0);
+    /* a base PS5 told late: its side anyway */
+    ng_console_decide(&c, path("console.txt"), NG_MODEL_BASE, 0);
+    EXPECT(ng_console_seen(&c, 1) == 1 && ng_console_status(line, sizeof line, &c) > 0 &&
+           strstr(line, "; the game's Pro check answers \"no\" too (another tool's write after NG's launch stop)\n"));
+    if (fails)
+        printf("  console: %s", line);
+}
+
 /* the screen between starts and the mode a start runs (loader/screen.c) */
 static void test_screen(void)
 {
@@ -696,6 +834,7 @@ int main(int argc, char **argv)
     test_report();
     test_timeline();
     test_screen();
+    test_console();
     test_step_back();
     printf("%s extras_test (%s)\n", fails ? "FAILED" : "ok",
 #ifdef NG_DEBUG_BUILD

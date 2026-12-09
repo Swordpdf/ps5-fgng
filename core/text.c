@@ -194,7 +194,7 @@ static uint32_t reasons(int running, const struct ng_apply *a)
 {
     const int32_t generator = generator_setting(); /* 2 without lsfg.ngp: 0, banners and all */
     const uint32_t fmt = (uint32_t)(launch->attribute[4] >> 56);
-    const int ten = g->hdr_on || fmt == 0x81u;
+    const int ten = hdr_may_be_ten(fmt); /* as core/show.c gen_pick */
     uint32_t w = running ? 1u << NG_BANNER_START : 0;
     if (g->hdr_paused)
         w |= 1u << NG_BANNER_HDR_PAUSED; /* core/hdr.c: the game's buffers and NG's registration disagree */
@@ -227,12 +227,17 @@ static int frame_draft(uint32_t gen, int running, int can_draw, uint64_t now)
     const uint64_t total = hooked ? a->calls : 0;
     const uint32_t calls = (uint32_t)(total - calls_seen);
     calls_seen = total;
-    view.intro_alpha = ti_intro_step(&intro, ms, can_draw, calls, total, NG_SW(&cfg, intro), hooked, picture);
+    /* frame generation waits (NG_COPY_HELD): the loader puts the upscaler's hook in when its waits are over, so the
+     * logo keeps the time limit of a hooked game meanwhile, and the picture under it ends it */
+    const int held = g->copy == NG_COPY_HELD;
+    if (held && can_draw && !t->intro_early)
+        t->intro_early = 1;
+    view.intro_alpha = ti_intro_step(&intro, ms, can_draw, calls, total, NG_SW(&cfg, intro), hooked || held, picture);
     picture = -1;
     view.intro = intro.state == TI_INTRO_LOOK || intro.state == TI_INTRO_SHOW || intro.state == TI_INTRO_FADE;
     /* the banners follow the settings: with fps_counter 0 and intro 0 nothing of NG's is on screen */
     const int any = NG_SW(&cfg, fps_counter) != 0 || NG_SW(&cfg, intro) != 0;
-    const uint32_t want = any ? reasons(running, a) : 0;
+    const uint32_t want = any && !held ? reasons(running, a) : 0; /* no banner before frame generation came */
     view.banner = ti_banner_step(&banner, ms, want, (int)view.intro, &view.banner_alpha);
     if (!any)
         view.banner = 0, view.banner_alpha = 0; /* one on screen when both were switched off: gone at once */
@@ -410,7 +415,8 @@ int text_side_busy(void)
 void text_side(struct cb_head *cb, uint32_t index, int ours, uint32_t now)
 {
     const uint32_t c = g->copy;
-    if ((c != NG_COPY_PAUSED && c != NG_COPY_REFUSED && !(c == NG_COPY_UNFIT && g->copy_detail == -111)) || dead ||
+    const int early = c == NG_COPY_HELD || c == NG_COPY_MEASURE; /* before the stage (core/show.c): its copy is kept too */
+    if ((c != NG_COPY_PAUSED && c != NG_COPY_REFUSED && !(c == NG_COPY_UNFIT && g->copy_detail == -111) && !early) || dead ||
         !ready())
         return;
     if (side_busy && marker() == seq)
@@ -424,12 +430,16 @@ void text_side(struct cb_head *cb, uint32_t index, int ours, uint32_t now)
         return;
     }
     const uint32_t k = ours && !g->stop && fits() ? kind(0) : 0;
+    /* frame generation waits (NG_COPY_HELD) and the frames are registered 10-bit: their depth is decided only once the
+     * stage shows (core/hdr.c). No logo over them: it could not be drawn right */
+    if (c == NG_COPY_HELD && ours && !g->stop && fits() && !k)
+        ti_intro_skip(&intro, NG_INTRO_DEPTH);
     if (!frame_draft(TI_GEN_OFF, 0, k != 0, ticks())) /* no shown frame, so no hitch: the graph's own time stamp */
         return;
     const uint64_t target = launch->game_buffer[index];
-    /* paused: the copy, so the first added frames when it goes on again do not read this text. After a refusal the
-     * stage does not come back: no copy */
-    const int rc = emit(cb, &target, 1, k == 2, index, c == NG_COPY_PAUSED);
+    /* paused, and before the stage: the copy, so the first added frames when it goes (on again) do not read this text.
+     * After a refusal the stage does not come back: no copy */
+    const int rc = emit(cb, &target, 1, k == 2, index, c == NG_COPY_PAUSED || early);
     if (rc > 0) {
         side_busy = 1, side_at = now;
         g->gpu_busy = 1; /* the stub reads it at the next flip, on this thread */

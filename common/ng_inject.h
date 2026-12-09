@@ -13,7 +13,8 @@
  *   state ARMED    S: takes `region_bytes` of memory, reads the core image file into it, checks nothing itself
  *   state LOADED   L: compares `image_sum` with its own, makes the region executable, sets go = 1
  *   state READY    S: calls the core's entry once
- *   state RUNNING  S: calls `core_flip` before every flip of the game
+ *   state RUNNING  S: calls `core_flip` before every flip of the game (with fg_hold 1: the probe, the tests and the text
+ *                  layer only, until the loader writes 0)
  *   state FAILED   S or C: `fail` says where. The stub then only forwards the game's flip.
  */
 #ifndef NG_INJECT_H
@@ -55,6 +56,8 @@ enum ng_copy {
     NG_COPY_REFUSED,     /* M2c: the system took no second flip in one frame; the game's own flips again */
     NG_COPY_TILE_SENT,   /* the second test: the same pattern into an image described in the display's tiled layout */
     NG_COPY_PAUSED,      /* the setting `enabled` is 0: the game's own flips until it is 1 again */
+    NG_COPY_HELD,        /* the tests passed, frame generation waits for the loader (fg_hold): the text layer alone on the
+                          * game's own flips (the intro's logo); then MEASURE */
 };
 
 enum ng_probe { NG_PROBE_IDLE, NG_PROBE_SENT, NG_PROBE_PASS, NG_PROBE_WRONG, NG_PROBE_TIMEOUT };
@@ -225,6 +228,11 @@ struct ng_shared {
      *    than `queue` lets: core/show.c), and of those, frames shown without their added frames (the setting pair_drop,
      *    ps5-mvfg's queued-pair drop) */
     volatile uint32_t pace_full, pair_drops;
+    /* L  1 = frame generation waits: the core went in early for the intro's logo (loader/main.c), and after its probe
+     *    and tests it draws only the text layer on the game's own flips (NG_COPY_HELD): no flip rate, no added frame,
+     *    no generator memory. The loader writes 0 once its waits after the launch are over (10 s, and debugger_wait
+     *    while a debugger payload runs) and the upscaler's and the controller's hooks are in */
+    volatile uint32_t fg_hold;
 };
 
 /* Anti-Lag's state (struct ng_shared al_state) */

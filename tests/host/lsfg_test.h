@@ -275,6 +275,12 @@ static int lt_silent_from = -1, lt_silent_to = -1, lt_back_at = -1; /* lt_script
  * before the game's next flip (as a GPU some frames behind, which still runs everything it was given) */
 static int lt_late;
 static int lt_skip; /* set by a script: NG skips this flip (the display not expanded), the game flips its own frame */
+static int lt_lost; /* set by a script: the registration is refused (expanded 0) until the script clears it */
+static uint64_t lt_format; /* the registered format; 0 = 8-bit (0x80..) */
+static int32_t lt_hdr;     /* the setting hdr */
+static uint8_t lt_top;     /* each pixel's top byte in the game's buffers at the start (0: left zero, 8-bit) */
+static uint64_t lt_reg_to; /* set by a script: the game registers anew with this format before this flip */
+static uint32_t lt_lost_copy, lt_lost_rate, lt_lost_back; /* lt_script_lost's looks: the stage and the flip rate */
 static uint32_t lt_backlog[8 * 65536], lt_backlog_n;
 static uint32_t lt_seg_at[16], lt_seg_n;     /* where each late flip's commands start in the backlog */
 static uint64_t lt_seg_drawn[16];            /* the game's frame it drew anew before them (0 = none) */
@@ -329,7 +335,7 @@ static void lsfg_run(struct session *t, const char *stub_path, const char *core_
     l.magic = NG_LAUNCH_MAGIC, l.block_bytes = bytes, l.blocks = c->blocks, l.display_want = c->blocks >= 6 ? 4 : 2;
     l.expanded = 1, l.expand_calls = 1, l.game_count = 2, l.first_index = 2, l.handle = 2;
     l.attribute[1] = (uint64_t)c->width << 32, l.attribute[2] = c->height;
-    l.attribute[4] = 0x8000000022000000ull;
+    l.attribute[4] = lt_format ? lt_format : 0x8000000022000000ull;
     uint8_t *mem[8];
     for (uint32_t i = 0; i < c->blocks + 2; i++) {
         mem[i] = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -337,6 +343,8 @@ static void lsfg_run(struct session *t, const char *stub_path, const char *core_
             l.block_at[i] = (uint64_t)(uintptr_t)mem[i];
         else
             l.game_buffer[i - c->blocks] = overlay_into[i - c->blocks] = (uint64_t)(uintptr_t)mem[i];
+        for (uint64_t k = 3; i >= c->blocks && lt_top && k < bytes; k += 4)
+            mem[i][k] = lt_top; /* 10-bit words to core/hdr.c's buffer test */
     }
     gpu_mode = GPU_RIGHT, tile_fault = 0, refuse_extra = 0;
     flip_rate = 1, rate_calls = vblank_waits = queue_now = 0;
@@ -347,6 +355,7 @@ static void lsfg_run(struct session *t, const char *stub_path, const char *core_
     t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = c->mode;
     t->s->cfg.generator = c->generator, t->s->cfg.lsfg_perf = c->perf, t->s->cfg.lsfg_flow = 0;
     t->s->cfg.fps_counter = 1, t->s->cfg.intro = 0; /* the rates: the text layer draws each flip */
+    t->s->cfg.hdr = lt_hdr;
     t->s->cfg_set = 1;
     struct ng_text *tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
     tx->magic = NG_TEXT_MAGIC; /* the loader's block: the banners can be read */
@@ -400,6 +409,8 @@ static void lsfg_run(struct session *t, const char *stub_path, const char *core_
         lt_index = i & 1;
         if (c->script)
             c->script(t, i, on, &lt_index);
+        if (lt_reg_to)
+            l.attribute[4] = lt_reg_to, l.expand_calls++, lt_reg_to = 0;
         if (!lt_late && lt_seg_n) { /* the GPU catches up: each flip's frame of the game, then NG's passes, in order */
             for (uint32_t k = 0; k < lt_seg_n; k++) {
                 text_game_draws(lt_seg_drawn[k]);
@@ -419,7 +430,7 @@ static void lsfg_run(struct session *t, const char *stub_path, const char *core_
             lt_game[0] = text_was ? l.block_at[2] : l.game_buffer[1 - lt_index], lt_game[1] = l.game_buffer[lt_index];
         }
         t->dcb = (struct cb_head){ lt_cb, lt_cb + 65536, lt_cb, lt_cb + 65536 };
-        l.expanded = !lt_skip;
+        l.expanded = !lt_skip && !lt_lost;
         t->stub((uint64_t)(uintptr_t)&t->dcb, 2, (uint64_t)lt_index, 4, 5, 6);
         l.expanded = 1, lt_skip = 0;
         if (t->s->state == NG_ST_LOADED && !t->s->go) {
@@ -609,6 +620,43 @@ static void lt_script_switch(struct session *t, int i, int on, int *index)
         lt_late = 0, lt_silent_to = i - 1; /* it ran them all before this flip */
 }
 
+/* a registration the system refused (expanded 0) for 170 flips while LSFG shows, then one that rides again: the stage
+ * pauses (the game's flip rate back), and shows again after it */
+static void lt_script_lost(struct session *t, int i, int on, int *index)
+{
+    (void)index;
+    if (on >= 0 && i == on + 30)
+        lt_lost = 1;
+    if (on >= 0 && i == on + 199)
+        lt_lost_copy = t->s->copy, lt_lost_rate = (uint32_t)flip_rate;
+    if (on >= 0 && i == on + 200)
+        lt_lost = 0;
+    if (on >= 0 && i == on + 260)
+        lt_lost_back = t->s->copy;
+}
+
+/* 10-bit registrations and LSFG (core/hdr.c hdr_may_be_ten): the flip the stage first showed, the flip LSFG first
+ * made frames; lt_script_ten also registers 0x81 30 flips after that one, and notes LSFG's frames there and 47 flips
+ * after */
+static int lt_show_at, lt_on_at, lt_ten_at;
+static uint32_t lt_gen_ten, lt_gen_ten_after;
+static void lt_script_note(struct session *t, int i, int on, int *index)
+{
+    (void)index;
+    if (lt_show_at < 0 && t->s->copy == NG_COPY_SHOWING)
+        lt_show_at = i;
+    if (lt_on_at < 0 && on >= 0)
+        lt_on_at = on;
+}
+static void lt_script_ten(struct session *t, int i, int on, int *index)
+{
+    lt_script_note(t, i, on, index);
+    if (on >= 0 && i == on + 30)
+        lt_reg_to = 0x8100000022000000ull, lt_ten_at = i, lt_gen_ten = t->s->lsfg_generated;
+    if (lt_ten_at >= 0 && i == lt_ten_at + 47)
+        lt_gen_ten_after = t->s->lsfg_generated;
+}
+
 /* the mode "40 to 120" set while paused, LSFG having started with one added frame on a 120 Hz display */
 static void lt_script_mode(struct session *t, int i, int on, int *index)
 {
@@ -719,6 +767,66 @@ static void lsfg_tests(struct session *t, const char *stub_path, const char *cor
     EXPECT(r.stale == 0 && r.leaks == 0 && r.wrong == 0 && r.warm == 4 && r.two > 200 && t->s->lsfg_passes == 166);
     EXPECT(t->s->added_per_frame == 2 && t->s->lsfg_flow == 50 && r.state == 3);
     EXPECT(r.guarded > 300 && r.guard_wrong == 0 && r.guard_leaks == 0);
+
+    /* a 10-bit registration (0x81) with the setting hdr=2, always 8-bit: LSFG runs (before, the registration alone
+     * kept it out, MOTION ran, and the banner said LSFG cannot run) */
+    lt_format = 0x8100000022000000ull, lt_hdr = 2;
+    lsfg_session(t, stub_path, core_path, lt_ngp, 0, 1920, 1080, 4, 0, 1, ~0ull, &r);
+    EXPECT(r.state == 3 && r.lsfg_flips > 300 && r.wrong == 0 && r.motion_runs == 0 && !(r.banners >> NG_BANNER_LSFG & 1));
+    EXPECT(t->s->hdr_on == 0 && t->s->hdr_why == NG_HDR_FORCED_OFF);
+    if (fails)
+        printf("  lsfg 0x81 hdr=2: state %u flips %d motion %d banners %#x\n", r.state, r.lsfg_flips, r.motion_runs, r.banners);
+    lt_format = 0, lt_hdr = 0;
+
+    /* 0x81 with hdr=0 over 10-bit frames: LSFG never starts. Before, an answer of 0 in hdr_test counted as a test that
+     * said 8-bit, and 0 is what the zeroed block holds before the first answer (16 showing flips): LSFG was chosen,
+     * took its memory and read 10-bit frames as 8-bit, then was drained */
+    const struct lt_case note = { lt_ngp, 0, 1920, 1080, 4, 0, 1, 0, 2, ~0ull, 400, lt_script_note };
+    lt_format = 0x8100000022000000ull, lt_top = 0xe0;
+    lt_show_at = lt_on_at = -1;
+    lsfg_opens = 0;
+    const int warps_ten_was = warps_hdr;
+    lsfg_run(t, stub_path, core_path, &note, &r);
+    EXPECT(lt_show_at >= 0 && lsfg_opens == 0 && r.lsfg_flips == 0 && r.warm == 0 && r.state == 0 && r.wrong == 0);
+    /* MOTION in LSFG's place, on the 10-bit path */
+    EXPECT(t->s->hdr_on == 1 && t->s->lsfg_generated == 0 && warps_hdr > warps_ten_was + 100 && (r.banners >> NG_BANNER_LSFG & 1));
+    if (fails)
+        printf("  lsfg 0x81 10-bit: shown from %d opens %d flips %d warm %d state %u hdr_on %u warps %d/%d\n", lt_show_at,
+               lsfg_opens, r.lsfg_flips, r.warm, r.state, t->s->hdr_on, r.warps, warps_hdr - warps_ten_was);
+    lt_top = 0;
+    /* ... over 8-bit frames (the Pro at 13.00): LSFG runs, but only once the test said 8-bit VOTES (3) times, an
+     * answer each 16 showing flips */
+    lt_show_at = lt_on_at = -1;
+    lsfg_run(t, stub_path, core_path, &note, &r);
+    EXPECT(lt_show_at >= 0 && lt_on_at >= lt_show_at + 3 * 16 && r.state == 3 && r.lsfg_flips > 200 && r.wrong == 0);
+    EXPECT(t->s->hdr_on == 0 && t->s->hdr_test == 0);
+    if (fails)
+        printf("  lsfg 0x81 8-bit: shown from %d LSFG from %d state %u flips %d\n", lt_show_at, lt_on_at, r.state,
+               r.lsfg_flips);
+    /* 0x80, LSFG running, then the game registers 0x81 (HDR turned on in the game): LSFG makes no frame from the first
+     * 0x81 flip until the new buffers were tested. Before, the 0x80 test's answer 0 stayed and LSFG went on */
+    const struct lt_case ten = { lt_ngp, 0, 1920, 1080, 4, 0, 1, 0, 2, ~0ull, 400, lt_script_ten };
+    lt_format = 0;
+    lt_show_at = lt_on_at = lt_ten_at = -1, lt_gen_ten = lt_gen_ten_after = 0;
+    lsfg_run(t, stub_path, core_path, &ten, &r);
+    EXPECT(lt_ten_at > 0 && lt_gen_ten > 20 && lt_gen_ten_after == lt_gen_ten && t->s->lsfg_generated > lt_gen_ten);
+    EXPECT(r.stale == 0 && r.leaks == 0 && r.wrong == 0 && t->s->hdr_on == 0);
+    if (fails)
+        printf("  lsfg 0x80 to 0x81: at %d generated %u, 47 flips on %u, end %u\n", lt_ten_at, lt_gen_ten,
+               lt_gen_ten_after, t->s->lsfg_generated);
+    lt_format = 0;
+
+    /* a registration NG cannot ride for 170 flips: paused with the game's flip rate, then showing again (before, the
+     * stage stayed SHOWING at NG's rate with nothing of NG's shown) */
+    const struct lt_case lost = { lt_ngp, 0, 1920, 1080, 4, 0, 1, 0, 2, ~0ull, 400, lt_script_lost };
+    lt_lost_copy = lt_lost_rate = lt_lost_back = 0;
+    lsfg_run(t, stub_path, core_path, &lost, &r);
+    EXPECT(lt_lost_copy == NG_COPY_PAUSED && lt_lost_rate == (uint32_t)t->s->rate_restore && lt_lost_back == NG_COPY_SHOWING);
+    EXPECT(r.stale == 0 && r.leaks == 0 && r.wrong == 0 && r.warm == 4 && r.lsfg_flips > 150 && r.state == 3);
+    if (fails)
+        printf("  lsfg lost: copy %u rate %u (restore %d) back %u warm %d flips %d wrong %d\n", lt_lost_copy, lt_lost_rate,
+               (int)t->s->rate_restore, lt_lost_back, r.warm, r.lsfg_flips, r.wrong);
+    lt_lost = 0;
     if (fails)
         printf("  lsfg mode: two %d warm %d flips %d passes %u opens %d\n", r.two, r.warm, r.lsfg_flips, t->s->lsfg_passes, lsfg_opens);
 }

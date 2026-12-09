@@ -53,6 +53,8 @@ enum ng_intro_end {
     NG_INTRO_WORLD,         /* shown, then the game's world ran */
     NG_INTRO_TIME,          /* shown for the time limit */
     NG_INTRO_BLIND,         /* shown for the short time limit: the upscaler's hook is not in, the world cannot be seen */
+    NG_INTRO_DEPTH,         /* frame generation waited (the core went in early) and the game's frames are registered
+                             * 10-bit, a depth NG decides only once the stage shows: no logo */
     NG_INTRO_END_COUNT
 };
 
@@ -76,7 +78,8 @@ struct ng_text {
                                        *    of the game's own picture while the logo was up; 0 = none seen */
     volatile uint32_t intro_lit;      /* C  the last measurement under the logo (beyond its glow): texels not
                                        *    black, per 1000 */
-    volatile uint32_t pad;
+    volatile uint32_t intro_early;    /* C  1 = the text layer could first draw while frame generation waited for the
+                                       *    loader (the core went in early for the logo, struct ng_shared fg_hold) */
 };
 
 _Static_assert(NG_LAUNCH_OFFSET + sizeof(struct ng_launch) <= NG_TEXT_OFFSET, "struct ng_launch runs into struct ng_text");

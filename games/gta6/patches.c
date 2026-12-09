@@ -37,11 +37,12 @@ static const uint8_t pssr_stock[16] = { 0xff, 0x25, 0x0a, 0x33, 0x48, 0x01, 0x68
                                         0x01, 0x00, 0x00, 0xe9, 0x80, 0xef, 0xff, 0xff };
 static const uint8_t pssr_off[3] = { 0x31, 0xc0, 0xc3 }; /* xor eax, eax; ret */
 
-enum { PSSR_NO, PSSR_LIVE, PSSR_RESTORE };
+enum { PSSR_NO, PSSR_LIVE };
 
-/* Can PSSR be live at this start? Read only. A copy whose check is "PSSR off" (the PS Patch System's, a backport's)
- * can have it back when the rest of the stub is the game's and its import slot is linked to a system library or to
- * the stub's own lazy path; a backport that fixed the slot to its own "no" took PSSR out for good. */
+/* Can PSSR be live at this start? Read only. A copy whose check answers "no" (the PS Patch System's "PSSR off", a
+ * backport's: xor eax, eax; ret) is a game another tool told "base PS5": the loader takes the base PS5's side for that
+ * start (loader/screen.c ng_console_told_base; the owner's rule of 2026-12-09) and the rules never get here with it. Should
+ * they, the check is left as it is: ps5-mvfg's keep-pssr put its first bytes back (pssr-on), NG writes nothing there */
 static int pssr_state(const struct ng_patch_env *env, const char **said)
 {
     uint8_t cur[16];
@@ -53,22 +54,9 @@ static int pssr_state(const struct ng_patch_env *env, const char **said)
         *said = "PSSR check as the game ships it";
         return PSSR_LIVE;
     }
-    if (memcmp(cur, pssr_off, 3) || memcmp(cur + 3, pssr_stock + 3, sizeof cur - 3)) {
-        *said = "PSSR check holds unknown bytes: left as it is";
-        return PSSR_NO;
-    }
-    int32_t rel;
-    memcpy(&rel, pssr_stock + 2, 4);
-    const uint64_t stub = env->base + PSSR_CHECK, slot = stub + 6 + (int64_t)rel;
-    uint64_t target = 0;
-    const int linked = env->rd(env->pid, slot, &target, 8) == 0 && target;
-    const int inside = target >= env->base && target < env->base + env->image_end;
-    if (!linked || (inside && target != stub + 6)) {
-        *said = "this copy took PSSR out (its import slot is empty or its own): PSSR cannot be on";
-        return PSSR_NO;
-    }
-    *said = "this copy has the PSSR check off: put back";
-    return PSSR_RESTORE;
+    *said = memcmp(cur, pssr_off, 3) ? "PSSR check holds unknown bytes: left as it is"
+                                     : "PSSR check answers \"no\" (another tool's): left as it is";
+    return PSSR_NO;
 }
 
 static int find(const struct ng_patch_set *set, const char *id)
@@ -148,9 +136,9 @@ static void made(const struct ng_patch_set *set, struct ng_patch_plan *p, int k,
 }
 
 /* pssr: a Pro whose PSSR runs at the share the game ships (PSSR 35 % and 50 % keep theirs, as his rule: a size there
- * would be slower); restore: PSSR comes back at this start (pssr-on first). Returns the text for the plan's line */
+ * would be slower). Returns the text for the plan's line */
 static const char *render_size(const struct ng_patch_set *set, const struct ng_patch_env *env, struct ng_patch_plan *p,
-                               int pssr, int restore, char *said, size_t cap)
+                               int pssr, char *said, size_t cap)
 {
     const int nn = NG_SW(env->cfg, render);
     if (!nn)
@@ -179,8 +167,6 @@ static const char *render_size(const struct ng_patch_set *set, const struct ng_p
         render_def[1] = (struct ng_patch_def){ "render-pssr", render_name[1], set->patch[k].credit, set->patch[k].group, 1, 1,
                                                &render_line[1] };
         made(set, p, 1, "setting render, PSSR at the share the game ships");
-        if (restore)
-            p->needs[made_at(set, 1)] = (int8_t)find(set, "pssr-on");
     }
     snprintf(said, cap, "; render %d/60 (%d x %d)%s", nn, w, h, pssr ? ", PSSR's share too" : "");
     return said;
@@ -198,7 +184,8 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
         up = pro && fast ? 2 : 1;
     if (!gfx)
         gfx = pro && fast ? 1 : 2;
-    const char *pssr_said = "PSSR: not a PS5 Pro";
+    const char *pssr_said = env->told_base ? "PSSR check answers \"no\" (another tool told the game base PS5): left as it is"
+                                           : "PSSR: not a PS5 Pro";
     int pssr = PSSR_NO;
 
     if (!pro) {
@@ -210,8 +197,6 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
         up = 1;
     } else if (up <= 3) {
         pssr = pssr_state(env, &pssr_said);
-        if (pssr == PSSR_RESTORE)
-            want(set, p, "pssr-on", "the setting keeps PSSR; this copy had its check off");
         if (pssr == PSSR_NO) {
             if (up >= 2)
                 refuse(set, p, up == 2 ? "pssr-35" : "pssr-50", "PSSR cannot be live in this copy");
@@ -228,11 +213,6 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
             }
             if (gfx == 1)
                 want(set, p, "ps5-preset", "graphics PS5 with PSSR");
-            if (pssr == PSSR_RESTORE) {
-                needs(set, p, "pssr-35", "pssr-on");
-                needs(set, p, "pssr-50", "pssr-on");
-                needs(set, p, "ps5-preset", "pssr-on");
-            }
         }
     } else { /* game TAA: the game's own upscaler, never with PSSR still live */
         pssr_said = "PSSR check: switched off for game TAA";
@@ -277,8 +257,7 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
         want(set, p, "vi-weather-fix-classic", "setting weather = 3");
 
     char render_said[96];
-    const char *rs = render_size(set, env, p, pro && up == 1 && pssr != PSSR_NO, pssr == PSSR_RESTORE, render_said,
-                                 sizeof render_said);
+    const char *rs = render_size(set, env, p, pro && up == 1 && pssr != PSSR_NO, render_said, sizeof render_said);
 
     const int fov = NG_SW(c, fov);
     char fov_said[48] = "";
@@ -290,7 +269,9 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
         snprintf(fov_said, sizeof fov_said, "; fov %d is not 110, 120, 130 or 140: none", fov);
 
     snprintf(p->summary, sizeof p->summary, "%s, direct memory %lld MiB; %s; upscaler %s%s; graphics %s%s",
-             pro ? "PS5 Pro" : base_ps5 ? "base PS5" : "console not known", env->direct_mib, pssr_said, up_name[up],
+             pro ? "PS5 Pro" : env->told_base ? "base PS5's side (the game was told base PS5)" : base_ps5 ? "base PS5"
+                                                                                                  : "console not known",
+             env->direct_mib, pssr_said, up_name[up],
              up_asked ? "" : " (auto)", !pro ? "as the game picks" : gfx == 1 ? "PS5" : "PS5 Pro",
              gfx_asked || !pro ? "" : " (auto)");
     if (rs[0] && strlen(p->summary) + strlen(rs) < sizeof p->summary)

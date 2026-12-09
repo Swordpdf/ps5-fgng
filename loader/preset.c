@@ -73,6 +73,7 @@ static struct {
     int preset, model, hdr;
     uint32_t set, own; /* rows the preset set; rows settings.txt sets itself */
     int taken;         /* lines put behind a # when this preset was chosen; -1 = that rewrite failed */
+    int cut;           /* settings.txt was longer than the read's 8 KiB at the last load */
 } last;
 
 static int32_t *at(struct ng_cfg *cfg, const struct row *r)
@@ -137,7 +138,7 @@ int ng_preset_status(char *out, size_t cap)
 {
     int n;
     if (last.preset <= NG_PRESET_NONE || last.preset >= NG_PRESET_COUNT)
-        n = snprintf(out, cap, "preset=%d (none: each setting as settings.txt or its default says)\n", last.preset);
+        n = snprintf(out, cap, "preset=%d (none: each setting as settings.txt or its default says)", last.preset);
     else {
         const int pro = last.model == NG_MODEL_PRO;
         n = snprintf(out, cap, "preset=%d %s for a %s%s: sets", last.preset, names[last.preset],
@@ -158,9 +159,12 @@ int ng_preset_status(char *out, size_t cap)
             n += snprintf(out + n, cap - (size_t)n, last.taken < 0 ? "; settings.txt could NOT be changed when it was chosen"
                                                                    : "; %d line%s of settings.txt put behind a # when it was chosen",
                           last.taken, last.taken == 1 ? "" : "s");
-        if (n > 0 && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, "\n");
     }
+    if (last.cut && n > 0 && (size_t)n < cap)
+        n += snprintf(out + n, cap - (size_t)n, "; settings.txt is 8 KiB or more: only its first 8 KiB are read (a "
+                      "line cut there is left out), and changes from the game menu cannot be saved");
+    if (n > 0 && (size_t)n < cap)
+        n += snprintf(out + n, cap - (size_t)n, "\n");
     return n > 0 && (size_t)n < cap ? n : 0;
 }
 
@@ -350,10 +354,16 @@ int ng_settings_load(const char *path, struct ng_cfg *cfg, int model)
         const int fd = open(path, O_RDONLY);
         if (fd < 0)
             return -1;
-        const ssize_t n = read(fd, text, sizeof text);
+        ssize_t n = read(fd, text, sizeof text);
         close(fd);
         if (n < 0)
             return -1;
+        /* a file of 8 KiB or more is read in part: its last line, which may be cut (sharpen=100 read as 10), is not
+         * taken, and status.txt says so. The menu's changes cannot be written into such a file (loader/gametab.c) */
+        last.cut = n == (ssize_t)sizeof text;
+        if (last.cut)
+            while (n > 0 && text[n - 1] != '\n')
+                n--;
         const int skipped = ng_cfg_parse(cfg, text, (unsigned)n);
         struct ng_cfg g;
         given(&g, text, (unsigned)n);
@@ -361,7 +371,7 @@ int ng_settings_load(const char *path, struct ng_cfg *cfg, int model)
                            cfg->preset < NG_PRESET_COUNT;
         if (chosen && pass == 0) {
             /* a file cut by the read is never written back */
-            took = n < (ssize_t)sizeof text ? take(path, text, (unsigned)n, &g, &seen.given, cfg->preset, model) : -1;
+            took = !last.cut ? take(path, text, (unsigned)n, &g, &seen.given, cfg->preset, model) : -1;
             if (took > 0)
                 continue; /* read again: the lines behind a # are the preset's now */
         }

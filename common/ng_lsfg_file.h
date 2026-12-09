@@ -67,8 +67,16 @@ enum ngp_why {
     NGP_CHANGED,        /* the core read other bytes than the loader checked */
 };
 
+#ifdef NGP_FNV64_COUNTED /* tests/host/lsfg_unit_test.c: the bytes hashed, over all calls */
+extern unsigned long long ngp_hashed;
+#define NGP_FNV64_COUNT(n) (ngp_hashed += (n))
+#else
+#define NGP_FNV64_COUNT(n) ((void)0)
+#endif
+
 static inline uint64_t ngp_fnv64(uint64_t h, const uint8_t *p, uint64_t n)
 {
+    NGP_FNV64_COUNT(n);
     for (uint64_t i = 0; i < n; i++)
         h = (h ^ p[i]) * 1099511628211ull;
     return h;

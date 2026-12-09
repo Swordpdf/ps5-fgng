@@ -41,14 +41,15 @@ static inline int ng_text_clear(pid_t pid, uint64_t shared_at, uint32_t shared_b
 }
 
 /* the status file's lines about the text layer, from the core's counters (a copy of the block); what snprintf returns.
- * At most NG_TEXT_STATUS_MAX bytes with the NUL: the longest reason with every counter at 10 digits makes 266 */
-#define NG_TEXT_STATUS_MAX 320
+ * At most NG_TEXT_STATUS_MAX bytes with the NUL: the longest reason with every counter at 10 digits makes 329 */
+#define NG_TEXT_STATUS_MAX 400
 static inline int ng_text_status(char *out, size_t cap, const struct ng_text *t)
 {
     static const char *const end[NG_INTRO_END_COUNT] = {
         "", "intro=0", "the game's world, before the logo was shown", "the game's own picture, there at NG's first look",
         "no measurement of the picture", "the game's own picture", "the game's world", "the time limit",
-        "the time limit without the upscaler's hook"
+        "the time limit without the upscaler's hook",
+        "the game's 10-bit frames, whose depth NG decides only once frame generation runs"
     };
     if (t->magic != NG_TEXT_MAGIC)
         return snprintf(out, cap, "text=no block (the profile has no room for it, or it was not written)\n");
@@ -65,10 +66,15 @@ static inline int ng_text_status(char *out, size_t cap, const struct ng_text *t)
     else
         snprintf(intro, sizeof intro, "ended by %s, shown %u ms, no picture of the game's under it", why,
                  t->intro_shown_ms);
+    /* where the logo could first draw: while frame generation waited (the core went in early for it, loader/main.c), or
+     * only with frame generation. Not after 10-bit frames while it waited: the core was in early, and drew nothing */
+    const char *when = t->intro_end == NG_INTRO_OFF || t->intro_end == NG_INTRO_DEPTH ? ""
+                       : t->intro_early ? "; NG could draw before frame generation (the core went in early)"
+                                        : "; NG could draw only with frame generation";
     return snprintf(out, cap,
                     "text=frames %u skipped %u intro %u banner %u hold %u stats %u\n"
-                    "text_intro=%s, lit %u of 1000\n",
-                    t->frames, t->skipped, t->intro, t->banner, t->hold, t->stats.seq, intro, t->intro_lit);
+                    "text_intro=%s, lit %u of 1000%s\n",
+                    t->frames, t->skipped, t->intro, t->banner, t->hold, t->stats.seq, intro, t->intro_lit, when);
 }
 
 #endif

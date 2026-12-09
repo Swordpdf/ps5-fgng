@@ -78,10 +78,21 @@ GPU:
    (`status.txt` `frame_step_count=`) until the console shows what it is. An error code from the system's question is
    kept as "no 120 Hz": one failed question makes the next start a 30 to 60 one, and the start after it asks again. The setting `mode` is never changed. Patches made at the start
    from a setting's value (the render size, `render`) are data like the table's (`struct ng_patch_plan` `made`),
-   checked and applied by the same rules.
+   checked and applied by the same rules. The console's model, the presets and the mode a start is made for are
+   decided in the launch stop (`loader/main.c` decided, `loader/screen.c` ng_console_decide): the direct memory the
+   loader reads is the console's only with a game running (before it, the very first start on a Pro took the base
+   PS5's mode), and `state/console.txt` keeps the answer for a reading that is not plausible. A game whose "is a PS5
+   Pro" check (`struct ng_game` `pro_check`) answers "no" already (`31 c0 c3`: another tool told it base PS5) takes
+   the base PS5's side for that start, presets and patches; NG writes nothing to the check (no `pssr-on`), and
+   `state/console.txt` is not written from that answer. There is no setting for it. `status.txt` `console=`. The
+   check is read again in the probe's stops: a tool that writes it only after NG's launch stop (the PS Patch System
+   may) is noted there (`loader/screen.c` ng_console_seen), but that start keeps the side the launch stop decided, as
+   its mode, frame limit and patches are in already. The detection decides the side only for writers that run before
+   the launch stop.
 2. **Probe** (`core/probe.c`, `core/tests.c`): once the game draws, the core goes in on the flip slot
    (`core/stub.c` in the game's code padding, placed by `loader/place.c`): a probe shader 100 times, a copy test
-   compared word for word, a tiling test, the display's frame time measured.
+   compared word for word, a tiling test, the display's frame time measured. With `intro=1` it goes in earlier, for
+   the logo, and frame generation waits (`fg_hold`, see The intro).
 3. **Stage** (`core/show.c`): before each flip of the game the core plans NG's passes into the game's own command
    buffer, then flips one or two added frames and the game's frame. `gen_pick` hands work memory to one generator at
    a time (MOTION, FSR3, LSFG; the mix when none can run). Every ring of per-frame tables has `FRAME_RING` (4)
@@ -254,11 +265,32 @@ ti_intro_step). The letters are a distance field of 160 x 64 bytes after the gly
 time from the font's own strokes (`tools/gen_font.py`); the text pass scales it to a third of the frame's width with
 sharp edges and a glow, in two palette colours.
 
-When NG can first draw: the loader puts the core in 10 s after the game's first display registration (the launch;
-`debugger_wait` more while a debugger payload runs), the probe and the copy and tile tests take some seconds more
-(the console's blackbox of 2026-12-09: about 7 s from "the core is told to go" to "the core runs and stays"), then
-`MEASURE_FLIPS` frames of the game; the text layer draws from the first frame after that. How long the game stays
-black after the launch is not in any log yet. So the logo never assumes black: from its first frame it is laid out
+When NG can first draw: without the logo the loader puts the core in 10 s after the game's first display
+registration (the launch; `debugger_wait` more while a debugger payload runs), the probe and the copy and tile tests
+take some seconds more (the console's blackbox of 2026-12-09: about 7 s from "the core is told to go" to "the core
+runs and stays"), then `MEASURE_FLIPS` frames of the game: on the console the logo came too late for the black
+screen. So with `intro=1`, at a start NG launched, the core goes in early: as soon as the game's flip import is linked
+(the PLT links it at the game's first flip, of its black screen; before that the probe would take the slot for
+another tool's hook), within 10 s of the launch, else the usual way. It goes in with the flip's hook alone and
+`struct ng_shared` `fg_hold` 1: the probe and the two tests run, then the core stays in `NG_COPY_HELD`, where the text
+layer alone draws on the game's own flips (`core/show.c`, `core/text.c` text_side, the copy into block 2 kept as when
+paused). No flip rate, no added frame, no generator memory, no banner (the logo keeps the time limit of a hooked game
+while held, as the upscaler's hook is not in yet). Frame generation keeps the waits of before, counted from the
+launch's end (`loader/life.c` ng_life_hold_step: 10 s, then `debugger_wait` while ps5debug's port is taken); then, in
+one stop, the loader puts in the upscaler's entry (with the UI layer's notes) and the controller read, writes
+`fg_hold` 0, and the core measures and shows as before, the logo up through the measure (`loader/inject.c`). Their
+place in the code padding is found when the core goes in and held meanwhile with `0xcc` bytes (`loader/place.h`
+ng_place_hold), so a tool that looks for zero bytes over the waits finds it taken; at the release the blobs go in only
+when every held byte is still NG's, else frame generation comes without the two hooks (`status.txt`
+`upscaler_hooked=`, `game_pad=`), and the end clears only the bytes NG put there. What
+`debugger_wait` keeps away from the moment a debugger's tool writes into the game (ps5-mvfg: his module's memory,
+shaders and hooks at the world's first frames crashed the game) stays away from it: the core's own memory (its region
+and GPU block) is taken over the black screen, long before the world, and the upscaler's and the controller's hooks,
+the flip rate, the stage and the generators' memory still come only after the waits. 10-bit frames (registered 0x81)
+while held: no logo (`NG_INTRO_DEPTH`): their depth is decided only on the stage (`core/hdr.c`). `status.txt`
+`core_early=` says whether the core went in early and when frame generation came; `text_intro=` ends with whether NG
+could draw before frame generation. How long the game stays black after the launch is not in any log yet. So the
+logo never assumes black: from its first frame it is laid out
 unseen (alpha 0) and the pass counts, under the logo, one texel in 8 x 8 of the frame as it was before the pass drew,
 only beyond the logo's glow, where the pass leaves the frame as it is (so a buffer the game shows again without
 drawing it, which still holds NG's logo, is not counted as the game's picture), into binding 4 (a place for each

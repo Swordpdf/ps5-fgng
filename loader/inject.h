@@ -47,6 +47,12 @@ struct ng_inject_result {
     int live;                   /* 1 = the live render can be used in this run (loader/live.c) */
     struct ng_apply apply;      /* the last copy read from the game */
     int pad_hooked;             /* 1 = the game's controller read points at NG's blob, for Anti-Lag (0 again after the end) */
+    int early;                  /* 1 = the core went in with frame generation held (`held`), for the intro's logo */
+    int early_free;             /* 1 = then frame generation was let come */
+    int told_now;               /* the game's "is a PS5 Pro" check in the probe's stops: 1 = it answers "no" (another
+                                 * tool's write, loader/screen.c ng_console_told_base), 0 = not, -1 = not read */
+    int place_lost;             /* 1 = then the place held for the upscaler's and the controller's blobs was another
+                                 * tool's (written meanwhile): neither went in (loader/place.h) */
     char pad_why[64];           /* why it does not ("" = it does) */
     struct ng_pad pad;          /* the last copy read from the game */
     unsigned captures;          /* debug build: working pictures written to NG_CAPTURE_PATH so far */
@@ -74,7 +80,8 @@ struct ng_launch_result {
     int32_t step_count;         /* N of the game's frame step (the profile's step_count), read only while the frame limit
                                  * is lifted: -1 = not read (yet) */
     uint64_t base;              /* the game's image base, 0 = not known */
-    int mode_launch;            /* the mode the start was made for (ng_mode_launch) */
+    int mode_launch;            /* the mode the start was made for (ng_mode_launch); -1 = no launch stop (a game NG's
+                                 * launch block was in already: the caller's guess) */
     struct ng_launch launch;    /* the last copy read from the game */
 };
 
@@ -82,14 +89,17 @@ struct ng_launch_result {
  * the game registers its scan-out buffers, and wait for that call. With a game already running: reads the
  * launch block NG left there, if any, and writes nothing. `waiting` is called about once a second while no game
  * runs; when it returns non-zero the wait ends with NG_INJ_NO_GAME. `starting` is called once a game has started,
- * before anything is written into it; when it returns 0 the start is left alone (NG_INJ_LEFT). mode: the setting
- * `mode`; screen: what the screen offered at the last start (loader/screen.c, NG_SCREEN_UNKNOWN when not known). The
- * start is made for ng_mode_launch(mode, screen): ng_mode_lifts and ng_mode_asks_120hz (common/ng_launch.h) say
+ * before anything is written into it; when it returns 0 the start is left alone (NG_INJ_LEFT). `decide` is called in
+ * the launch stop, the game held and nothing written yet: with the console's model as this process reads it there
+ * (NG_MODEL_*, by the direct memory: plausible only with the game running) and told_base 1 when the game's "is a PS5
+ * Pro" check (struct ng_game pro_check) answers "no" already; it returns the setting `mode` as read now (the preset
+ * applied for that console). screen: what the screen offered at the last start (loader/screen.c, NG_SCREEN_UNKNOWN
+ * when not known). The start is made for ng_mode_launch(mode, screen) (r->mode_launch; -1 = no launch stop): ng_mode_lifts and ng_mode_asks_120hz (common/ng_launch.h) say
  * whether the game's frame limit is lifted and 120 Hz output asked for. When the answer says the output is not 120 Hz
  * (ng_mode_run) and `step_back` (the switch limit_back) is 1, the game's frame limit is put back before this returns
  * (r->limit_back). With the frame limit lifted, N of the game's frame step is read (r->step_count), read only. */
 int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*waiting)(void), int (*starting)(void),
-                     int mode, int screen, int step_back);
+                     int (*decide)(int model, int told_base), int screen, int step_back);
 
 /* N of the game's frame step read again, read only, while the frame limit is lifted and N was not read yet (it can be
  * read only once the game made the object that holds it). Returns r->step_count */
@@ -97,9 +107,17 @@ int32_t ng_inject_step_count(struct ng_launch_result *r);
 
 /* Put the core into the running game, wait for the probe's 100 runs and the stage after it, take the hook out
  * again. With `tick`: the core stays and shows extra frames; `tick` is called twice a second with the last copy
- * of the shared block in `r` and may change `cfg` (the game gets it); it returns 1 to end. */
+ * of the shared block in `r` and may change `cfg` (the game gets it); it returns 1 to end.
+ * With `held` (NULL = the whole way at once): the core goes in for the intro's logo only (struct ng_shared fg_hold 1),
+ * with the flip's hook alone; held() is asked twice a second: 0 = wait, 1 = the waits are over (then, in one stop, the
+ * upscaler's and the controller's hooks go in and frame generation comes), -1 = end (the stop file). The flip must be
+ * linked (ng_inject_flip_linked) */
 int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct ng_cfg *cfg,
-                    int (*tick)(struct ng_inject_result *r, struct ng_cfg *cfg));
+                    int (*tick)(struct ng_inject_result *r, struct ng_cfg *cfg), int (*held)(void));
+
+/* 1 = the game `pid`'s flip import is linked to the system (the PLT links at the first call: before it the slot points
+ * into the game, and the probe would refuse it as a hook). Read only */
+int ng_inject_flip_linked(pid_t pid);
 
 /* the system's side for loader/life.c and main.c: a supported game's process (0 = none; a game that is closing is
  * none); when a process started (-1 =

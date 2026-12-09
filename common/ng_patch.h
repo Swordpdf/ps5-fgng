@@ -52,6 +52,8 @@ enum { NG_MODEL_UNKNOWN, NG_MODEL_BASE, NG_MODEL_PRO };
 struct ng_patch_env {
     const struct ng_cfg *cfg;
     int model;           /* NG_MODEL_* */
+    int told_base;       /* 1 = a PS5 Pro (or a console not known) whose game was told "base PS5" by another tool (its
+                          * "is a PS5 Pro" check answers "no" already): model is NG_MODEL_BASE, nothing is put back */
     long long direct_mib; /* the console's direct memory as the loader reads it */
     int budget_places;   /* NG's launch lowered the game's GPU budget at this many places (0 = not) */
     pid_t pid;

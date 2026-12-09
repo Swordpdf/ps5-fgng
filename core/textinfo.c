@@ -400,6 +400,12 @@ uint32_t ti_intro_step(struct ti_intro *s, uint32_t ms, int can_draw, uint32_t c
     return 0;
 }
 
+void ti_intro_skip(struct ti_intro *s, uint32_t end)
+{
+    if (s->state == TI_INTRO_WAIT)
+        intro_end(s, end);
+}
+
 static int ends_stage(uint32_t r) /* and the pause for HDR (core/hdr.c): frame gen is off until it ends */
 {
     return r == NG_BANNER_REFUSED || r == NG_BANNER_RATE || r == NG_BANNER_HDR_PAUSED;

@@ -453,6 +453,10 @@ static void test_prev(void)
            strstr(t, "state=stopped"));
     put(at("status.txt"), "version=v\nbuild=release\nstate=left-alone\n"); /* a start left alone: the game before stays */
     EXPECT(ng_life_keep_prev() == 0 && text_of(at("status-prev.txt"), t, sizeof t) > 0 && strstr(t, "state=stopped"));
+    /* stopped after a wait in which no game started (10 minutes idle, or the loader stopped while it waited): it names
+     * no game, the game before stays (before, it went over status-prev.txt) */
+    put(at("status.txt"), "version=v\nbuild=release\ngame=none\nstate=stopped\ncode=1\n");
+    EXPECT(ng_life_keep_prev() == 0 && text_of(at("status-prev.txt"), t, sizeof t) > 0 && strstr(t, "code=8"));
 }
 
 /* --- the debugger's port, tested by binding it --- */
@@ -477,6 +481,59 @@ static void test_port(void)
     EXPECT(ng_life_port_taken(port) == 1);
     close(s);
     EXPECT(ng_life_port_taken(port) == 0);
+}
+
+/* --- the waits after the launch while the core is in early for the logo: the same as without it (10 s, then
+ * debugger_wait while ps5debug's port is taken), counted from the launch's end; the port asked once --- */
+static int port_asked, port_said;
+static int port_stand_in(int port)
+{
+    port_asked += port == NG_DEBUGGER_PORT;
+    return port_said;
+}
+
+static void test_hold(void)
+{
+    struct ng_life_hold h;
+    char line[256];
+    /* no debugger payload: over at 10 s after the launch, not before */
+    port_asked = port_said = 0;
+    ng_life_hold_begin(&h, 5000);
+    int over_at = -1;
+    for (long long ms = 5000; ms <= 40000 && over_at < 0; ms += 500)
+        if (ng_life_hold_step(&h, ms, port_stand_in, 25) == 1)
+            over_at = (int)ms;
+    EXPECT(over_at == 15000 && port_asked == 1 && h.debugger_s == -1 && h.stage == NG_HOLD_OVER);
+    EXPECT(ng_life_hold_step(&h, 99000, port_stand_in, 25) == 1 && port_asked == 1);
+    /* a debugger payload: 10 s, then debugger_wait more */
+    port_asked = 0, port_said = 1;
+    ng_life_hold_begin(&h, 0);
+    int said = 0;
+    over_at = -1;
+    for (long long ms = 0; ms <= 60000 && over_at < 0; ms += 500) {
+        const int r = ng_life_hold_step(&h, ms, port_stand_in, 25);
+        said += r == 2;
+        if (r == 1)
+            over_at = (int)ms;
+    }
+    EXPECT(over_at == 35000 && said == 1 && port_asked == 1 && h.debugger_s == 25);
+    /* debugger_wait=0: the port is taken but nothing more is waited */
+    port_asked = 0;
+    ng_life_hold_begin(&h, 0);
+    EXPECT(ng_life_hold_step(&h, 9999, port_stand_in, 0) == 0 && ng_life_hold_step(&h, 10000, port_stand_in, 0) == 1 &&
+           h.debugger_s == 0 && port_asked == 1);
+    /* the status line says what the core did */
+    ng_life_hold_begin(&h, 0);
+    h.early = NG_EARLY_IN, h.in_ms = 1500, h.debugger_s = 25, h.free_ms = 35000;
+    EXPECT(ng_life_hold_status(line, sizeof line, &h) > 0 &&
+           !strcmp(line, "core_early=in 1500 ms after the launch for the logo; frame generation held until 35000 ms (the "
+                         "waits: 10 s, then 25 s for a debugger payload)\n"));
+    h.early = NG_EARLY_UNLINKED;
+    EXPECT(ng_life_hold_status(line, sizeof line, &h) > 0 && strstr(line, "core_early=no: the game's flip was not linked"));
+    for (int e = NG_EARLY_NOT_ASKED; e <= NG_EARLY_STOPPED; e++) {
+        h.early = e;
+        EXPECT(ng_life_hold_status(line, sizeof line, &h) > 0 && !strncmp(line, "core_early=", 11));
+    }
 }
 
 /* --- other mods' marks: read only, the first that matches names the mod --- */
@@ -530,6 +587,7 @@ int main(int argc, char **argv)
     test_notes();
     test_prev();
     test_port();
+    test_hold();
     test_marks();
     EXPECT(blind == 0); /* no look at another process before the rights, in any case above */
     printf("%s life_test\n", fails ? "FAILED" : "ok");
