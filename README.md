@@ -138,8 +138,7 @@ fill the game memory proven free, and the generator refuses a 22nd, so `intro`, 
 the engineering switches `pan_fix` and `fsr3_cost`, which have no row by choice: they stay settable in the release build only until the
 console has proven each of their bits. A row that names its choices is a number with the names in its description
 (the game's named lists take their names from data it loads at run time, not decoded). An on/off row is the game's
-own toggle with its Off and On names. A change in a row takes effect when you press X: the game keeps it to itself
-until then, so every description ends with "Press X to apply.". Rows marked "Takes effect at the next game start"
+own toggle with its Off and On names. A change in a row takes effect about a second after you step it; no button is needed. Rows marked "Takes effect at the next game start"
 are read when the game starts. The game never saves these rows: the loader keeps them in step with `settings.txt`
 both ways while it runs. `game_menu=0` leaves the game's menu as it is. The debug build's switch `menu_page=1` puts
 the same section at the top of the game's Display tab instead, with no tab of its own (a console trial).

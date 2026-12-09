@@ -24,9 +24,9 @@ import tempfile
 SWITCH = re.compile(r'^NG_SWITCH\(\s*(\w+)\s*,\s*(USER|TUNE|DEBUG)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*[01]\s*,')
 MENU = re.compile(r'^NG_MENU\(\s*(\w+)\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*(LIVE|START)\s*\)\s*$')
 START_NOTE = "Takes effect at the next game start."
-# The game keeps a changed row to itself until the player presses X: only then does it write the row's value word,
-# which is all NG reads (loader/gametab.c). Every row says so, before START_NOTE.
-APPLY_NOTE = "Press X to apply."
+# The game writes a row's value word as soon as the player steps the row, without X (seen on the console 2026-12-09:
+# a number row and an on/off row; NG took each within about a second). So no row needs an apply hint: empty.
+APPLY_NOTE = ""
 CHUNK_MAX = 4096        # the most one patch line may write (loader/xml.h NG_XML_LINE)
 STACK_KEEP = 0xA0       # zero kept behind the context's first 0x20 bytes, at the least (as VI-Patch's tab has it)
 

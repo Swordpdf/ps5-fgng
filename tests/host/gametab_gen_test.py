@@ -164,15 +164,14 @@ def main():
                f"row {r['name']}")
         expect(r["bytes"] == (1 if w["kind"] == "toggle" else 4), f"row {r['name']} width")
         expect(not w["restart"] or w["desc"].endswith(tool["START_NOTE"]), f"row {r['name']} says it waits for the start")
-        expect(w["desc"].endswith(tool["APPLY_NOTE"] + (" " + tool["START_NOTE"] if w["restart"] else "")),
-               f"row {r['name']} says that X applies a change")
+        expect("Press X" not in w["desc"], f"row {r['name']}: no apply hint (the game applies a step at once)")
     # a plain on/off row named "Off|On" is a toggle (the game's own Off and On names), as one with no names
     plain = dict(name="t", cls="USER", default=0, min=0, max=1)
     for values, kind in (("Off|On", "toggle"), ("off|on", "toggle"), ("", "toggle"), ("On|Off", "slider"), ("No|Yes", "slider")):
         got_rows = tool["rows_of"]([plain], {"t": dict(label="T", text="A row.", values=values, when="LIVE")}, game)
         expect(len(got_rows) == 1 and got_rows[0]["kind"] == kind and (got_rows[0]["min"], got_rows[0]["max"]) == (0, 1),
                f"values {values!r}: a {kind} row")
-        expect(kind == "slider" or got_rows[0]["desc"] == "A row. " + tool["APPLY_NOTE"], f"values {values!r}: no names said")
+        expect(kind == "slider" or got_rows[0]["desc"] == "A row.", f"values {values!r}: no names said")
     expect(strs.get("tab_title") == "FGNG" and strs.get("section_title") == "FGNG Settings", "the names the owner chose")
     n, k = len(rows), len(want_texts)
     if all(shutil.which(t) for t in ("clang", "ld.lld", "llvm-objcopy", "llvm-nm")):

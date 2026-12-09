@@ -64,8 +64,7 @@ def docs(rows):
            "the file wins over the preset. The loader writes the file at its first run, every line active. The column",
            "\"Pause menu\" names the setting's row in the game's own Settings menu (pause menu > Settings > FGNG); a row",
            "changed there writes the same file, and an edit of the file shows in the row. A setting without a row is set",
-           "in the file only. A change in the game's menu takes effect when X is pressed: the game keeps it to itself",
-           "until then, and each row's description says so.", ""]
+           "in the file only. A change in the game's menu takes effect about a second after the row is stepped, without a button.", ""]
     for cls in ("USER", "TUNE", "DEBUG"):
         part = [r for r in rows if r["cls"] == cls]
         if not part:

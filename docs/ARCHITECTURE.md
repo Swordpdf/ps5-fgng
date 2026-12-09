@@ -122,8 +122,8 @@ memory proven zero on the console and refuses more rows than that holds (21 now)
 code into the code padding and data into those places, checks every byte first, and hooks three sites: the text
 lookup, the tab list and the page register. While the game runs the loader writes the settings into the rows before
 the page is built and reads the rows back only after that, so nothing the game does while it builds reaches
-`settings.txt`. The game writes a row's value word only when the player presses X (the row keeps the value it shows
-apart until then), so the loader sees a change only after X, and each description says "Press X to apply.".
+`settings.txt`. The game writes a row's value word as soon as the player steps the row, without X (seen on the console
+2026-12-09 on a number row and an on/off row); the loader takes a change after two equal reads, about a second.
 
 With `menu_graphics=1` (off by default) the loader also gives FGNG's tab the game's Graphics page id while the game
 runs, so the game's own Graphics rows show in the tab. Every row of a page is taken from the game's row pool (80 rows
