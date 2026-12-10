@@ -35,6 +35,14 @@ counter, stats, graph, banners, intro), the hitch log, the report bundle, the pr
 field of view, weather and lighter shadows, other output resolutions than 4K, 60 Hz output, and the base PS5. Each
 of these passes its PC tests (`make all`); none of them has been seen working on the console yet.
 
+## Known issues
+
+- **Field of View 110 to 140 % (`fov`) breaks scopes and first person, for now.** With it on, aiming a scoped
+  weapon or switching to first person shows a broken picture for a moment (the game's view goes to 180 degrees: sky
+  over black ground) and the game drops to about 11 FPS. Frame generation is not the cause: it happens with frame
+  generation off too, and `fov=0` fixes it. Until it is fixed, leave `fov` at 0. A field of view that changes the
+  game's camera itself (as LeonidaMenu's FOV does) worked with scopes and first person on a PS5 Pro.
+
 ## Features
 
 - **Three generators**, one at a time, switched while the game runs (`generator`, also a row in the pause menu):
