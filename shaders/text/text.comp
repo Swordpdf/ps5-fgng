@@ -33,13 +33,15 @@
 // where the logo draws nothing (CLEAR field texels off its strokes) counted into binding 4, the black ones into word 0 and the others
 // into word 1 (core/text.h TEXT_SEEN_*), which core/text.c reads back once the frame is done (the intro ends when the
 // game's own picture comes, core/textinfo.c ti_picture).
-// The sunset picture (8-bit only, binding 5: tools/gen_sunset.py, core/text.h TEXT_PICTURE_*): 256 colours, already
+// The sunset picture (binding 5: tools/gen_sunset.py, core/text.h TEXT_PICTURE_*; core/text.c lays it out over 8-bit
+// frames only, its colours are not made for the 10-bit encoding): 256 colours, already
 // multiplied by their alpha, and an index a texel, read bilinear over its box and laid over the frame with the fade of
 // word 244's palette alpha. Its measurement of the frame is the logo's, only where the picture's nearest texel has index
 // 0 (nothing of the picture within 3 texels): the pass never counts what it draws itself. Once the intro is over the
 // settings card (core/text.c qr_step) takes that place: the QR code as the picture, and its text as two parts, index
 // bytes further on in binding 5 with the same 256 colours (core/textgrid.c tq_card), each read as the picture over its
-// own box (no measurement).
+// own box (no measurement). The card in 10-bit frames too (NG_HDR: binding 5 there as well, its colours at the UI's
+// paper white as the text's; the owner, 2026-12-10: the QR code showed in SDR only).
 // The mark (8-bit only): core/text.c runs this pass twice into each frame. First as the probes, one group (its frame
 // block's phase is 1): each of the first invocations reads its probe's texel (a pink probe the most pink of a few down
 // a column) and counts it into word 2 of binding 4 when it looks as the VI's (pink, or the panel's colour), a cover
@@ -62,9 +64,7 @@ layout(set = 0, binding = 1, rgba8) uniform image2D dst;
 layout(set = 0, binding = 2, std430) readonly buffer NgText { uint w[]; } text;
 layout(set = 0, binding = 3, std430) readonly buffer NgFont { uint f[]; } font;
 layout(set = 0, binding = 4, std430) buffer NgSeen { uint n[]; } seen; // this target's own: core/text.h TEXT_SEEN_*
-#if !NG_HDR
-layout(set = 0, binding = 5, std430) readonly buffer NgPicture { uint p[]; } pic; // the sunset picture
-#endif
+layout(set = 0, binding = 5, std430) readonly buffer NgPicture { uint p[]; } pic; // the sunset picture, the card
 
 const int CELL_W = 20;
 const int CELL_H = 32;
@@ -211,7 +211,6 @@ void mark_probe()
 }
 #endif
 
-#if !NG_HDR
 // the index of texel q of a picture w texels wide whose index bytes start at word base
 uint pic_index(uint base, ivec2 q, int w)
 {
@@ -234,7 +233,6 @@ vec4 picture(uint base, vec2 q, ivec2 n, out bool clear)
     vec4 d = rgba(pic.p[PIC_COLOURS + pic_index(base, j, n.x)]);
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
-#endif
 
 #if !NG_HDR
 shared uint mark_seen[2]; // this target's probes that passed, the cover's colour: read once a group
@@ -344,8 +342,8 @@ void main()
         drawn = max(drawn, k.a * a);
     }
 
-#if !NG_HDR
-    // the intro's logo as the sunset picture (intro_style 1), with the logo's measurement where it draws nothing
+    // the intro's logo as the sunset picture (intro_style 1, 8-bit frames only), or the settings card's QR code, with
+    // the logo's measurement where it draws nothing
     ivec2 pa = at(text.w[PICTURE_AT]), pz = at(text.w[PICTURE_AT + 1u]);
     if (pz.x > pa.x && all(greaterThanEqual(lp, pa)) && all(lessThan(lp, pz))) {
         uint size = pic.p[PIC_SIZE];
@@ -356,7 +354,7 @@ void main()
         if (((p.x | p.y) & 7) == 0 && clear)
             atomicAdd(seen.n[dot(frame.rgb, vec3(0.2126, 0.7152, 0.0722)) > LIT ? 1 : 0], 1u);
         float fade = pal(text.w[PICTURE_AT + 2u]).a;
-        col = col * (1.0 - c.a * fade) + c.rgb * fade;
+        col = col * (1.0 - c.a * fade) + ui(c.rgb) * fade;
         drawn = max(drawn, c.a * fade);
     }
     // the settings card's text: pictures as the one above, each over its own box, with no measurement
@@ -371,10 +369,9 @@ void main()
         bool clear;
         vec4 c = picture((where & 0xffffffu) / 4u, q, n, clear);
         float fade = pal(where >> 24).a;
-        col = col * (1.0 - c.a * fade) + c.rgb * fade;
+        col = col * (1.0 - c.a * fade) + ui(c.rgb) * fade;
         drawn = max(drawn, c.a * fade);
     }
-#endif
 
     // the frame time graph: a dark backing, lines a display frame apart, a bar a frame of the game, newest right
     uint bars = min(text.w[GRAPH_AT + 2u], uint(BARS));

@@ -71,7 +71,8 @@ extern const uint8_t ng_text_text[], ng_text_text_end[], ng_text_text_hdr[], ng_
 #define PROBE_TABLES (0x100u + (TARGETS + 1) * TABLE2_STEP) /* in a ring place: the probes' tables, one a target */
 
 _Static_assert(sizeof(struct text_grid) <= TEXT_GRID_STEP, "a grid fits its place");
-_Static_assert(OFF_TEXT_RING + TEXT_RING * TEXT_RING_STEP <= OFF_TEXT_FONT, "the ring fits");
+_Static_assert(OFF_TEXT_RING + TEXT_RING * TEXT_RING_STEP <= OFF_TEXT_CODE_HDR && OFF_TEXT_CODE_HDR < OFF_TEXT_FONT &&
+               OFF_TEXT_CODE_HDR % 256u == 0, "the ring fits, then the 10-bit variant's code");
 _Static_assert(OFF_TEXT_FONT + TEXT_FONT_BYTES <= OFF_TEXT_GRID && OFF_TEXT_GRID + 2 * TEXT_GRID_STEP <= TEXT_END,
                "the font and the grids fit");
 _Static_assert(OFF_TEXT_PICTURE + TEXT_PICTURE_BYTES <= TEXT_PICTURE_END && TEXT_PICTURE_BYTES % 4 == 0, "the picture fits its place");
@@ -169,8 +170,8 @@ static int ready(void)
         return 0; /* the tile test has not passed (yet) */
     state = 2;
     if (!gpu || g->gpu_bytes < TEXT_END || (uint64_t)(ng_text_font_end - ng_text_font) != TEXT_FONT_BYTES ||
-        !shader_fits(ng_text_text, ng_text_text_end, OFF_TEXT_CODE_HDR - OFF_TEXT_CODE, 5) ||
-        !shader_fits(ng_text_text_hdr, ng_text_text_hdr_end, OFF_TEXT - OFF_TEXT_CODE_HDR, 5))
+        !shader_fits(ng_text_text, ng_text_text_end, OFF_TEXT - OFF_TEXT_CODE, 5) ||
+        !shader_fits(ng_text_text_hdr, ng_text_text_hdr_end, OFF_TEXT_FONT - OFF_TEXT_CODE_HDR, 5))
         return 0;
     sh[0] = (const struct ngs_header *)ng_text_text;
     sh[1] = (const struct ngs_header *)ng_text_text_hdr;
@@ -184,7 +185,8 @@ static int ready(void)
     const uint32_t *const pic = (const uint32_t *)ng_text_picture;
     picture_ok = (uint64_t)(ng_text_picture_end - ng_text_picture) == TEXT_PICTURE_BYTES && pic[0] == TEXT_PICTURE_MAGIC &&
                  pic[1] == (TEXT_PICTURE_W | TEXT_PICTURE_H << 16) && g->gpu_bytes >= TEXT_PICTURE_END &&
-                 shader_fits(ng_text_text, ng_text_text_end, OFF_TEXT_CODE_HDR - OFF_TEXT_CODE, 6);
+                 shader_fits(ng_text_text, ng_text_text_end, OFF_TEXT - OFF_TEXT_CODE, 6) &&
+                 shader_fits(ng_text_text_hdr, ng_text_text_hdr_end, OFF_TEXT_FONT - OFF_TEXT_CODE_HDR, 6);
     if (picture_ok) {
         copy(gpu + OFF_TEXT_PICTURE, ng_text_picture, TEXT_PICTURE_BYTES);
         flush(gpu + OFF_TEXT_PICTURE, TEXT_PICTURE_BYTES);
@@ -289,8 +291,8 @@ static uint32_t reasons(int running, const struct ng_apply *a)
  * TEXT_QR_FRAMES frames whose draft laid out no picture, so no pass in flight reads the place while its bytes change
  * (long over once the intro is: the card then comes at once). Nothing shows meanwhile (a new address waits the same
  * way). From then on the intro of this core is the outline
- * (frame_draft): its picture is gone. 10-bit frames have no picture pass, and a card that cannot be made (a character
- * without a glyph) none either: the text card, in the text layer's capitals. The block's last word counts the frames
+ * (frame_draft): its picture is gone. 10-bit frames show the card as well (their pass reads the picture too, at the UI's
+ * paper white); a card that cannot be made (a character without a glyph) is the text card, in the text layer's capitals. The block's last word counts the frames
  * the card was laid out on (status.txt; where the menu is not known the loader puts the setting back to 0 when that
  * count stopped: loader/web.h ng_web_qr_watch) */
 /* the card laid out on this frame as how (struct text_view qr): counted in the loader's block */
@@ -330,7 +332,7 @@ static uint32_t qr_step(uint32_t k, int idle)
     for (uint32_t i = 0; i + 1 < sizeof qr_code; i++)
         qr_code[i] = q->code[i];
     view.qr_addr = qr_addr, view.qr_code = qr_code;
-    if (k != 1 || !picture_ok || !card_ok || !q->side || qr_bad == seq)
+    if (!picture_ok || !card_ok || !q->side || qr_bad == seq) /* 8-bit and 10-bit frames alike (the owner, 2026-12-10) */
         return qr_count(q, 1);
     if (qr_seq == seq)
         return qr_count(q, 2);
@@ -462,7 +464,7 @@ static void table_write(uint8_t *table, const struct ngs_header *s, uint32_t fra
     copy(table + ng_shader_binding(s, 3)->offset, entry, 16);
     ng_desc_storage_buffer(entry, base + counts, 16);
     copy(table + ng_shader_binding(s, 4)->offset, entry, 16);
-    const struct ngs_binding *const pb = ng_shader_binding(s, 5); /* the 8-bit pass's picture; unread without it */
+    const struct ngs_binding *const pb = ng_shader_binding(s, 5); /* the picture (both passes); unread without it */
     if (pb) {
         if (picture_ok)
             ng_desc_storage_buffer(entry, base + OFF_TEXT_PICTURE, TEXT_PICTURE_BYTES);
