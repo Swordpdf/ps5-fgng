@@ -97,10 +97,10 @@ int main(void)
            ng_cfg_set(&cfg, "pause_image_style", 17, "2", 1) == -3 && cfg.pause_image_style == 1);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 77); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
+    EXPECT(ng_switch_count == 79); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
                                     * pause_image_step, pause_image_scale,
                                     * lsfg_flow, lsfg_perf, pan_fix, same_place, hold_fix, hud_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
-                                    * debugger_wait, menu_graphics, menu_graphics_all, limit_back, closefix_left, pace_grid,
+                                    * debugger_wait, menu_graphics, menu_graphics_all, limit_back, force_120hz, output_read, closefix_left, pace_grid,
                                     * rate_again, scope_cut, snap_once,
                                     * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep,
                                     * haze_fix and the 14 vi_* of VI-Patch's patches */
@@ -122,9 +122,10 @@ int main(void)
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 66); /* with hud, ui_masks, intro, intro_style, pause_mark, pause_image, pause_image_style, lsfg_flow,
+    EXPECT(ng_switch_count == 68); /* with hud, ui_masks, intro, intro_style, pause_mark, pause_image, pause_image_style, lsfg_flow,
                                     * lsfg_perf, pan_fix, same_place, hold_fix, hud_fix,
-                                    * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, closefix_left, pace_grid,
+                                    * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, force_120hz, output_read,
+                                    * closefix_left, pace_grid,
                                     * rate_again, scope_cut, snap_once, render,
                                     * pair_drop, live_taa,
                                     * live_render, live_output, lod_bias, live_keep, haze_fix and the 14 vi_* */
@@ -137,6 +138,12 @@ int main(void)
     EXPECT(NG_SW(&cfg, pause_image_scale) == 200 && ng_cfg_set(&cfg, "pause_image_scale", 17, "100", 3) == -1);
     cfg.pause_image_scale = 200;
 #endif
+    /* 120 Hz under VRR (common/ng_launch.h ng_display_check): the flip check (1) by default, 0 to 2; the output's own
+     * status read (core/show.c output_look): off until the console shows it, changes nothing NG decides */
+    EXPECT(NG_DEF_force_120hz == 1 && cfg.force_120hz == 1 && ng_cfg_set(&cfg, "force_120hz", 11, "2", 1) == 0 &&
+           cfg.force_120hz == 2 && ng_cfg_set(&cfg, "force_120hz", 11, "3", 1) == -3 && cfg.force_120hz == 2);
+    cfg.force_120hz = 1;
+    EXPECT(NG_DEF_output_read == 0 && cfg.output_read == 0 && ng_cfg_set(&cfg, "output_read", 11, "2", 1) == -3);
     /* the console trials for scopes (core/scene.c): off by default in both builds, set in settings.txt */
     EXPECT(NG_DEF_scope_cut == 0 && NG_DEF_snap_once == 0 && ng_cfg_set(&cfg, "scope_cut", 9, "25", 2) == 0 &&
            cfg.scope_cut == 25 && ng_cfg_set(&cfg, "scope_cut", 9, "101", 3) != 0 && ng_cfg_set(&cfg, "snap_once", 9, "2", 1) != 0 &&

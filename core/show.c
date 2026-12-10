@@ -197,8 +197,8 @@ int32_t show_rate(uint64_t handle)
     const int32_t m = mode_run();
     show_mode = (uint32_t)(m == 3 ? 0 : m);
     rate_handle = handle;
-    const uint64_t v = g->vblank_ticks;
-    const int hz120 = v && v * 115 < g->tsc_hz && v * 125 > g->tsc_hz; /* 115 to 125 Hz only, as ps5-mvfg: at 100 Hz 4 vblanks are 25 FPS */
+    /* 115 to 125 Hz only, as ps5-mvfg: at 100 Hz 4 vblanks are 25 FPS */
+    const int hz120 = ng_display_120hz(g->vblank_ticks, g->tsc_hz) == 1;
     const int32_t rate = !unlocked && show_mode == 0 && hz120 ? 1 : 0;
     show_hold = (uint32_t)rate + 1;
     return rate;
@@ -208,7 +208,7 @@ int32_t show_rate(uint64_t handle)
  * decided, for the core's life. Returns the rate; show_unlocked() says which way it went */
 int32_t show_first_rate(uint64_t handle)
 {
-    unlocked = NG_SW(&cfg, mode) == 3;
+    unlocked = g->run_mode == 3; /* the start's mode (struct ng_shared run_mode) */
     return show_rate(handle);
 }
 
@@ -248,11 +248,38 @@ void rate_back(void)
     }
 }
 
+/* The flip check (force_120hz=1; common/ng_launch.h ng_display_check): the system granted 120 Hz, but the bare vblanks
+ * of the measure came 10 ms or more apart, as on a screen with a variable refresh rate while nothing flips. ps5-mvfg's
+ * driver times flips then (driver/ps5vk_wsi.c ps5vk_output_flip_period_ns, 133r57e); his are his own, in the mode "at
+ * the next vblank". NG times the flips of the game's display (launch->handle: the game's and NG's added ones) at every
+ * read of the flip status while the stage shows, in runs of two flips or more (ng_flip_run), and only while the game
+ * flips at the next vblank (g->flip_mode NG_FLIP_MODE_VSYNC, its last flip's; NG's added flips take the game's mode):
+ * no such flip goes up sooner after the one before than the output refreshes, so a run at 12.5 ms a flip or less is an
+ * output of 120 Hz (ng_flip_period_120hz); on one of 60 Hz none comes under 16.68 ms. flip_check_take applies the
+ * answer at the next frame of the game */
+static struct ng_flip_anchor check_anchor;
+static void flip_check_look(uint64_t handle)
+{
+    if (g->copy != NG_COPY_SHOWING || handle != launch->handle || g->flip_mode != NG_FLIP_MODE_VSYNC) {
+        check_anchor.count = 0;
+        return;
+    }
+    const uint64_t period = ng_flip_run(&check_anchor, g->flip_status[0], g->flip_status[2], ticks(), g->tsc_hz);
+    if (!period)
+        return;
+    g->flip_check_runs++;
+    if (!g->flip_check_min || period < g->flip_check_min)
+        g->flip_check_min = period;
+    g->flip_check_short += (uint32_t)ng_flip_period_120hz(period, g->tsc_hz);
+}
+
 /* the system's flip status into the shared block; returns how many flips wait to be shown */
 uint32_t flip_status(uint64_t handle)
 {
     uint64_t *const st = (uint64_t *)(uintptr_t)g->flip_status;
     g->flip_status_rc = ((flip_status_fn)g->fn_flip_status)((int32_t)handle, st);
+    if (g->flip_check == 1 && g->flip_status_rc == 0)
+        flip_check_look(handle);
     return g->flip_status_rc == 0 ? (uint32_t)(st[6] >> 32) : 0;
 }
 
@@ -530,7 +557,7 @@ static void grid_measure(uint64_t now)
     if (g->flip_status_rc != 0 || count == fit_count || now < fit_next)
         return;
     fit_count = count;
-    if (at > now || now - at > g->tsc_hz) { /* not a time of the processor's clock */
+    if (!ng_flip_time_ok(at, now, g->tsc_hz)) { /* not a time of the processor's clock */
         fit_n = 0, fit_t[0] = 0, g->grid_fit_breaks++;
         return;
     }
@@ -665,6 +692,65 @@ static void rate_look(void)
     look_count = g->flip_status_rc == 0 ? count : 0, look_at = at;
 }
 
+/* the measure of the flip rate leaves out what it has of its current LOOK_FRAMES (rate_found stays): the stage starts
+ * or comes back (measures_restart), or a frame of the game went with nothing of NG's added (core/hdr.c hdr_hold), whose
+ * flip is the game's alone at the time grid's pace and would read as a rate NG did not set */
+static void rate_look_drop(void)
+{
+    look_count = 0, look_n = 0, look_min = 0;
+}
+
+/* a stage that starts or comes back, or a display frame taken anew (flip_check_take): a new grid and a new measure of
+ * the flip rate */
+static void measures_restart(void)
+{
+    grid_last = 0, look_new = 1;
+    rate_look_drop();
+}
+
+/* The flip check's answer (flip_check_look), at a frame of the game before its added frames are counted: NG_FLIP_CHECK_RUNS
+ * runs at 12.5 ms a flip or less, and the output is 120 Hz: the core runs on 119.88 Hz from this frame on, as a start
+ * whose measure found it (40 to 120 adds two frames). The time grid and the measure of the flip rate were made on the
+ * slow measure: both start again, the grid from its first fit (grid_measure). Until then nothing changes */
+static void flip_check_take(void)
+{
+    if (g->flip_check != 1 || g->flip_check_short < NG_FLIP_CHECK_RUNS || !g->tsc_hz)
+        return;
+    g->vblank_ticks = ng_vblank_119hz(g->tsc_hz);
+    g->flip_check = 2;
+    measures_restart();
+    grid_vblank = 0, g->grid_vblank = 0; /* the grid's display frame from its first fit again (grid_measure) */
+    fit_n = 0, fit_t[0] = 0, fit_count = 0, fit_next = 0;
+}
+
+/* The output's own status, read only (the switch output_read, as it was when the core went in: the loader looks the
+ * function up only then): at the display measure (core/tests.c, first 1) and about every 20 s while the stage shows,
+ * for status.txt output_status=: the refresh the system set beside NG's measure of it. The layout is ps5-opengl's
+ * (runtime_video_report: the refresh id at +16, the full size at +0); the buffer is larger than its 48 bytes. Nothing
+ * NG decides reads it */
+typedef int32_t (*resolution_fn)(int32_t, void *);
+static uint64_t out_next;
+void output_look(uint64_t handle, int first)
+{
+    const uint64_t now = ticks();
+    if (!g->fn_resolution_status || !g->tsc_hz || (!first && now < out_next))
+        return;
+    out_next = now + g->tsc_hz * 20u;
+    uint64_t status[16];
+    volatile uint64_t *const clear = status; /* word by word: no compiler-made memset in the core */
+    for (uint32_t i = 0; i < 16; i++)
+        clear[i] = 0;
+    const int32_t rc = ((resolution_fn)g->fn_resolution_status)((int32_t)handle, status);
+    const uint32_t refresh = (uint32_t)status[2], w = (uint32_t)status[0], h = (uint32_t)(status[0] >> 32);
+    const uint32_t at = first || !g->out_reads ? 0 : 1;
+    if (g->out_reads && (uint32_t)g->out_refresh[1] != refresh)
+        g->out_changes++;
+    if (at == 0) /* the last read starts as the first */
+        g->out_rc[1] = rc, g->out_refresh[1] = refresh, g->out_w[1] = w, g->out_h[1] = h;
+    g->out_rc[at] = rc, g->out_refresh[at] = refresh, g->out_w[at] = w, g->out_h[at] = h;
+    g->out_reads++;
+}
+
 void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, uint64_t f, uint32_t now)
 {
     struct cb_head *const cb = (struct cb_head *)(uintptr_t)a;
@@ -679,7 +765,9 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
      * shows, before anything below can leave the flip out, whatever the generator (core/scene.c) */
     scene_flip(g->copy == NG_COPY_SHOWING && !unlocked);
     if (g->copy != NG_COPY_SHOWING) /* a stage that starts or comes back starts a new grid and a new measure of the rate */
-        grid_last = 0, look_count = 0, look_n = 0, look_min = 0, look_new = 1;
+        measures_restart(), check_anchor.count = 0;
+    if (handle == launch->handle) /* the game's flip mode (sceAgcDcbSetFlip's), for the flip check and status.txt */
+        g->flip_mode = (uint32_t)d;
 
     if (g->copy == NG_COPY_NONE) {
         copy_test_send(cb, words, now);
@@ -814,7 +902,9 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
      * earliest, so it is not written while it is on screen */
     const uint32_t have = ng_launch_shown_count(launch->display_want, launch->blocks);
     /* 120 Hz by what was measured (a display frame under 10 ms), not by the answer to NG's request: the output may
-     * have been 120 Hz before */
+     * have been 120 Hz before. force_120hz=2 may have put 119.88 Hz in the measure's place (core/tests.c), and the flip
+     * check (force_120hz=1) puts it there once the flips show a 120 Hz output */
+    flip_check_take();
     const int fast = g->tsc_hz && g->vblank_ticks && g->vblank_ticks * 100 < g->tsc_hz;
     const uint32_t added = show_mode == 1 && have >= 4 && fast ? 2 : 1;
     g->mode_live = show_mode + 1, g->rate_asked = show_hold - 1;
@@ -840,6 +930,7 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     if (waiting > g->queue_max)
         g->queue_max = waiting;
     rate_look();
+    output_look(handle, 0);
     grid_measure(released);
     /* The hold ran out: PACE_MAX display frames, and still more flips wait than `queue` lets (pace_full). ps5-mvfg's
      * queued-pair drop (m3b3/loop_label_inline.inc present_now, on unless his nodrop): a frame that finds more queued
@@ -860,6 +951,11 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     hdr_poll(); /* 8-bit or 10-bit buffers: for everything of this frame (core/hdr.c) */
     if (g->stay && hdr_paused())
         return; /* paused for HDR from this frame on: the game's frame as it is, the stage ends from the next (`off`) */
+    if (hdr_hold()) { /* 10-bit registered, the path not settled yet (core/hdr.c, ps5-mvfg's copy mode): the game's frame as it is */
+        text_held();
+        rate_look_drop(); /* the game's flip alone: not a flip rate of NG's added frames */
+        return;
+    }
     /* the counter's numbers (counter.c); the text layer draws them after the generator, into every frame shown */
     const int counter = overlay_shader && g->tsc_hz && NG_SW(&cfg, fps_counter);
     struct run runs[3];

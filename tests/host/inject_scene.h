@@ -116,7 +116,7 @@ static void scene_session(struct session *t, const char *stub, const char *core,
     t->s->stay = 1;
     t->s->tsc_hz = 3000000000ull; /* a display frame of the stand-in is far under 10 ms: 120 Hz */
     t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1;
-    t->s->cfg.mode = added == 2 ? 1 : 0;
+    t->s->cfg.mode = t->s->run_mode = added == 2 ? 1 : 0;
     t->s->cfg.scenes = scenes;
     t->s->cfg_set = 1;
     flip_rate = 1, rate_calls = queue_now = 0;
@@ -183,6 +183,7 @@ static void watch_session(struct session *t, const char *stub, const char *core,
     t->s->stay = 1;
     t->s->tsc_hz = 3000000000ull;
     t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = 0;
+    t->s->run_mode = 0;
     t->s->cfg_set = 1;
     flip_rate = 1, rate_calls = queue_now = 0;
     struct scene_run r = { t, l, core, (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET), 1, 1, 1.0f, 0 };

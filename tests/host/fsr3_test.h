@@ -14,9 +14,14 @@
  *   a display that is not 4K: MOTION runs in FSR3's place
  *   10-bit display buffers (core/hdr.c), his hardware path: the frames FSR3 reads and writes (B's luma, the resolve's
  *     A, B and output) with the 2_10_10_10 format, the resolve's bit 7; forced by the setting hdr=1, and found by the
- *     buffer test, while it has not decided the game's frames as they are (hdr_pending); with the UI layer's masks
- *   switched at run time (the review, as LSFG's in lsfg_test.h): to generator 0, back to 1, then the mode "40 to 120"
- *     set while paused after FSR3 started with one added frame. One generator holds work memory: the old block goes
+ *     buffer test: until the path first settled the game's frames as they are with nothing of NG's (core/hdr.c
+ *     hdr_hold), so no flip is FSR3's 'pending' one; then one dissenting answer once the path is 10-bit: the game's
+ *     frames as they are while it is pending (hdr_pending), every resolve still 10-bit; with the UI layer's masks
+ *   switched at run time (the review, as LSFG's in lsfg_test.h): to generator 0, back to 1, then two added frames
+ *     ("40 to 120", the core's run_mode put there by hand while paused) after FSR3 started with one: a state the
+ *     loader no longer makes (run_mode is the start's, and a start for 40 to 120 sizes the memory for two added frames
+ *     even while the flip check, force_120hz=1, still adds one), kept as a guard for memory sized for one added
+ *     frame. One generator holds work memory: the old block goes
  *     back only once the render thread's preps (MOTION_DRAIN flips) and the GPU are done with it, none is left at the
  *     stop, every added frame flipped was made in that flip, and FSR3 starts anew with two added frames
  * The frame rates are on (fps_counter 1): the text pass ('t', inject_text.h) runs after the resolve, into each frame
@@ -48,7 +53,9 @@ static int fsr3_ui_set; /* the next session: 1 a UI layer the loader named and u
  * byte 0, with the trial scope_cut at this value (core/scene.c; 0 = off) */
 static int fsr3_trial_set = -1;
 static int fsr3_no120;  /* the next session: the launch's answer says the screen offers no 120 Hz (common/ng_launch.h) */
-static int fsr3_hdr_set; /* the next session: 1 the setting hdr=1; 2 registered 10-bit and frames that look it */
+static int fsr3_hdr_set; /* the next session: 1 the setting hdr=1; 2 registered 10-bit and frames that look it; 3 the
+                          * same, with 24 frames that look 8-bit once the path is 10-bit (F3_DISSENT_AT) */
+#define F3_DISSENT_AT 600 /* frames after the upscaler's first report: one dissenting answer of the buffer test */
 static int fsr3_fmt_bad;   /* luma and resolve passes whose frames are not in the format their bit 7 says */
 static int fsr3_ten;       /* ... resolves with bit 7 (10-bit) */
 static uint64_t fsr3_resolve_masks;              /* the last resolve's binding 9 (the UI masks' buffer) */
@@ -182,7 +189,7 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
         mem[blocks + i] = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         l.game_buffer[i] = (uint64_t)(uintptr_t)mem[blocks + i];
         overlay_into[i] = l.game_buffer[i];
-        if (fsr3_hdr_set == 2) /* opaque 10-bit words to the buffer test: top bytes >= 0xc0, not 0xff */
+        if (fsr3_hdr_set >= 2) /* opaque 10-bit words to the buffer test: top bytes >= 0xc0, not 0xff */
             memset(mem[blocks + i], 0xc5, bytes);
     }
     gpu_mode = GPU_RIGHT, tile_fault = 0, refuse_extra = 0;
@@ -194,6 +201,7 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
     t->s->cfg.hdr = fsr3_hdr_set == 1;
     t->s->tsc_hz = mode == 1 ? 100000000000000ull : 3000000; /* "40 to 120" needs a display frame under 10 ms */
     t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.generator = 1, t->s->cfg.mode = mode;
+    t->s->run_mode = mode; /* the start's, as the loader gives it (struct ng_shared run_mode) */
     t->s->cfg.fps_counter = 1;
     t->s->cfg.fsr3_cost = fsr3_cost_set >= 0 ? fsr3_cost_set : 0;
     t->s->cfg.pan_fix = fsr3_pan_set;
@@ -235,13 +243,16 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
     strcat(want_active, gens == 2 ? "Bll" : "Bl");
     strcat(want_first, gens == 2 ? "Bll" : "Bl");
     strcat(want_idle, gens == 2 ? "ll" : "l");
-    char want_pending[64]; /* the first's, without the text: core/text.c draws none while the buffer test is undecided */
+    char want_pending[64]; /* the first's; with the text only on the 10-bit path (core/text.c draws none while the buffer
+                            * test is undecided) */
     strcpy(want_pending, want_first);
     const uint32_t passes_want = (uint32_t)strlen(want_active) - 14;
     /* the text layer: its barrier, the game's frame copied (not a letter) and the pass into each added frame, a
      * barrier, the pass into the game's frame */
     const char *const text = gens == 2 ? "BttBt" : "BtBt";
     strcat(want_active, text), strcat(want_first, text), strcat(want_idle, text);
+    if (fsr3_hdr_set == 3) /* the dissent comes on the 10-bit path: the text drawn in the pending flips too */
+        strcat(want_pending, text);
     int apply_from = -1, fsr3_flips = 0, active = 0, first = 0, idle = 0, wrong = 0, preps = 0, bad_preps = 0;
     int pending = 0, pending_wrong = 0;
     text_hdr_passes = 0, ui_checks_hdr = ui_check_fmt_bad = 0;
@@ -259,6 +270,9 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
             apply->words[NG_APPLY_DEPTH][0] = 0x22220000u;
         }
         const int menu = apply_from >= 0 && i >= apply_from + 200 && i < apply_from + 205;
+        if (fsr3_hdr_set == 3 && apply_from >= 0 && (i == apply_from + F3_DISSENT_AT || i == apply_from + F3_DISSENT_AT + 24))
+            for (int k = 0; k < 2; k++) /* 24 frames with alpha 0xff: one whole answer of 16 says 8-bit, then 10-bit again */
+                memset((void *)(uintptr_t)l.game_buffer[k], i == apply_from + F3_DISSENT_AT ? 0xff : 0xc5, bytes);
         apply->cut = apply_from >= 0 && i == apply_from + 300;
         if (fsr3_trial_set >= 0) { /* a scope: the field of view a third from this frame on */
             const float fov = apply_from >= 0 && i >= apply_from + 400 ? 0.33f : 1.0f;
@@ -371,8 +385,12 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
         /* 10-bit buffers: every frame FSR3 read and wrote in the format the resolve's bit 7 says, and bit 7 in each
          * resolve once the path is 10-bit (forced: from the first; found: three answers of the buffer test) */
         EXPECT(fsr3_fmt_bad == 0 && t->s->hdr_on == (fsr3_hdr_set != 0));
-        EXPECT(fsr3_hdr_set ? fsr3_ten == (int)fsr3_resolves - (fsr3_hdr_set == 2 ? pending * (int)gens : 0) : fsr3_ten == 0);
-        EXPECT(fsr3_hdr_set == 2 ? pending > 10 : pending == 0);
+        EXPECT(fsr3_hdr_set ? fsr3_ten == (int)fsr3_resolves : fsr3_ten == 0);
+        /* found by the test: the frames before the path settled are held whole (core/hdr.c hdr_hold, tester issue 2), so
+         * every resolve FSR3 ran is 10-bit and none falls in hdr_pending before it (before hdr_hold: more than 10 such
+         * flips). A dissenting answer once the path is 10-bit: the game's frames as they are while it is pending (FSR3's
+         * hdr_pending), the path and every resolve still 10-bit */
+        EXPECT(fsr3_hdr_set == 3 ? pending >= 16 : pending == 0);
         if (fails)
             printf("  fsr3 hdr %d: on %u why %u, format wrong %d, 10-bit resolves %d of %u, pending flips %d (generated in them %d)\n",
                    fsr3_hdr_set, t->s->hdr_on, t->s->hdr_why, fsr3_fmt_bad, fsr3_ten, fsr3_resolves, pending, pending_wrong);
@@ -451,6 +469,7 @@ static void fsr3_switch_session(struct session *t, const char *stub_path, const 
     t->s->stay = 1;
     t->s->tsc_hz = 100000000000000ull; /* a 120 Hz display: two added frames once the mode asks for them */
     t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.generator = 1, t->s->cfg.mode = 0;
+    t->s->run_mode = 0;
     t->s->cfg.fps_counter = 1;
     t->s->cfg_set = 1;
     t->s->fn_avail_direct = (uint64_t)(uintptr_t)fake_avail;
@@ -497,7 +516,8 @@ static void fsr3_switch_session(struct session *t, const char *stub_path, const 
         if (on >= 0 && i == on + 300)
             t->s->cfg.enabled = 0, t->s->cfg_set = 1;
         if (on >= 0 && i == on + 330)
-            t->s->cfg.mode = 1, t->s->cfg.enabled = 1, t->s->cfg_set = 1;
+            t->s->run_mode = 1, t->s->cfg.enabled = 1, t->s->cfg_set = 1; /* two added frames from here (by hand: a
+                                                                               * state the loader no longer makes, see the top) */
         flip_n = 0, text_n = 0, resolve_n = 0;
         const uint32_t resolves = fsr3_resolves;
         const int blends_was = blends;
@@ -599,8 +619,9 @@ static void fsr3_tests(struct session *t, const char *stub_path, const char *cor
     }
     fsr3_ui_set = 0;
     /* 10-bit display buffers (his hardware path): forced by the setting hdr=1, one and two added frames, then with the
-     * UI layer's masks; then found by the buffer test, the game's frames as they are until it has decided */
-    for (fsr3_hdr_set = 1; fsr3_hdr_set <= 2; fsr3_hdr_set++) {
+     * UI layer's masks; then found by the buffer test, the game's frames as they are until it has decided; then a
+     * dissenting answer once it has */
+    for (fsr3_hdr_set = 1; fsr3_hdr_set <= 3; fsr3_hdr_set++) {
         EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 4, 0, ~0ull, &motion_runs) > 800);
         EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 6, 1, ~0ull, &motion_runs) > 800);
         EXPECT(motion_runs == 0 && t->s->added_per_frame == 2);

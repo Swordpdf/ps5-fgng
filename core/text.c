@@ -223,6 +223,14 @@ static uint32_t kind(int showing)
     return fmt == 0x81u && (g->hdr_why == NG_HDR_FORCED_OFF || (g->hdr_why == NG_HDR_UNDECIDED && wide_frames > 20 && g->hdr_test == 0));
 }
 
+/* a frame of the game the stage showed as it is while core/hdr.c hdr_hold held it (registered 10-bit, no text drawn):
+ * it counts for the wait in kind() as a frame kind() saw, so the text comes as many frames after the start as before
+ * the hold */
+void text_held(void)
+{
+    wide_frames++;
+}
+
 /* the reasons for a banner that are true now, a bit each */
 static uint32_t reasons(int running, const struct ng_apply *a)
 {
@@ -240,7 +248,13 @@ static uint32_t reasons(int running, const struct ng_apply *a)
         w |= 1u << NG_BANNER_LSFG; /* MOTION in its place (core/show.c gen_pick) */
     else if (a->magic != NG_APPLY_MAGIC && generator != 2)
         w |= 1u << NG_BANNER_NO_MOTION; /* LSFG needs no hook into the game's upscaler */
-    if (ng_mode_asks_120hz(NG_SW(&cfg, mode)) && mode_run() == 0) /* the screen's answer, or the display measured */
+    /* the screen's answer, or the display measured; not while a "no" waits for a display measure that will still come and
+     * may find 120 Hz (common/ng_launch.h ng_mode_run_waits, common/ng_inject.h ng_display_measure_gone: the loader's
+     * notification waits for it by the same rule) */
+    const int video = g->fn_wait_vblank && g->fn_set_flip_rate && g->fn_flip_status;
+    const int waits = !g->vblank_measured && !ng_display_measure_gone(g->copy, video) &&
+                      ng_mode_run_waits(g->run_mode, launch, g->run_force, g->run_limit_back <= 0);
+    if (ng_mode_asks_120hz(g->run_mode) && mode_run() == 0 && !waits)
         w |= 1u << NG_BANNER_NO_120HZ;
     if (g->copy == NG_COPY_REFUSED)
         w |= 1u << NG_BANNER_REFUSED;

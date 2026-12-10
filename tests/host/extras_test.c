@@ -947,6 +947,16 @@ static void test_console(void)
 }
 
 /* the screen between starts and the mode a start runs (loader/screen.c) */
+/* the core's display measure in a status run: ms as ticks of a 1 GHz clock, and the frame the core runs on */
+static void seen_ms(struct ng_screen_run *s, double ms, double wait0, double wait1)
+{
+    s->seen.tsc_hz = 1000000000ull;
+    s->seen.measured = (uint64_t)(ms * 1e6 + 0.5);
+    s->seen.wait[0] = (uint64_t)(wait0 * 1e6 + 0.5), s->seen.wait[1] = (uint64_t)(wait1 * 1e6 + 0.5);
+    s->seen.wait_rc = 0;
+    s->display_ms = ms;
+}
+
 static void test_screen(void)
 {
     char line[1024];
@@ -1018,13 +1028,13 @@ static void test_screen(void)
     l = answered(1, -2000, 0);
     s = (struct ng_screen_run){ .mode = 1, .known = NG_SCREEN_UNKNOWN, .launch = 1, .unlock = 1, .l = &l };
     EXPECT(ng_screen_mode(&s) == 1);
-    s.display_ms = 8.33;
+    seen_ms(&s, 8.33, 8.33, 8.33);
     EXPECT(ng_screen_mode(&s) == 1);
-    s.display_ms = 10.0; /* 10 ms or more: the core's test (core/core.h mode_run, vblank_ticks * 100 >= tsc_hz) */
+    seen_ms(&s, 10.0, 10.0, 10.0); /* 10 ms or more: the core's test (core/core.h mode_run, vblank_ticks * 100 >= tsc_hz) */
     EXPECT(ng_screen_mode(&s) == 0);
-    s.display_ms = 9.99;
+    seen_ms(&s, 9.99, 9.99, 9.99);
     EXPECT(ng_screen_mode(&s) == 1);
-    s.display_ms = 16.68;
+    seen_ms(&s, 16.68, 16.68, 16.68);
     EXPECT(ng_screen_mode(&s) == 0 && ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "not answered") &&
            strstr(line, "the display measures 16.68 ms a frame: the core shows as 30 to 60"));
     /* 6. 30 to 60 and Unlocked are never changed; no launch of NG's: the setting */
@@ -1042,6 +1052,229 @@ static void test_screen(void)
     EXPECT(ng_screen_read(file) == 0);
     /* too small a buffer: nothing */
     EXPECT(ng_screen_status(line, 40, &s) == 0);
+
+    /* 7. the display measure as the core reads it: ticks, decided by common/ng_launch.h alone (ng_screen_measured) */
+    s = (struct ng_screen_run){ .mode = 1, .known = NG_SCREEN_UNKNOWN, .launch = 1, .unlock = 1, .l = &l };
+    EXPECT(ng_screen_measured(&s) == -1);
+    seen_ms(&s, 8.342, 8.34, 8.344);
+    EXPECT(ng_screen_measured(&s) == 1);
+    seen_ms(&s, 8.342, 0.0, 16.683);
+    EXPECT(ng_screen_measured(&s) == -1);
+    seen_ms(&s, 16.683, 16.68, 16.686);
+    EXPECT(ng_screen_measured(&s) == 0);
+    seen_ms(&s, 8.342, 8.34, 8.344);
+    s.seen.wait_rc = (int32_t)0x80290001;
+    EXPECT(ng_screen_measured(&s) == -1);
+    /* 8. the system said no at a start made for 40 to 120, the frame limit stayed lifted, force_120hz=1: the notification
+     * waits for the display measure (-1); a display that measures 120 Hz (both waits answered, each 120 Hz) runs the mode
+     * as set, the status says why, and the screen is kept as one with 120 Hz for the next start (ps5-mvfg decides by the
+     * measure, never by ConfigureOutput's answer) */
+    unlink(file);
+    l = answered(1, 0, -1);
+    s = (struct ng_screen_run){ .mode = 1, .by_preset = 1, .known = NG_SCREEN_UNKNOWN, .launch = 1, .unlock = 1, .l = &l,
+                                .force = 1 };
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_note(line, sizeof line, &s) == -1);
+    EXPECT(ng_mode_run_waits(s.mode, &l, s.force, s.limit_back <= 0)); /* loader/main.c: the "no" is not kept yet */
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=30 to 60 so far: the system said no; the display measure decides"));
+    seen_ms(&s, 8.342, 8.34, 8.344);
+    EXPECT(ng_screen_mode(&s) == 1 && ng_screen_note(line, sizeof line, &s) == 0);
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 &&
+           strstr(line, "mode_run=1 (40 to 120): as set (the preset's); the system said no (offered 0, answer 0xffffffff), but "
+                        "the display measures 8.34 ms a frame: the output is 120 Hz\n"));
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=120 Hz by the measure: the system said no, the display measures 120 Hz with both "
+                        "waits answered and each 120 Hz (force_120hz=1") &&
+           strstr(line, "; system: offered 0, request answer 0xffffffff; display: measured 8.342 ms (waits 8.340 and 8.344 ms): "
+                        "120 Hz; flip check: not timed; HDR off; force_120hz=1; frames added to each frame of the game: none "
+                        "yet\n"));
+    EXPECT(ng_screen_keep_measured(file, &s) == 1 && ng_screen_read(file) == 1);
+    s.known = 1;
+    EXPECT(ng_screen_keep_measured(file, &s) == 0);
+    s.known = NG_SCREEN_UNKNOWN;
+    /* force_120hz=0: the rule from before the switch: the "no" stands whatever the measure, nothing waits for it, and
+     * the "no" is kept at the launch */
+    s.force = 0;
+    EXPECT(ng_screen_mode(&s) == 0 && !ng_mode_run_waits(s.mode, &l, s.force, 1) && ng_screen_note(line, sizeof line, &s) == 1 &&
+           !strcmp(line, "40 to 120 FPS needs a 120 Hz screen, and this one offers none: the game runs at 30 to 60 FPS."));
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=30 to 60: the system said no (force_120hz=0: no display measure overrules it)"));
+    s.force = 1;
+    /* one wait refused and back at once, the other a full 60 Hz frame: an average of 8.34 ms that is no 120 Hz. The "no"
+     * stands (30 to 60), the notification goes, and the "no" is kept */
+    unlink(file);
+    seen_ms(&s, 8.342, 0.0, 16.683);
+    EXPECT(ng_screen_measured(&s) == -1 && ng_screen_mode(&s) == 0 && ng_screen_note(line, sizeof line, &s) == 1 &&
+           ng_screen_keep_measured(file, &s) == 1 && ng_screen_read(file) == 0);
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=30 to 60: the system said no, and the display measure does not overrule it"));
+    unlink(file);
+    seen_ms(&s, 8.342, 8.34, 8.344);
+    s.seen.wait_rc = (int32_t)0x80290001; /* a wait refused */
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_keep_measured(file, &s) == 1 && ng_screen_read(file) == 0);
+    /* the same with the display measured slow: 30 to 60, the notification goes then, the screen stays as the answer */
+    seen_ms(&s, 16.683, 16.68, 16.686);
+    s.known = 0;
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_note(line, sizeof line, &s) == 1 && ng_screen_keep_measured(file, &s) == 0 &&
+           !strcmp(line, "40 to 120 FPS needs a 120 Hz screen, and this one offers none: the game runs at 30 to 60 FPS."));
+    s.known = NG_SCREEN_UNKNOWN;
+    /* no measure will come (loader/main.c screen_wait_end): the held notification goes as the answer says */
+    seen_ms(&s, 0.0, 0.0, 0.0);
+    EXPECT(ng_screen_note(line, sizeof line, &s) == -1);
+    s.no_measure = 1;
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_note(line, sizeof line, &s) == 1 &&
+           !strcmp(line, "40 to 120 FPS needs a 120 Hz screen, and this one offers none: the game runs at 30 to 60 FPS."));
+    s.no_measure = 0;
+    seen_ms(&s, 16.683, 16.68, 16.686);
+    /* the request refused: the notification says so (it said "offers none" before) */
+    l = answered(1, 1, (int32_t)0x8029000b);
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_note(line, sizeof line, &s) == 1 &&
+           !strcmp(line, "40 to 120 FPS: the system refused 120 Hz output (0x8029000b), so the game runs at 30 to 60 FPS."));
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=30 to 60: the system said no, and the display measure does not overrule it") &&
+           strstr(line, "; system: offered 0x1, request answer 0x8029000b; display: measured 16.683 ms"));
+    /* the question failed: an error code counts as none; the system's part of the line shows the code */
+    l = answered(1, 0, -1);
+    l.hz_supported = (int32_t)0x80290005;
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "; system: offered 0x80290005, request answer 0xffffffff;"));
+    l = answered(1, 1, (int32_t)0x8029000b);
+    /* limit_back put the frame limit back: a 120 Hz measure does not bring the mode back (the game is held at 30); the line
+     * goes by what the loader did, not by the switch */
+    s.limit_back = 1;
+    seen_ms(&s, 8.342, 8.34, 8.344);
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=30 to 60: the system said no, and limit_back put the game's frame limit back"));
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "the game's frame limit is back"));
+    EXPECT(!ng_mode_run_waits(s.mode, &l, s.force, s.limit_back <= 0));
+    /* limit_back=1 that could not put it back (-1): the frame limit stays lifted, so the 120 Hz measure gives the mode */
+    s.limit_back = -1;
+    EXPECT(ng_screen_mode(&s) == 1);
+    /* force_120hz=2 with the frame limit put back: 30 to 60 all the same, as the loader's frame limit says */
+    s.limit_back = 1, s.force = 2;
+    EXPECT(ng_screen_mode(&s) == 0);
+    s.limit_back = 0, s.force = 0;
+    /* 9. a start made for 30 to 60 (no 120 Hz at the last start) whose answer is "yes" now: the notification says the next
+     * start gets the mode (it said "this one offers none" before) */
+    l = answered(2, 1, -1);
+    s = (struct ng_screen_run){ .mode = 1, .by_preset = 1, .known = 0, .launch = 0, .l = &l, .force = 1 };
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_note(line, sizeof line, &s) == 1 &&
+           !strcmp(line, "This screen had no 120 Hz at the last start: 30 to 60 FPS now. It offers 120 Hz now: 40 to 120 FPS "
+                         "from the next start."));
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=30 to 60: the start was made for 30 to 60 (no 120 Hz at the last start: "
+                        "state/screen.txt); system: offered 0x1, not requested (no 120 Hz at the last start)"));
+    /* a 120 Hz measure there: still 30 to 60 at this start (frame limit not lifted), and nothing says the next start
+     * changes: only the system's answer is kept at such a start */
+    l = answered(2, 0, -1);
+    seen_ms(&s, 8.342, 8.34, 8.344);
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_status(line, sizeof line, &s) > 0 && !strstr(line, "It offers 120 Hz now"));
+    /* 10. the tester's case: granted, the display measured slow (a VRR screen idling). The mode stays as set (as before),
+     * the status says the two disagree and what force_120hz=1 does; with it on, the flips are timed, and once they show
+     * 120 Hz the core runs on 119.88 Hz (two added frames) */
+    l = answered(1, 1, 0);
+    s = (struct ng_screen_run){ .mode = 1, .by_preset = 1, .known = 1, .launch = 1, .unlock = 1, .l = &l };
+    seen_ms(&s, 20.873, 20.87, 20.876);
+    s.seen.hdr = 1, s.seen.mode_live = 2, s.seen.added = 1, s.seen.output_read = 1;
+    EXPECT(ng_screen_mode(&s) == 1 && ng_screen_note(line, sizeof line, &s) == 0);
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "mode_run=1 (40 to 120): as set (the preset's)\n"));
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=DISAGREE: the system granted 120 Hz, but the display measures 20.87 ms a frame, so "
+                        "40 to 120 adds 1 frame to each frame of the game, not 2; about 20.9 ms is a screen with VRR at its "
+                        "lowest rate while nothing flips; force_120hz=1 times the flips while the game's ask for the next "
+                        "vblank and takes 120 Hz from runs at 12.5 ms a flip or less, which no 60 Hz output shows; system: "
+                        "offered 0x1, request answer 0; display: measured 20.873 ms (waits 20.870 and 20.876 ms): not 120 Hz; "
+                        "flip check: not timed; HDR on (10-bit); force_120hz=0; frames added to each frame of the game: 1 "
+                        "(2x)\n") &&
+           strstr(line, "output_status=not read yet (at the display measure, then about every 20 s)\n"));
+    /* an output at 60 Hz in spite of the grant (16.68 ms): said so, and no switch is offered for it */
+    seen_ms(&s, 16.683, 16.68, 16.686);
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "16.68 ms a frame, so 40 to 120 adds 1 frame to each frame of the game, not 2; a frame of about 16.68 ms "
+                        "is an output at 60 Hz in spite of the grant; system:") &&
+           !strstr(line, "force_120hz=1 times"));
+    /* 60 to 120: no claim that the added frames differ */
+    s.mode = 2, s.launch = 2;
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "so the time grid and Anti-Lag run on that frame (60 to 120 adds 1 frame either way)"));
+    s.mode = 1, s.launch = 1;
+    seen_ms(&s, 20.873, 20.87, 20.876);
+    /* force_120hz=1, the flips timed: none yet, then runs that are not 120 Hz, then 120 Hz shown */
+    s.force = 1, s.seen.flip_check = 1, s.seen.flip_mode = NG_FLIP_MODE_VSYNC;
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "while nothing flips; the flips are timed (force_120hz=1): no run timed yet; system:") &&
+           strstr(line, "; flip check: timing: 0 runs of two flips or more, 0 at 12.5 ms a flip or less, the shortest 0.000 ms; "
+                        "the game's flip mode 1 (at the next vblank);"));
+    s.seen.flip_mode = 2; /* the game's flips not at the next vblank: no run is timed, and the line says so */
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 && strstr(line, "the game's flip mode 2 (not at the next vblank: no run is timed)"));
+    s.seen.flip_mode = NG_FLIP_MODE_VSYNC;
+    s.seen.flip_runs = 40, s.seen.flip_short = 1, s.seen.flip_min = 8342000;
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "; the flips are timed (force_120hz=1): 40 runs so far, the shortest 8.34 ms a flip, 1 of them at 12.5 "
+                        "ms or less (120 Hz is taken at 2); system:"));
+    s.display_ms = 8.342, s.seen.flip_check = 2, s.seen.flip_runs = 41, s.seen.flip_short = 2, s.seen.added = 2,
+    s.seen.out_reads = 3, s.seen.out_changes = 1;
+    s.seen.out_refresh[0] = 13, s.seen.out_refresh[1] = 3, s.seen.out_w[0] = s.seen.out_w[1] = 3840,
+    s.seen.out_h[0] = s.seen.out_h[1] = 2160;
+    EXPECT(ng_screen_mode(&s) == 1 && ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=120 Hz: granted by the system and shown by the flips (force_120hz=1: 2 runs at 12.5 ms "
+                        "a flip or less, the shortest 8.34 ms); the bare vblanks of the measure came 20.87 ms apart (a screen "
+                        "with VRR at its lowest rate while nothing flips); ") &&
+           strstr(line, "(waits 20.870 and 20.876 ms): not 120 Hz; run on 8.342 ms (119.88 Hz) from the flips; flip check: "
+                        "120 Hz shown: 41 runs of two flips or more, 2 at 12.5 ms a flip or less, the shortest 8.342 ms; the "
+                        "game's flip mode 1 (at the next vblank); HDR on (10-bit); force_120hz=1; frames added to each frame "
+                        "of the game: 2 (3x)\n") &&
+           strstr(line, "output_status=at the display measure: answer 0 refresh id 13 3840x2160; last: answer 0 refresh id 3 "
+                        "3840x2160; reads 3, refresh changed 1 times"));
+    /* the proven case: granted, measured 8.34 ms: no flip check, the line says so */
+    seen_ms(&s, 8.342, 8.34, 8.344);
+    s.seen.flip_check = 0;
+    EXPECT(ng_screen_mode(&s) == 1 && ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=120 Hz: granted by the system and measured; ") && strstr(line, "flip check: not timed;"));
+    /* force_120hz=2 on the same start: the display taken as 119.88 Hz at the measure */
+    seen_ms(&s, 20.873, 20.87, 20.876);
+    s.force = 2, s.seen.flip_check = 0, s.seen.forced = 1;
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=as set, the display taken as 119.88 Hz by force_120hz=2: the measure said 20.87 ms a "
+                        "frame; ") &&
+           strstr(line, "not 120 Hz; run on 8.342 ms (119.88 Hz) by force_120hz=2; flip check: not timed;"));
+    s.seen.output_read = 0;
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 && strstr(line, "output_status=not read (output_read=0)\n"));
+    s.seen.output_read = -1;
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_status=not read: output_read was 0 when NG went into the game, or "
+                        "sceVideoOutGetResolutionStatus was not found\n"));
+    EXPECT(ng_screen_output(line, 60, &s) == 0);
+    /* 11. force_120hz=2: a "no" kept from the last start does not count at the launch, a refusal does not lower the mode */
+    EXPECT(ng_screen_launch_known(0, 2) == NG_SCREEN_UNKNOWN && ng_screen_launch_known(0, 1) == 0 &&
+           ng_screen_launch_known(1, 2) == 1 && ng_screen_launch_known(NG_SCREEN_UNKNOWN, 2) == NG_SCREEN_UNKNOWN);
+    EXPECT(ng_mode_launch(1, ng_screen_launch_known(0, 2)) == 1 && ng_mode_launch(1, ng_screen_launch_known(0, 0)) == 0);
+    l = answered(1, 1, (int32_t)0x8029000b);
+    s = (struct ng_screen_run){ .mode = 1, .by_preset = 0, .known = 0, .launch = 1, .unlock = 1, .l = &l, .force = 2 };
+    seen_ms(&s, 16.683, 16.68, 16.686);
+    EXPECT(ng_screen_mode(&s) == 1 && ng_screen_note(line, sizeof line, &s) == 0 && ng_screen_status(line, sizeof line, &s) > 0 &&
+           strstr(line, "mode_run=1 (40 to 120): as set (set in settings.txt or the game's menu); forced by force_120hz=2, "
+                        "whatever the system and the display measure say\n"));
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=as set, forced by force_120hz=2 (the system's answer not 120 Hz)"));
+    /* force_120hz=2 where the start runs its mode without it (no answer, the display not measured yet): no "forced" */
+    l = answered(1, 1, -1);
+    l.hz_asked = 0;
+    seen_ms(&s, 0.0, 0.0, 0.0);
+    EXPECT(ng_screen_mode(&s) == 1 && ng_screen_status(line, sizeof line, &s) > 0 && !strstr(line, "forced by force_120hz") &&
+           strstr(line, "mode_run=1 (40 to 120): as set (set in settings.txt or the game's menu)\n"));
+    /* no answer, measured slow, force 2: forced; at 0: 30 to 60, said so */
+    seen_ms(&s, 16.683, 16.68, 16.686);
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=as set, forced by force_120hz=2 (the system's answer not 120 Hz)"));
+    s.force = 0;
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=30 to 60: no answer from the system, and the display measures a frame of 10 ms or more"));
+    s.force = 2;
+    l = answered(1, 1, (int32_t)0x8029000b);
+    /* no launch of NG's: said so */
+    s.launch = -1;
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 && strstr(line, "output_decision=no launch of NG's at this start"));
     unlink(file);
 }
 

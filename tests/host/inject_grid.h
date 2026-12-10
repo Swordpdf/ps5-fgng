@@ -57,6 +57,7 @@ static void grid_start(struct session *t, const char *stub, const char *core, st
     t->s->tsc_hz = 1000000000ull;
     t->s->fn_usleep = (uint64_t)(uintptr_t)fake_usleep;
     t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = mode, t->s->cfg.pace_grid = grid;
+    t->s->run_mode = mode;
     t->s->cfg_set = 1;
     flip_rate = 1, rate_calls = queue_now = 0;
     *r = (struct scene_run){ t, l, core, (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET), 1, 1, 1.0f, 0 };
@@ -225,16 +226,21 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         for (int i = 0; i < 40; i++)
             grid_step(&r, 15000000);
         EXPECT(t->s->rate_asked == 0 && t->s->mode_live == 2 && t->s->rate_other == other0 && t->s->rate_again_calls == 0);
+        int other = -1; /* status.txt mode_live= (common/ng_inject.h ng_rate_live): NG's rate, as asked */
+        EXPECT(ng_rate_live(t->s, &other) == 0 && other == 0);
         fake_set_flip_rate(2, 1); /* the game's own call */
         for (int i = 0; i < 40; i++)
             grid_step(&r, 15000000);
         EXPECT(flip_rate == 1 && t->s->rate_found == 1 && t->s->rate_other > 0 && t->s->rate_checked > checked0);
+        /* tester issue 7: mode_live= shows the rate found (20 to 60 in 40 to 120 at 120 Hz), said not to be NG's */
+        EXPECT(ng_rate_live(t->s, &other) == 1 && other == 1 && t->s->added_per_frame == 2);
         t->s->cfg.rate_again = 1;
         grid_step(&r, 15000000);
         EXPECT(flip_rate == 0 && t->s->rate_again_calls == 1 && t->s->rate_again_rc == 0);
         for (int i = 0; i < 40; i++)
             grid_step(&r, 15000000);
         EXPECT(flip_rate == 0 && t->s->rate_found == 0 && t->s->rate_again_calls == 41);
+        EXPECT(ng_rate_live(t->s, &other) == 0 && other == 0);
         if (fails)
             printf("  rate: asked %u found %d checked %u other %u again %u\n", t->s->rate_asked, t->s->rate_found,
                    t->s->rate_checked, t->s->rate_other, t->s->rate_again_calls);
@@ -317,6 +323,26 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         printf("  grid with a late fit: release to its flip %.1f ms the hold alone, %.1f ms with no fit, %.1f ms on the grid "
                "after it, %llu starved\n", before, none, after, (unsigned long long)sim_starved);
         grid_stop(t, core);
+    }
+
+    /* 8. registered 10-bit, 10-bit frames (core/hdr.c hdr_hold): until the path settled, the game's flips alone, at the
+     * grid's pace (three display frames each at 40 to 120). They are left out of the measure of the flip rate: no rate
+     * other than NG's is found (status.txt mode_live= and flip_rate_live=, tester issue 7's readings) */
+    {
+        const uint64_t attr4 = l->attribute[4];
+        scene_fill = 0xc5; /* opaque 10-bit words to the buffer test: top bytes >= 0xc0, not 0xff */
+        l->attribute[4] = 0x8100000022000000ull;
+        grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 15000000, 0);
+        for (int i = 0; i < 100; i++)
+            grid_step(&r, 15000000);
+        EXPECT(t->s->hdr_on == 1 && t->s->hdr_held >= 47 && t->s->hdr_held <= 49 && t->s->rate_other == 0 &&
+               t->s->rate_checked >= 4 && t->s->rate_found == 0 && t->s->added_per_frame == 2);
+        if (fails)
+            printf("  grid, 10-bit: on %u held %u rate found %d checked %u other %u added %u\n", t->s->hdr_on, t->s->hdr_held,
+                   t->s->rate_found, t->s->rate_checked, t->s->rate_other, t->s->added_per_frame);
+        grid_stop(t, core);
+        l->attribute[4] = attr4;
+        scene_fill = -1;
     }
     l->blocks = blocks, l->display_want = want;
 }

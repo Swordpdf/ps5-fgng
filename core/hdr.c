@@ -27,9 +27,11 @@
  *     the path changes (a black or a white screen says nothing).
  * Stricter than his where NG can afford it: only the 0x81 registration lets the test decide (he also let it decide
  * with nothing registered; NG's buffers ride on a registration, so there always is one). Until the test has agreed
- * three times, and in every case it is unsure, NG does what it does with 8-bit buffers. His copy mode for a format the
- * passes cannot read is NG's stage refusing such a registration: the game's own frames are shown (core/show.c
- * display_fits).
+ * three times, and in every case it is unsure, the path stays 8-bit. Before the first answer that agrees with the
+ * path (in the core's life, or since a change of the setting hdr) the stage shows the game's own frames on a 0x81
+ * registration (hdr_hold, his copy mode until the test has answered: mvfg.inc g_fg_copy = !g_fg_hdr_voted), for
+ * HOLD_MAX frames at most; otherwise NG does what it does with 8-bit buffers. His copy mode for a format the passes cannot read is
+ * NG's stage refusing such a registration: the game's own frames are shown (core/show.c display_fits).
  *
  * His pause (mvfg.inc mvfg_check_reg_format, fg_wanted in his loop): while either of these holds, the stage pauses as
  * with `enabled` 0 (core/show.c), the game's own frames are shown, and it comes back by itself once neither does:
@@ -61,12 +63,14 @@ enum { V_RESOLVE, V_SHARPEN, V_OVERLAY, V_COUNT };
 #define PER_FRAME 256u
 #define VOTES     3u    /* answers in a row that must agree before the path changes (and before the veto pauses) */
 #define SETTLE_S  2u    /* seconds after a registration before the answer counts as how NG's buffers were registered */
+#define HOLD_MAX  256u  /* frames of the game hdr_hold waits for a settled answer at most (16 answers of the test) */
 
 static uint32_t state; /* 0 = not looked at, 1 = the variants are usable, 2 = not usable here */
 static uint32_t code_off[V_COUNT];
 static uint32_t on, votes, sampled, high, full; /* high: top bytes >= 0xc0; full: top bytes 0xff */
 static uint32_t found;                          /* the test's path before usable(): what the game's frames are */
-static uint32_t voted;                          /* the path has had a definite answer (or the setting forced it) */
+static uint32_t settled;                        /* a definite answer agreed with the path (or 8-bit registered): hdr_hold */
+static uint32_t hold_frames;                    /* frames hdr_hold held for the settled answer it waits for */
 static uint32_t veto_votes;                     /* 10-bit answers in a row on an 8-bit registration */
 static uint32_t eight_votes;                    /* 8-bit answers in a row on this 0x81 registration (up to VOTES) */
 static int32_t reg_on = -1;                     /* the settled answer for the last registration; -1 = not yet */
@@ -174,29 +178,29 @@ static void poll(int showing)
     }
     if (want != want_before) { /* the setting changed: what the path settles on from now is learnt anew, from the test */
         want_before = want;
-        reg_on = -1, voted = 0;
+        reg_on = -1, settled = 0, hold_frames = 0;
     }
     int tested = 0;
     if (want == 1 || want == 2) {
         on = want == 1;
         why = on ? NG_HDR_FORCED_ON : NG_HDR_FORCED_OFF;
-        votes = 0, veto_votes = 0, voted = 1, reg_on = -1;
+        votes = 0, veto_votes = 0, reg_on = -1;
     } else if (kind == 0x81u) {
         tested = 1, veto_votes = 0;
         const int d = buffer_test();
         if (d != -2) {
             g->hdr_test = d < 0 ? NG_HDR_TEST_UNSURE : (uint32_t)d;
             eight_votes = d != 0 ? 0 : eight_votes < VOTES ? eight_votes + 1 : eight_votes;
-            voted |= d >= 0;
             if (d < 0 || (uint32_t)d == on)
                 votes = 0;
             else if (++votes >= VOTES)
                 on = (uint32_t)d, votes = 0;
+            settled |= d >= 0 && (uint32_t)d == on; /* a definite answer the path agrees with: not "cannot tell" */
         }
         why = on ? NG_HDR_TESTED : NG_HDR_UNDECIDED;
     } else if (kind == 0x80u) {
         /* never 10-bit; the test only for the veto (his: 8-bit registered, the detector asked all the same) */
-        tested = 1, on = 0, votes = 0, voted = 1, eight_votes = 0;
+        tested = 1, on = 0, votes = 0, settled = 1, eight_votes = 0;
         const int d = buffer_test();
         if (d != -2) {
             g->hdr_test = d < 0 ? NG_HDR_TEST_UNSURE : (uint32_t)d;
@@ -212,8 +216,11 @@ static void poll(int showing)
         g->hdr_test = NG_HDR_TEST_NONE;
     }
     found = on;
-    /* his mvfg_check_reg_format: learnt from a settled answer only, a new registration at least SETTLE_S old */
-    if (!want && reg_on < 0 && voted && !votes &&
+    /* his mvfg_check_reg_format: learnt from a settled answer only, a new registration at least SETTLE_S old. Settled:
+     * a definite answer has agreed with the path, and no change is pending. His g_fg_hdr_voted && !g_fg_hdr_votes also
+     * takes a "cannot tell" right after a dissenting answer (votes back to 0): over 10-bit frames whose second answer
+     * cannot tell, the 8-bit path then, and a pause (NG_HDR_CHANGED) once the path is 10-bit */
+    if (!want && reg_on < 0 && settled && !votes &&
         (!reg_change_at || (g->tsc_hz && ticks() - reg_change_at > SETTLE_S * g->tsc_hz)))
         reg_on = (int32_t)found;
     pause = want ? 0 : veto_votes >= VOTES ? NG_HDR_VETO : reg_on >= 0 && (uint32_t)reg_on != found ? NG_HDR_CHANGED : 0;
@@ -254,6 +261,37 @@ int hdr_paused(void)
 int hdr_pending(void)
 {
     return !NG_SW(&cfg, hdr) && votes > 0;
+}
+
+/* ps5-mvfg's copy mode (mvfg.inc g_fg_copy = !g_fg_hdr_voted: "until the detector says something definite, generation
+ * stays in copy mode - a guess here writes garbage into our display buffers"): 1 = core/show.c shows this frame of the
+ * game as it is, nothing of NG's written for it. While the buffers are registered 10-bit (0x81), the setting hdr is 0,
+ * the path is 8-bit and no definite answer of the buffer test has agreed with the path yet (poll: an answer "cannot
+ * tell", or one for 10-bit still short of VOTES, settles nothing). NG's passes would read 10-bit words as bytes
+ * meanwhile: the likely cause of the yellow flash for 1.2 to 1.6 s at the start of frame generation with HDR on (tester
+ * issue 2). His detector reads its 4096 pixels at once, at each poll of his worker (about 0.5 s); his copy mode ends at
+ * its first definite answer, and his MOTION then runs 8-bit until the path changes (two polls more over 10-bit frames).
+ * NG holds until the path agrees with an answer, as his FSR3 and LSFG show real frames only while votes are pending,
+ * "~1 s at a start" (lsfg_hdr.inc `pending`; NG's FSR3 by hdr_pending): 16 frames of the game over 8-bit frames, 48 over
+ * 10-bit ones. His copy mode still flips copies of the real frame into his generated slots, so his flips keep their
+ * cadence; a frame NG holds is the game's flip alone (core/show.c leaves it out of the measure of the flip rate). Once
+ * settled it does not hold again for a dissenting answer, nor for a new registration (his copy mode neither; a 0x80
+ * registration settles it too, as it sets his vote): only after a change of the setting, which is learnt anew (poll),
+ * and then only while the path is 8-bit (a path left 10-bit by hdr=1 runs on, as his forced switch leaves his vote).
+ * The text layer draws nothing into such frames (core/text.c kind: 10-bit registered and not taken as 10-bit, no 8-bit
+ * answer); they count for its wait all the same (text_held). His copy mode has no end but an answer; NG's ends after
+ * HOLD_MAX frames of the game, so a picture the test never settles does not keep frame generation off: then the 8-bit
+ * path as before (struct ng_shared hdr_held_out). Called after hdr_poll, in the frames the stage shows */
+int hdr_hold(void)
+{
+    if (NG_SW(&cfg, hdr) || (uint32_t)(launch->attribute[4] >> 56) != 0x81u || on || settled || hold_frames > HOLD_MAX)
+        return 0;
+    if (++hold_frames > HOLD_MAX) {
+        g->hdr_held_out++;
+        return 0;
+    }
+    g->hdr_held++;
+    return 1;
 }
 
 /* the game's frames are 10-bit, or may be: what keeps a generator with no 10-bit path (LSFG; core/show.c gen_pick)

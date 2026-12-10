@@ -19,7 +19,10 @@
  *   switched at run time (the review): to generator 0 in a gap (LSFG's first frames again) while the GPU is late, back
  *   to 2, then 10-bit frames (hdr = 1): one generator holds work memory, the old block goes back only once nothing of
  *   it is in flight, no block is left at the stop, and every added frame flipped was made in that flip
- *   the mode "40 to 120" set while paused, after LSFG started with one added frame: it starts anew with two
+ *   two added frames from a resume ("40 to 120", the core's run_mode put there by hand while paused), after LSFG
+ *   started with one added frame: it starts anew with two. A state the loader no longer makes (run_mode is the
+ *   start's, and a start for 40 to 120 sizes LSFG for two added frames even while the flip check, force_120hz=1, still
+ *   adds one), kept as a guard for memory and tables sized for one added frame
  * In every session: the text layer draws into LSFG's added frames and the game's, and no generator reads NG's text.
  */
 #include <sys/stat.h>
@@ -353,6 +356,7 @@ static void lsfg_run(struct session *t, const char *stub_path, const char *core_
     t->s->stay = 1;
     t->s->tsc_hz = c->mode == 1 || c->fast ? 100000000000000ull : 3000000;
     t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = c->mode;
+    t->s->run_mode = c->mode;
     t->s->cfg.generator = c->generator, t->s->cfg.lsfg_perf = c->perf, t->s->cfg.lsfg_flow = 0;
     t->s->cfg.fps_counter = 1, t->s->cfg.intro = 0; /* the rates: the text layer draws each flip */
     t->s->cfg.hdr = lt_hdr;
@@ -657,14 +661,14 @@ static void lt_script_ten(struct session *t, int i, int on, int *index)
         lt_gen_ten_after = t->s->lsfg_generated;
 }
 
-/* the mode "40 to 120" set while paused, LSFG having started with one added frame on a 120 Hz display */
+/* two added frames from a resume (run_mode 1 by hand, see the top), LSFG having started with one on a 120 Hz display */
 static void lt_script_mode(struct session *t, int i, int on, int *index)
 {
     (void)index;
     if (on >= 0 && i == on + 30)
         t->s->cfg.enabled = 0, t->s->cfg_set = 1;
     if (on >= 0 && i == on + 60)
-        t->s->cfg.mode = 1, t->s->cfg.enabled = 1, t->s->cfg_set = 1;
+        t->s->run_mode = 1, t->s->cfg.enabled = 1, t->s->cfg_set = 1; /* by hand: a state the loader no longer makes (the top) */
 }
 
 static void lsfg_tests(struct session *t, const char *stub_path, const char *core_path)
@@ -759,7 +763,7 @@ static void lsfg_tests(struct session *t, const char *stub_path, const char *cor
         printf("  lsfg switch: stale %d leaks %d late drop %d early motion drop %d warm %d flips %d warps %d\n", r.stale,
                r.leaks, r.gpu_late_drop, r.motion_early_drop, r.warm, r.lsfg_flips, r.warps);
     lt_silent_from = lt_silent_to = lt_back_at = -1;
-    /* the mode "40 to 120" while paused: LSFG starts anew with two added frames (review: before, only the mix) */
+    /* two added frames from a resume: LSFG starts anew with two (review: before, only the mix) */
     const struct lt_case md = { lt_ngp, 0, 1920, 1080, 6, 0, 1, 1, 2, ~0ull, 400, lt_script_mode };
     lsfg_opens = 0;
     lsfg_run(t, stub_path, core_path, &md, &r);

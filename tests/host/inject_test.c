@@ -933,8 +933,11 @@ static void chain_to(uint32_t *w, const uint32_t *to, uint32_t words)
  * the game's frames hold 10-bit words (or 8-bit pixels with alpha 0xff: `ten` 0), the setting hdr is `hdr` and
  * becomes 2 (always 8-bit) at frame 2200. The upscaler's blob reports from frame 600 on, so MOTION runs from then.
  * The game switching its HDR without registering again: `ten` HDR_TEN_DIP, 10-bit frames but 8-bit ones in frames
- * 1200..1699; HDR_TEN_OFF, 8-bit ones from 1200 on, and from 1500 on registered 8-bit */
-enum { HDR_TEN_DIP = 2, HDR_TEN_OFF = 3 };
+ * 1200..1699; HDR_TEN_OFF, 8-bit ones from 1200 on, and from 1500 on registered 8-bit; HDR_TEN_UNSURE, 10-bit words in
+ * 7 pixels of 10 and zero in the rest, which the buffer test cannot tell (each answer "cannot tell"); HDR_TEN_GAP,
+ * 10-bit frames, but such a picture for the test's second answer (the frames core/hdr.c hdr_hold held 16 to 31: a dark
+ * or partly empty picture early in the hold) */
+enum { HDR_TEN_DIP = 2, HDR_TEN_OFF = 3, HDR_TEN_UNSURE = 4, HDR_TEN_GAP = 5 };
 static int hdr_unforce_at; /* > 0: the setting hdr becomes 0 at this frame */
 struct hdr_result {
     int first_on;                     /* the frame at which the 10-bit path came on, -1 = never */
@@ -950,6 +953,10 @@ struct hdr_result {
     int hud1, hud1_after;             /* the HUD check's half 1 (hud_fix 4), frames 600..2199 and 2300.. */
     uint32_t hud_flags, res_flags, hud_flags_after, res_flags_after; /* the UI flags seen, the same windows */
     uint32_t hud_by[6];               /* status hud_frames= (struct ng_ui), frames 600..2199 */
+    int early_8bit;                   /* 8-bit passes (mix, resolve, sharpen, counter) in frames before the 10-bit path
+                                       * came on, from frame 0, on a 10-bit registration with the frames 10-bit */
+    int early_shown;                  /* frames before 600 with an added frame of NG's shown */
+    uint32_t held, held_out;          /* hdr_held, hdr_held_out at frame 2199 (core/hdr.c hdr_hold) */
 };
 
 static void hdr_session(struct session *t, const char *stub_path, const char *core_path, uint64_t format, int ten, int hdr,
@@ -1003,11 +1010,15 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
     motion_words[1] = 0xc1d00000u, motion_words[2] = 23u | 63u << 14;
     uint32_t warp0 = 0, real0 = 0;
     out->first_paused = -1;
-    int warps_dip0 = 0;
+    int warps_dip0 = 0, gap_at = -1;
     for (int i = 0; i < 3000; i++) {
         const uint64_t index = (uint64_t)(i & 1);
         uint32_t *px = (uint32_t *)game[index];
-        const int ten_now = ten == HDR_TEN_DIP ? i < 1200 || i >= 1700 : ten == HDR_TEN_OFF ? i < 1200 : ten;
+        const int ten_now = ten == HDR_TEN_DIP ? i < 1200 || i >= 1700 : ten == HDR_TEN_OFF ? i < 1200
+                            : ten == HDR_TEN_UNSURE || ten == HDR_TEN_GAP ? 1 : ten;
+        if (ten == HDR_TEN_GAP && gap_at < 0 && t->s->hdr_held == 16)
+            gap_at = i; /* the next 16 frames make the second answer */
+        const int unsure = ten == HDR_TEN_UNSURE || (ten == HDR_TEN_GAP && gap_at >= 0 && i < gap_at + 16);
         if (ten == HDR_TEN_OFF && i == 1500) /* the game registers its buffers anew, 8-bit */
             l.attribute[4] = 0x8000000022000000ull, l.expand_calls++;
         if (i == 1200)
@@ -1017,8 +1028,9 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
         if (i == 1700)
             out->warps_dip = warps + warps_hdr - warps_dip0;
         for (uint32_t j = 0; j < BLOCK / 4; j++) /* opaque 10-bit words, or 8-bit pixels with alpha 0xff */
-            px[j] = ten_now ? 3u << 30 | ((j * 7 + (uint32_t)i) & 1023) << 20 | ((j * 3) & 1023) << 10 | (((uint32_t)i * 5) & 1023)
-                        : 0xff000000u | (j * 2654435761u + (uint32_t)i) >> 8;
+            px[j] = unsure && j % 10 >= 7 ? 0u
+                    : ten_now ? 3u << 30 | ((j * 7 + (uint32_t)i) & 1023) << 20 | ((j * 3) & 1023) << 10 | (((uint32_t)i * 5) & 1023)
+                              : 0xff000000u | (j * 2654435761u + (uint32_t)i) >> 8;
         if (i == 600) {
             apply->magic = NG_APPLY_MAGIC;
             apply->words_at[NG_APPLY_MOTION] = 1;
@@ -1044,6 +1056,7 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
             for (int k = 0; k < 6; k++)
                 out->hud_by[k] += ((const struct ng_ui *)((const uint8_t *)t->s + NG_UI_OFFSET))->hud_frames[k];
             out->copy = t->s->copy, out->pauses = t->s->hdr_pauses;
+            out->held = t->s->hdr_held, out->held_out = t->s->hdr_held_out;
             t->s->cfg.hdr = 2; /* always 8-bit from here */
         }
         if (i == 2300) {
@@ -1063,6 +1076,7 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
         }
         flip_n = 0;
         const int mixed_hdr = blends_hdr;
+        const int eight0 = blends + warps + sharpens + overlays;
         t->dcb = (struct cb_head){ t->dcb_words, t->dcb_words + 4096, t->dcb_words, t->dcb_words + 4096 };
         t->stub((uint64_t)(uintptr_t)&t->dcb, 2, index, 4, 5, 6);
         if (t->s->state == NG_ST_LOADED && !t->s->go) {
@@ -1073,6 +1087,9 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
             fails++;
         if (out->first_on < 0 && t->s->hdr_on)
             out->first_on = i;
+        if (out->first_on < 0 && ten_now == 1 && (uint32_t)(l.attribute[4] >> 56) == 0x81u)
+            out->early_8bit += blends + warps + sharpens + overlays - eight0;
+        out->early_shown += i < 600 && flip_n == 2;
         if (i >= 600 && i < 2200) {
             out->doubles += flip_n == 2;
             out->paused_frames += t->s->copy == NG_COPY_PAUSED;
@@ -1103,10 +1120,11 @@ static void hdr_print(const char *what, const struct hdr_result *r)
 {
     printf("  %s: first on %d, on %u why %u test %u frames %u; resolves %d / 10-bit %d, mix %d / %d, counter %d / %d, "
            "sharpen %d / %d of %d copies, passes %d for %d (+%d real), doubles %d, wrong mix %d of %d; after hdr=2: resolves %d / %d, "
-           "passes %d for %d; ui passes %d, after %d; copy %u pauses %u paused %d from %d, resolves in the dip %d\n", what, r->first_on, r->on, r->why, r->test, r->frames, r->warps, r->warps_hdr, r->blends,
+           "passes %d for %d; ui passes %d, after %d; copy %u pauses %u paused %d from %d, resolves in the dip %d; held %u out %u, "
+           "8-bit passes before on %d, frames with added ones before 600 %d\n", what, r->first_on, r->on, r->why, r->test, r->frames, r->warps, r->warps_hdr, r->blends,
            r->blends_hdr, r->overlays, r->overlays_hdr, r->sharpens, r->sharpens_hdr, r->post_copies, r->passes, r->warp_frames,
            r->real_frames, r->doubles, r->wrong_mix, r->mixes_checked, r->warps_after, r->warps_hdr_after, r->passes_after, r->warp_frames_after, r->ui, r->ui_after,
-           r->copy, r->pauses, r->paused_frames, r->first_paused, r->warps_dip);
+           r->copy, r->pauses, r->paused_frames, r->first_paused, r->warps_dip, r->held, r->held_out, r->early_8bit, r->early_shown);
 }
 
 #include "fsr3_test.h"
@@ -1114,7 +1132,10 @@ static void hdr_print(const char *what, const struct hdr_result *r)
 #include "lsfg_test.h"
 
 /* a session with MOTION, as scene_session starts it: the upscaler's blob reports a 96 x 64 motion image each frame.
- * `hz`: the display's rate the core measures (0 = a vblank takes no time) */
+ * `hz`: the display's rate the core measures (0 = a vblank takes no time). motion_force: the start's force_120hz as the
+ * loader gives it (struct ng_shared run_force). motion_row >= 0: the Frame Rates row (the setting mode) changed since
+ * the start to this value; the start's mode stays `mode` (struct ng_shared run_mode) */
+static int32_t motion_force, motion_row = -1;
 static void motion_start(struct session *t, const char *stub, const char *core, struct ng_launch *l, struct scene_run *r,
                          int32_t mode, uint32_t hz)
 {
@@ -1123,8 +1144,9 @@ static void motion_start(struct session *t, const char *stub, const char *core, 
     t->s->launch_at = (uint64_t)(uintptr_t)l;
     t->s->stay = 1;
     t->s->tsc_hz = hz ? vblank_spin * hz : 3000000000ull;
-    t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = mode;
+    t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = motion_row >= 0 ? motion_row : mode;
     t->s->cfg_set = 1;
+    t->s->run_mode = mode, t->s->run_force = motion_force;
     flip_rate = 1, rate_calls = queue_now = 0;
     *r = (struct scene_run){ t, l, core, (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET), 1, 1, 1.0f, 0 };
     struct ng_apply *a = r->apply;
@@ -1138,6 +1160,20 @@ static void motion_start(struct session *t, const char *stub, const char *core, 
     for (int i = 0; i < 3000 && t->s->warp_frames < 8; i++)
         scene_step(r, 1, 0, 1.0f, -1);
     EXPECT(t->s->warp_frames >= 8 && t->s->copy == NG_COPY_SHOWING);
+}
+
+/* the stage paused by `enabled` 0 and back: show_rate and the mode chosen again at the resume (core/show.c) */
+static void mode_pause_resume(struct session *t, struct scene_run *r)
+{
+    t->s->cfg.enabled = 0, t->s->cfg_set = 1;
+    for (int i = 0; i < 40 && t->s->copy != NG_COPY_PAUSED; i++)
+        scene_step(r, 1, 0, 1.0f, -1);
+    EXPECT(t->s->copy == NG_COPY_PAUSED);
+    t->s->cfg.enabled = 1, t->s->cfg_set = 1;
+    for (int i = 0; i < 40 && (t->s->copy != NG_COPY_SHOWING || t->s->added_per_frame == 0); i++)
+        scene_step(r, 1, 0, 1.0f, -1);
+    for (int i = 0; i < 4; i++)
+        scene_step(r, 1, 0, 1.0f, -1);
 }
 
 #include "inject_grid.h" /* ps5-mvfg's time grid and the flip rate's reading, on a display that runs in time */
@@ -1292,13 +1328,15 @@ static void fix_tests(struct session *t, const char *stub, const char *core, str
         frame(t, core);
 
     /* 4. 30 to 60 on a 120 Hz output: each flip held 2 vblanks (flip rate 1), as ps5-mvfg's g_hold2. The mode is the
-     * one of the stage's start; 40 to 120 there, and 30 to 60 at 60 Hz, flip at rate 0 */
+     * start's (struct ng_shared run_mode, from the loader); 40 to 120 there, and 30 to 60 at 60 Hz, flip at rate 0 */
     motion_start(t, stub, core, l, &r, 0, 120);
     EXPECT(flip_rate == 1 && t->s->added_per_frame == 1);
-    t->s->cfg.mode = 1; /* a change while the stage runs waits for the next start */
+    t->s->cfg.mode = 1; /* the Frame Rates row changed while the game runs: it waits for the next start of the game */
     for (int i = 0; i < 4; i++)
         scene_step(&r, 1, 0, 1.0f, -1);
     EXPECT(flip_rate == 1 && t->s->added_per_frame == 1);
+    mode_pause_resume(t, &r);
+    EXPECT(flip_rate == 1 && t->s->added_per_frame == 1 && t->s->mode_live == 1 && t->s->copy == NG_COPY_SHOWING);
     { /* the hitch recorder's aim follows the stage's flip rate, not the setting now: 2 display frames x 2 vblanks */
         const struct ng_hitch *h = (const struct ng_hitch *)((const uint8_t *)t->s + NG_HITCH_OFFSET);
         const uint32_t aim = (uint32_t)(t->s->vblank_ticks * 4 * 1000000u / t->s->tsc_hz);
@@ -1322,6 +1360,14 @@ static void fix_tests(struct session *t, const char *stub, const char *core, str
         if (fails)
             printf("  hitch aim %u, want %u (mode 1)\n", h->aim_us, aim);
     }
+    /* tester issue 8 (beta1: "saving settings turns 40 to 120 into 30 to 60"): the row read 0 and the stage paused (a
+     * save that registers the display anew, `enabled`, HDR); at the resume the stage runs the start's mode still, as
+     * status.txt mode_run= and the row's text say. Before, the resume took the row's mode: 30 to 60, flip rate 1 */
+    mode_pause_resume(t, &r);
+    EXPECT(flip_rate == 0 && t->s->added_per_frame == 2 && t->s->mode_live == 2 && t->s->copy == NG_COPY_SHOWING);
+    if (fails)
+        printf("  mode after a pause: rate %d added %u live %u copy %u\n", flip_rate, t->s->added_per_frame,
+               t->s->mode_live, t->s->copy);
     t->s->stop = 1;
     for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
         frame(t, core);
@@ -1331,15 +1377,73 @@ static void fix_tests(struct session *t, const char *stub, const char *core, str
     for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
         frame(t, core);
 
+    /* 4c. the one proven case at the default force_120hz=1 (a PS5 Pro, SDR, 120 Hz granted, no VRR: both vblank waits of
+     * the measure 8.34 ms and answered): the core runs as before force_120hz, by the real core's measure (core/tests.c):
+     * the measure is its display frame, no flip check, 40 to 120 with two added frames at flip rate 0, 30 to 60 held 2
+     * vblanks with one. A grant whose bare vblanks come at 60 Hz starts the flip check with force_120hz=1 only, the
+     * display frame still the measure and one frame added until the flips show 120 Hz (the stand-in's flips have no
+     * times: none do). launch_test pins the same decision over every state */
+    {
+        const struct ng_launch keep = *l;
+        l->hz_want = 1, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = 0;
+        static const struct {
+            int32_t mode, force;
+            uint32_t hz, check, added;
+            int rate;
+        } runs[] = {
+            { 1, 1, 120, 0, 2, 0 }, { 0, 1, 120, 0, 1, 1 }, { 1, 0, 120, 0, 2, 0 },
+            { 1, 1, 60, 1, 1, 0 },  { 0, 1, 60, 0, 1, 0 },  { 1, 0, 60, 0, 1, 0 },
+        };
+        for (unsigned i = 0; i < sizeof runs / sizeof runs[0]; i++) {
+            motion_force = runs[i].force;
+            motion_start(t, stub, core, l, &r, runs[i].mode, runs[i].hz);
+            for (int k = 0; k < 4; k++)
+                scene_step(&r, 1, 0, 1.0f, -1);
+            const struct ng_shared *p = t->s;
+            const int ok = p->vblank_ticks == p->vblank_measured && !p->vblank_forced && p->vblank_wait_rc == 0 &&
+                           p->vblank_wait[0] && p->vblank_wait[1] && p->flip_check == runs[i].check &&
+                           p->added_per_frame == runs[i].added && flip_rate == runs[i].rate &&
+                           p->mode_live == (uint32_t)runs[i].mode + 1 && p->run_force == runs[i].force;
+            EXPECT(ok);
+            if (!ok)
+                printf("  4c run %u: vblank %llu measured %llu forced %u rc %d check %u added %u rate %d live %u\n", i,
+                       (unsigned long long)p->vblank_ticks, (unsigned long long)p->vblank_measured, p->vblank_forced,
+                       p->vblank_wait_rc, p->flip_check, p->added_per_frame, flip_rate, p->mode_live);
+            t->s->stop = 1;
+            for (int k = 0; k < 40 && t->s->state != NG_ST_STOPPED; k++)
+                frame(t, core);
+        }
+        motion_force = 0;
+        *l = keep;
+    }
+
+    /* 4d. the row set to Unlocked since the start (cfg.mode 3), the start's mode 40 to 120 (run_mode 1): frames are
+     * added, at flip rate 0 (core/show.c show_first_rate decides Unlocked by the start's mode only) */
+    motion_row = 3;
+    motion_start(t, stub, core, l, &r, 1, 120);
+    motion_row = -1;
+    for (int i = 0; i < 4; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    EXPECT(flip_rate == 0 && t->s->added_per_frame == 2 && t->s->mode_live == 2 && t->s->extra_flips > 0 &&
+           t->s->copy == NG_COPY_SHOWING);
+    if (fails)
+        printf("  row Unlocked, start 40 to 120: rate %d added %u live %u extra %u copy %u\n", flip_rate,
+               t->s->added_per_frame, t->s->mode_live, t->s->extra_flips, t->s->copy);
+    t->s->stop = 1;
+    for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
+        frame(t, core);
+
     /* 4b. Unlocked (mode 3, ps5-mvfg's UNLOCKED: his fps-unlock with no generated frame). No stage: the game's own
      * flips, at flip rate 0 while enabled is 1 (also on a 120 Hz output, where 30 to 60 would hold 1), its own rate
-     * at enabled 0 and at the stop; nothing added although MOTION could run; its frames counted for the start's health */
+     * at enabled 0 and at the stop; nothing added although MOTION could run; its frames counted for the start's health.
+     * The start's mode decides (run_mode 3), not the row changed since (cfg.mode 1: 40 to 120) */
     {
         start(t, stub, core);
         t->s->launch_at = (uint64_t)(uintptr_t)l;
         t->s->stay = 1;
         t->s->tsc_hz = vblank_spin * 120;
-        t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = 3;
+        t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = 1;
+        t->s->run_mode = 3;
         t->s->cfg_set = 1;
         flip_rate = 1, rate_calls = queue_now = 0;
         r = (struct scene_run){ t, l, core, (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET), 1, 1, 1.0f, 0 };
@@ -2174,6 +2278,10 @@ int main(int argc, char **argv)
         hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 1, 0, &r, 4);
         EXPECT(r.on == 1 && r.why == NG_HDR_TESTED && r.test == 1 && r.frames > 1400);
         EXPECT(r.first_on > 0 && r.first_on < 600 && r.mixes_checked > 100); /* the mix until MOTION starts */
+        /* tester issue 2 (the yellow flash as frame generation starts with HDR on): until the path settled (three
+         * answers, 48 frames) the game's frames as they are, as ps5-mvfg's copy mode; no 8-bit pass ever ran over the
+         * 10-bit frames. Then the mix at once */
+        EXPECT(r.early_8bit == 0 && r.held >= 47 && r.held <= 49 && r.held_out == 0 && r.early_shown > 150);
         EXPECT(r.warps == 0 && r.blends == 0 && r.overlays == 0 && r.sharpens == 0);
         EXPECT(r.warp_frames > 1500 && r.warps_hdr == r.warp_frames + r.real_frames && r.warps_hdr + r.blends_hdr == r.doubles);
         EXPECT(r.passes > 21 * r.warp_frames && r.passes <= 22 * r.warp_frames);
@@ -2187,9 +2295,10 @@ int main(int argc, char **argv)
         EXPECT(r.pauses == 0 && r.first_paused < 0 && r.copy == NG_COPY_SHOWING);
         if (fails)
             hdr_print("10-bit", &r);
-        /* the same with hdr=1 (always 10-bit): on from the first frame shown, no buffer test */
+        /* the same with hdr=1 (always 10-bit): on from the first frame shown, no buffer test, nothing held */
         hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 1, 1, &r, 4);
         EXPECT(r.on == 1 && r.why == NG_HDR_FORCED_ON && r.test == NG_HDR_TEST_NONE && r.warps == 0 && r.warps_hdr > 1500 && r.ui == 0);
+        EXPECT(r.held == 0 && r.early_8bit == 0);
         if (fails)
             hdr_print("hdr=1", &r);
         /* six blocks, four NG scan-out buffers (as the loader registers them): the mix into NG buffers 2 and 3 (blocks 4
@@ -2201,6 +2310,7 @@ int main(int argc, char **argv)
         /* registered 8-bit and the frames are: 8-bit, the buffer test asked only for the veto and saying 8-bit */
         hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, 0, 0, &r, 4);
         EXPECT(r.on == 0 && r.why == NG_HDR_REGISTERED_8 && r.test == 0 && r.first_on < 0 && r.pauses == 0);
+        EXPECT(r.held == 0 && r.held_out == 0); /* SDR: no hold (core/hdr.c hdr_hold is for a 10-bit registration only) */
         EXPECT(r.warps_hdr == 0 && r.blends_hdr == 0 && r.overlays_hdr == 0 && r.sharpens_hdr == 0 && r.warps > 1500);
         EXPECT(r.passes > 26 * r.warp_frames && r.passes <= 27 * r.warp_frames && r.ui == r.warp_frames);
         if (fails)
@@ -2262,6 +2372,7 @@ int main(int argc, char **argv)
         /* registered 10-bit but the frames carry 8-bit alpha: the test says 8-bit, the path stays 8-bit */
         hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 0, 0, &r, 4);
         EXPECT(r.on == 0 && r.why == NG_HDR_UNDECIDED && r.test == 0 && r.first_on < 0 && r.warps_hdr == 0 && r.warps > 1500);
+        EXPECT(r.held >= 15 && r.held <= 17 && r.held_out == 0); /* held for the first answer only: it settles the path */
         if (fails)
             hdr_print("10-bit registered, 8-bit frames", &r);
         /* hdr=1 over 8-bit frames registered 10-bit, then hdr=0 at 1200 (the user's setting, not the game): the test
@@ -2271,8 +2382,25 @@ int main(int argc, char **argv)
         hdr_unforce_at = 0;
         EXPECT(r.on == 0 && r.why == NG_HDR_UNDECIDED && r.pauses == 0 && r.first_paused < 0 && r.first_on >= 0);
         EXPECT(r.warps > 900 && r.warps_hdr > 500 && r.copy == NG_COPY_SHOWING);
+        EXPECT(r.held == 0); /* the path left 10-bit by hdr=1 runs on while the test decides (his forced vote stands too) */
         if (fails)
             hdr_print("hdr=1, then hdr=0 over 8-bit frames", &r);
+        /* registered 10-bit, a picture the buffer test cannot tell: the hold ends after its 256 frames (ps5-mvfg's copy
+         * mode has no end but an answer), then the 8-bit path as before it */
+        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, HDR_TEN_UNSURE, 0, &r, 4);
+        EXPECT(r.on == 0 && r.test == NG_HDR_TEST_UNSURE && r.held == 256 && r.held_out == 1);
+        EXPECT(r.warps > 1500 && r.warps_hdr == 0 && r.copy == NG_COPY_SHOWING);
+        if (fails)
+            hdr_print("10-bit registered, the test never sure", &r);
+        /* review: 10-bit frames, the second answer "cannot tell" (votes 1, then 0). That answer settles nothing: the hold
+         * goes on until the path is 10-bit (five answers, 80 frames), and still no 8-bit pass ran over the 10-bit frames.
+         * Before, it ended at the unsure answer (31 frames held) and 96 such passes ran. Nor is the registration learnt
+         * as 8-bit from it (reg_on): before, the stage paused (NG_HDR_CHANGED) once the path was 10-bit, to the end */
+        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, HDR_TEN_GAP, 0, &r, 4);
+        EXPECT(r.on == 1 && r.first_on > 0 && r.early_8bit == 0 && r.held >= 78 && r.held <= 81 && r.held_out == 0);
+        EXPECT(r.why == NG_HDR_TESTED && r.pauses == 0 && r.first_paused < 0 && r.copy == NG_COPY_SHOWING && r.warps_hdr > 1500);
+        if (fails)
+            hdr_print("10-bit, the second answer unsure", &r);
         /* a format NG cannot read (16-bit float): NG shows nothing (core/show.c display_fits), no pass runs */
         hdr_session(&t, argv[1], argv[2], 0xc000000022000000ull, 1, 0, &r, 4);
         EXPECT(r.on == 0 && r.first_on < 0 && r.warps_hdr == 0 && r.warps == 0 && r.blends == 0 && r.passes == 0);

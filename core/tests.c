@@ -125,12 +125,27 @@ void frame_time_measure(uint64_t handle, uint32_t now, int ours)
     g->base_ticks = (t - show_t0) / MEASURE_FLIPS;
     ((wait_fn)g->fn_wait_vblank)((int32_t)handle);
     const uint64_t v0 = ticks();
-    ((wait_fn)g->fn_wait_vblank)((int32_t)handle);
-    ((wait_fn)g->fn_wait_vblank)((int32_t)handle);
-    const uint64_t vblank = (ticks() - v0) / 2;
+    const int32_t w1 = ((wait_fn)g->fn_wait_vblank)((int32_t)handle);
+    const uint64_t v1 = ticks();
+    const int32_t w2 = ((wait_fn)g->fn_wait_vblank)((int32_t)handle);
+    const uint64_t v2 = ticks();
+    const uint64_t measured_vblank = (v2 - v0) / 2;
+    /* each wait and the measure kept, for mode_run (with force_120hz=1 a "no" is overruled only by two answered waits of
+     * 120 Hz each) and for status.txt output_decision=; the core runs on the measure, or on 119.88 Hz with force_120hz=2
+     * (common/ng_launch.h ng_display_taken). With force_120hz=1 a granted 120 Hz whose bare vblanks came slow is checked
+     * by the flips from the stage's first frame on (core/show.c flip_check_look) */
+    g->vblank_wait[0] = v1 - v0, g->vblank_wait[1] = v2 - v1;
+    g->vblank_wait_rc = w2 ? w2 : w1;
+    g->vblank_measured = measured_vblank;
+    const int32_t run = mode_run();
+    const uint64_t vblank = ng_display_taken(measured_vblank, g->tsc_hz, run, g->run_force);
+    g->vblank_forced = vblank != measured_vblank;
     g->vblank_ticks = vblank;
+    g->flip_check_runs = 0, g->flip_check_short = 0, g->flip_check_min = 0;
+    g->flip_check = ng_display_check(measured_vblank, g->tsc_hz, launch, run, g->run_force) ? 1u : 0u;
+    output_look(handle, 1);
     /* what the game's rate was, for the end: display frames per frame of the game, less one; the system knows 0..2 */
-    const uint64_t per = vblank ? (g->base_ticks + vblank / 2) / vblank : 2;
+    const uint64_t per = measured_vblank ? (g->base_ticks + measured_vblank / 2) / measured_vblank : 2; /* as measured */
     g->rate_restore = per > 3 ? 2 : per ? (int32_t)per - 1 : 0;
     g->rate_rc = ((rate_fn)g->fn_set_flip_rate)((int32_t)handle, show_first_rate(handle));
     if (g->rate_rc != 0) {

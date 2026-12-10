@@ -217,6 +217,7 @@ static void text_start(struct session *t, const char *stub, const char *core, st
     t->s->stay = 1;
     t->s->tsc_hz = 300000000ull; /* the core's clock runs about ten times fast here: its seconds pass in a test */
     t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = added == 2 ? 1 : 0;
+    t->s->run_mode = t->s->cfg.mode;
     t->s->cfg.fps_counter = level, t->s->cfg.intro = 1, t->s->cfg.hdr = hdr;
     t->s->cfg_set = 1;
     flip_rate = 1, rate_calls = queue_now = 0;
@@ -681,7 +682,7 @@ static void text_unlocked_session(struct session *t, const char *stub, const cha
     struct scene_run r;
     text_launch(0x8000000022000000ull);
     text_start(t, stub, core, &r, 1, 1, 0);
-    t->s->cfg.mode = 3;
+    t->s->cfg.mode = t->s->run_mode = 3;
     int drawn = 0, busy = 0;
     for (int i = 0; i < 600; i++) {
         text_n = 0;
@@ -946,6 +947,58 @@ static void text_sunset_session(struct session *t, const char *stub, const char 
     text_stop(t, core);
 }
 
+/* tester issue 8: the banner "THE OUTPUT IS NOT 120 HZ" (core/text.c reasons) follows the mode the start was made for
+ * (struct ng_shared run_mode, from the loader), not the Frame Rates row now (cfg.mode). The screen said no to 120 Hz:
+ * a start made for 40 to 120 shows it with the row set to 30 to 60 since; a start made for 30 to 60 never shows it with
+ * the row set to 40 to 120 since */
+static void text_no120_session(struct session *t, const char *stub, const char *core)
+{
+    for (int k = 0; k < 2; k++) {
+        struct scene_run r;
+        text_launch(0x8000000022000000ull);
+        text_l.hz_want = 1, text_l.hz_asked = 2, text_l.hz_supported = 0, text_l.hz_rc = -1;
+        text_start(t, stub, core, &r, 1, 1, 0);
+        t->s->run_mode = k == 0 ? 1 : 0, t->s->cfg.mode = k == 0 ? 0 : 1;
+        struct ng_text *tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
+        int no120 = 0;
+        const double t0 = text_now();
+        while (text_now() - t0 < 20.0 && (tx->intro != TI_INTRO_DONE || (k == 0 ? !no120 : tx->banner != 0))) {
+            scene_step(&r, 1, 0, 1.0f, -1);
+            no120 += tx->banner == NG_BANNER_NO_120HZ;
+        }
+        EXPECT(t->s->copy == NG_COPY_SHOWING && tx->intro == TI_INTRO_DONE && (k == 0 ? no120 > 0 : no120 == 0 && tx->banner == 0));
+        if (fails)
+            printf("  no 120 Hz, start's mode %d row %d: banner frames %d intro %u banner %u copy %u after %.1f s\n",
+                   t->s->run_mode, t->s->cfg.mode, no120, tx->intro, tx->banner, t->s->copy, text_now() - t0);
+        text_stop(t, core);
+    }
+}
+
+/* review: registered 10-bit over 8-bit frames (the Pro at 13.00, core/hdr.c), hdr 0. The text waits for the buffer
+ * test's 8-bit answer, 20 frames of the stage, as it did before core/hdr.c hdr_hold: the frames that hold held count
+ * (text_held), so the text is not later by them */
+static void text_wide_session(struct session *t, const char *stub, const char *core)
+{
+    struct scene_run r;
+    text_launch(0x8100000022000000ull);
+    scene_fill = 0; /* top bytes 0: 8-bit to the buffer test */
+    text_start(t, stub, core, &r, 1, 1, 0);
+    int shown = 0, first = -1;
+    for (int i = 0; i < 3000 && first < 0; i++) {
+        const int showing = t->s->copy == NG_COPY_SHOWING, passes = text_passes;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        shown += showing;
+        if (showing && text_passes != passes)
+            first = shown;
+    }
+    EXPECT(first >= 20 && first <= 23 && t->s->hdr_held >= 15 && t->s->hdr_held <= 17 && t->s->hdr_test == 0);
+    if (fails)
+        printf("  10-bit registered, 8-bit frames: the text from frame %d of the stage, held %u, test %u\n", first,
+               t->s->hdr_held, t->s->hdr_test);
+    scene_fill = -1;
+    text_stop(t, core);
+}
+
 static void text_tests(struct session *t, const char *stub, const char *core)
 {
     text_loader_tests();
@@ -960,6 +1013,8 @@ static void text_tests(struct session *t, const char *stub, const char *core)
     text_hdr_session(t, stub, core);
     text_hdr_pause_session(t, stub, core);
     text_unlocked_session(t, stub, core);
+    text_no120_session(t, stub, core);
+    text_wide_session(t, stub, core);
     text_held_session(t, stub, core);
     text_mark_session(t, stub, core);
     text_sunset_session(t, stub, core);

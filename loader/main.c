@@ -48,6 +48,8 @@ uint64_t sceKernelGetTscFrequency(void);
 #define NG_CORE_IMG NG_DIR "/core.img"
 #define NG_STOP     NG_DIR "/stop"
 #define NG_SCREEN   NG_DIR "/state/screen.txt" /* what the screen offered at the last start (loader/screen.c) */
+#define NG_SCREEN_MEASURE_WAIT_MS 120000 /* the longest a notification waits for the display measure once the waits after
+                                          * the launch are over (screen_wait_end) */
 #define NG_MVFG_DIR "/data/ps5-fg" /* ps5-mvfg's folder: its lock files are read (loader/life.c), nothing else */
 #define NG_VERSION  "1.0.0-beta2"
 #define NG_LAUNCH_WAIT_S 600u
@@ -250,6 +252,10 @@ static int watch_lines(char *out, size_t cap, const volatile struct ng_shared *p
 static char text[32768]; /* status.txt: with 64 XML entries listed one a line (loader/patch.c) */
 static struct ng_sensors sensors = { -1, -1, -1, -1, -1, -1 };
 static struct ng_screen_run screen; /* this start's frame rates: the mode set, the screen, the mode it runs */
+static int screen_launch_known;     /* the screen as the launch takes it (ng_screen_launch_known: force_120hz) */
+static int screen_measure_done, screen_note_due, screen_keep_due; /* the display measure seen; a notification and the
+                                                                   * screen's "no" wait for it (screen_wait_end) */
+static long long screen_wait_from; /* when frame generation could come (the waits over); 0 = not yet */
 static double game_fps, shown_fps; /* over the last second or so, while the core stays */
 
 /* The waits after the launch (loader/life.c): with intro=1 the core goes in early, for the logo over the game's black
@@ -391,20 +397,24 @@ static int write_status(const char *state, int code)
                       p->al_margin_us, r.pad_hooked ? "hooked" : "not hooked", (unsigned long long)r.pad.calls,
                       r.pad_why[0] ? ": " : "", r.pad_why);
     }
-    if (n > 0 && (size_t)n < sizeof text - 1024) { /* the flip rate and the time grid while frames are added (core/show.c) */
+    if (n > 0 && (size_t)n < sizeof text - 1280) { /* the flip rate and the time grid while frames are added (core/show.c): about 1200 bytes at most */
         static const char *const modes[] = { "none", "30 to 60", "40 to 120", "60 to 120" };
         /* what runs: a second of the display, by its frame (the grid's fit, else the measure at the start), over the
-         * display frames each flip is held, and over the flips of each frame of the game (its own and those added) */
+         * display frames each flip is held (the rate found, common/ng_inject.h ng_rate_live), and over the flips of each
+         * frame of the game (its own and those added) */
         const uint64_t vb = p->grid_vblank ? p->grid_vblank : p->vblank_ticks;
-        char live[48] = "none yet (starting, or Unlocked)";
+        int other;
+        const uint32_t rate = ng_rate_live(p, &other);
+        char live[80] = "none yet (starting, or Unlocked)";
         if (p->mode_live && p->added_per_frame && vb && tsc_hz) {
-            const double shown = (double)tsc_hz / (double)vb / (double)(p->rate_asked + 1);
-            snprintf(live, sizeof live, "%.0f to %.0f", shown / (double)(p->added_per_frame + 1), shown);
+            const double shown = (double)tsc_hz / (double)vb / (double)(rate + 1);
+            snprintf(live, sizeof live, "%.0f to %.0f%s", shown / (double)(p->added_per_frame + 1), shown,
+                     other ? " (the flips' rate is not the one NG set: flip_rate_live=)" : "");
         }
         n += snprintf(text + n, sizeof text - (size_t)n,
                       "mode_live=%s (what frame generation runs now: the game's frames and the frames shown a second, by "
-                      "the display frame, the flip rate asked and the frames added to each frame of the game; the mode "
-                      "asked: %s; mode_run= is the start's)\n"
+                      "the display frame, the flip rate found (until it is measured, the one NG asked) and the frames "
+                      "added to each frame of the game; the mode asked: %s; mode_run= is the start's)\n"
                       "flip_rate_live=asked %u, found %d (display frames a flip, less one: the fewest seen in 16 frames, "
                       "by the flip status; -1 = not measured since the stage last started) in %u measures of 16 frames, "
                       "%u of them with another rate than asked; set again at each frame %s, %u calls, last answer %#x\n"
@@ -431,17 +441,19 @@ static int write_status(const char *state, int code)
         n += ng_gametab_status(text + n, sizeof text - (size_t)n); /* FGNG's rows in the game's Settings menu */
     if (n > 0 && (size_t)n < sizeof text - 256)
         n += ng_inject_access_status(text + n, sizeof text - (size_t)n); /* loader/fence.h, loader/access.h */
-    if (n > 0 && (size_t)n < sizeof text - 256) { /* HDR (core/hdr.c) */
+    if (n > 0 && (size_t)n < sizeof text - 512) { /* HDR (core/hdr.c) */
         static const char *const hdr_why[] = { "nothing registered", "registered 8-bit", "registered 10-bit, buffer test not sure yet",
                                                "registered 10-bit, buffer test agreed", "forced by hdr=1", "forced by hdr=2",
                                                "registered as a format NG cannot read", "10-bit wanted but its shaders do not fit",
                                                "paused: registered 8-bit, the buffers look 10-bit",
                                                "paused: the game's buffers changed depth since NG's registration" };
         static const char *const hdr_test[] = { "8-bit", "10-bit", "cannot tell", "not run" };
-        n += snprintf(text + n, sizeof text - (size_t)n, "hdr=%u (%s) format=%#llx test=%s votes=%u frames=%u pauses=%u\n", p->hdr_on,
-                      p->hdr_why < sizeof hdr_why / sizeof hdr_why[0] ? hdr_why[p->hdr_why] : "?",
+        n += snprintf(text + n, sizeof text - (size_t)n,
+                      "hdr=%u (%s) format=%#llx test=%s votes=%u frames=%u pauses=%u held=%u (the game's frames shown "
+                      "as they are while registered 10-bit and the buffer test not settled yet; %u holds ran out)\n",
+                      p->hdr_on, p->hdr_why < sizeof hdr_why / sizeof hdr_why[0] ? hdr_why[p->hdr_why] : "?",
                       (unsigned long long)p->hdr_format, p->hdr_test < 4 ? hdr_test[p->hdr_test] : "?", p->hdr_votes,
-                      p->hdr_frames, p->hdr_pauses);
+                      p->hdr_frames, p->hdr_pauses, p->hdr_held, p->hdr_held_out);
     }
     if (n > 0 && (size_t)n < sizeof text - 1024) /* the game's UI layer (loader/uiscan.c): about 900 bytes at most (tests/host/uiscan_test.c) */
         n += ng_ui_status(text + n, sizeof text - (size_t)n, &r.ui);
@@ -453,6 +465,8 @@ static int write_status(const char *state, int code)
                       sensors.cpu_c, sensors.soc_c, sensors.fan_pct, sensors.cpu_pct, sensors.gpu_mhz, sensors.power_w);
     if (n > 0 && (size_t)n < sizeof text - 1024) /* the screen and the mode this start runs (loader/screen.c) */
         n += ng_screen_status(text + n, sizeof text - (size_t)n, &screen);
+    if (n > 0 && (size_t)n < sizeof text - 1024) /* which case the start was, and the output's own status (loader/screen.c) */
+        n += ng_screen_output(text + n, sizeof text - (size_t)n, &screen);
     if (n > 0 && (size_t)n < sizeof text - 1024) /* preset, hitches, heat, report (loader/extras.c) */
         n += ng_extras_status(text + n, sizeof text - (size_t)n);
     if (n > 0 && (size_t)n < sizeof text - 1024) /* one loader, the start left alone or not, notifications (loader/life.c) */
@@ -485,6 +499,41 @@ static void told_seen(const struct ng_inject_result *res)
         ng_bb("the game was told base PS5 by another tool after NG's launch stop: this start keeps the side it was made for");
 }
 
+/* What the core found of the display and the output (struct ng_shared), for loader/screen.c */
+static void screen_seen(const struct ng_shared *p)
+{
+    struct ng_screen_seen *v = &screen.seen;
+    v->tsc_hz = p->tsc_hz, v->measured = p->vblank_measured, v->wait[0] = p->vblank_wait[0], v->wait[1] = p->vblank_wait[1];
+    v->wait_rc = p->vblank_wait_rc, v->forced = p->vblank_forced != 0, v->hdr = p->hdr_on != 0;
+    v->flip_check = p->flip_check, v->flip_runs = p->flip_check_runs, v->flip_short = p->flip_check_short;
+    v->flip_min = p->flip_check_min, v->flip_mode = p->flip_mode;
+    v->mode_live = p->mode_live, v->added = p->added_per_frame;
+    /* the function is looked up only with output_read=1 at the probe (loader/inject.c); a TUNE switch: in both builds */
+    v->output_read = p->fn_resolution_status ? 1 : p->cfg.output_read ? -1 : 0;
+    v->out_reads = p->out_reads, v->out_changes = p->out_changes;
+    for (int i = 0; i < 2; i++)
+        v->out_rc[i] = p->out_rc[i], v->out_refresh[i] = p->out_refresh[i], v->out_w[i] = p->out_w[i],
+        v->out_h[i] = p->out_h[i];
+}
+
+/* A notification and the screen's "no" that wait for the core's display measure (common/ng_launch.h ng_mode_run_waits)
+ * go as the system's answer says when the measure will not come: the core will not measure (ng_display_measure_gone: a
+ * test failed, the stage ended first, the system's video functions not found), the core is out of the game, a newer
+ * loader took over, or 2 minutes after the waits after the launch are over */
+static void screen_wait_end(const char *why)
+{
+    if (!screen_note_due && !screen_keep_due)
+        return;
+    screen.no_measure = 1;
+    const int kept = screen_keep_due ? ng_screen_keep(NG_SCREEN, &lr.launch, screen.known) : 0;
+    char note[160];
+    const int said = screen_note_due && ng_screen_note(note, sizeof note, &screen) == 1;
+    if (said)
+        ng_note(NG_NOTE_INFO, "%s", note);
+    ng_bb("screen: no display measure (%s): kept %d, notification %d", why, kept, said);
+    screen_note_due = 0, screen_keep_due = 0;
+}
+
 /* Twice a second while the core stays in the game: the settings file again, the status file, the rates. To end:
  * make the file NG_STOP (it is removed), or close the game. */
 static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
@@ -513,8 +562,28 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
         ng_patch_watch(now_ms(), 0, ng_inject_watch_rd);
     told_seen(res);
     /* screen.mode and by_preset stay as the launch read them: mode takes effect at the start, and a row changed since
-     * must not change what status.txt says of this start */
+     * must not change what status.txt says of this start, nor what the core runs (ng_inject_run_set: the core reads the
+     * start's mode, not the settings sent to it at each tick) */
     screen.display_ms = p->vblank_ticks && p->tsc_hz ? (double)p->vblank_ticks * 1000.0 / (double)p->tsc_hz : 0.0;
+    screen_seen(p);
+    if ((screen_note_due || screen_keep_due) && screen.seen.measured && !screen_measure_done) {
+        /* the core measured the display, at a start whose "no" waited for it (ng_mode_run_waits): the screen is kept
+         * (120 Hz when the measure gives the mode, else the "no"), and the notification goes (loader/screen.c) */
+        screen_measure_done = 1;
+        const int kept = screen_keep_due ? ng_screen_keep_measured(NG_SCREEN, &screen) : 0;
+        ng_bb("screen: the display measures %llu ticks (waits %llu and %llu, rc %d), kept %d; mode %d runs %d",
+              (unsigned long long)screen.seen.measured, (unsigned long long)screen.seen.wait[0],
+              (unsigned long long)screen.seen.wait[1], (int)screen.seen.wait_rc, kept, screen.mode, ng_screen_mode(&screen));
+        char note[160];
+        if (screen_note_due && ng_screen_note(note, sizeof note, &screen) == 1)
+            ng_note(NG_NOTE_INFO, "%s", note);
+        screen_note_due = 0, screen_keep_due = 0;
+    } else if ((screen_note_due || screen_keep_due) && !screen.seen.measured) {
+        if (ng_display_measure_gone(p->copy, p->fn_wait_vblank && p->fn_set_flip_rate && p->fn_flip_status))
+            screen_wait_end("the core will not measure");
+        else if (screen_wait_from && now_ms() - screen_wait_from > NG_SCREEN_MEASURE_WAIT_MS)
+            screen_wait_end("2 minutes after the waits after the launch");
+    }
     struct ng_cfg shown = *cfg; /* the notification names the frame rates this start runs */
     shown.mode = ng_screen_mode(&screen);
     ng_life_shown(p->show_flips, p->flips, &shown); /* a good start: the skip marker goes (loader/life.c) */
@@ -525,8 +594,9 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
         }
         flips0 = p->flips, shown0 = p->flip_status[0], t0 = t;
         ng_inject_step_count(&lr); /* read only, until it is read once (frame_step_count=) */
-        /* Unlocked (mode 3 at the launch): the core stays with the game's own flips (core/show.c unlocked_flip) */
-        write_status(p->copy != NG_COPY_PAUSED ? "running" : boot.cfg.mode == 3 && NG_SW(cfg, enabled) ? "unlocked" : "paused",
+        /* Unlocked (mode 3 at the start: screen.mode, the core's run_mode): the core stays with the game's own flips
+         * (core/show.c unlocked_flip) */
+        write_status(p->copy != NG_COPY_PAUSED ? "running" : screen.mode == 3 && NG_SW(cfg, enabled) ? "unlocked" : "paused",
                      NG_INJ_OK);
     }
     if (unlink(NG_STOP) == 0) {
@@ -547,7 +617,7 @@ static int decided(int now, int told)
 {
     struct ng_start_made m = { .cfg = &boot.cfg };
     struct ng_cfg made;
-    ng_extras_launch_start(&m, &made, NG_SETTINGS, now, told, screen.known); /* loader/screen.c ng_start_decide */
+    ng_extras_launch_start(&m, &made, NG_SETTINGS, now, told, screen_launch_known); /* loader/screen.c ng_start_decide */
     if (m.skipped >= 0)
         skipped = m.skipped;
     screen.mode = m.mode, screen.by_preset = m.by_preset;
@@ -627,6 +697,8 @@ static int held_step(void)
     }
     if (r == 1 && hold_wait.free_ms < 0)
         hold_wait.free_ms = now_ms() - hold_wait.t0_ms;
+    if (r == 1 && !screen_wait_from)
+        screen_wait_from = now_ms(); /* frame generation may come: the display measure's 2 minutes count from here */
     return r;
 }
 
@@ -682,18 +754,23 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
      * (loader/screen.c); the patches' autos follow it. The setting stays as set (the menu rows show it). What is
      * prepared here is the console as known before the game runs; the launch stop decides it again (decided()) */
     memset(&screen, 0, sizeof screen);
+    screen_measure_done = 0, screen_note_due = 0, screen_keep_due = 0, screen_wait_from = 0;
     screen.known = ng_screen_read(NG_SCREEN);
     screen.mode = NG_SW(&boot.cfg, mode), screen.by_preset = ng_preset_sets("mode"), screen.launch = -1, screen.l = &lr.launch;
+    /* taken here, as limit_back below: the launch's screen (screen_launch_known) is decided by it before the launch stop,
+     * so decided() does not take it again; one value for the whole start, the core's included (ng_inject_run_set) */
+    screen.force = NG_SW(&boot.cfg, force_120hz);
+    screen_launch_known = ng_screen_launch_known(screen.known, screen.force); /* force_120hz=2: a "no" kept does not count */
     struct ng_cfg made = boot.cfg;
-    made.mode = ng_mode_launch(screen.mode, screen.known);
+    made.mode = ng_mode_launch(screen.mode, screen_launch_known);
     ng_patch_prepare(&made, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, NG_PATCH_LOG, NG_SETTINGS); /* applied by the launch */
     ng_gametab_prepare(&boot.cfg, NG_SETTINGS);
     ng_bb("waiting for a game start (mode %d as known before the game, made for %d: 120 Hz screen %d at the last start)",
           screen.mode, (int)made.mode, screen.known);
-    launch_code = ng_inject_launch(&lr, NG_LAUNCH_WAIT_S, waiting, starting, decided, screen.known,
+    launch_code = ng_inject_launch(&lr, NG_LAUNCH_WAIT_S, waiting, starting, decided, screen_launch_known,
                                    NG_SW(&boot.cfg, limit_back));
     if (lr.mode_launch < 0) /* no launch stop (NG's launch block from an earlier loader): the mode as known before */
-        lr.mode_launch = ng_mode_launch(screen.mode, screen.known);
+        lr.mode_launch = ng_mode_launch(screen.mode, screen_launch_known);
     if (launch_code == NG_INJ_OK && lr.already && !starting()) /* taken over: the same choice as at a start */
         launch_code = NG_INJ_LEFT;
     if (launch_code == NG_INJ_LEFT)
@@ -703,13 +780,19 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     if (launch_code == NG_INJ_OK) {
         /* the screen's answer of this start: kept for the next one; this start runs by it (common/ng_launch.h) */
         screen.launch = lr.mode_launch, screen.unlock = lr.unlock, screen.limit_back = lr.limit_back;
-        const int kept = ng_screen_keep(NG_SCREEN, &lr.launch, screen.known);
+        /* a "no" the display measure may still overrule (common/ng_launch.h ng_mode_run_waits) is kept at the measure
+         * (tick) or when it will not come (screen_wait_end), so a 120 Hz screen that says no is not written "no" first */
+        screen_keep_due = ng_mode_run_waits(screen.mode, &lr.launch, screen.force, lr.limit_back <= 0);
+        const int kept = screen_keep_due ? 0 : ng_screen_keep(NG_SCREEN, &lr.launch, screen.known);
         char note[160];
         ng_bb("screen: 120 Hz %d at this start (%d at the last), kept %d; mode %d runs %d, frame limit back %d",
               ng_screen_answer(&lr.launch), screen.known, kept, screen.mode, ng_screen_mode(&screen), lr.limit_back);
-        if (ng_screen_note(note, sizeof note, &screen))
+        const int said = ng_screen_note(note, sizeof note, &screen);
+        if (said == 1)
             ng_note(NG_NOTE_INFO, "%s", note);
+        screen_note_due = said < 0; /* the system said no: the display measure decides (tick) */
     }
+    ng_inject_run_set(screen.mode, screen.force, lr.limit_back); /* the core decides its mode by the start's (core/core.h mode_run) */
     ng_bb("launch ended: code %d, pid %d, hooked %d, %s", launch_code, (int)lr.pid, lr.hooked, lr.why[0] ? lr.why : "ok");
     /* A start NG leaves as it is runs without the game's close fix, which NG writes only in its launch stop: with
      * closefix_left=1 that one byte goes in (beta1 report 2, not proven: a switch); with 0 it is only read. Not when
@@ -744,8 +827,10 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     }
     *launch = launch_code;
     *game = lr.pid, *game_start = lr.pid_start;
-    if (replaced)
+    if (replaced) {
+        screen_wait_end("a newer loader took over"); /* this start's "no" and its notification, as before the measure */
         return NG_INJ_NO_GAME; /* the newer loader writes the status now */
+    }
 
     int code = NG_INJ_NO_GAME, core_in = 0; /* core_in: in any try (each try clears r) */
     const int fresh = launch_code == NG_INJ_OK && !lr.already;
@@ -801,6 +886,8 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
                 break;
             }
             waited |= !early;
+            if (!early && !screen_wait_from)
+                screen_wait_from = now_ms(); /* the waits are over: the display measure's 2 minutes count from here */
             ng_bb("probe try %d: about to put the core in%s", tries, early ? " for the logo, frame generation held" : "");
             code = ng_inject_probe(&r, NG_CORE_IMG, &boot.cfg, tick, early ? held_step : NULL);
             core_in |= r.core_in;
@@ -829,6 +916,7 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     if (!r.game)
         r.game = lr.game;
     NG_LOG(1, &boot.cfg, "probe: code %d, %s", code, r.why);
+    screen_wait_end("the core is out of the game"); /* a notification still waiting for the display measure goes now */
     /* NG does not run in this game from here on: the pause image's hook out, when the core's stop did not take it out
      * (the loader stopped before the core went in, or that stop could not hold the game). A game left alone keeps it */
     if (launch_code != NG_INJ_LEFT)

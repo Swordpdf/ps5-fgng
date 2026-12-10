@@ -10,9 +10,10 @@
  *     30 to 60). The question is still put at that start, so a 120 Hz screen plugged in since is found and the start
  *     after it gets its mode again;
  *   - at a start with no such knowledge (the first, or a screen changed since), the answer makes the start run as 30
- *     to 60 all the same (ng_mode_run): the core shows by it; the game's frame limit stays lifted unless the trial
- *     switch limit_back puts it back (loader/inject.c, ng_screen_step_back), and the autos stay as the mode set them
- *     until the next start.
+ *     to 60 all the same (common/ng_launch.h ng_mode_run_why, which the core shows by), unless with force_120hz=1 the
+ *     core's display measure finds 120 Hz all the same (NG_RUN_NO_MEASURED); the game's frame limit stays lifted
+ *     unless the trial switch limit_back puts it back, by the answer alone (loader/inject.c ng_mode_run,
+ *     ng_screen_step_back), and the autos stay as the mode set them until the next start.
  *   - an error code from the system's question counts as no 120 Hz (ng_screen_answer): one failed question makes the
  *     next start a 30 to 60 one, which asks again.
  * ps5-mvfg's AUTO learns the screen the same way (IsOutputSupported at its bring-up, m3b3/menu.inc menu_hz_apply) and
@@ -58,11 +59,8 @@ int ng_screen_answer(const struct ng_launch *l)
     return l->hz_supported > 0; /* an error code (the system refuses the question) counts as none */
 }
 
-int ng_screen_keep(const char *path, const struct ng_launch *l, int known)
+static int keep_value(const char *path, int now)
 {
-    const int now = ng_screen_answer(l);
-    if (now == NG_SCREEN_UNKNOWN || now == known)
-        return 0;
     char text[200], tmp[300];
     const int n = snprintf(text, sizeof text,
                            "# what the screen offered at the last game start (loader/screen.c): 120 Hz output 1 = yes, 0 = no\n"
@@ -81,20 +79,68 @@ int ng_screen_keep(const char *path, const struct ng_launch *l, int known)
     return 1;
 }
 
+int ng_screen_keep(const char *path, const struct ng_launch *l, int known)
+{
+    const int now = ng_screen_answer(l);
+    if (now == NG_SCREEN_UNKNOWN || now == known)
+        return 0;
+    return keep_value(path, now);
+}
+
+int ng_screen_keep_measured(const char *path, const struct ng_screen_run *s)
+{
+    if (ng_screen_measured(s) != 1)
+        return ng_screen_keep(path, s->l, s->known);
+    return s->known == 1 ? 0 : keep_value(path, 1);
+}
+
+/* a time of the core's in ms, for printing only */
+static double ms_of(const struct ng_screen_seen *v, uint64_t ticks)
+{
+    return v->tsc_hz ? (double)ticks * 1000.0 / (double)v->tsc_hz : 0.0;
+}
+
+int ng_screen_measured(const struct ng_screen_run *s)
+{
+    const struct ng_screen_seen *v = &s->seen;
+    return ng_display_120hz_sure(v->measured, v->wait[0], v->wait[1], v->wait_rc, v->tsc_hz);
+}
+
+/* the mode this start runs and why (common/ng_launch.h ng_mode_run_why); with no launch of NG's, the mode as set and
+ * why -1 */
+static int screen_run(const struct ng_screen_run *s, int *why)
+{
+    if (s->launch < 0) {
+        *why = -1;
+        return s->mode;
+    }
+    /* as the core decides (core/core.h mode_run): the answer, the display measure, force_120hz and the frame limit put
+     * back or not, both as at the start */
+    return ng_mode_run_why(s->mode, s->l, ng_screen_measured(s), s->force, s->limit_back <= 0, why);
+}
+
 int ng_screen_mode(const struct ng_screen_run *s)
 {
-    if (s->launch < 0)
-        return s->mode;
-    const int run = ng_mode_run(s->mode, s->l);
-    /* no answer, but the core measured the display: not 120 Hz, the core shows as 30 to 60 (core/core.h mode_run, the
-     * same test: a frame of 10 ms or more). An answer wins over a measure taken while the output may still switch */
-    return ng_mode_asks_120hz(run) && ng_launch_120hz(s->l) < 0 && s->display_ms >= 10.0 ? 0 : run;
+    int why;
+    return screen_run(s, &why);
+}
+
+int ng_screen_launch_known(int known, int force)
+{
+    return force >= 2 && known == 0 ? NG_SCREEN_UNKNOWN : known;
+}
+
+/* 1 = the start's "no" still waits for the core's display measure (ng_mode_run_waits): it is not in, and it will come */
+static int screen_waits(const struct ng_screen_run *s)
+{
+    return ng_mode_run_waits(s->mode, s->l, s->force, s->limit_back <= 0) && !s->seen.measured && !s->no_measure;
 }
 
 int ng_screen_status(char *out, size_t cap, const struct ng_screen_run *s)
 {
     const struct ng_launch *l = s->l;
-    const int now = ng_screen_answer(l), run = ng_screen_mode(s);
+    int why;
+    const int now = ng_screen_answer(l), run = screen_run(s, &why);
     static const char *const said[] = { "no", "yes" };
     char asked[96];
     if (s->launch < 0 || !l)
@@ -113,29 +159,35 @@ int ng_screen_status(char *out, size_t cap, const struct ng_screen_run *s)
     const char *const from = s->by_preset ? "the preset's" : "set in settings.txt or the game's menu";
     int m;
     if (run == s->mode) {
-        m = snprintf(out + n, cap - (size_t)n, "mode_run=%d (%s): as set (%s)\n", run, mode_name(run), from);
-    } else if (s->launch >= 0 && s->launch != s->mode) {
+        char tail[160] = "";
+        if (why == NG_RUN_FORCED)
+            snprintf(tail, sizeof tail, "; forced by force_120hz=2, whatever the system and the display measure say");
+        else if (why == NG_RUN_NO_MEASURED)
+            snprintf(tail, sizeof tail, "; the system said no (offered %#x, answer %#x), but the display measures %.2f ms a "
+                     "frame: the output is 120 Hz", (unsigned)l->hz_supported, (unsigned)l->hz_rc, ms_of(&s->seen, s->seen.measured));
+        m = snprintf(out + n, cap - (size_t)n, "mode_run=%d (%s): as set (%s)%s\n", run, mode_name(run), from, tail);
+    } else if (why == NG_RUN_MADE_FOR_60) {
         m = snprintf(out + n, cap - (size_t)n,
                      "mode_run=%d (%s) for this start: mode=%d (%s, %s) needs a 120 Hz screen, and this screen offered none "
                      "at the last start, so the start was made for 30 to 60 (frame limit, upscaler and graphics)%s\n",
                      run, mode_name(run), s->mode, mode_name(s->mode), from,
                      now == 1 ? ". It offers 120 Hz now: the next start is made for the mode set" : "");
-    } else if (ng_launch_120hz(l) == 0) {
+    } else if (why == NG_RUN_NO || why == NG_RUN_LIMIT_BACK) {
         const char *back = s->limit_back > 0 ? "the game's frame limit is back"
                            : s->limit_back < 0 ? "the game's frame limit could NOT be put back (it stays lifted)"
                            : s->unlock > 0 ? "the game's frame limit stays lifted (limit_back=0)"
                                            : "the game's frame limit was not lifted";
-        char why[64];
+        char said_no[64];
         if (l->hz_supported <= 0)
-            snprintf(why, sizeof why, "this screen offers none (answer %#x)", (unsigned)l->hz_supported);
+            snprintf(said_no, sizeof said_no, "this screen offers none (answer %#x)", (unsigned)l->hz_supported);
         else
-            snprintf(why, sizeof why, "the system refused it (answer %#x)", (unsigned)l->hz_rc);
+            snprintf(said_no, sizeof said_no, "the system refused it (answer %#x)", (unsigned)l->hz_rc);
         m = snprintf(out + n, cap - (size_t)n,
                      "mode_run=%d (%s) for this start: mode=%d (%s, %s) needs a 120 Hz screen, and %s. Since the answer "
                      "came: %s; the upscaler and graphics stay as for %s until the next start%s\n",
-                     run, mode_name(run), s->mode, mode_name(s->mode), from, why, back, mode_name(s->mode),
+                     run, mode_name(run), s->mode, mode_name(s->mode), from, said_no, back, mode_name(s->mode),
                      now == 0 ? ", which is made for 30 to 60" : "");
-    } else {
+    } else { /* NG_RUN_NONE_SLOW */
         m = snprintf(out + n, cap - (size_t)n,
                      "mode_run=%d (%s) for this start: mode=%d (%s, %s) needs a 120 Hz screen, and the display measures "
                      "%.2f ms a frame: the core shows as 30 to 60 (no answer from the system: the frame limit stays as "
@@ -149,12 +201,167 @@ int ng_screen_status(char *out, size_t cap, const struct ng_screen_run *s)
 
 int ng_screen_note(char *out, size_t cap, const struct ng_screen_run *s)
 {
-    const int run = ng_screen_mode(s);
+    int why;
+    const int run = screen_run(s, &why);
     if (run == s->mode || !ng_mode_asks_120hz(s->mode))
         return 0;
-    snprintf(out, cap, "%s FPS needs a 120 Hz screen, and this one offers none: the game runs at %s FPS.",
-             mode_name(s->mode), mode_name(run));
+    const struct ng_launch *l = s->l;
+    if (screen_waits(s)) /* the display measure may still find 120 Hz (NG_RUN_NO_MEASURED) */
+        return -1;
+    if (why == NG_RUN_MADE_FOR_60 && ng_screen_answer(l) == 1)
+        snprintf(out, cap, "This screen had no 120 Hz at the last start: %s FPS now. It offers 120 Hz now: %s FPS from the "
+                 "next start.", mode_name(run), mode_name(s->mode));
+    else if ((why == NG_RUN_NO || why == NG_RUN_LIMIT_BACK) && l->hz_want == 1 && l->hz_supported > 0)
+        snprintf(out, cap, "%s FPS: the system refused 120 Hz output (%#x), so the game runs at %s FPS.", mode_name(s->mode),
+                 (unsigned)l->hz_rc, mode_name(run));
+    else
+        snprintf(out, cap, "%s FPS needs a 120 Hz screen, and this one offers none: the game runs at %s FPS.",
+                 mode_name(s->mode), mode_name(run));
     return 1;
+}
+
+/* status.txt output_decision=: the DISAGREE case (the system granted 120 Hz, NG's bare vblank measure says a frame of 10
+ * ms or more): what it does to the start, what the measure most likely was, and what force_120hz does about it */
+static void output_disagree(char *buf, size_t cap, const struct ng_screen_run *s)
+{
+    const struct ng_screen_seen *v = &s->seen;
+    const double at = ms_of(v, v->measured);
+    const int sixty = at >= 16.0 && at <= 17.5; /* 59.94 or 60 Hz: an output at 60 Hz */
+    char flips[200] = "";
+    if (v->flip_check == 1 && v->flip_runs)
+        snprintf(flips, sizeof flips, "; the flips are timed (force_120hz=1): %u runs so far, the shortest %.2f ms a flip, "
+                 "%u of them at 12.5 ms or less (120 Hz is taken at %u)", v->flip_runs, ms_of(v, v->flip_min), v->flip_short,
+                 NG_FLIP_CHECK_RUNS);
+    else if (v->flip_check == 1)
+        snprintf(flips, sizeof flips, "; the flips are timed (force_120hz=1): no run timed yet");
+    else if (!sixty && s->force == 0)
+        snprintf(flips, sizeof flips, "; force_120hz=1 times the flips while the game's ask for the next vblank and takes 120 "
+                 "Hz from runs at 12.5 ms a flip or less, which no 60 Hz output shows");
+    snprintf(buf, cap, "DISAGREE: the system granted 120 Hz, but the display measures %.2f ms a frame, so %s; %s%s", at,
+             s->mode == 1 ? "40 to 120 adds 1 frame to each frame of the game, not 2"
+                          : "the time grid and Anti-Lag run on that frame (60 to 120 adds 1 frame either way)",
+             sixty ? "a frame of about 16.68 ms is an output at 60 Hz in spite of the grant"
+                   : "about 20.9 ms is a screen with VRR at its lowest rate while nothing flips",
+             flips);
+}
+
+/* status.txt output_decision=: which case this start was (ng_mode_run_why's `why`, worded here and nowhere decided),
+ * with what the display showed where the case is the mode as set. `plain` is ng_display_120hz of the measure alone */
+static const char *output_case(char *buf, size_t cap, const struct ng_screen_run *s, int why, int plain)
+{
+    const struct ng_screen_seen *v = &s->seen;
+    const double at = ms_of(v, v->measured);
+    switch (why) {
+    case NG_RUN_AS_SET:
+        return "the mode set asks for no 120 Hz output";
+    case NG_RUN_MADE_FOR_60:
+        return "30 to 60: the start was made for 30 to 60 (no 120 Hz at the last start: state/screen.txt)";
+    case NG_RUN_LIMIT_BACK:
+        return "30 to 60: the system said no, and limit_back put the game's frame limit back";
+    case NG_RUN_NO:
+        if (screen_waits(s))
+            return "30 to 60 so far: the system said no; the display measure decides (one at 120 Hz gives the mode as set)";
+        if (s->force == 1)
+            return "30 to 60: the system said no, and the display measure does not overrule it (only one at 120 Hz with both "
+                   "waits answered and each 120 Hz alone does)";
+        snprintf(buf, cap, "30 to 60: the system said no (force_120hz=%d: no display measure overrules it)", s->force);
+        return buf;
+    case NG_RUN_NONE_SLOW:
+        return "30 to 60: no answer from the system, and the display measures a frame of 10 ms or more";
+    case NG_RUN_NO_MEASURED:
+        return "120 Hz by the measure: the system said no, the display measures 120 Hz with both waits answered and each "
+               "120 Hz (force_120hz=1; ps5-mvfg decides by the measure too)";
+    default:
+        break;
+    }
+    if (why < 0)
+        return "no launch of NG's at this start: the mode as set";
+    if (!v->measured)
+        return "as set so far: the display is not measured yet (frame generation not started)";
+    if (v->forced)
+        snprintf(buf, cap, "as set, the display taken as 119.88 Hz by force_120hz=%d: the measure said %.2f ms a frame",
+                 s->force, at);
+    else if (why == NG_RUN_FORCED)
+        snprintf(buf, cap, "as set, forced by force_120hz=2 (the system's answer not 120 Hz)");
+    else if (why == NG_RUN_NONE)
+        snprintf(buf, cap, "as set: no answer from the system, the display measures %.2f ms a frame", at);
+    else if (v->flip_check == 2) /* NG_RUN_GRANTED from here on */
+        snprintf(buf, cap, "120 Hz: granted by the system and shown by the flips (force_120hz=1: %u runs at 12.5 ms a flip or "
+                 "less, the shortest %.2f ms); the bare vblanks of the measure came %.2f ms apart (a screen with VRR at its "
+                 "lowest rate while nothing flips)", v->flip_short, ms_of(v, v->flip_min), at);
+    else if (plain == 1)
+        return "120 Hz: granted by the system and measured";
+    else if (plain == 0)
+        output_disagree(buf, cap, s);
+    else
+        snprintf(buf, cap, "120 Hz: granted by the system; the display measures %.2f ms a frame, neither 60 nor 120 Hz", at);
+    return buf;
+}
+
+int ng_screen_output(char *out, size_t cap, const struct ng_screen_run *s)
+{
+    const struct ng_launch *l = s->l;
+    const struct ng_screen_seen *v = &s->seen;
+    int why;
+    (void)screen_run(s, &why);
+    const int plain = ng_display_120hz(v->measured, v->tsc_hz);
+    char buf[512], sys[128], disp[200], flips[200], added[64];
+    const char *c = output_case(buf, sizeof buf, s, why, plain);
+    if (s->launch < 0 || !l || l->magic != NG_LAUNCH_MAGIC)
+        snprintf(sys, sizeof sys, "no launch block");
+    else if (l->hz_asked != 2)
+        snprintf(sys, sizeof sys, "not answered (asked %u)", l->hz_asked);
+    else if (l->hz_want == 1)
+        snprintf(sys, sizeof sys, "offered %#x, request answer %#x", (unsigned)l->hz_supported, (unsigned)l->hz_rc);
+    else
+        snprintf(sys, sizeof sys, "offered %#x, not requested (%s)", (unsigned)l->hz_supported,
+                 l->hz_want == 2 ? "no 120 Hz at the last start" : "the start's mode asks none");
+    if (!v->measured) {
+        snprintf(disp, sizeof disp, "not measured yet");
+    } else {
+        char rc[40] = "";
+        if (v->wait_rc)
+            snprintf(rc, sizeof rc, ", a wait refused %#x", (unsigned)v->wait_rc);
+        snprintf(disp, sizeof disp, "measured %.3f ms (waits %.3f and %.3f ms%s): %s%s", ms_of(v, v->measured),
+                 ms_of(v, v->wait[0]), ms_of(v, v->wait[1]), rc,
+                 plain == 1 ? "120 Hz" : plain == 0 ? "not 120 Hz" : "neither 60 nor 120 Hz",
+                 v->forced ? "; run on 8.342 ms (119.88 Hz) by force_120hz=2"
+                 : v->flip_check == 2 ? "; run on 8.342 ms (119.88 Hz) from the flips" : "");
+    }
+    if (v->flip_check == 0)
+        snprintf(flips, sizeof flips, "not timed");
+    else
+        snprintf(flips, sizeof flips, "%s: %u runs of two flips or more, %u at 12.5 ms a flip or less, the shortest %.3f ms; "
+                 "the game's flip mode %u%s", v->flip_check == 2 ? "120 Hz shown" : "timing", v->flip_runs, v->flip_short,
+                 ms_of(v, v->flip_min), v->flip_mode,
+                 v->flip_mode == NG_FLIP_MODE_VSYNC ? " (at the next vblank)" : " (not at the next vblank: no run is timed)");
+    if (v->mode_live && v->added)
+        snprintf(added, sizeof added, "%u (%ux)", v->added, v->added + 1);
+    else
+        snprintf(added, sizeof added, "none yet");
+    const int n = snprintf(out, cap,
+                           "output_decision=%s; system: %s; display: %s; flip check: %s; HDR %s; force_120hz=%d; frames "
+                           "added to each frame of the game: %s\n",
+                           c, sys, disp, flips, v->hdr ? "on (10-bit)" : "off", s->force, added);
+    if (n <= 0 || (size_t)n >= cap)
+        return 0;
+    int m;
+    if (v->output_read < 0)
+        m = snprintf(out + n, cap - (size_t)n, "output_status=not read: output_read was 0 when NG went into the game, or "
+                     "sceVideoOutGetResolutionStatus was not found\n");
+    else if (!v->output_read)
+        m = snprintf(out + n, cap - (size_t)n, "output_status=not read (output_read=0)\n");
+    else if (!v->out_reads)
+        m = snprintf(out + n, cap - (size_t)n, "output_status=not read yet (at the display measure, then about every 20 s)\n");
+    else
+        m = snprintf(out + n, cap - (size_t)n,
+                     "output_status=at the display measure: answer %#x refresh id %u %ux%u; last: answer %#x refresh id %u "
+                     "%ux%u; reads %u, refresh changed %u times (the system's own refresh id: 13 = 119.88 Hz, 3 = 59.94 Hz)\n",
+                     (unsigned)v->out_rc[0], v->out_refresh[0], v->out_w[0], v->out_h[0], (unsigned)v->out_rc[1],
+                     v->out_refresh[1], v->out_w[1], v->out_h[1], v->out_reads, v->out_changes);
+    if (m <= 0 || (size_t)m >= cap - (size_t)n)
+        return 0;
+    return n + m;
 }
 
 int ng_screen_step_back(uint8_t put[4], const uint8_t have[4], const uint8_t lifted[4], int32_t n)

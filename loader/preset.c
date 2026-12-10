@@ -6,7 +6,7 @@
  * The mode is his: AUTO 40 to 120 on a Pro, else 30 to 60; QUALITY 30 to 60; the other two as AUTO (owner's decision
  * 2026-12-09: a base PS5 stays at 30 to 60 until 60 is proven to hold there). His AUTO also asks for a 120 Hz screen:
  * the loader learns the screen only while the game starts, so that part is not in this table: a 120 Hz mode on a
- * screen without 120 Hz runs as 30 to 60, whoever set it (loader/screen.c, common/ng_launch.h ng_mode_run).
+ * screen without 120 Hz runs as 30 to 60, whoever set it (loader/screen.c, common/ng_launch.h ng_mode_run_why).
  * Sharpening: his AUTO and BALANCED have LOW (40) on a Pro; NG has 0 (owner's decision 2026-12-09).
  * The HUD: DETECT (0), and ALWAYS (1) while the output is HDR (his mp_builtin: "in HDR the HUD is harder to see:
  * always from the real frame"; every one of his presets starts from AUTO's and keeps it). As his, the presets follow

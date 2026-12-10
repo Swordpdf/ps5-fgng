@@ -236,16 +236,21 @@ extern uint64_t show_t0, rate_handle;
 int32_t show_rate(uint64_t handle);
 int32_t show_first_rate(uint64_t handle); /* the first one: decides Unlocked (mode 3) for the core's life */
 int show_unlocked(void);
-/* The mode this start runs (common/ng_launch.h ng_mode_run): a 120 Hz mode runs as 30 to 60 when the launch's answer
- * says the output is not 120 Hz, or, with no answer, while the display measures a frame of 10 ms or more (show()'s
- * test for 120 Hz; loader/screen.c ng_screen_mode the same). The setting stays as set; the banner NG_BANNER_NO_120HZ says why (core/text.c) */
+/* The mode this start runs (common/ng_launch.h ng_mode_run_why, every case there): a 120 Hz mode runs as 30 to 60 when
+ * the launch's answer says the output is not 120 Hz (with force_120hz=1, unless the display measures 120 Hz: both
+ * waits answered, each 120 Hz alone), or, with no answer, while the display measures a frame of 10 ms or more; the
+ * switch force_120hz=2 keeps the mode as set, unless the loader put the game's frame limit back. The mode set,
+ * force_120hz and limit_back are the start's (struct ng_shared run_mode, run_force, run_limit_back, from the loader), as
+ * loader/screen.c ng_screen_mode decides with them: a Frame Rates row or settings.txt changed since waits for the next
+ * start, also over a pause of the stage. The setting stays as set; the banner NG_BANNER_NO_120HZ says why (core/text.c) */
 static inline int32_t mode_run(void)
 {
-    const int32_t m = ng_mode_run(NG_SW(&cfg, mode), launch);
-    /* the measure only with no answer: an answer of 120 Hz wins over a display measured while the output switched */
-    const int slow = ng_launch_120hz(launch) < 0 && g->tsc_hz && g->vblank_ticks && g->vblank_ticks * 100 >= g->tsc_hz;
-    return ng_mode_asks_120hz(m) && slow ? 0 : m;
+    return ng_mode_run_at(g->run_mode, launch,
+                          ng_display_120hz_sure(g->vblank_measured, g->vblank_wait[0], g->vblank_wait[1], g->vblank_wait_rc,
+                                                g->tsc_hz),
+                          g->run_force, g->run_limit_back <= 0);
 }
+void output_look(uint64_t handle, int first); /* the output's own status for status.txt (the switch output_read at the probe) */
 void rate_back(void);
 void tables_refresh(void);
 struct ng_image block_rows(uint64_t address); /* a block as plain rows of COPY_WIDTH texels, every byte of it */
@@ -293,6 +298,7 @@ int text_emit(struct cb_head *cb, uint32_t index, const uint32_t *blocks, uint32
 void text_side(struct cb_head *cb, uint32_t index, int ours, uint32_t now);
 int text_side_busy(void); /* 1 = text_side's passes are on the GPU (they own g->gpu_busy then) */
 void text_renewed(uint32_t index);
+void text_held(void); /* a frame core/hdr.c hdr_hold showed as it is: it counts for kind's wait as a 10-bit registered one */
 uint64_t text_older(uint32_t index); /* the older frame of the game for this frame's generators (MOTION, FSR3, LSFG, the mix) */
 int text_older_is_copy(uint32_t index);
 
@@ -309,6 +315,7 @@ void hdr_poll(void);
 void hdr_watch(void);
 int hdr_paused(void);
 int hdr_pending(void);
+int hdr_hold(void);
 int hdr_may_be_ten(uint32_t fmt);
 uint32_t hdr_format(void);
 void hdr_tables(void);

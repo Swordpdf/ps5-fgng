@@ -122,6 +122,12 @@ int ng_inject_closefix(const struct ng_launch_result *r, int write, char *why, s
 int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct ng_cfg *cfg,
                     int (*tick)(struct ng_inject_result *r, struct ng_cfg *cfg), int (*held)(void));
 
+/* This start's setting mode (the one the start was made for), its switch force_120hz and its launch's struct
+ * ng_launch_result limit_back, as the loader took them at the start (loader/main.c): every probe of the start gives them
+ * to the core (struct ng_shared run_mode, run_force, run_limit_back), which decides its mode by them as loader/screen.c
+ * ng_screen_mode does, not by a settings.txt or a menu row changed since (the settings the probe sends each tick) */
+void ng_inject_run_set(int32_t mode, int force, int32_t limit_back);
+
 /* 1 = the game `pid`'s flip import is linked to the system (the PLT links at the first call: before it the slot points
  * into the game, and the probe would refuse it as a hook). Read only */
 int ng_inject_flip_linked(pid_t pid);

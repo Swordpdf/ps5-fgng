@@ -277,7 +277,58 @@ struct ng_shared {
     /* C  the last such jump of the field of view: before and after (the bits of floats), when (ms from the first frame
      *    NG showed) and its event word (common/ng_hitch.h NG_HITCH_EV_*); jump_ms 0 and jump_now 0 = none yet */
     volatile uint32_t jump_was, jump_now, jump_ms, jump_word;
+    /* C  the display measure at the start of frame generation (core/tests.c): the frame as measured (vblank_ticks is
+     *    what the core runs on: the same, or 119.88 Hz by the switch force_120hz, then vblank_forced 1), its two
+     *    vblank waits in ticks and the last refusal of a wait (0 = none) */
+    volatile uint64_t vblank_measured;
+    volatile uint64_t vblank_wait[2];
+    volatile int32_t vblank_wait_rc;
+    volatile uint32_t vblank_forced;
+    /* L  sceVideoOutGetResolutionStatus, looked up only with the switch output_read at 1 when the core goes in; 0 = not
+     *    looked up, or not found. C  its answers (core/show.c output_look): [0] at the display measure, [1] the last; the system's code, the refresh id (3 = 59.94 Hz, 13 =
+     *    119.88 Hz, as ps5-opengl reads them), the full size; reads made and reads whose refresh id differed from the one
+     *    before */
+    uint64_t fn_resolution_status;
+    volatile int32_t out_rc[2];
+    volatile uint32_t out_refresh[2], out_w[2], out_h[2];
+    volatile uint32_t out_reads, out_changes;
+    /* L  this start's setting mode (Frame Rates, loader/main.c screen.mode: the one the start was made for), its switch
+     *    force_120hz and the launch's struct ng_launch_result limit_back (> 0: the game's frame limit put back), as the
+     *    loader took them at the start: the core decides its mode by these (core/core.h mode_run; Unlocked, core/show.c
+     *    show_first_rate; the banner, core/text.c), not by a settings.txt or a menu row changed since: the mode takes
+     *    effect when the game starts (switches/switches.def), its copy in `cfg` is not read by the core. C  the flip check (force_120hz=1, core/show.c flip_check_look): 0 = none, 1 =
+     *    timing the flips, 2 = 120 Hz confirmed by them (vblank_ticks then 119.88 Hz); runs of two flips or more timed,
+     *    those at 12.5 ms a flip or less, the game's flip mode at its last flip (sceAgcDcbSetFlip's, ps5-mvfg's
+     *    g_game_flip_mode; runs are timed only at NG_FLIP_MODE_VSYNC; 0 = none seen) and the shortest time a flip of a
+     *    run in ticks (0 = none yet) */
+    volatile int32_t run_mode, run_force, run_limit_back;
+    volatile uint32_t flip_check, flip_check_runs, flip_check_short, flip_mode;
+    volatile uint64_t flip_check_min;
+    /* C  core/hdr.c hdr_hold (ps5-mvfg's copy mode): frames of the game shown as they are, nothing of NG's, while a
+     *    10-bit registration waited for the buffer test's first settled answer; holds that ran out at their limit */
+    volatile uint32_t hdr_held, hdr_held_out;
 };
+
+/* The flip rate frame generation runs at now (display frames a flip, less one), for status.txt mode_live= (loader/main.c):
+ * the rate the shown flips were found to have (core/show.c rate_look) once it is measured, else the one NG asked.
+ * *other = 1: found, and not NG's, so the game or the system set it over NG's (tester issue 7: 20 to 60 after a pause
+ * in 40 to 120; set again at each frame only with rate_again=1) */
+static inline uint32_t ng_rate_live(const struct ng_shared *p, int *other)
+{
+    *other = p->rate_found >= 0 && (uint32_t)p->rate_found != p->rate_asked;
+    return p->rate_found >= 0 ? (uint32_t)p->rate_found : p->rate_asked;
+}
+
+/* 1 = the core's display measure (core/tests.c, vblank_measured) will not come at this start while it is not in yet:
+ * the system's video functions it needs were not found (`video` 0: fn_wait_vblank, fn_set_flip_rate, fn_flip_status),
+ * or the copy is in a state that ends before the measure (a test failed, the launch memory unfit, the stage ended).
+ * What waits for the measure (common/ng_launch.h ng_mode_run_waits) goes then: the banner (core/text.c) and the
+ * loader's notification and screen.txt (loader/main.c) by the same rule */
+static inline int ng_display_measure_gone(uint32_t copy, int video)
+{
+    return !video || copy == NG_COPY_TEST_WRONG || copy == NG_COPY_DONE || copy == NG_COPY_STALLED ||
+           copy == NG_COPY_UNFIT || copy == NG_COPY_REFUSED;
+}
 
 /* Anti-Lag's state (struct ng_shared al_state) */
 enum ng_al_state {

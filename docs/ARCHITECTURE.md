@@ -71,13 +71,31 @@ GPU:
    every start, after the launch patches are in). The answer is kept for the next start (`loader/screen.c`,
    `state/screen.txt`): a 120 Hz mode on a screen known to have none starts as 30 to 60 (`ng_mode_launch`: no frame
    limit lifted, no 120 Hz asked, the patches' autos as for 30 to 60). A start that learns it only then runs as 30 to
-   60 all the same (`ng_mode_run`, common/ng_launch.h): the core shows by it (`mode_run`), the banner and `status.txt`
-   `mode_run=` say why; the game's frame limit stays lifted for that start, and the upscaler's and graphics' autos
+   60 all the same, unless the display measure overrules the "no" (below): the core shows by `ng_mode_run_why`
+   (common/ng_launch.h; `mode_run`), the banner and `status.txt` `mode_run=` say why; the loader's `limit_back` choice
+   in the launch stop keys on the answer alone (`ng_mode_run`), as the measure comes later; the game's frame limit stays lifted for that start, and the upscaler's and graphics' autos
    (code) stay until the next start. With the trial switch `limit_back=1` the loader also puts the game's frame step
    back (data, the profile's `unlock_data`) as the game's own writers store it, 1.0 / N; N (the profile's
    `step_count`) is not in the dump, so it is read, read only, at every start with the frame limit lifted
    (`status.txt` `frame_step_count=`) until the console shows what it is. An error code from the system's question is
-   kept as "no 120 Hz": one failed question makes the next start a 30 to 60 one, and the start after it asks again. The setting `mode` is never changed. Patches made at the start
+   kept as "no 120 Hz": one failed question makes the next start a 30 to 60 one, and the start after it asks again.
+   `force_120hz` decides what the display measure may change; 0 is the rule from before it, exactly. 1 (the default,
+   an owner's decision) adds two cases, both ps5-mvfg's way of deciding by what the display does, and both unproven on
+   the console: (a) a display the core measures at 120 Hz wins over a "no" at a start made for the mode with the frame
+   limit still lifted, when both vblank waits of the measure were answered and each is 120 Hz alone
+   (`ng_mode_run_why` `NG_RUN_NO_MEASURED`, `ng_display_120hz_sure`; ps5-mvfg decides his added frames by the measured
+   display and only logs the request's answer), and that start keeps "120 Hz" in `state/screen.txt`; there the
+   notification, the banner and the "no" in `state/screen.txt` wait for the measure, and go as the answer says when it
+   will not come (`ng_display_measure_gone`: the core's tests failed or the stage ended first; the loader also gives up
+   2 minutes after its waits are over). (b) ps5-mvfg's driver rule for a screen with VRR, which idles at its lowest
+   rate while nothing flips: when the system granted 120 Hz but the bare vblanks came 10 ms or more apart, the core
+   times the game's flips while frames are added, only while the game flips at the next vblank (`NG_FLIP_MODE_VSYNC`;
+   `core/show.c` `flip_check_look`), and runs of 12.5 ms a flip or less, which no 60 Hz output shows with such flips,
+   make the display 119.88 Hz. 2 takes 119.88 Hz always (a console trial for testers). A frame limit the loader put
+   back (`limit_back`) always means 30 to 60. The core takes the start's `mode`, `force_120hz` and the `limit_back` result
+   from the loader at the start (`ng_shared` `run_mode`, `run_force`, `run_limit_back`), as `status.txt` does: a Frame
+   Rates or Preset row changed while the game runs waits for the next start, also over a pause of the stage. `status.txt` `output_decision=` says
+   which case a start was, `output_status=` what the system's own output status says (`output_read`, off by default). The setting `mode` is never changed. Patches made at the start
    from a setting's value (the render size, `render`) are data like the table's (`struct ng_patch_plan` `made`),
    checked and applied by the same rules. The console's model, the presets and the mode a start is made for are
    decided in the launch stop (`loader/main.c` decided, `loader/screen.c` ng_console_decide): the direct memory the

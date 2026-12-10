@@ -147,6 +147,25 @@ NG_SWITCH(debugger_wait, TUNE, 25, 0, 120, 0, "Seconds NG waits before it puts i
  * own writers set its frame step to 1.0 / N, N a count the dump does not hold; NG reads N at each start with the frame
  * limit lifted (status.txt frame_step_count=) until the console shows what it is */
 NG_SWITCH(limit_back,  TUNE,  0, 0,   1, 0, "A 40 to 120 or 60 to 120 start that finds no 120 Hz output (the first start on such a screen, before NG knows it; see mode) runs as 30 to 60. 1 = the loader also gives the game its own frame limit back for that start: it writes the game's frame step as the game's own writer does, 1.0 / N with N read from the game (status.txt frame_step_count=), and nothing when N cannot be read. 0 = the frame limit stays lifted for that start (NG's pacing holds the game while frames are added); the next start is made for 30 to 60 either way. Read when the game starts")
+/* What NG's display measure may change of the system's answer about 120 Hz output; no row (common/ng_launch.h
+ * ng_mode_run_why, ng_display_check; core/show.c flip_check_look; loader/screen.c). 0 is the rule from before the
+ * switch, exactly. 1, the default, is an owner's decision, unproven on the console: it adds two cases where the
+ * display does what the answer does not say, both ps5-mvfg's way of deciding by the display; neither can happen on the
+ * one proven case (a Pro, SDR, 120 Hz granted, no VRR: a vblank every 8.34 ms), which a host test pins (inject_test,
+ * launch_test). (a) The "no" overruled by a display measured at 120 Hz: his m3b3 sets his added frames by the measured
+ * display and only logs ConfigureOutput's answer (loop_label_inline.inc measure_refresh, menu.inc menu_hz_apply); his
+ * measure is a 240-vblank fit with re-measures, NG's two bare waits, both answered and each 120 Hz alone. (b) The flip
+ * check: his pcsx2-vk driver's (driver/ps5vk_wsi.c 133r57e), which times his own flips before he hands over; NG times
+ * the game's display while frames are added, and only while the game flips at the next vblank. A tester on a PS5 Pro
+ * with a 120 Hz screen, VRR and HDR on got 30 to 60 in 40 to 120 (1.0.0-beta2): status.txt output_decision= says
+ * which case a start was. 2 is a trial for testers: not his (his "120 Hz FORCED" still decides by the measure) */
+NG_SWITCH(force_120hz, TUNE,  1, 0,   2, 0, "What NG's own display measure may change of the system's answer about 120 Hz output in 40 to 120 and 60 to 120 (status.txt output_decision= says which case a start was). 0 = the system's answer decides, as before this switch: an answer of no runs 30 to 60, and with 120 Hz granted while the measure says a frame of 10 ms or more, 40 to 120 adds one frame, not two, and the time grid and Anti-Lag run on the measure. 1 = also by what the display does, as ps5-mvfg: (a) when the system said no but both vblank waits of NG's measure come at 120 Hz, the output is 120 Hz all the same: the mode runs as set, and the next start is made for it; (b) when the system granted 120 Hz output but the measure says a frame of 10 ms or more (a screen with a variable refresh rate (VRR) shows its lowest rate while nothing flips, and NG measures while the game's flip waits), NG times the flips while frames are added, as long as the game flips at the next vblank: runs of them at 12.5 ms a flip or less, which no 60 Hz output shows with such flips, make the display 119.88 Hz from then on (two added frames in 40 to 120). On an output really at 60 Hz neither changes anything. 2 = a trial for testers: 40 to 120 and 60 to 120 run as set whatever the system answered (none offered, the request refused, or no 120 Hz at the last start) and whatever the measure says, the display taken as 119.88 Hz; not when limit_back put the game's frame limit back. On an output really at 60 Hz, 2 shows uneven frames (20 to 60). Read when NG starts to wait for a game start, as limit_back")
+/* A read-only look at the output, off until one run on the console shows a sane status.txt output_status= (answer 0,
+ * refresh id 13, 3840x2160 on the Pro at 120 Hz): the call has never been made from the game's flip (core/show.c
+ * output_look). Not ps5-mvfg's; the call and its layout are ps5-opengl's (src/platform/ps5_agc_native_runtime.c
+ * runtime_video_report). It changes nothing NG decides. The loader looks the function up only with it at 1 (loader/inject.c,
+ * in the stop where the game is held). No row */
+NG_SWITCH(output_read, TUNE,  0, 0,   1, 0, "1 = NG reads the output's own status (sceVideoOutGetResolutionStatus: its refresh rate and size) when it measures the display at the start of frame generation and about every 20 s after, for status.txt output_status=: the refresh the system set (119.88 Hz or 59.94 Hz) beside NG's own measure. It changes nothing NG decides. 0 = not read. Read when NG's core goes into the game")
 /* A console trial, off by default; no row, set in settings.txt (loader/main.c, loader/inject.c ng_inject_closefix). Beta1
  * report 2 (a base PS5: the game could not start again until the console restarted) may be the game's own hang at its
  * close after a save, which the built-in closefix prevents; NG writes it only in its launch stop, so a start NG leaves
@@ -157,7 +176,10 @@ NG_SWITCH(closefix_left, TUNE, 0, 0, 1, 0, "1 = a game start NG otherwise leaves
 NG_SWITCH(pace_grid,   TUNE,  1, 0,   1, 0, "1 = each frame of the game goes on a time grid of the mode's frame time, (added frames + 1) display frames and never shorter than the frame the game is timed for, as ps5-mvfg's frame limit: with time to spare the game waits for its place on the grid instead of for a full flip queue, so its frame reaches the screen sooner (about 8 to 22 ms at 40 to 120). A frame up to half a frame time late keeps its place; a later one starts a new grid. The hold on the flip queue (queue) stays behind it. The grid runs on the display frame fitted to the times of the flips the system showed, from the start of frame generation on; until a fit is in, and with none, that hold alone. 0 = that hold alone, as before. status.txt pace_grid= says what it did. Live")
 /* ps5-mvfg sets his flip rate again at every frame his worker shows (m3b3/loop_label_inline.inc worker_frame). Whether the
  * game sets its own rate while NG shows is not known: off until status.txt flip_rate_live= shows another rate found in
- * play. No row; set in settings.txt */
+ * play (mode_live= then shows the rate found, flagged as not NG's). A tester on a base PS5 saw 20 to 60 in 40 to 120
+ * after a pause (beta1, which had no such reading): a console A/B, 0 against 1 there, decides the default. NG calls it
+ * on the game's flip thread, where he called it on his worker's: its cost there is not measured. No row; set in
+ * settings.txt */
 NG_SWITCH(rate_again,  TUNE,  0, 0,   1, 0, "1 = NG sets its flip rate again at every frame it shows, as ps5-mvfg does, so a flip rate the game sets for itself lasts one frame at most. 0 = set once when frame generation starts or comes back, as before. status.txt flip_rate_live= says which rate the shown flips had and how often another one was found. Live")
 /* Console trials for aiming and scopes, off by default; no row, set in settings.txt (core/scene.c). On a PS5 Pro with
  * PSSR the game's own field of view test never runs (it needs the TAA object), so a scope is a camera cut only when the

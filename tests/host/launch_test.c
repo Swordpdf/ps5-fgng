@@ -271,6 +271,230 @@ int main(int argc, char **argv)
     EXPECT(ng_mode_launch(1, 0) == 0 && ng_mode_launch(2, 0) == 0 && ng_mode_launch(1, 1) == 1 &&
            ng_mode_launch(1, NG_SCREEN_UNKNOWN) == 1 && ng_mode_launch(3, 0) == 3 && ng_mode_launch(0, 1) == 0);
 
+    /* the display as the core measured it (ng_display_120hz): 115 to 125 Hz is 120 Hz, a frame of 10 ms or more is not,
+     * between and not measured are neither */
+    {
+        const uint64_t hz = 1600000000ull; /* ticks a second */
+        EXPECT(ng_display_120hz(hz * 1000 / 119880, hz) == 1 && ng_display_120hz(hz / 60, hz) == 0 &&
+               ng_display_120hz(hz * 20873 / 1000000, hz) == 0 && ng_display_120hz(hz / 100, hz) == 0 &&
+               ng_display_120hz(hz / 101, hz) == -1 && ng_display_120hz(hz / 126, hz) == -1 &&
+               ng_display_120hz(0, hz) == -1 && ng_display_120hz(hz / 120, 0) == -1);
+        /* the mode a start runs by everything known (ng_mode_run_at). 1 = 120 Hz measured, 0 = not, -1 = not yet */
+        struct ng_launch a;
+        memset(&a, 0, sizeof a);
+        a.magic = NG_LAUNCH_MAGIC, a.hz_want = 1, a.hz_asked = 2;
+        /* granted: the mode as set, whatever the measure (as before) */
+        a.hz_supported = 1, a.hz_rc = 0;
+        EXPECT(ng_mode_run_at(1, &a, 0, 0, 1) == 1 && ng_mode_run_at(1, &a, -1, 0, 1) == 1 && ng_mode_run_at(2, &a, 1, 0, 1) == 2);
+        /* refused, or none offered: 30 to 60; with force_120hz=1 not when the display measures 120 Hz and the frame limit
+         * stayed lifted (ps5-mvfg decides by the measure); with 0 as before, whatever the measure */
+        a.hz_rc = (int32_t)0x8029000b;
+        EXPECT(ng_mode_run_at(1, &a, 0, 0, 1) == 0 && ng_mode_run_at(1, &a, -1, 0, 1) == 0 &&
+               ng_mode_run_at(1, &a, 1, 0, 1) == 0 && ng_mode_run_at(1, &a, 1, 1, 0) == 0 &&
+               ng_mode_run_at(1, &a, 1, 1, 1) == 1 && ng_mode_run_at(1, &a, 0, 1, 1) == 0 && ng_mode_run_at(1, &a, -1, 1, 1) == 0);
+        /* the measure a "no" may be overruled by (ng_display_120hz_sure): both waits answered and each 120 Hz alone. One
+         * wait refused and back at once beside one full 60 Hz frame averages 8.34 ms: not taken, the start stays 30 to 60 */
+        {
+            const uint64_t w120 = hz * 1000 / 119880, w60 = hz * 1000 / 59940, avg = (0 + w60) / 2;
+            EXPECT(ng_display_120hz(avg, hz) == 1 && ng_display_120hz_sure(avg, 0, w60, 0, hz) == -1 &&
+                   ng_display_120hz_sure(avg, 0, w60, (int32_t)0x80290001, hz) == -1 &&
+                   ng_display_120hz_sure(w120, w120, w120, (int32_t)0x80290001, hz) == -1 &&
+                   ng_display_120hz_sure(w120, w120 - hz / 20000, w120 + hz / 20000, 0, hz) == 1 &&
+                   ng_display_120hz_sure(w60, w60, w60, 0, hz) == 0 && ng_display_120hz_sure(w60, 0, w60, 5, hz) == 0 &&
+                   ng_display_120hz_sure(0, 0, 0, 0, hz) == -1);
+            EXPECT(ng_mode_run_at(1, &a, ng_display_120hz_sure(avg, 0, w60, 0, hz), 1, 1) == 0 &&
+                   ng_mode_run_at(1, &a, ng_display_120hz_sure(w120, w120, w120, 0, hz), 1, 1) == 1);
+        }
+        a.hz_supported = 0, a.hz_rc = -1;
+        EXPECT(ng_mode_run_at(1, &a, 0, 0, 1) == 0 && ng_mode_run_at(2, &a, 1, 1, 1) == 2 && ng_mode_run_at(2, &a, 1, 0, 1) == 0 &&
+               ng_mode_run_at(3, &a, 0, 0, 1) == 3 && ng_mode_run_at(0, &a, 1, 2, 1) == 0);
+        /* forced (force_120hz=2): the mode as set, except a start made for 30 to 60 (hz_want 2: frame limit not lifted) and
+         * a start whose frame limit the loader put back (limit_back: the game held at 1/N, so 30 to 60 whatever the switch) */
+        EXPECT(ng_mode_run_at(1, &a, 0, 2, 1) == 1 && ng_mode_run_at(1, &a, 0, 2, 0) == 0 && ng_mode_run_at(1, &a, 1, 2, 0) == 0);
+        /* the measure waits (ng_mode_run_waits): a "no" at a start made for the mode, the frame limit lifted, force 1 (with 0
+         * and 2 the measure changes nothing of a "no": nothing waits, as before) */
+        EXPECT(ng_mode_run_waits(1, &a, 1, 1) && ng_mode_run_waits(2, &a, 1, 1) && !ng_mode_run_waits(1, &a, 0, 1) &&
+               !ng_mode_run_waits(1, &a, 2, 1) && !ng_mode_run_waits(1, &a, 1, 0) && !ng_mode_run_waits(0, &a, 1, 1) &&
+               !ng_mode_run_waits(1, NULL, 1, 1));
+        a.hz_want = 2;
+        EXPECT(ng_mode_run_at(1, &a, 1, 2, 1) == 0 && ng_mode_run_at(2, &a, 1, 1, 1) == 0 && !ng_mode_run_waits(1, &a, 1, 1));
+        /* no answer: the measure, as before (a frame of 10 ms or more: 30 to 60); forced: as set */
+        a.hz_want = 1, a.hz_asked = 0;
+        EXPECT(ng_mode_run_at(1, &a, 0, 0, 1) == 0 && ng_mode_run_at(1, &a, -1, 0, 1) == 1 && ng_mode_run_at(1, &a, 1, 0, 1) == 1 &&
+               ng_mode_run_at(1, &a, 0, 1, 1) == 0 && ng_mode_run_at(1, &a, 0, 2, 1) == 1 && ng_mode_run_at(1, NULL, 0, 0, 1) == 0 &&
+               ng_mode_run_at(1, NULL, 0, 2, 1) == 1 && !ng_mode_run_waits(1, &a, 1, 1));
+        /* today's ng_mode_run with the measure not in: the same answers */
+        a.hz_asked = 2, a.hz_supported = 1, a.hz_rc = 0;
+        EXPECT(ng_mode_run_at(1, &a, -1, 0, 1) == ng_mode_run(1, &a) && !ng_mode_run_waits(1, &a, 1, 1));
+        a.hz_rc = 5;
+        EXPECT(ng_mode_run_at(1, &a, -1, 0, 1) == ng_mode_run(1, &a));
+        /* the display the core runs on at the measure (ng_display_taken): the measure, or 119.88 Hz with force_120hz=2
+         * when the measure says no. Never with 0 or 1, for a 120 Hz measure, a measure between, or a start that runs no
+         * 120 Hz mode */
+        const uint64_t idle = hz * 20873 / 1000000, at120 = hz * 1000 / 119880, at60 = hz * 1000 / 59940;
+        a.hz_rc = 0;
+        EXPECT(ng_display_taken(idle, hz, 1, 0) == idle && ng_display_taken(idle, hz, 1, 1) == idle &&
+               ng_display_taken(at60, hz, 1, 1) == at60 && ng_display_taken(at60, hz, 1, 2) == at120 &&
+               ng_display_taken(idle, hz, 2, 2) == at120 && ng_display_taken(at120, hz, 1, 2) == at120 &&
+               ng_display_taken(hz / 101, hz, 1, 2) == hz / 101 && ng_display_taken(idle, hz, 0, 2) == idle &&
+               ng_display_taken(idle, hz, 3, 2) == idle);
+        /* the flip check (ng_display_check, force_120hz=1): only when the system granted 120 Hz, the start runs a 120 Hz
+         * mode and the bare vblanks came 10 ms or more apart: a VRR screen idling (20.873 ms) and an output at 60 Hz
+         * (16.68 ms) alike, as the flips then tell the two apart; never with 0 or 2, a 120 Hz measure or a refusal */
+        EXPECT(ng_display_check(idle, hz, &a, 1, 1) && ng_display_check(at60, hz, &a, 1, 1) && ng_display_check(idle, hz, &a, 2, 1) &&
+               !ng_display_check(idle, hz, &a, 1, 0) && !ng_display_check(idle, hz, &a, 1, 2) &&
+               !ng_display_check(at120, hz, &a, 1, 1) && !ng_display_check(hz / 101, hz, &a, 1, 1) &&
+               !ng_display_check(idle, hz, &a, 0, 1) && !ng_display_check(idle, hz, &a, 3, 1) &&
+               !ng_display_check(idle, hz, NULL, 1, 1));
+        a.hz_rc = (int32_t)0x8029000b; /* refused: no flip check (the output is not 120 Hz as far as the system says) */
+        EXPECT(!ng_display_check(idle, hz, &a, 1, 1) && ng_display_taken(idle, hz, 1, 2) == at120);
+        /* a run of flips at 12.5 ms a flip or less is 120 Hz output (ng_flip_period_120hz); 59.94 Hz flips (16.683 ms) and
+         * the VRR idle period (20.873 ms) are not: an output really at 60 Hz never gets 119.88 Hz from the check */
+        EXPECT(ng_flip_period_120hz(at120, hz) && ng_flip_period_120hz(hz / 80, hz) && !ng_flip_period_120hz(hz / 80 + 1, hz) &&
+               !ng_flip_period_120hz(at60, hz) && !ng_flip_period_120hz(idle, hz) && !ng_flip_period_120hz(0, hz) &&
+               !ng_flip_period_120hz(at120, 0) && NG_FLIP_CHECK_RUNS >= 2 && ng_vblank_119hz(hz) == at120);
+        /* the flip check's runs (ng_flip_run, core/show.c flip_check_look): read at every frame, as the core reads the flip
+         * status; a run ends where two flips or more came since the anchor */
+        {
+            struct ng_flip_anchor an = { 0, 0 };
+            const uint64_t t0 = hz * 10; /* the processor's clock, 10 s in */
+            /* 59.94 Hz flips read once a flip, then once every two: every run 16.68 ms a flip, never 120 Hz */
+            uint64_t p = 0, runs = 0, short_runs = 0;
+            for (uint64_t k = 1; k <= 40; k++) {
+                const uint64_t at = t0 + k * at60, step = k < 20 ? 1 : 2;
+                if (k % step)
+                    continue;
+                p = ng_flip_run(&an, k, at, at + hz / 1000, hz);
+                runs += p != 0, short_runs += ng_flip_period_120hz(p, hz);
+                EXPECT(!p || (p >= at60 - 1 && p <= at60 + 1));
+            }
+            EXPECT(runs >= 15 && short_runs == 0);
+            /* VRR at 120 Hz with flips at 8.34 ms (the game's and NG's two added ones): runs at 120 Hz */
+            an = (struct ng_flip_anchor){ 0, 0 }, runs = 0, short_runs = 0;
+            for (uint64_t k = 1; k <= 30; k += 3) {
+                p = ng_flip_run(&an, k, t0 + k * at120, t0 + k * at120 + hz / 2000, hz);
+                runs += p != 0, short_runs += ng_flip_period_120hz(p, hz);
+            }
+            EXPECT(runs == 9 && short_runs == 9);
+            /* one flip more than the anchor: no run, the anchor stays (no run of one flip) */
+            an = (struct ng_flip_anchor){ 0, 0 };
+            EXPECT(ng_flip_run(&an, 10, t0, t0, hz) == 0 && an.count == 10 && ng_flip_run(&an, 11, t0 + at120, t0 + at120, hz) == 0 &&
+                   an.count == 10 && an.at == t0 && ng_flip_run(&an, 12, t0 + 2 * at120, t0 + 2 * at120, hz) == at120 &&
+                   an.count == 12);
+            /* a stale time (more than a second old) or one later than now: no run, the anchor starts again */
+            EXPECT(ng_flip_run(&an, 14, t0, t0 + hz + 1, hz) == 0 && an.count == 0 &&
+                   ng_flip_run(&an, 14, t0 + 3 * at120, t0 + 3 * at120 - 1, hz) == 0 && an.count == 0);
+            /* a count that went back (the flip status of a new registration): the anchor there, no run */
+            an = (struct ng_flip_anchor){ 20, t0 };
+            EXPECT(ng_flip_run(&an, 5, t0 + at120, t0 + at120, hz) == 0 && an.count == 5);
+            /* the same time twice (the status not yet moved on): no run */
+            an = (struct ng_flip_anchor){ 20, t0 };
+            EXPECT(ng_flip_run(&an, 23, t0, t0, hz) == 0 && an.count == 23);
+            EXPECT(ng_flip_time_ok(t0, t0, hz) && ng_flip_time_ok(t0, t0 + hz, hz) && !ng_flip_time_ok(t0, t0 + hz + 1, hz) &&
+                   !ng_flip_time_ok(t0 + 1, t0, hz));
+        }
+        /* why a start runs its mode (ng_mode_run_why): one reason a case, the texts of status.txt take it from there */
+        {
+            int why = -1;
+            a.hz_want = 1, a.hz_asked = 2, a.hz_supported = 1, a.hz_rc = 0;
+            EXPECT(ng_mode_run_why(1, &a, 0, 1, 1, &why) == 1 && why == NG_RUN_GRANTED);
+            EXPECT(ng_mode_run_why(0, &a, 0, 1, 1, &why) == 0 && why == NG_RUN_AS_SET);
+            a.hz_rc = 5;
+            EXPECT(ng_mode_run_why(1, &a, 1, 1, 1, &why) == 1 && why == NG_RUN_NO_MEASURED);
+            EXPECT(ng_mode_run_why(1, &a, 1, 0, 1, &why) == 0 && why == NG_RUN_NO);
+            EXPECT(ng_mode_run_why(1, &a, -1, 1, 1, &why) == 0 && why == NG_RUN_NO);
+            EXPECT(ng_mode_run_why(1, &a, 0, 2, 1, &why) == 1 && why == NG_RUN_FORCED);
+            EXPECT(ng_mode_run_why(1, &a, 1, 1, 0, &why) == 0 && why == NG_RUN_LIMIT_BACK);
+            a.hz_want = 2;
+            EXPECT(ng_mode_run_why(1, &a, 1, 2, 1, &why) == 0 && why == NG_RUN_MADE_FOR_60);
+            a.hz_want = 1, a.hz_asked = 0;
+            EXPECT(ng_mode_run_why(1, &a, 0, 0, 1, &why) == 0 && why == NG_RUN_NONE_SLOW);
+            EXPECT(ng_mode_run_why(1, &a, -1, 0, 1, &why) == 1 && why == NG_RUN_NONE);
+            EXPECT(ng_mode_run_why(1, &a, 1, 0, 1, &why) == 1 && why == NG_RUN_NONE);
+            EXPECT(ng_mode_run_why(1, &a, 0, 2, 1, &why) == 1 && why == NG_RUN_FORCED);
+            EXPECT(ng_mode_run_why(1, &a, -1, 2, 1, &why) == 1 && why == NG_RUN_NONE); /* forced changes nothing there */
+        }
+        /* The core's decision at the display measure (core/tests.c: mode_run, ng_display_taken, ng_display_check; core/show.c
+         * show_rate's flip rate and the frames added) against the rule from before force_120hz (h-base: ng_mode_run, the
+         * slow test with no answer, the measure as the display frame, `fast` and show_rate's band on it), over every
+         * reachable state: with force_120hz=0 the same everywhere; with 1 (the default) the same everywhere except the two
+         * cases it adds: a "no" overruled by a sure 120 Hz measure, and the flip check where 120 Hz was granted and the
+         * bare vblanks came 10 ms or more apart. Within it the one proven case (a PS5 Pro, SDR, 120 Hz granted, no VRR:
+         * both waits 8.34 ms, answered) runs exactly as before */
+        {
+            const uint64_t dur[] = { 0, at120, at60, idle, hz / 104, hz / 130, hz * 1000 / 119000 };
+            const int32_t wants[] = { 0, 1, 2 }, askeds[] = { 0, 2 }, sups[] = { 1, 0, (int32_t)0x80290005 },
+                          rcs[] = { 0, (int32_t)0x8029000b };
+            long same = 0, overruled = 0, checked = 0, other = 0, proven = 0;
+            for (int mode = 0; mode <= 3; mode++)
+                for (unsigned iw = 0; iw < 3; iw++)
+                    for (unsigned ia = 0; ia < 2; ia++)
+                        for (unsigned is = 0; is < 3; is++)
+                            for (unsigned ir = 0; ir < 2; ir++)
+                                for (unsigned im = 0; im < 7; im++)
+                                    for (unsigned w = 0; w < 4; w++)
+                                        for (int kept = 0; kept <= 1; kept++)
+                                            for (int force = 0; force <= 1; force++) {
+                                                struct ng_launch b;
+                                                memset(&b, 0, sizeof b);
+                                                b.magic = NG_LAUNCH_MAGIC, b.hz_want = (uint32_t)wants[iw], b.hz_asked = (uint32_t)askeds[ia];
+                                                b.hz_supported = sups[is], b.hz_rc = rcs[ir];
+                                                const int answer = ng_launch_120hz(&b);
+                                                if (!kept && answer != 0)
+                                                    continue; /* the loader puts the frame limit back only after a "no" */
+                                                const uint64_t m = dur[im];
+                                                /* the waits: both the measure, one refused at once beside a double one,
+                                                 * both answered with one refusal code, both off by a little */
+                                                const uint64_t w0 = w == 1 ? 0 : w == 3 ? m - m / 200 : m,
+                                                               w1 = w == 1 ? 2 * m : w == 3 ? m + m / 200 : m;
+                                                const int32_t rc = w == 2 ? (int32_t)0x80290001 : 0;
+                                                /* before */
+                                                const int base_run0 = ng_mode_run(mode, &b);
+                                                const int slow = answer < 0 && m && m * 100 >= hz;
+                                                const int base_run = ng_mode_asks_120hz(base_run0) && slow ? 0 : base_run0;
+                                                const int base_fast = m && m * 100 < hz;
+                                                const int base_show = base_run == 3 ? 0 : base_run;
+                                                const int base_added = base_show == 1 && base_fast ? 2 : 1;
+                                                const int base_rate = base_show == 0 && m && m * 115 < hz && m * 125 > hz;
+                                                /* now */
+                                                const int run = ng_mode_run_at(mode, &b, ng_display_120hz_sure(m, w0, w1, rc, hz),
+                                                                               force, kept);
+                                                const uint64_t v = ng_display_taken(m, hz, run, force);
+                                                const int check = ng_display_check(m, hz, &b, run, force);
+                                                const int fast = v && v * 100 < hz, show = run == 3 ? 0 : run;
+                                                const int added = show == 1 && fast ? 2 : 1;
+                                                const int rate = show == 0 && ng_display_120hz(v, hz) == 1;
+                                                const int equal = run == base_run && v == m && added == base_added &&
+                                                                  rate == base_rate && !check;
+                                                const int is_overrule = force == 1 && answer == 0 && b.hz_want == 1 && kept &&
+                                                                        ng_mode_asks_120hz(mode) && w != 1 && w != 2 &&
+                                                                        ng_display_120hz(m, hz) == 1;
+                                                const int is_check = force == 1 && answer == 1 && ng_mode_asks_120hz(mode) &&
+                                                                     ng_display_120hz(m, hz) == 0;
+                                                if (equal)
+                                                    same++;
+                                                else if (is_overrule && run == mode && base_run == 0 && v == m && !check)
+                                                    overruled++;
+                                                else if (is_check && check && run == base_run && v == m && added == base_added)
+                                                    checked++;
+                                                else
+                                                    other++;
+                                                EXPECT(force == 1 || equal);
+                                                EXPECT(!equal || (!is_overrule && !is_check));
+                                                if (answer == 1 && w == 0 && m == at120 && force == 1) {
+                                                    proven++;
+                                                    /* rate by `show`: Unlocked (mode 3) is modelled as 30 to 60 here */
+                                                    EXPECT(equal && run == mode && v == m && !check &&
+                                                           added == (mode == 1 ? 2 : 1) && rate == (show == 0));
+                                                }
+                                            }
+            EXPECT(other == 0 && overruled > 0 && checked > 0 && same > 10000 && proven > 0);
+            if (other || !overruled || !checked)
+                printf("  before/now: same %ld overruled %ld checked %ld other %ld proven %ld\n", same, overruled, checked,
+                       other, proven);
+        }
+    }
+
     /* 7. NG's menu block (loader/gametab.c asks with menu_bytes): taken after NG's blocks, the same way, once */
     start(argv[1]);
     l->menu_bytes = 0x20000;

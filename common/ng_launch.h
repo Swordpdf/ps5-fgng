@@ -105,13 +105,179 @@ static inline int ng_launch_120hz(const struct ng_launch *l)
     return l->hz_supported > 0 && l->hz_rc == 0;
 }
 
-/* The mode this start of the game runs: a mode that asks for 120 Hz runs as 30 to 60 (0) when the output is known not
- * to be 120 Hz. The core shows by it (core/core.h mode_run), and with the switch limit_back the loader puts the game's
- * frame limit back by it (loader/inject.c); the setting itself stays as the player set it */
+/* The mode this start of the game runs by the launch's answer alone: a mode that asks for 120 Hz runs as 30 to 60 (0)
+ * when the output is known not to be 120 Hz. With the switch limit_back the loader puts the game's frame limit back by
+ * it (loader/inject.c), in the launch stop, before the core can measure the display; the core and status.txt decide by
+ * ng_mode_run_why below, which adds the display measure and force_120hz. The setting itself stays as the player set it */
 static inline int ng_mode_run(int mode, const struct ng_launch *l)
 {
     return ng_mode_asks_120hz(mode) && ng_launch_120hz(l) == 0 ? 0 : mode;
 }
+
+/* What the core measured of the display at this start (core/tests.c, `vblank` ticks a display frame): 1 = 120 Hz (115 to
+ * 125 Hz, as ps5-mvfg's: a frame under 8.7 ms; core/show.c show_rate holds 30 to 60's flips 2 vblanks by it), 0 = not
+ * 120 Hz (a frame of 10 ms or more, the core's old test), -1 = not measured yet, or between the two */
+static inline int ng_display_120hz(uint64_t vblank, uint64_t tsc_hz)
+{
+    if (!vblank || !tsc_hz)
+        return -1;
+    if (vblank * 115 < tsc_hz && vblank * 125 > tsc_hz)
+        return 1;
+    return vblank * 100 >= tsc_hz ? 0 : -1;
+}
+
+/* A display frame at 119.88 Hz in ticks: what the core runs on where 120 Hz is taken in place of its measure
+ * (ng_display_taken; core/show.c flip_check_take) */
+static inline uint64_t ng_vblank_119hz(uint64_t tsc_hz)
+{
+    return tsc_hz * 1000u / 119880u;
+}
+
+/* The display measure as a "no" from the system may be overruled by it (ng_mode_run_why): 120 Hz (1) only when both
+ * waits of the measure were answered (`rc` 0) and each one alone is 120 Hz. A refused wait returns at once, so one
+ * refused and one full 60 Hz frame average 8.34 ms; such a measure is -1 here (neither), never 1. A measure of 10 ms or
+ * more stays 0, so the case with no answer decides as with ng_display_120hz */
+static inline int ng_display_120hz_sure(uint64_t measured, uint64_t wait0, uint64_t wait1, int32_t rc, uint64_t tsc_hz)
+{
+    const int at = ng_display_120hz(measured, tsc_hz);
+    if (at == 1 && (rc != 0 || ng_display_120hz(wait0, tsc_hz) != 1 || ng_display_120hz(wait1, tsc_hz) != 1))
+        return -1;
+    return at;
+}
+
+/* Why a start runs the mode it runs (ng_mode_run_why). The case is decided there alone: the core (core/core.h
+ * mode_run), status.txt's mode_run= and output_decision= and the player's notification (loader/screen.c) take it from
+ * there and only word it */
+enum ng_run_why {
+    NG_RUN_AS_SET,      /* the mode as set: it asks for no 120 Hz output */
+    NG_RUN_MADE_FOR_60, /* 30 to 60: the start was made for it (hz_want 2: no 120 Hz at the last start) */
+    NG_RUN_GRANTED,     /* the mode as set: the system granted 120 Hz (the answer wins over a display measured slow) */
+    NG_RUN_LIMIT_BACK,  /* 30 to 60: the loader put the game's frame limit back after a "no" (the switch limit_back) */
+    NG_RUN_FORCED,      /* the mode as set by force_120hz=2, where the answer or the measure gives 30 to 60 without it */
+    NG_RUN_NO_MEASURED, /* the mode as set: the system said no, the display measures 120 Hz (force_120hz=1) */
+    NG_RUN_NO,          /* 30 to 60: the system said no (none offered, the question failed, or the request refused) */
+    NG_RUN_NONE_SLOW,   /* 30 to 60: no answer, and the display measures a frame of 10 ms or more */
+    NG_RUN_NONE,        /* the mode as set: no answer, and the display not measured slow */
+};
+
+/* The mode this start runs by everything known, and why (`*why`, may be NULL): the launch's answer (ng_launch_120hz),
+ * the display as the core measured it (ng_display_120hz_sure: `measured`), the switch force_120hz at the start
+ * (`force`) and whether the game's frame limit stayed lifted (`limit_kept`: 0 only when the loader put it back after a
+ * "no", struct ng_launch_result limit_back > 0).
+ *   - force 0 is the rule from before force_120hz, exactly: ng_mode_run (a "no" gives 30 to 60), and with no answer a
+ *     display measured at 10 ms a frame or more gives 30 to 60;
+ *   - force 1 (the default) adds one case: a "no" at a start made for the mode with the frame limit lifted, and a
+ *     display that measures 120 Hz with both waits answered and each 120 Hz alone, runs the mode as set: the output is
+ *     120 Hz all the same (it was before NG asked, or the request took though its answer said no). ps5-mvfg decides
+ *     his added frames by the measured display alone and only logs ConfigureOutput's answer (m3b3/menu.inc
+ *     menu_hz_apply, loop_label_inline.inc measure_refresh);
+ *   - force 2 (a console trial) runs the mode as set whatever the answer and the measure, except at a start made for
+ *     30 to 60 and with the frame limit put back, so the loader's frame limit and the core's added frames agree */
+static inline int ng_mode_run_why(int mode, const struct ng_launch *l, int measured, int force, int limit_kept, int *why)
+{
+    const int answer = ng_launch_120hz(l);
+    int w;
+    if (!ng_mode_asks_120hz(mode))
+        w = NG_RUN_AS_SET;
+    else if (answer == 0 && l->hz_want == 2)
+        w = NG_RUN_MADE_FOR_60;
+    else if (answer == 1)
+        w = NG_RUN_GRANTED;
+    else if (!limit_kept)
+        w = NG_RUN_LIMIT_BACK;
+    else if (answer == 0)
+        w = force >= 2 ? NG_RUN_FORCED : force == 1 && measured == 1 ? NG_RUN_NO_MEASURED : NG_RUN_NO;
+    else
+        w = measured != 0 ? NG_RUN_NONE : force >= 2 ? NG_RUN_FORCED : NG_RUN_NONE_SLOW;
+    if (why)
+        *why = w;
+    return w == NG_RUN_MADE_FOR_60 || w == NG_RUN_LIMIT_BACK || w == NG_RUN_NO || w == NG_RUN_NONE_SLOW ? 0 : mode;
+}
+
+/* The mode this start runs (ng_mode_run_why without the why): core/core.h mode_run and loader/screen.c ng_screen_mode
+ * both decide by it, so the core and status.txt agree */
+static inline int ng_mode_run_at(int mode, const struct ng_launch *l, int measured, int force, int limit_kept)
+{
+    return ng_mode_run_why(mode, l, measured, force, limit_kept, (int *)0); /* no NULL: core/regstub.c is built freestanding without <stddef.h> */
+}
+
+/* 1 = the mode this start runs waits for the core's display measure: the system said no at a start made for the mode
+ * (hz_want 1), the frame limit stayed lifted and force_120hz is 1, so a display measured at 120 Hz still gives the mode
+ * (NG_RUN_NO_MEASURED). Until the measure, or until it will not come (ng_display_measure_gone), the banner
+ * NG_BANNER_NO_120HZ (core/text.c), the player's notification and the "no" in state/screen.txt (loader/main.c) wait.
+ * With force_120hz 0 or 2 nothing waits */
+static inline int ng_mode_run_waits(int mode, const struct ng_launch *l, int force, int limit_kept)
+{
+    return ng_mode_asks_120hz(mode) && ng_launch_120hz(l) == 0 && l->hz_want == 1 && limit_kept && force == 1;
+}
+
+/* The display frame the core runs on at the measure (core/tests.c): the measure, or 119.88 Hz in its place with
+ * force_120hz=2 when the measure says not 120 Hz (a frame of 10 ms or more), only while the start runs a 120 Hz mode
+ * (`run`). force_120hz=1 takes nothing here: it times the game's flips (ng_display_check) */
+static inline uint64_t ng_display_taken(uint64_t measured, uint64_t tsc_hz, int run, int force)
+{
+    if (force < 2 || !ng_mode_asks_120hz(run) || ng_display_120hz(measured, tsc_hz) != 0)
+        return measured;
+    return ng_vblank_119hz(tsc_hz);
+}
+
+/* sceAgcDcbSetFlip's flip mode "at the next vblank" (ps5-mvfg's PS5VK_FLIP_MODE, driver/ps5vk_queue.c; his flip check
+ * flips with it, driver/ps5vk_wsi.c PS5VK_OUTPUT_FLIP_MODE). NG's added frames flip with the game's own mode, which NG
+ * does not choose; the flip check (core/show.c flip_check_look) times flips only while the game's are in this mode: a
+ * flip at the next horizontal sync or at once may go up sooner than the output refreshes */
+#define NG_FLIP_MODE_VSYNC 1u
+
+/* 1 = the core times the game's flips to see whether the output is 120 Hz (core/show.c flip_check_look): force_120hz=1,
+ * the start runs a 120 Hz mode, the system granted 120 Hz, and the bare vblanks of the measure came 10 ms or more
+ * apart. ps5-mvfg's driver (driver/ps5vk_wsi.c 133r57e): a display with a variable refresh rate idles at its lowest rate
+ * while nothing flips (a PS5 Pro, a vblank every 20.873 ms right after 119.88 Hz was accepted, 2 starts of 5), so bare
+ * vblanks slower than 120 Hz do not say that the mode failed; flips do, as VideoOut takes a flip in the mode
+ * NG_FLIP_MODE_VSYNC at the next refresh the mode allows: 8.342 ms after the one before at 119.88 Hz, 16.683 ms at 59.94
+ * Hz. NG's measure is taken in the game's flip call, so nothing flips during it */
+static inline int ng_display_check(uint64_t measured, uint64_t tsc_hz, const struct ng_launch *l, int run, int force)
+{
+    return force == 1 && ng_mode_asks_120hz(run) && ng_launch_120hz(l) == 1 && ng_display_120hz(measured, tsc_hz) == 0;
+}
+
+/* A time of the flip status (`at`) that is one of the processor's clock as read `now`: not later, and not more than a
+ * second old (core/show.c grid_measure, ng_flip_run) */
+static inline int ng_flip_time_ok(uint64_t at, uint64_t now, uint64_t tsc_hz)
+{
+    return at <= now && now - at <= tsc_hz;
+}
+
+/* The flip check's runs (core/show.c flip_check_look), one read of the flip status at a time: `count` flips shown so
+ * far, the last of them at `at`, read at `now`. A run goes from the anchor's last flip to the last flip now; the anchor
+ * stays over a read with one flip more, so every run has two flips or more. Returns the run's ticks a flip, 0 when no
+ * run ends at this read. A time that is not the processor's clock (ng_flip_time_ok) or a count that went back starts
+ * again. A flip that waited for the game or the GPU only makes a run longer */
+struct ng_flip_anchor {
+    uint64_t count, at; /* count 0 = none yet */
+};
+static inline uint64_t ng_flip_run(struct ng_flip_anchor *a, uint64_t count, uint64_t at, uint64_t now, uint64_t tsc_hz)
+{
+    if (!ng_flip_time_ok(at, now, tsc_hz)) {
+        a->count = 0;
+        return 0;
+    }
+    const uint64_t period = a->count && count >= a->count + 2 && at > a->at ? (at - a->at) / (count - a->count) : 0;
+    if (!a->count || count < a->count || count >= a->count + 2)
+        a->count = count, a->at = at;
+    return period;
+}
+
+/* A run of flips in the mode NG_FLIP_MODE_VSYNC (ng_flip_run): its time a flip (`period` ticks) is 120 Hz output when
+ * 12.5 ms or less, his PS5VK_OUTPUT_HIGH_REFRESH_LIMIT_NS, halfway between the two rates. No flip in that mode goes up
+ * sooner after the one before than the output refreshes, so on a 60 Hz output no such run comes under 16.68 ms a flip */
+static inline int ng_flip_period_120hz(uint64_t period, uint64_t tsc_hz)
+{
+    return period && tsc_hz && period * 80u <= tsc_hz;
+}
+
+/* The flip check takes 120 Hz once this many runs came at 12.5 ms a flip or less, counted over the stage, not in a
+ * row. With vsync flips no such run comes from a 60 Hz output at all; the count only keeps one time stamp read wrong
+ * from deciding alone */
+#define NG_FLIP_CHECK_RUNS 2u
 
 /* NG's scan-out buffer i is block: 0, 1, 4, 5. Blocks 2 and 3 stay plain memory (tests, captures, POST's copy) */
 static inline uint32_t ng_launch_shown(uint32_t i)

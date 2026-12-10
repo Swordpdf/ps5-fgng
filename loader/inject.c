@@ -1380,6 +1380,12 @@ static void hooks_in(struct ng_inject_result *r, struct hooks *h)
     }
 }
 
+static int32_t run_mode, run_force, run_limit_back; /* ng_inject_run_set */
+void ng_inject_run_set(int32_t mode, int force, int32_t limit_back)
+{
+    run_mode = mode, run_force = force, run_limit_back = limit_back;
+}
+
 int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct ng_cfg *cfg,
                     int (*tick)(struct ng_inject_result *r, struct ng_cfg *cfg), int (*held)(void))
 {
@@ -1537,6 +1543,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     s.tsc_hz = sceKernelGetTscFrequency();
     memcpy((void *)&s.cfg, cfg, sizeof s.cfg);
     s.cfg_set = 1;
+    s.run_mode = run_mode, s.run_force = run_force, s.run_limit_back = run_limit_back; /* the start's, for the core's mode_run */
     s.direct_end = (uint64_t)sceKernelGetDirectMemorySize();
     s.region_bytes = (head->memory_bytes + 0x1ffff) & ~0x1ffffull;
     s.image_bytes = head->image_bytes;
@@ -1610,6 +1617,10 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         s.fn_flip_status = symbol(pid, video_libs, "sceVideoOutGetFlipStatus", NULL); /* these three: optional, for M2c */
         s.fn_set_flip_rate = symbol(pid, video_libs, "sceVideoOutSetFlipRate", NULL);
         s.fn_wait_vblank = symbol(pid, video_libs, "sceVideoOutWaitVblank", NULL);
+        /* optional, read only: the output's own refresh rate for status.txt output_status=, looked up only with the
+         * switch output_read at 1 (no lookup more in this stop otherwise) */
+        if (NG_SW(cfg, output_read))
+            s.fn_resolution_status = symbol(pid, video_libs, "sceVideoOutGetResolutionStatus", NULL);
         /* Anti-Lag: its sleep, and the controller read the slot must hold */
         s.fn_usleep = symbol(pid, kernel_libs, "sceKernelUsleep", NULL);
         pad_slot = pad_check(r, pid, pad_slot, pad_original);
