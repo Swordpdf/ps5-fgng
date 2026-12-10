@@ -1104,6 +1104,96 @@ static void seen_ms(struct ng_screen_run *s, double ms, double wait0, double wai
     s->display_ms = ms;
 }
 
+/* status.txt added_why= (loader/screen.c ng_screen_added): each decision that holds a start below the mode set, the
+ * first the head; "; also:" only with two or more */
+static void test_added(void)
+{
+    char line[1536];
+    int head = -9;
+    struct ng_launch l = answered(1, 1, 0); /* 120 Hz granted */
+    struct ng_screen_run s = { .mode = 1, .by_preset = 1, .known = 1, .launch = 1, .unlock = 1, .l = &l };
+    seen_ms(&s, 8.342, 8.34, 8.344);
+    s.seen.rate_found = -1;
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_NOT_YET &&
+           !strcmp(line, "added_why=none yet: no frame of NG's shown (frame generation not started, paused before its first "
+                         "frame, or Unlocked)\n"));
+    /* the proven case: granted, 8.342 ms, two added */
+    s.seen.mode_live = 2, s.seen.added = 2, s.seen.vblank = 8342000, s.seen.shown = 100;
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_AS_SET &&
+           !strcmp(line, "added_why=as set: 40 to 120, 2 added to each frame of the game (3x)\n"));
+    /* a screen with VRR: the measure 20.873 ms, the flips timed, not yet 120 Hz: one added frame, by the display */
+    seen_ms(&s, 20.873, 20.87, 20.876);
+    s.seen.vblank = 20873000, s.seen.added = 1, s.force = 1, s.seen.flip_check = 1, s.seen.flip_runs = 5,
+    s.seen.flip_short = 1, s.seen.flip_min = 14290000, s.seen.flip_mode = NG_FLIP_MODE_VSYNC;
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_DISPLAY &&
+           !strcmp(line, "added_why=40 to 120 adds 1 frame, not 2: the display frame the core runs on is 20.87 ms, 10 ms or "
+                         "more (the flips are timed: 5 runs, 1 at 12.5 ms a flip or less of the 2 that take 120 Hz, the "
+                         "shortest 14.29 ms; the game's flip mode 1)\n"));
+    s.flip_wide = 1, s.seen.flip_mode = 2;
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_DISPLAY &&
+           strstr(line, "1 at 15.0 ms a flip or less") && strstr(line, "flip mode 2 (not at the next vblank: no run is timed))\n"));
+    s.flip_wide = 0, s.seen.flip_mode = NG_FLIP_MODE_VSYNC;
+    s.force = 0, s.seen.flip_check = 0;
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_DISPLAY &&
+           strstr(line, "is 20.87 ms, 10 ms or more (no flip check (force_120hz=0))\n"));
+    /* the flip check took 120 Hz: the core runs on 119.88 Hz, two added */
+    s.force = 1, s.seen.flip_check = 2, s.seen.vblank = 8342000, s.seen.added = 2;
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_AS_SET);
+    /* the mix in the generator's place: one added */
+    s.seen.added = 1, s.seen.mix = 30;
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_MIX &&
+           !strcmp(line, "added_why=40 to 120 adds 1 frame, not 2: the last frame of the game had the mix, none of the "
+                         "generator's (30 of 100 frames of the game so far; why the generator made none: upscaler_hooked=, "
+                         "fsr3=, motion_memory=)\n"));
+    /* the flips' rate not NG's (common/ng_inject.h ng_rate_live: rate_other), worded as a measure */
+    s.seen.added = 2, s.seen.rate_found = 1, s.seen.rate_asked = 0, s.seen.rate_other = 1;
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_RATE &&
+           !strcmp(line, "added_why=the flips read rate 1, NG set 0 (a game slower than the mode reads so too; "
+                         "flip_rate_live=)\n"));
+    s.seen.rate_found = 0, s.seen.rate_other = 0; /* found, and NG's: nothing to say */
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_AS_SET);
+    /* the game's frame limit: not lifted, put back, or the game's own step back */
+    s.unlock = -1;
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_LIMIT &&
+           !strcmp(line, "added_why=the game's frame limit holds the game at 30 FPS: its places were not as expected at the "
+                         "launch: not lifted (frame_limit=, pace_grid= floor_fps=0)\n"));
+    s.unlock = 1, s.limit_back = 1;
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && strstr(line, "put back after the system's no (limit_back=1)"));
+    s.limit_back = 0, s.seen.floor_fps = 30;
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_LIMIT &&
+           strstr(line, "lifted at the launch, but the game's frame step reads its own 1/30 s now (frame_limit=, pace_grid= "
+                        "floor_fps=30)\n") && !strstr(line, "also"));
+    /* all at once: the system said no (force_120hz=0), the start runs 30 to 60, the flips' rate not NG's, the limit:
+     * the mode run the head, the others after it */
+    l = answered(1, 0, -1);
+    s.force = 0, s.seen.mode_live = 1, s.seen.added = 1, s.seen.rate_found = 1, s.seen.rate_other = 1, s.unlock = -1,
+    s.seen.floor_fps = 0;
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_RUN &&
+           !strcmp(line, "added_why=40 to 120 set, the start runs 30 to 60 (output_decision=: 30 to 60: the system said no "
+                         "(force_120hz=0: no display measure overrules it)); also: the flips read rate 1, NG set 0 (a game "
+                         "slower than the mode reads so too; flip_rate_live=); also: the game's frame limit holds the "
+                         "game at 30 FPS: its places were not as expected at the launch: not lifted (frame_limit=, "
+                         "pace_grid= floor_fps=0)\n"));
+    /* no room: nothing written */
+    EXPECT(ng_screen_added(line, 40, &s, &head) == 0);
+
+    /* blackbox.txt's lines (ng_screen_added_log): a head once it held at two ticks in a row. A start: none yet, then as
+     * set; a slow game's flip rate read for one tick, then as set again: no line for it, nor for the mix of one tick */
+    struct ng_added_log g = NG_ADDED_LOG_INIT;
+    static const int ticks[] = { NG_ADDED_NOT_YET, NG_ADDED_NOT_YET, NG_ADDED_AS_SET, NG_ADDED_AS_SET, NG_ADDED_RATE,
+                                 NG_ADDED_AS_SET, NG_ADDED_MIX, NG_ADDED_AS_SET, NG_ADDED_AS_SET, NG_ADDED_DISPLAY,
+                                 NG_ADDED_DISPLAY, NG_ADDED_DISPLAY };
+    static const int want[] = { 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0 };
+    for (unsigned i = 0; i < sizeof ticks / sizeof ticks[0]; i++)
+        EXPECT(ng_screen_added_log(&g, ticks[i]) == want[i]);
+    EXPECT(g.lines == 3 && g.head == NG_ADDED_DISPLAY);
+    /* at most NG_ADDED_LOGS lines a start: a head that flaps every two ticks stops writing */
+    int lines = 0;
+    for (int i = 0; i < 200; i++)
+        lines += ng_screen_added_log(&g, (i / 2) % 2 ? NG_ADDED_RATE : NG_ADDED_AS_SET);
+    EXPECT(lines == NG_ADDED_LOGS - 3 && g.lines > NG_ADDED_LOGS);
+}
+
 static void test_screen(void)
 {
     char line[1024];
@@ -1359,6 +1449,12 @@ static void test_screen(void)
     EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
            strstr(line, "; the flips are timed (force_120hz=1): 40 runs so far, the shortest 8.34 ms a flip, 1 of them at 12.5 "
                         "ms or less (120 Hz is taken at 2); system:"));
+    s.flip_wide = 1; /* the trial flip_wide: the limit in the texts is 15.0 ms */
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "; the flips are timed (force_120hz=1): 40 runs so far, the shortest 8.34 ms a flip, 1 of them at 15.0 "
+                        "ms or less (120 Hz is taken at 2); system:") &&
+           strstr(line, "; flip check: timing: 40 runs of two flips or more, 1 at 15.0 ms a flip or less, the shortest 8.342 ms; "));
+    s.flip_wide = 0;
     s.display_ms = 8.342, s.seen.flip_check = 2, s.seen.flip_runs = 41, s.seen.flip_short = 2, s.seen.added = 2,
     s.seen.out_reads = 3, s.seen.out_changes = 1;
     s.seen.out_refresh[0] = 13, s.seen.out_refresh[1] = 3, s.seen.out_w[0] = s.seen.out_w[1] = 3840,
@@ -1701,6 +1797,7 @@ int main(int argc, char **argv)
     test_report();
     test_timeline();
     test_screen();
+    test_added();
     test_change();
     test_console();
     test_step_back();

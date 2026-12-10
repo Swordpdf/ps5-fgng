@@ -275,8 +275,8 @@ void display_take(void); /* the display frame the core runs on and the flip chec
 void counter_update(uint64_t t);
 
 /* hitch.c: once per shown frame of the game. t: the frame's time stamp (the text layer's graph has the same);
- * gen: GEN_*; lag: NG frames still on the GPU; hold: vblanks per flip the stage's flip rate set (show_rate: 1 or 2) */
-void hitch_note(uint64_t t, uint32_t gen, uint32_t lag, uint32_t hold);
+ * gen: GEN_*; lag: NG frames still on the GPU; period: the frame time the stage aims at, in ticks (show.c al_period) */
+void hitch_note(uint64_t t, uint32_t gen, uint32_t lag, uint64_t period);
 uint32_t hitch_event(uint32_t fov, uint32_t word); /* an upscaler event (core/scene.c); returns its time in ms */
 uint32_t hitch_ms(void);                          /* the time the hitch recorder writes now, in ms */
 

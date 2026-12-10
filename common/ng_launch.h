@@ -129,6 +129,14 @@ static inline int ng_display_120hz(uint64_t vblank, uint64_t tsc_hz)
     return vblank * 100 >= tsc_hz ? 0 : -1;
 }
 
+/* 40 to 120 adds two frames to each frame of the game only while the display frame the core runs on (`vblank`: the
+ * measure, or 119.88 Hz once force_120hz=2 or the flip check took it) is under 10 ms; else one (core/show.c show).
+ * status.txt added_why= (loader/screen.c ng_screen_added) words a start held at one by the same rule */
+static inline int ng_display_adds_two(uint64_t vblank, uint64_t tsc_hz)
+{
+    return tsc_hz && vblank && vblank * 100 < tsc_hz;
+}
+
 /* A display frame at 119.88 Hz in ticks: what the core runs on where 120 Hz is taken in place of its measure
  * (ng_display_taken; core/show.c flip_check_take) */
 static inline uint64_t ng_vblank_119hz(uint64_t tsc_hz)
@@ -297,16 +305,22 @@ static inline uint64_t ng_flip_run(struct ng_flip_anchor *a, uint64_t count, uin
 }
 
 /* A run of flips in the mode NG_FLIP_MODE_VSYNC (ng_flip_run): its time a flip (`period` ticks) is 120 Hz output when
- * 12.5 ms or less, his PS5VK_OUTPUT_HIGH_REFRESH_LIMIT_NS, halfway between the two rates. No flip in that mode goes up
- * sooner after the one before than the output refreshes, so on a 60 Hz output no such run comes under 16.68 ms a flip */
-static inline int ng_flip_period_120hz(uint64_t period, uint64_t tsc_hz)
+ * at the limit or under: 12.5 ms, his PS5VK_OUTPUT_HIGH_REFRESH_LIMIT_NS, halfway between the two rates; 15.0 ms with
+ * `wide` (the trial switch flip_wide). No flip in that mode goes up sooner after the one before than the output
+ * refreshes, so on a 60 Hz output no such run comes under 16.68 ms a flip. His check flips one buffer a vblank, back to
+ * back; NG reads the flip status once a frame of the game, so its runs also hold the wait for the game's next frame */
+static inline uint32_t ng_flip_limit_us(int wide)
 {
-    return period && tsc_hz && period * 80u <= tsc_hz;
+    return wide ? 15000u : 12500u;
+}
+static inline int ng_flip_period_120hz(uint64_t period, uint64_t tsc_hz, int wide)
+{
+    return period && tsc_hz && period * 1000000u <= tsc_hz * ng_flip_limit_us(wide);
 }
 
-/* The flip check takes 120 Hz once this many runs came at 12.5 ms a flip or less, counted over the stage, not in a
- * row. With vsync flips no such run comes from a 60 Hz output at all; the count only keeps one time stamp read wrong
- * from deciding alone */
+/* The flip check takes 120 Hz once this many runs came at the limit or under (ng_flip_period_120hz), counted over the
+ * stage, not in a row. With vsync flips no such run comes from a 60 Hz output at all; the count only keeps one time
+ * stamp read wrong from deciding alone */
 #define NG_FLIP_CHECK_RUNS 2u
 
 /* NG's scan-out buffer i is block: 0, 1, 4, 5. Blocks 2 and 3 stay plain memory (tests, captures, POST's copy) */

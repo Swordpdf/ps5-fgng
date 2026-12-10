@@ -165,12 +165,32 @@ static void compose_tests(void)
     v.level = 0;
     EXPECT(ti_compose(&d, &v) == 0 && d.x1 == 0);
     /* level 1: the rates at the top left, x 80, in the first row under the game's status bars (y 224 of 2160: they
-     * end at 215), with no backing: one line of text and its shadow */
+     * end at 215), with counter_box 0 no backing: one line of text and its shadow */
     view_base(&v);
     EXPECT(ti_compose(&d, &v) == 1);
     EXPECT(!strcmp(row_text(7), "    R 30  G 30  T 60") && colour_of(7, "R") == PAL_LABEL && colour_of(7, "30") == PAL_VALUE);
     EXPECT(d.grid.head.boxes == 0 && d.rows_lo == 7 && d.rows_hi == 8 && !row_has(8, "MOTION"));
     EXPECT(d.x0 == 80 && d.y0 == 224 && d.x1 == 20 * 20 + TEXT_SHADOW && d.y1 == 256 + TEXT_SHADOW);
+    /* counter_box: one dark box behind the line, 16 texels left and right of its cells, 8 above, 10 below; its
+     * opacity in percent as alpha (50: 128, 100: 255, 10: 26); the mark and a banner change neither its size nor its
+     * place (ti_compose lays the counter out first) */
+    static const uint32_t box_alpha[3][2] = { { 50, 128 }, { 100, 255 }, { 10, 26 } };
+    for (uint32_t i = 0; i < 3; i++) {
+        v.counter_box = box_alpha[i][0];
+        EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && row_has(7, "R 30"));
+        const struct text_box_words *b = &d.grid.head.box[0];
+        EXPECT(b->a == (64u | 216u << 16) && b->z == (416u | 266u << 16) && b->c0 == b->c1 &&
+               b->c0 == (0x140a0au | box_alpha[i][1] << 24) && (b->radius & 0xffffu) == 14);
+        EXPECT(d.x0 == 64 && d.y0 == 216 && d.x1 == 416 && d.y1 == 266);
+    }
+    v.counter_box = 50, v.mark = 1, v.banner = NG_BANNER_START, v.banner_alpha = 255;
+    EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.mark_z != 0 && d.grid.head.boxes == 1 &&
+           d.grid.head.box[0].a == (64u | 216u << 16) && d.grid.head.box[0].z == (416u | 266u << 16));
+    v.counter_box = 0, v.mark = 0, v.banner = 0, v.banner_alpha = 0;
+    EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 0 && d.x0 == 80);
+    v.level = 0, v.counter_box = 100; /* no counter: no box */
+    EXPECT(ti_compose(&d, &v) == 0 && d.grid.head.boxes == 0);
+    view_base(&v);
     v.fps[0] = v.fps[1] = v.fps[2] = -1;
     ti_compose(&d, &v);
     EXPECT(!strcmp(row_text(7), "    R --  G --  T --") && colour_of(7, "--") == PAL_LABEL);
@@ -269,17 +289,17 @@ static void hud_tests(void)
     struct text_view v;
     for (uint32_t o = 0; o < 3; o++)
         for (uint32_t level = 1; level <= 3; level++)
-            for (uint32_t running = 0; running < 2; running++) {
+            for (uint32_t running = 0; running < 4; running++) { /* 2 and 3: as 0 and 1 with counter_box 100 */
                 /* the widest lines: three-figure rates, the longest sizes, HDR, every reading known */
                 tg_frame(&d, out[o][0], out[o][1]);
                 view_base(&v);
-                v.level = level, v.running = running, v.hdr = 1;
+                v.level = level, v.running = running & 1, v.hdr = 1, v.counter_box = running < 2 ? 0 : 100;
                 v.fps[0] = v.fps[1] = v.fps[2] = 120, v.lag_ms = 133, v.render_w = 2560, v.render_h = 1440;
                 v.shown_w = out[o][0], v.shown_h = out[o][1];
                 stats = (struct ng_stats){ 7, 100, 100, 100, 100, 2230, 212 };
                 for (int i = 0; i < 120; i++)
                     ti_time(&times, 1000000ull + (uint64_t)i * 33333ull, 1000000ull);
-                EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 0);
+                EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == (v.counter_box ? 1u : 0u));
                 int32_t at[4];
                 const int hit = counter_on_hud(out[o][0], out[o][1], at);
                 EXPECT(hit < 0);
@@ -289,11 +309,12 @@ static void hud_tests(void)
                     printf("  %ux%u level %u running %u: %d..%d x %d..%d on HUD box %d\n", out[o][0], out[o][1], level,
                            running, at[0], at[2], at[1], at[3], hit);
                 /* level 1 is one line: R 120  G 120  T 120, 19 cells and the shadow, 35 texels high at 4K (ps5-mvfg's line was 34) */
-                if (level == 1 && running)
+                if (level == 1 && running == 1)
                     EXPECT(d.x1 - d.x0 == 19 * TEXT_CELL_W + TEXT_SHADOW);
-                /* the details as high as before: 6 lines; and the graph 6 more */
-                if (running)
-                    EXPECT(d.y1 - d.y0 == (level == 1 ? 1u : level == 2 ? 6u : 12u) * TEXT_CELL_H + TEXT_SHADOW);
+                /* the details as high as before: 6 lines; and the graph 6 more. The box: 8 above, 10 below */
+                if (running & 1)
+                    EXPECT(d.y1 - d.y0 == (level == 1 ? 1u : level == 2 ? 6u : 12u) * TEXT_CELL_H +
+                                              (v.counter_box ? 18u : TEXT_SHADOW));
             }
     tg_frame(&d, 3840, 2160);
 }

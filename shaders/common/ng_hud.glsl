@@ -22,7 +22,6 @@ const uint UI_BOXES = 64u;      // the element boxes (money, bars, popup, phone,
 const uint UI_MARKS_ONLY = 128u; // hud 0 with no layer in use: the minimap's place rules run without the check's answer
 const uint UI_HDR = 256u;       // 10-bit display buffers: the self-check by brightness alone, the layer's on PQ's curve
 const uint UI_MAP_HOLD = 512u;  // hud_fix 2: the HUD check's "minimap up" held HUD_HOLD game frames (NG's own)
-const uint UI_SAME_OPEN = 1024u; // hud_fix 1: ps5-mvfg's two same-place rules where the UI is not known (hud_same_rules)
 
 // the HUD check's answer in the state word ST_HUD: (frame << HUD_SHIFT) | HUD_* bits
 const uint HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_SHIFT = 5u, HUD_SEQ = 0x07ffffffu;
@@ -66,13 +65,14 @@ uint hud_map_rules(uint flags, uint answer)
 // ps5-mvfg's two same-place rules (his rule 4, the unwarped mean of a pixel that is the same in both frames while the
 // field moves; his rule 6, the A/B crossfade of a nearly still place whose samples differ much). His default runs them
 // everywhere; his nostillmean (bit 18) leaves them out only where the UI is known: `uiKnown = (exact || marks)`, marks =
-// 8-bit buffers with the HUD rules on. NG leaves them out everywhere by default, as before (the tester of beta1 report 18
-// liked NG's car shadows without them). The setting hud_fix 1 (UI_SAME_OPEN, a trial) runs them as his nostillmean
-// does, where the UI is not known (10-bit buffers without the exact masks, or hud 2); same_place (debug build) everywhere
-bool hud_same_rules(bool same_place, uint flags, bool ten)
+// 8-bit buffers with the HUD rules on. The setting same_place decides where, here alone (core/motion_flags.h): 0
+// nowhere, NG's default as before (the tester of beta1 report 18 liked NG's car shadows without them), 1 everywhere (his
+// default, `everywhere`), 2 where the UI is not known (his nostillmean, `open`: 10-bit buffers without the exact masks,
+// or hud 2)
+bool hud_same_rules(bool everywhere, bool open, uint flags, bool ten)
 {
     const bool known = (flags & UI_EXACT) != 0u || (!ten && (flags & UI_HUD) != 0u);
-    return same_place || ((flags & UI_SAME_OPEN) != 0u && !known);
+    return everywhere || (open && !known);
 }
 
 // How the HUD check's state words carry into this run of its half 0, from the game frame it last ran in (the frame in

@@ -1544,7 +1544,7 @@ def check_order(table, rows, want_rows, consts, game):
     expect([r["name"] for r in want_rows] == [nm for nm, _ in lines], "rows in NG_MENU line order (no sort by class)")
     expect([tuple(r["section"]) for r in want_rows] == [sec for _, sec in lines], "each row under its NG_SECTION")
     nb = consts["rows_base"]
-    expect(nb == game["BASE_ROWS"] == 19 and len(rows) > nb, "the first 19 rows in the image, more in the block")
+    expect(nb == game["BASE_ROWS"] == 18 and len(rows) > nb, "the first 18 rows in the image, more in the block")
     expect([r["space"] for r in rows] == [0] * nb + [1] * (len(rows) - nb), "image rows first, then the block's")
     expect(consts["sections"] == len({sec for _, sec in lines}), "sections counted")
     expect(len(rows) + consts["sections"] <= consts["page_rows_max"] == game["PAGE_ROWS_MAX"], "the page cap")
@@ -1702,9 +1702,9 @@ NEW_STEPPERS = {
     "vi_ultrawide": (0xF940DF08, ["Off", "21:9", "32:9"]),
     "vi_dismember": (0x6D126853, ["Off", "25 %", "50 %", "100 %"]),
 }
-# the rows that stay numbers: true amounts (Sharpening in percent, Frame Queue in frames), and TAA Render, whose three
-# names no free list of the game's holds (its description names them)
-NUMBER_ROWS = {"sharpen": (0, 100), "queue": (1, 4), "live_render": (0, 2)}
+# the rows that stay numbers: true amounts (Sharpening and Counter Background in percent, Frame Queue in frames), and
+# TAA Render, whose three names no free list of the game's holds (its description names them)
+NUMBER_ROWS = {"sharpen": (0, 100), "counter_box": (0, 100), "queue": (1, 4), "live_render": (0, 2)}
 
 
 def check_borrowed(tool, toolpath, table, gamedir, game, vi):
@@ -1719,10 +1719,10 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     # as shipped: every row of the tab is a toggle, a true number or a Stepper with FGNG's names; no named row shows a
     # number. Each Stepper on the list BORROW_ROWS gives it, its range the switch's options from 0
     expect(game["BORROW_ROWS"] == {n: lid for n, (lid, _) in steppers.items()}, "BORROW_ROWS: the eighteen named rows")
-    expect(len(plain) == 46 and {r["name"] for r in plain if r["kind"] == "stepper"} == set(steppers) and
+    expect(len(plain) == 47 and {r["name"] for r in plain if r["kind"] == "stepper"} == set(steppers) and
            {r["name"] for r in plain if r["kind"] == "slider"} == set(NUMBER_ROWS) and
            all(r["kind"] == "toggle" for r in plain if r["name"] not in steppers and r["name"] not in NUMBER_ROWS),
-           "the 46 rows: 18 Steppers with names, 3 numbers, the rest toggles")
+           "the 47 rows: 18 Steppers with names, 4 numbers, the rest toggles")
     for name, (lo, hi) in NUMBER_ROWS.items():
         expect((byp[name]["min"], byp[name]["max"], byp[name]["list"]) == (lo, hi, 0), f"{name}: a number {lo} to {hi}")
     for name, (lid, names) in steppers.items():

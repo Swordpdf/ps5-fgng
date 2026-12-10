@@ -254,9 +254,9 @@ void rate_back(void)
  * the next vblank". NG times the flips of the game's display (launch->handle: the game's and NG's added ones) at every
  * read of the flip status while the stage shows, in runs of two flips or more (ng_flip_run), and only while the game
  * flips at the next vblank (g->flip_mode NG_FLIP_MODE_VSYNC, its last flip's; NG's added flips take the game's mode):
- * no such flip goes up sooner after the one before than the output refreshes, so a run at 12.5 ms a flip or less is an
- * output of 120 Hz (ng_flip_period_120hz); on one of 60 Hz none comes under 16.68 ms. flip_check_take applies the
- * answer at the next frame of the game */
+ * no such flip goes up sooner after the one before than the output refreshes, so a run at 12.5 ms a flip or less (15.0
+ * with the start's flip_wide=1: g->run_flip_wide) is an output of 120 Hz (ng_flip_period_120hz); on one of 60 Hz none
+ * comes under 16.68 ms. flip_check_take applies the answer at the next frame of the game */
 static struct ng_flip_anchor check_anchor;
 static void flip_check_look(uint64_t handle)
 {
@@ -270,7 +270,7 @@ static void flip_check_look(uint64_t handle)
     g->flip_check_runs++;
     if (!g->flip_check_min || period < g->flip_check_min)
         g->flip_check_min = period;
-    g->flip_check_short += (uint32_t)ng_flip_period_120hz(period, g->tsc_hz);
+    g->flip_check_short += (uint32_t)ng_flip_period_120hz(period, g->tsc_hz, g->run_flip_wide);
 }
 
 /* the system's flip status into the shared block; returns how many flips wait to be shown */
@@ -311,8 +311,10 @@ static void show_end(uint64_t handle, uint32_t how)
  * flip hook (the flip's entry, before its frame limit) and from its worker's wait for each frame's end. NG's places:
  * the controller's blob (core/padstub.c) calls antilag_before; show() is the flip's entry, before NG's pacing; the
  * stage's end marker (OFF_DONE2, mix n carries n + mix_base) is ps5-mvfg's label, and the stage's frames shown so
- * far (show_flips) its g_flip_seq. ps5-mvfg's frame limit is a grid of the mode's frame time; NG's is the wait on the
- * flip queue below: the next flip may go one frame time of the mode after the last one went (al_last_flip, al_period).
+ * far (show_flips) its g_flip_seq. ps5-mvfg's frame limit is a grid of the mode's frame time, and his Anti-Lag takes
+ * its place and period; NG's is the time grid (grid_period) where it runs, else the wait on the flip queue below: the
+ * next flip may go one frame time of the mode after the last one's place on the grid, or after it went (al_last_flip,
+ * al_period).
  * Only while the stage shows NG's frames: not in Unlocked, not paused, not before the tests passed */
 typedef int32_t (*usleep_fn)(uint32_t);
 static struct ng_al al;
@@ -743,10 +745,11 @@ static void display_anew(void)
     fit_n = 0, fit_t[0] = 0, fit_count = 0, fit_next = 0;
 }
 
-/* The flip check's answer (flip_check_look), at a frame of the game before its added frames are counted: NG_FLIP_CHECK_RUNS
- * runs at 12.5 ms a flip or less, and the output is 120 Hz: the core runs on 119.88 Hz from this frame on, as a start
- * whose measure found it (40 to 120 adds two frames). The time grid and the measure of the flip rate were made on the
- * slow measure: both start again, the grid from its first fit (grid_measure). Until then nothing changes */
+/* The flip check's answer (flip_check_look), at a frame of the game before its added frames are counted:
+ * NG_FLIP_CHECK_RUNS runs at 12.5 ms a flip or less (15.0 with flip_wide=1), and the output is 120 Hz: the core runs on
+ * 119.88 Hz from this frame on, as a start whose measure found it (40 to 120 adds two frames). The time grid and the
+ * measure of the flip rate were made on the slow measure: both start again, the grid from its first fit (grid_measure).
+ * Until then nothing changes */
 static void flip_check_take(void)
 {
     if (g->flip_check != 1 || g->flip_check_short < NG_FLIP_CHECK_RUNS || !g->tsc_hz)
@@ -1026,7 +1029,7 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
      * have been 120 Hz before. force_120hz=2 may have put 119.88 Hz in the measure's place (core/tests.c), and the flip
      * check (force_120hz=1) puts it there once the flips show a 120 Hz output */
     flip_check_take();
-    const int fast = g->tsc_hz && g->vblank_ticks && g->vblank_ticks * 100 < g->tsc_hz;
+    const int fast = ng_display_adds_two(g->vblank_ticks, g->tsc_hz);
     const uint32_t added = show_mode == 1 && have >= 4 && fast ? 2 : 1;
     g->mode_live = show_mode + 1, g->rate_asked = show_hold - 1;
     if (NG_SW(&cfg, rate_again) == 1) { /* ps5-mvfg: every frame while his loop runs, the game's own rate a frame at most */
@@ -1048,7 +1051,7 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         waiting = flip_status(handle);
         ng_al_look(&al, al_label(0), ticks());
     }
-    const uint64_t released = ticks(); /* the game's frame goes on from here: Anti-Lag's last flip */
+    const uint64_t released = ticks(); /* the game's frame goes on from here: Anti-Lag's last flip without the grid */
     if (waiting > g->queue_max)
         g->queue_max = waiting;
     rate_look();
@@ -1118,9 +1121,15 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     }
     g->pair_drops += (uint32_t)drop;
     g->added_per_frame = motion ? added : 1;
-    /* Anti-Lag: this frame went at `released`; the next may go one frame time of the mode later (its flips, each held
-     * show_hold display frames) */
-    al_period = g->vblank_ticks * show_hold * (g->added_per_frame + 1);
-    al_last_flip = released;
-    hitch_note(show_t1, motion ? gen : GEN_MIX, sent - finished, show_hold); /* core/hitch.c */
+    /* Anti-Lag: the next frame may go one frame time of the mode after this one. Where the time grid ran at this frame
+     * (grid_last) that is the grid's: its place for this frame and its period for the next, as ps5-mvfg's Anti-Lag aims
+     * at his frame limit's (m3b3/antilag.inc g_last_flip_tsc + g_period_ticks: the limit's place, or the time a frame
+     * came that starts it anew), not at the time after the hold on the flip queue; a frame late by less than half a
+     * period keeps its place (grid_hold). Else this frame went at `released`, and its flips are each held show_hold
+     * display frames of the measure. The measure is two bare vblank waits (core/tests.c display_measure): on a screen
+     * with VRR its idle rate, about 20.9 ms, where the grid's fit has the frame the flips show. The hitch recorder aims
+     * at the same frame time */
+    al_period = grid_last ? grid_period(g->added_per_frame + 1) : g->vblank_ticks * show_hold * (g->added_per_frame + 1);
+    al_last_flip = grid_last ? grid_last : released;
+    hitch_note(show_t1, motion ? gen : GEN_MIX, sent - finished, al_period); /* core/hitch.c */
 }

@@ -134,13 +134,14 @@ int ng_inject_closefix(const struct ng_launch_result *r, int write, char *why, s
 int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct ng_cfg *cfg,
                     int (*tick)(struct ng_inject_result *r, struct ng_cfg *cfg), int (*held)(void));
 
-/* This start's setting mode (the one the start was made for), its switch force_120hz and its launch's struct
- * ng_launch_result limit_back, as the loader took them at the start (loader/main.c): every probe of the start gives them
- * to the core (struct ng_shared run_mode, run_force, run_limit_back), which decides its mode by them as loader/screen.c
- * ng_screen_mode does, not by a settings.txt or a menu row changed since (the settings the probe sends each tick).
+/* This start's setting mode (the one the start was made for), its switches force_120hz and flip_wide and its launch's
+ * struct ng_launch_result limit_back, as the loader took them at the start (loader/main.c): every probe of the start
+ * gives them to the core (struct ng_shared run_mode, run_force, run_limit_back, run_flip_wide), which decides its mode
+ * (and its flip check's limit) by them as loader/screen.c ng_screen_mode (and its texts) do, not by a settings.txt, a
+ * menu row or the Web Settings Page changed since (the settings the probe sends each tick).
  * Also after a Frame Rates change the core applied while the game runs (loader/main.c mode_change), for a later probe of
  * the start. No change waits after it (ng_inject_change) */
-void ng_inject_run_set(int32_t mode, int force, int32_t limit_back);
+void ng_inject_run_set(int32_t mode, int force, int32_t limit_back, int flip_wide);
 
 /* A Frame Rates change while the game runs (the switch mode_now; loader/main.c mode_change): the probe's resident loop
  * writes it into the shared block (struct ng_shared change_*) once the core answered any change before; a probe again

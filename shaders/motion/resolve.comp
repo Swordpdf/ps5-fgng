@@ -328,17 +328,8 @@ void main()
     // half the pixels of a slow night scene taking the still mean, and their detail lost. same_place 1 runs them
     // everywhere (his default), 2 where the UI is not known (his nostillmean; with 10-bit buffers and no exact masks
     // that is the whole screen, the setup of that night scene's loss, so it is a console trial)
-#if NG_HDR
-    const bool uiKnown = exact; // no mark with 10-bit buffers
-#else
-    const bool uiKnown = exact || hudRules;
-#endif
     const float du = mx3(ad3(a0, b0));
-    // ps5-mvfg's two same-place rules: not by default; with the setting hud_fix 1 where the UI is not known (his
-    // nostillmean: 10-bit buffers without the exact masks, hud 2); everywhere with same_place (ng_hud.glsl hud_same_rules)
-    // same_place 2 asks for the same through MOTION's own flag
-    const bool same = hud_same_rules((ng.flags & FLAG_SAME) != 0u, ui.flags, NG_HDR != 0) ||
-                      ((ng.flags & FLAG_SAME_UNKNOWN) != 0u && !uiKnown);
+    const bool same = hud_same_rules((ng.flags & FLAG_SAME) != 0u, (ng.flags & FLAG_SAME_UNKNOWN) != 0u, ui.flags, NG_HDR != 0);
     if (du < 3.0 && moving && !passing && same) {
         o = (a0 + b0) * 0.5; // the same in both frames while the field says it moves: an overlay, kept in place
         rule = 2;
@@ -536,9 +527,9 @@ void main()
         // squares at the top left say what the frame ran by: 1 the masks (green = exact, in use; yellow = both there,
         // the self-check not agreeing; red = not both there), 2 the minimap (green = up by the check or hud 1, yellow =
         // only its rings by place (no layer in use), red = not up, white = 10-bit: by its place, black = no HUD rule),
-        // 3 the output (white = 10-bit, grey = 8-bit), 4 hud_fix (cyan = the same-place rules run in this frame (hud_fix 1
-        // or same_place), blue = the minimap's hold, magenta = the element boxes, black = none), 5 an element up (white,
-        // 10-bit with hud_fix 4)
+        // 3 the output (white = 10-bit, grey = 8-bit), 4 the trials (cyan = the same-place rules run in this frame
+        // (same_place), blue = the minimap's hold (hud_fix 2), magenta = the element boxes (hud_fix 4), black = none),
+        // 5 an element up (white, 10-bit with hud_fix 4)
         if (view == 18u) {
             o = vec4(nr.rgb / 255.0 * 0.3, 1.0);
             const vec4 add = rule == 11 ? vec4(0.0, 0.0, 0.7, 0.0) : rule == 12 ? vec4(0.0, 0.7, 0.7, 0.0) :

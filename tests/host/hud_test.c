@@ -93,7 +93,7 @@ int main(int argc, char **argv)
         static const struct { const char *name; uint value; } flag[] = {
             { "UI_MASKS", UI_MASKS }, { "UI_EXACT", UI_EXACT }, { "UI_MOTION", UI_MOTION }, { "UI_TINT", UI_TINT },
             { "UI_HUD", UI_HUD }, { "UI_ALWAYS", UI_ALWAYS }, { "UI_BOXES", UI_BOXES }, { "UI_MARKS_ONLY", UI_MARKS_ONLY },
-            { "UI_HDR", UI_HDR }, { "UI_MAP_HOLD", UI_MAP_HOLD }, { "UI_SAME_OPEN", UI_SAME_OPEN },
+            { "UI_HDR", UI_HDR }, { "UI_MAP_HOLD", UI_MAP_HOLD },
             { "HUD_GROUPS", HUD_GROUPS },
         };
         for (unsigned i = 0; i < sizeof flag / sizeof flag[0]; i++) {
@@ -107,7 +107,7 @@ int main(int argc, char **argv)
     /* all flags distinct bits */
     {
         const uint all[] = { UI_MASKS, UI_EXACT, UI_MOTION, UI_TINT, UI_HUD, UI_ALWAYS, UI_BOXES, UI_MARKS_ONLY, UI_HDR,
-                             UI_MAP_HOLD, UI_SAME_OPEN };
+                             UI_MAP_HOLD };
         uint seen = 0;
         for (unsigned i = 0; i < sizeof all / sizeof all[0]; i++) {
             EXPECT(all[i] && (all[i] & (all[i] - 1u)) == 0u && !(seen & all[i]));
@@ -120,7 +120,8 @@ int main(int argc, char **argv)
     {
         const char *res = read_text(argv[2]), *hdr = read_text(argv[3]), *hud = read_text(argv[4]), *exa = read_text(argv[5]);
         must_call(res, argv[2], "hud_map_rules(ui.flags, ui_hud())");
-        must_call(res, argv[2], "hud_same_rules((ng.flags & FLAG_SAME) != 0u, ui.flags, NG_HDR != 0)");
+        must_call(res, argv[2], "hud_same_rules((ng.flags & FLAG_SAME) != 0u, (ng.flags & FLAG_SAME_UNKNOWN) != 0u, ui.flags, NG_HDR != 0)");
+        EXPECT(!strstr(res, "bool uiKnown")); /* the same-place rules decided by hud_same_rules alone: no copy in the resolve */
         must_call(res, argv[2], "hdr_elements_up()");
         must_call(res, argv[2], "hdr_in_up_box(qA, size, boxesUp)");
         must_call(res, argv[2], "hdr_in_up_box(qB, size, boxesUp)");
@@ -176,24 +177,24 @@ int main(int argc, char **argv)
         EXPECT(hud_map_rules(none | UI_ALWAYS, hud_answer(none | UI_ALWAYS, 7u, 0u)) == (MAP_UP | MAP_ON));
     }
 
-    /* --- ps5-mvfg's same-place rules (his 4 and 6): off at the default as in g-base, hud_fix 1 his nostillmean --- */
+    /* --- ps5-mvfg's same-place rules (his 4 and 6): off at the default as in g-base, same_place 2 his nostillmean --- */
     {
-        /* as g-base: without hud_fix 1 and same_place, nowhere: 8-bit and 10-bit, every HUD setting, masks or not */
+        /* as g-base: same_place 0, nowhere: 8-bit and 10-bit, every HUD setting, masks or not */
         static const uint cases[] = { 0u, UI_HUD, UI_HUD | UI_ALWAYS, UI_HUD | UI_MARKS_ONLY, UI_HUD | UI_MASKS,
                                       UI_HUD | UI_MASKS | UI_EXACT, UI_EXACT, UI_HUD | UI_BOXES | UI_HDR, UI_MAP_HOLD };
         for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++)
-            EXPECT(!hud_same_rules(false, cases[i], false) && !hud_same_rules(false, cases[i], true));
-        const uint o = UI_SAME_OPEN;
-        /* PORT (hud_fix 1): 10-bit buffers without the exact masks: the UI is not known (no mark), the rules run */
-        EXPECT(hud_same_rules(false, o | UI_HUD, true) && hud_same_rules(false, o | UI_HUD | UI_ALWAYS, true));
-        EXPECT(hud_same_rules(false, o | UI_HUD | UI_MASKS, true)); /* both masks there, the self-check not agreeing */
-        /* PORT (hud_fix 1): hud 2 (his nohudmask: marks false), 8-bit and 10-bit */
-        EXPECT(hud_same_rules(false, o, false) && hud_same_rules(false, o, true));
-        /* hud_fix 1, the UI known: the exact masks, or the 8-bit mark with the HUD rules on: not run (his uiKnown) */
-        EXPECT(!hud_same_rules(false, o | UI_HUD | UI_MASKS | UI_EXACT, true) && !hud_same_rules(false, o | UI_EXACT, false));
-        EXPECT(!hud_same_rules(false, o | UI_HUD, false) && !hud_same_rules(false, o | UI_HUD | UI_MARKS_ONLY, false));
-        /* as g-base: same_place (debug build) runs them everywhere */
-        EXPECT(hud_same_rules(true, UI_HUD | UI_EXACT, false) && hud_same_rules(true, UI_HUD, false) && hud_same_rules(true, 0u, true));
+            EXPECT(!hud_same_rules(false, false, cases[i], false) && !hud_same_rules(false, false, cases[i], true));
+        /* PORT (same_place 2): 10-bit buffers without the exact masks: the UI is not known (no mark), the rules run */
+        EXPECT(hud_same_rules(false, true, UI_HUD, true) && hud_same_rules(false, true, UI_HUD | UI_ALWAYS, true));
+        EXPECT(hud_same_rules(false, true, UI_HUD | UI_MASKS, true)); /* both masks there, the self-check not agreeing */
+        /* PORT (same_place 2): hud 2 (his nohudmask: marks false), 8-bit and 10-bit */
+        EXPECT(hud_same_rules(false, true, 0u, false) && hud_same_rules(false, true, 0u, true));
+        /* same_place 2, the UI known: the exact masks, or the 8-bit mark with the HUD rules on: not run (his uiKnown) */
+        EXPECT(!hud_same_rules(false, true, UI_HUD | UI_MASKS | UI_EXACT, true) && !hud_same_rules(false, true, UI_EXACT, false));
+        EXPECT(!hud_same_rules(false, true, UI_HUD, false) && !hud_same_rules(false, true, UI_HUD | UI_MARKS_ONLY, false));
+        /* as g-base: same_place 1 runs them everywhere */
+        EXPECT(hud_same_rules(true, false, UI_HUD | UI_EXACT, false) && hud_same_rules(true, false, UI_HUD, false) &&
+               hud_same_rules(true, false, 0u, true) && hud_same_rules(true, true, UI_EXACT, true));
     }
 
     /* --- the check's state between its runs (hud_carry) --- */

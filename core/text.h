@@ -218,6 +218,7 @@ enum { TI_INTRO_WAIT, TI_INTRO_LOOK, TI_INTRO_SHOW, TI_INTRO_FADE, TI_INTRO_DONE
 
 struct text_view {
     uint32_t level;           /* the setting fps_counter: 0 nothing, 1 the rates, 2 the stats, 3 the stats and the graph */
+    uint32_t counter_box;     /* the setting counter_box: the box behind those lines, its opacity in percent; 0 = none */
     int32_t fps[3];           /* R G T; -1 = not known */
     uint32_t gen;             /* TI_GEN_* this frame */
     uint32_t render_w, render_h, shown_w, shown_h; /* render 0 = not known */

@@ -13,6 +13,7 @@
 static int grid_clock_us; /* the next start's flip status gives its times in microseconds (sim_clock_us) */
 static uint64_t grid_rel[64]; /* the release of each of the game's own flips (its call), the last 64 */
 static unsigned grid_rel_n;
+static int32_t grid_force, grid_wide; /* the start's force_120hz, flip_wide (struct ng_shared run_force, run_flip_wide) */
 
 static void grid_begin(uint64_t v_ns, uint64_t gpu_ns)
 {
@@ -58,7 +59,7 @@ static void grid_start(struct session *t, const char *stub, const char *core, st
     t->s->fn_usleep = (uint64_t)(uintptr_t)fake_usleep;
     t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = mode, t->s->cfg.pace_grid = grid;
     t->s->cfg.rate_again = NG_DEF_rate_again;
-    t->s->run_mode = mode;
+    t->s->run_mode = mode, t->s->run_force = grid_force, t->s->run_flip_wide = grid_wide;
     t->s->cfg_set = 1;
     flip_rate = 1, rate_calls = queue_now = 0;
     *r = (struct scene_run){ t, l, core, (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET), 1, 1, 1.0f, 0 };
@@ -447,6 +448,92 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
             printf("  grid %s: release to its flip %.1f ms before, %.1f ms on the grid after 3000 frames, %llu starved\n",
                    off[c].name, delay[0], delay[1], (unsigned long long)starved[1]);
         }
+    }
+
+    /* 6b. a screen with VRR: the display measure reads its idle rate (20.873 ms), the flips show 60 Hz; 30 to 60: the
+     * hitch recorder's aim (and Anti-Lag's frame time, the same al_period) is the grid's period once the grid runs, the
+     * measure's only without it (before: 41.746 ms with the grid too) */
+    for (int grid = 0; grid < 2; grid++) {
+        grid_start(t, stub, core, l, &r, 0, 1000000000ull / 60, grid, 20000000, 20873000);
+        grid_delay(&r, 20000000, 200, 0);
+        const struct ng_hitch *h = (const struct ng_hitch *)((const uint8_t *)t->s + NG_HITCH_OFFSET);
+        EXPECT(t->s->vblank_ticks == 20873000 && t->s->added_per_frame == 1 &&
+               (grid ? t->s->grid_fits >= 1 && h->aim_us == (uint32_t)(t->s->grid_period / 1000u) && h->aim_us > 33300 &&
+                           h->aim_us < 33400
+                     : h->aim_us == 41746));
+        if (fails)
+            printf("  grid VRR: pace_grid %d aim %u us, grid period %llu, fits %u refused %u vblank %llu\n", grid, h->aim_us,
+                   (unsigned long long)t->s->grid_period, t->s->grid_fits, t->s->grid_fit_refused,
+                   (unsigned long long)t->s->grid_vblank);
+        grid_stop(t, core);
+    }
+
+    /* 6c. Anti-Lag on the grid, 40 to 120 (25 ms a frame): the next flip is due one period after this frame's place on
+     * the grid, as ps5-mvfg's (m3b3/antilag.inc g_last_flip_tsc + g_period_ticks), not after its release. A frame 4
+     * ms late keeps its place (grid_hold), so the read after it wakes about 4 ms sooner than at an even frame, and the
+     * next flip comes on the grid again. Anchored at the late release, that read slept as long as at an even frame */
+    {
+        grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 2000000, 0);
+        struct ng_pad *pad = (struct ng_pad *)((uint8_t *)t->s + NG_PAD_OFFSET);
+        pad->magic = NG_PAD_MAGIC;
+        t->s->cfg.anti_lag = 1;
+        uint64_t slept[3] = { 0, 0, 0 };
+        const uint32_t late0 = t->s->grid_late, anchors0 = t->s->grid_anchors;
+        for (int i = 0; i < 303; i++) {
+            const uint64_t read = drawn_tsc;
+            if (pad->fn_before) /* the game's read of the controller, before its work for the frame */
+                ((void (*)(struct ng_pad *, int32_t))(uintptr_t)pad->fn_before)(pad, 1);
+            if (i >= 299 && i <= 301)
+                slept[i - 299] = drawn_tsc - read;
+            /* frame 300 comes 4 ms after its place on the grid: 29 ms after the frame before went */
+            grid_step(&r, i == 300 ? 29000000 - (drawn_tsc - grid_rel[(grid_rel_n - 1) % 64]) : 15000000);
+        }
+        EXPECT(pad->fn_before && t->s->al_state == NG_AL_ON && t->s->grid_late == late0 + 1 &&
+               t->s->grid_anchors == anchors0);
+        EXPECT(slept[0] > 1000000 && slept[1] > 1000000 && slept[1] < slept[0] + 500000 &&
+               slept[2] + 3000000 < slept[1]);
+        EXPECT(grid_off(1, 0, 25000000) < 100000); /* the flip after the late one is on the grid */
+        if (fails)
+            printf("  grid anti-lag: slept %.2f, %.2f, after the late frame %.2f ms; late %u anchors %u\n",
+                   slept[0] / 1e6, slept[1] / 1e6, slept[2] / 1e6, t->s->grid_late - late0, t->s->grid_anchors - anchors0);
+        t->s->cfg.anti_lag = 0;
+        pad->magic = 0;
+        grid_stop(t, core);
+    }
+
+    /* 6d. the flip check (force_120hz=1, core/show.c flip_check_look) on a screen with VRR: 120 Hz granted, but the
+     * measure reads 60 Hz (the display idles at 60 Hz until frames are added), so 40 to 120 adds one frame. Then the
+     * screen shows each flip as it comes (a vblank every 1 ms here, so no run is rounded to 120 Hz's vblanks) and the
+     * game runs at 35 FPS, its flips at the next vblank: runs of about 14.3 ms a flip. ps5-mvfg's 12.5 ms takes none of
+     * them; the start's trial flip_wide=1 (struct ng_shared run_flip_wide) takes them, and the core runs on 119.88 Hz
+     * with two added frames */
+    {
+        const struct ng_launch keep = *l;
+        l->hz_want = 1, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = 0;
+        for (int wide = 0; wide < 2; wide++) {
+            grid_force = 1, grid_wide = wide;
+            grid_start(t, stub, core, l, &r, 1, 1000000000ull / 60, 0, 2000000, 0);
+            grid_force = 0, grid_wide = 0;
+            const uint32_t check0 = t->s->flip_check, added0 = t->s->added_per_frame;
+            sim_v = 1000000;
+            scene_flip_mode = NG_FLIP_MODE_VSYNC;
+            for (int i = 0; i < 60; i++)
+                grid_step(&r, 28571428);
+            scene_flip_mode = 4;
+            const uint64_t min_us = t->s->flip_check_min / 1000u;
+            EXPECT(check0 == 1 && added0 == 1 && t->s->run_flip_wide == wide &&
+                   t->s->flip_check_runs >= (wide ? NG_FLIP_CHECK_RUNS : 20u) &&
+                   min_us >= 13500 && min_us < 14600);
+            EXPECT(wide ? t->s->flip_check == 2 && t->s->flip_check_short >= NG_FLIP_CHECK_RUNS &&
+                              t->s->vblank_ticks == ng_vblank_119hz(t->s->tsc_hz) && t->s->added_per_frame == 2
+                        : t->s->flip_check == 1 && t->s->flip_check_short == 0 && t->s->added_per_frame == 1);
+            if (fails)
+                printf("  flip check, flip_wide %d: check %u (was %u) runs %u short %u shortest %llu us added %u\n",
+                       wide, t->s->flip_check, check0, t->s->flip_check_runs, t->s->flip_check_short,
+                       (unsigned long long)min_us, t->s->added_per_frame);
+            grid_stop(t, core);
+        }
+        *l = keep;
     }
 
     /* 7. a flip status whose time is not the processor's clock: no fit, no grid, the hold alone as before. Once the

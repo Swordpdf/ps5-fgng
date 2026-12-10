@@ -6,8 +6,8 @@
  *              then the generator and the sizes, the frame time and NG's delay, CPU, GPU, fan, power (2), then a
  *              bar a frame of the game for the last 120 (3): cyan as usual, amber over 1.25 x, red over 1.75 x the
  *              usual one, lines a display frame apart, the longest and the spikes (over 1.5 x) below. Under the
- *              game's status bars (its health bar), clear of all of its HUD; text with its shadow and no backing, as
- *              his rows, the graph on his half-dark backing
+ *              game's status bars (its health bar), clear of all of its HUD; text with its shadow, as his rows, on a
+ *              dark box of the opacity counter_box sets (0: none, as his), the graph on his half-dark backing
  *   top right  the banner: NG's version and frame rates at the start, or why something did not run, in plain words
  *   centre     the intro: NG's logo while the game shows black at its start
  *   top left   on the game's pause menu: NG's mark FGNG in place of the game's VI, where the pass finds the VI
@@ -299,6 +299,15 @@ static void rates(struct text_draft *d, const struct text_view *v)
         if (v->level >= 3 && v->times)
             graph(d, v, col, r + 1);
     }
+    /* the setting counter_box: a dark box behind the lines, of that opacity in percent (0: none). ti_compose lays the
+     * counter out first, so the draft's box is the counter's alone: every line with its shadow, and the graph. 16
+     * texels left and right of the cells, 8 above and 10 below, as before the counter moved under the status bars:
+     * at 4K its top (216) stays under them (215) */
+    if (v->counter_box) {
+        const uint32_t back = fade(RGBA(10, 10, 20, 255), (v->counter_box * 255u + 50u) / 100u);
+        tg_box(d, (int32_t)d->x0 - 16, (int32_t)d->y0 - 8, (int32_t)(d->x1 - TEXT_SHADOW) + 16,
+               (int32_t)(d->y1 - TEXT_SHADOW) + 10, back, back, 14, 0, 0, 0);
+    }
 }
 
 /* top right: two lines, right-aligned */
@@ -450,11 +459,11 @@ int ti_compose(struct text_draft *d, const struct text_view *v)
 {
     tg_clear(d);
     palette(d, v);
+    if (v->level)
+        rates(d, v); /* first: its box (counter_box) is the draft's box after it */
     if (v->mark)
         ti_mark(d, v->shown_w, v->shown_h);
     const int others = v->level || (v->banner && v->banner_alpha) || v->intro || v->qr;
-    if (v->level)
-        rates(d, v);
     if (v->qr == 2 && !v->intro) /* the picture's place is the intro's while the intro is up */
         qr_card(d);
     else if (v->qr && !v->intro)

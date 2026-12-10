@@ -40,9 +40,9 @@ ROW_ORDER_FIRST = 0x3C8          # counting down: rows show in table order (a se
 RESET_ASK = dict(back=0x8D4B0BB, name=0xE79938C)
 # The first BASE_ROWS rows live in the game's own memory proven free (DATA, BSS above), as every row did before; the
 # rows after them live in NG's menu block (MENU_* below). The BSS holds 21 rows and no more ("no room for values" at
-# 22); 20 leave room for the code's two words of the block (MENU, MCALLS). 19: the sections Frame Generation to Game
-# Start, whole (no section split between the image and the block, so a refused block leaves whole sections)
-BASE_ROWS = 19
+# 22); 20 leave room for the code's two words of the block (MENU, MCALLS). 18: the sections Frame Generation to
+# Overlay, whole (no section split between the image and the block, so a refused block leaves whole sections)
+BASE_ROWS = 18
 # The most rows and section headers FGNG's page may have together: the game's row pool holds 80 rows as shipped
 # (console probe P2, work/reports/menu-probes-1.txt) and GRAPHICS_MARGIN of them are kept free. The code reads that a
 # header takes no pool row (the member add keeps sections in the page's own array, 0x52C014C..0x52C01CA, and takes a

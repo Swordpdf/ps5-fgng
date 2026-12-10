@@ -30,6 +30,7 @@ static uint32_t scene_bits(float f)
 }
 
 static int scene_fill = -1; /* >= 0: every frame of the game this byte (the HDR pause's test, inject_text.h) */
+static uint64_t scene_flip_mode = 4; /* the game's flip mode (sceAgcDcbSetFlip's); NG_FLIP_MODE_VSYNC: flip check */
 static int scene_pssr; /* 1 = the upscaler called is not the TAA object: the blob reads no last field of view (fov_read 0) */
 
 static uint8_t scene_value(uint32_t frame)
@@ -72,7 +73,7 @@ static void scene_step(struct scene_run *r, int calls, int cut, float fov, int e
     flip_n = 0, resolve_n = 0;
     const int passes0 = motion_passes;
     t->dcb = (struct cb_head){ t->dcb_words, t->dcb_words + 4096, t->dcb_words, t->dcb_words + 4096 };
-    t->stub((uint64_t)(uintptr_t)&t->dcb, 2, index, 4, 5, 6);
+    t->stub((uint64_t)(uintptr_t)&t->dcb, 2, index, scene_flip_mode, 5, 6);
     if (t->s->state == NG_ST_LOADED && !t->s->go) {
         mprotect((void *)(uintptr_t)t->s->region, t->s->region_bytes, PROT_READ | PROT_WRITE | PROT_EXEC);
         t->s->go = 1;

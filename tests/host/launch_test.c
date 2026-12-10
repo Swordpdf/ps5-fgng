@@ -279,6 +279,20 @@ int main(int argc, char **argv)
                ng_display_120hz(hz * 20873 / 1000000, hz) == 0 && ng_display_120hz(hz / 100, hz) == 0 &&
                ng_display_120hz(hz / 101, hz) == -1 && ng_display_120hz(hz / 126, hz) == -1 &&
                ng_display_120hz(0, hz) == -1 && ng_display_120hz(hz / 120, 0) == -1);
+        /* 40 to 120's second added frame (ng_display_adds_two, core/show.c and status.txt added_why=): a display frame
+         * under 10 ms only; 10 ms exactly, 60 Hz and a VRR screen's idle rate give one; nothing known gives one */
+        {
+            static const uint64_t vb_ns[] = { 0, 1, 8342000, 9999999, 10000000, 16683000, 20873000 };
+            static const uint64_t tsc[] = { 0, 1000000000ull };
+            for (unsigned i = 0; i < sizeof vb_ns / sizeof vb_ns[0]; i++)
+                for (unsigned j = 0; j < 2; j++)
+                    EXPECT(ng_display_adds_two(vb_ns[i], tsc[j]) ==
+                           (tsc[j] && vb_ns[i] && vb_ns[i] * 100 < tsc[j])); /* core/show.c's test before */
+            EXPECT(ng_display_adds_two(8342000, 1000000000ull) && ng_display_adds_two(9999999, 1000000000ull) &&
+                   !ng_display_adds_two(10000000, 1000000000ull) && !ng_display_adds_two(16683000, 1000000000ull) &&
+                   !ng_display_adds_two(20873000, 1000000000ull) && !ng_display_adds_two(0, 1000000000ull) &&
+                   !ng_display_adds_two(8342000, 0) && ng_display_adds_two(hz * 1000 / 119880, hz));
+        }
         /* the mode a start runs by everything known (ng_mode_run_at). 1 = 120 Hz measured, 0 = not, -1 = not yet */
         struct ng_launch a;
         memset(&a, 0, sizeof a);
@@ -349,10 +363,15 @@ int main(int argc, char **argv)
         a.hz_rc = (int32_t)0x8029000b; /* refused: no flip check (the output is not 120 Hz as far as the system says) */
         EXPECT(!ng_display_check(idle, hz, &a, 1, 1) && ng_display_taken(idle, hz, 1, 2) == at120);
         /* a run of flips at 12.5 ms a flip or less is 120 Hz output (ng_flip_period_120hz); 59.94 Hz flips (16.683 ms) and
-         * the VRR idle period (20.873 ms) are not: an output really at 60 Hz never gets 119.88 Hz from the check */
-        EXPECT(ng_flip_period_120hz(at120, hz) && ng_flip_period_120hz(hz / 80, hz) && !ng_flip_period_120hz(hz / 80 + 1, hz) &&
-               !ng_flip_period_120hz(at60, hz) && !ng_flip_period_120hz(idle, hz) && !ng_flip_period_120hz(0, hz) &&
-               !ng_flip_period_120hz(at120, 0) && NG_FLIP_CHECK_RUNS >= 2 && ng_vblank_119hz(hz) == at120);
+         * the VRR idle period (20.873 ms) are not: an output really at 60 Hz never gets 119.88 Hz from the check. The
+         * trial flip_wide (wide 1): 15.0 ms or less, and still no 60 Hz run */
+        EXPECT(ng_flip_period_120hz(at120, hz, 0) && ng_flip_period_120hz(hz / 80, hz, 0) && !ng_flip_period_120hz(hz / 80 + 1, hz, 0) &&
+               !ng_flip_period_120hz(at60, hz, 0) && !ng_flip_period_120hz(idle, hz, 0) && !ng_flip_period_120hz(0, hz, 0) &&
+               !ng_flip_period_120hz(at120, 0, 0) && NG_FLIP_CHECK_RUNS >= 2 && ng_vblank_119hz(hz) == at120);
+        EXPECT(ng_flip_limit_us(0) == 12500 && ng_flip_limit_us(1) == 15000 && ng_flip_period_120hz(hz / 80 + 1, hz, 1) &&
+               ng_flip_period_120hz(hz * 3 / 200, hz, 1) && !ng_flip_period_120hz(hz * 3 / 200 + 1, hz, 1) &&
+               !ng_flip_period_120hz(at60, hz, 1) && !ng_flip_period_120hz(idle, hz, 1) && !ng_flip_period_120hz(0, hz, 1) &&
+               !ng_flip_period_120hz(at120, 0, 1));
         /* the flip check's runs (ng_flip_run, core/show.c flip_check_look): read at every frame, as the core reads the flip
          * status; a run ends where two flips or more came since the anchor */
         {
@@ -365,7 +384,7 @@ int main(int argc, char **argv)
                 if (k % step)
                     continue;
                 p = ng_flip_run(&an, k, at, at + hz / 1000, hz);
-                runs += p != 0, short_runs += ng_flip_period_120hz(p, hz);
+                runs += p != 0, short_runs += ng_flip_period_120hz(p, hz, 0) + ng_flip_period_120hz(p, hz, 1);
                 EXPECT(!p || (p >= at60 - 1 && p <= at60 + 1));
             }
             EXPECT(runs >= 15 && short_runs == 0);
@@ -373,9 +392,25 @@ int main(int argc, char **argv)
             an = (struct ng_flip_anchor){ 0, 0 }, runs = 0, short_runs = 0;
             for (uint64_t k = 1; k <= 30; k += 3) {
                 p = ng_flip_run(&an, k, t0 + k * at120, t0 + k * at120 + hz / 2000, hz);
-                runs += p != 0, short_runs += ng_flip_period_120hz(p, hz);
+                runs += p != 0, short_runs += ng_flip_period_120hz(p, hz, 0);
             }
             EXPECT(runs == 9 && short_runs == 9);
+            /* VRR at 120 Hz with one frame added (40 to 120 before the check passed): the added flip and the game's go up
+             * 8.34 ms apart, then the screen waits for the game's next frame; the core reads the flip status once a frame
+             * of the game, after both. A game at 35 FPS (28.57 ms) gives runs of 14.29 ms, one capped at 39.96 FPS
+             * (25.025 ms) runs of 12.51: none at 12.5 ms or less, all at 15.0 or less (flip_wide=1) */
+            static const uint64_t frame_ns[2] = { 28571428, 25025000 };
+            for (int c = 0; c < 2; c++) {
+                const uint64_t frame = frame_ns[c] * hz / 1000000000u;
+                uint64_t wide_runs = 0;
+                an = (struct ng_flip_anchor){ 0, 0 }, runs = 0, short_runs = 0;
+                for (uint64_t f = 1; f <= 30; f++) {
+                    const uint64_t at = t0 + f * frame + at120; /* the game's flip, after the added one */
+                    p = ng_flip_run(&an, 2 * f, at, at + hz / 2000, hz);
+                    runs += p != 0, short_runs += ng_flip_period_120hz(p, hz, 0), wide_runs += ng_flip_period_120hz(p, hz, 1);
+                }
+                EXPECT(runs == 29 && short_runs == 0 && wide_runs == 29);
+            }
             /* one flip more than the anchor: no run, the anchor stays (no run of one flip) */
             an = (struct ng_flip_anchor){ 0, 0 };
             EXPECT(ng_flip_run(&an, 10, t0, t0, hz) == 0 && an.count == 10 && ng_flip_run(&an, 11, t0 + at120, t0 + at120, hz) == 0 &&

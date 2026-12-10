@@ -950,12 +950,15 @@ static void chain_to(uint32_t *w, const uint32_t *to, uint32_t words)
  * the game's frames hold 10-bit words (or 8-bit pixels with alpha 0xff: `ten` 0), the setting hdr is `hdr` and
  * becomes 2 (always 8-bit) at frame 2200. The upscaler's blob reports from frame 600 on, so MOTION runs from then.
  * The game switching its HDR without registering again: `ten` HDR_TEN_DIP, 10-bit frames but 8-bit ones in frames
- * 1200..1699; HDR_TEN_OFF, 8-bit ones from 1200 on, and from 1500 on registered 8-bit; HDR_TEN_UNSURE, 10-bit words in
+ * 1200..1699; HDR_TEN_OFF, 8-bit ones from 1200 on, and from 1500 on registered 8-bit; HDR_TEN_LATE, registered
+ * 8-bit with 8-bit frames, then from 1200 on registered anew 10-bit with 10-bit frames (HDR switched on while the game
+ * runs); HDR_TEN_UNSURE, 10-bit words in
  * 7 pixels of 10 and zero in the rest, which the buffer test cannot tell (each answer "cannot tell"); HDR_TEN_GAP,
  * 10-bit frames, but such a picture for the test's second answer (the frames core/hdr.c hdr_hold held 16 to 31: a dark
  * or partly empty picture early in the hold) */
-enum { HDR_TEN_DIP = 2, HDR_TEN_OFF = 3, HDR_TEN_UNSURE = 4, HDR_TEN_GAP = 5 };
+enum { HDR_TEN_DIP = 2, HDR_TEN_OFF = 3, HDR_TEN_UNSURE = 4, HDR_TEN_GAP = 5, HDR_TEN_LATE = 6 };
 static int hdr_unforce_at; /* > 0: the setting hdr becomes 0 at this frame */
+static int hdr_rehold_now; /* the trial hdr_rehold (core/hdr.c poll) for the next session */
 struct hdr_result {
     int first_on;                     /* the frame at which the 10-bit path came on, -1 = never */
     uint32_t on, why, test, frames;   /* the core's report at frame 2199 */
@@ -1014,6 +1017,7 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
     t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.fps_counter = 1, t->s->cfg.sharpen = 40;
     t->s->cfg.hdr = hdr;
     t->s->cfg.hud_fix = hud_fix_now;
+    t->s->cfg.hdr_rehold = hdr_rehold_now;
     t->s->cfg_set = 1;
     struct ng_apply *apply = (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET);
     memset(apply, 0, sizeof *apply);
@@ -1032,10 +1036,13 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
         const uint64_t index = (uint64_t)(i & 1);
         uint32_t *px = (uint32_t *)game[index];
         const int ten_now = ten == HDR_TEN_DIP ? i < 1200 || i >= 1700 : ten == HDR_TEN_OFF ? i < 1200
+                            : ten == HDR_TEN_LATE ? i >= 1200
                             : ten == HDR_TEN_UNSURE || ten == HDR_TEN_GAP ? 1 : ten;
         if (ten == HDR_TEN_GAP && gap_at < 0 && t->s->hdr_held == 16)
             gap_at = i; /* the next 16 frames make the second answer */
         const int unsure = ten == HDR_TEN_UNSURE || (ten == HDR_TEN_GAP && gap_at >= 0 && i < gap_at + 16);
+        if (ten == HDR_TEN_LATE && i == 1200) /* the game registers its buffers anew, 10-bit */
+            l.attribute[4] = 0x8100000022000000ull, l.expand_calls++;
         if (ten == HDR_TEN_OFF && i == 1500) /* the game registers its buffers anew, 8-bit */
             l.attribute[4] = 0x8000000022000000ull, l.expand_calls++;
         if (i == 1200)
@@ -2499,13 +2506,18 @@ int main(int argc, char **argv)
         EXPECT(r.hud_by[2] == (uint32_t)r.warp_frames && !r.hud_by[0] && !r.hud_by[1] && !r.hud_by[3] && !r.hud_by[4] && !r.hud_by[5]);
         if (fails)
             hdr_print("10-bit, hud_fix=4", &r);
-        /* 3 with 8-bit buffers: the flags of bits 1 and 2 in the HUD check's and the resolves' blocks, no half 1 */
+        /* 3 with 8-bit buffers: the flag of bit 2 in the HUD check's and the resolves' blocks, no half 1; bit 1 is not
+         * used (ps5-mvfg's nostillmean is same_place 2): every flag and pass as with 2 */
+        static struct hdr_result r2;
+        hud_fix_now = 2;
+        hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, 0, 0, &r2, 4);
         hud_fix_now = 3;
         hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, 0, 0, &r, 4);
         hud_fix_now = 0;
         EXPECT(r.on == 0 && r.warps > 1500 && r.hud1 == 0 && r.ui == r.warp_frames);
-        EXPECT((r.hud_flags & (512u | 1024u)) == (512u | 1024u) && (r.res_flags & (512u | 1024u)) == (512u | 1024u) &&
-               !((r.hud_flags | r.res_flags) & 64u));
+        EXPECT((r.hud_flags & 512u) && (r.res_flags & 512u) && !((r.hud_flags | r.res_flags) & 64u));
+        EXPECT(r.hud_flags == r2.hud_flags && r.res_flags == r2.res_flags && r.hud_flags_after == r2.hud_flags_after &&
+               r.res_flags_after == r2.res_flags_after && r.passes == r2.passes && r.ui == r2.ui && r.hud1 == r2.hud1);
         /* no UI layer here, hud 0: "no layer in use" (the minimap's rings by place, the rest by the check) */
         EXPECT(r.hud_by[4] == (uint32_t)r.warp_frames && !r.hud_by[0] && !r.hud_by[2] && !r.hud_by[5]);
         if (fails)
@@ -2568,6 +2580,21 @@ int main(int argc, char **argv)
         EXPECT(r.why == NG_HDR_TESTED && r.pauses == 0 && r.first_paused < 0 && r.copy == NG_COPY_SHOWING && r.warps_hdr > 1500);
         if (fails)
             hdr_print("10-bit, the second answer unsure", &r);
+        /* registered 8-bit, then anew 10-bit at 1200 with 10-bit frames (HDR switched on while the game runs). By
+         * default as ps5-mvfg: no hold, NG's 8-bit passes run over the 10-bit frames until the path is 10-bit. With the
+         * trial hdr_rehold=1 held as at the start until then: no 8-bit pass over them */
+        hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, HDR_TEN_LATE, 0, &r, 4);
+        EXPECT(r.on == 1 && r.first_on > 1200 && r.first_on < 1300 && r.early_8bit > 0 && r.held == 0);
+        EXPECT(r.held_out == 0 && r.pauses == 0 && r.copy == NG_COPY_SHOWING);
+        if (fails)
+            hdr_print("8-bit, then registered 10-bit", &r);
+        hdr_rehold_now = 1;
+        hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, HDR_TEN_LATE, 0, &r, 4);
+        hdr_rehold_now = 0;
+        EXPECT(r.on == 1 && r.first_on > 1200 && r.first_on < 1300 && r.early_8bit == 0 && r.held >= 47 && r.held <= 49);
+        EXPECT(r.held_out == 0 && r.pauses == 0 && r.copy == NG_COPY_SHOWING);
+        if (fails)
+            hdr_print("8-bit, then registered 10-bit, hdr_rehold=1", &r);
         /* a format NG cannot read (16-bit float): NG shows nothing (core/show.c display_fits), no pass runs */
         hdr_session(&t, argv[1], argv[2], 0xc000000022000000ull, 1, 0, &r, 4);
         EXPECT(r.on == 0 && r.first_on < 0 && r.warps_hdr == 0 && r.warps == 0 && r.blends == 0 && r.passes == 0);

@@ -26,6 +26,7 @@
  * upscaler's and graphics' autos (code patches of the launch), wait for the next start.
  */
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -374,13 +375,13 @@ static void output_disagree(char *buf, size_t cap, const struct ng_screen_run *s
     char flips[200] = "";
     if (v->flip_check == 1 && v->flip_runs)
         snprintf(flips, sizeof flips, "; the flips are timed (force_120hz=1): %u runs so far, the shortest %.2f ms a flip, "
-                 "%u of them at 12.5 ms or less (120 Hz is taken at %u)", v->flip_runs, ms_of(v, v->flip_min), v->flip_short,
-                 NG_FLIP_CHECK_RUNS);
+                 "%u of them at %.1f ms or less (120 Hz is taken at %u)", v->flip_runs, ms_of(v, v->flip_min), v->flip_short,
+                 ng_flip_limit_us(s->flip_wide) / 1000.0, NG_FLIP_CHECK_RUNS);
     else if (v->flip_check == 1)
         snprintf(flips, sizeof flips, "; the flips are timed (force_120hz=1): no run timed yet");
     else if (!sixty && s->force == 0)
         snprintf(flips, sizeof flips, "; force_120hz=1 times the flips while the game's ask for the next vblank and takes 120 "
-                 "Hz from runs at 12.5 ms a flip or less, which no 60 Hz output shows");
+                 "Hz from runs at %.1f ms a flip or less, which no 60 Hz output shows", ng_flip_limit_us(s->flip_wide) / 1000.0);
     snprintf(buf, cap, "DISAGREE: the system granted 120 Hz, but the display measures %.2f ms a frame, so %s; %s%s", at,
              s->mode == 1 ? "40 to 120 adds 1 frame to each frame of the game, not 2"
                           : "the time grid and Anti-Lag run on that frame (60 to 120 adds 1 frame either way)",
@@ -430,9 +431,10 @@ static const char *output_case(char *buf, size_t cap, const struct ng_screen_run
     else if (why == NG_RUN_NONE)
         snprintf(buf, cap, "as set: no answer from the system, the display measures %.2f ms a frame", at);
     else if (v->flip_check == 2) /* NG_RUN_GRANTED from here on */
-        snprintf(buf, cap, "120 Hz: granted by the system and shown by the flips (force_120hz=1: %u runs at 12.5 ms a flip or "
+        snprintf(buf, cap, "120 Hz: granted by the system and shown by the flips (force_120hz=1: %u runs at %.1f ms a flip or "
                  "less, the shortest %.2f ms); the bare vblanks of the measure came %.2f ms apart (a screen with VRR at its "
-                 "lowest rate while nothing flips)", v->flip_short, ms_of(v, v->flip_min), at);
+                 "lowest rate while nothing flips)", v->flip_short, ng_flip_limit_us(s->flip_wide) / 1000.0,
+                 ms_of(v, v->flip_min), at);
     else if (plain == 1)
         return "120 Hz: granted by the system and measured";
     else if (plain == 0)
@@ -475,9 +477,9 @@ int ng_screen_output(char *out, size_t cap, const struct ng_screen_run *s)
     if (v->flip_check == 0)
         snprintf(flips, sizeof flips, "not timed");
     else
-        snprintf(flips, sizeof flips, "%s: %u runs of two flips or more, %u at 12.5 ms a flip or less, the shortest %.3f ms; "
+        snprintf(flips, sizeof flips, "%s: %u runs of two flips or more, %u at %.1f ms a flip or less, the shortest %.3f ms; "
                  "the game's flip mode %u%s", v->flip_check == 2 ? "120 Hz shown" : "timing", v->flip_runs, v->flip_short,
-                 ms_of(v, v->flip_min), v->flip_mode,
+                 ng_flip_limit_us(s->flip_wide) / 1000.0, ms_of(v, v->flip_min), v->flip_mode,
                  v->flip_mode == NG_FLIP_MODE_VSYNC ? " (at the next vblank)" : " (not at the next vblank: no run is timed)");
     if (v->mode_live && v->added)
         snprintf(added, sizeof added, "%u (%ux)", v->added, v->added + 1);
@@ -506,6 +508,100 @@ int ng_screen_output(char *out, size_t cap, const struct ng_screen_run *s)
     if (m <= 0 || (size_t)m >= cap - (size_t)n)
         return 0;
     return n + m;
+}
+
+/* the line added_why= as it is made: its parts after "added_why=", the first part's code the head */
+struct added_line {
+    char *out;
+    size_t cap;
+    int n;    /* bytes written; -1 = it did not fit */
+    int head; /* enum ng_added_why, -1 = no part yet */
+};
+
+static void added_part(struct added_line *a, int code, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static void added_part(struct added_line *a, int code, const char *fmt, ...)
+{
+    if (a->n < 0)
+        return;
+    const int k = snprintf(a->out + a->n, a->cap - (size_t)a->n, "%s", a->head < 0 ? "added_why=" : "; also: ");
+    if (k <= 0 || (size_t)k >= a->cap - (size_t)a->n) {
+        a->n = -1;
+        return;
+    }
+    a->n += k;
+    va_list ap;
+    va_start(ap, fmt);
+    const int m = vsnprintf(a->out + a->n, a->cap - (size_t)a->n, fmt, ap);
+    va_end(ap);
+    if (m <= 0 || (size_t)m >= a->cap - (size_t)a->n) {
+        a->n = -1;
+        return;
+    }
+    a->n += m;
+    if (a->head < 0)
+        a->head = code;
+}
+
+/* Words what the core and the launch decided (ng_mode_run_why, ng_display_adds_two); decides nothing. NG's scan-out
+ * buffers are not among them: the launch asks for 4 and the blob takes all or none, so a stage that shows has 4 */
+int ng_screen_added(char *out, size_t cap, const struct ng_screen_run *s, int *head)
+{
+    const struct ng_screen_seen *v = &s->seen;
+    struct added_line a = { out, cap, 0, -1 };
+    int why;
+    const int run = screen_run(s, &why);
+    const int two = ng_display_adds_two(v->vblank, v->tsc_hz);
+    char buf[512], flips[200];
+    if (!v->mode_live)
+        added_part(&a, NG_ADDED_NOT_YET, "none yet: no frame of NG's shown (frame generation not started, paused before "
+                   "its first frame, or Unlocked)");
+    if (ng_mode_asks_120hz(s->mode) && run == 0)
+        added_part(&a, NG_ADDED_RUN, "%s set, the start runs 30 to 60 (output_decision=: %s)", mode_name(s->mode),
+                   output_case(buf, sizeof buf, s, why, ng_display_120hz(v->measured, v->tsc_hz)));
+    if (v->mode_live == 2 && !two) {
+        if (v->flip_check == 1)
+            snprintf(flips, sizeof flips, "the flips are timed: %u runs, %u at %.1f ms a flip or less of the %u that take "
+                     "120 Hz, the shortest %.2f ms; the game's flip mode %u%s", v->flip_runs, v->flip_short,
+                     ng_flip_limit_us(s->flip_wide) / 1000.0, NG_FLIP_CHECK_RUNS, ms_of(v, v->flip_min), v->flip_mode,
+                     v->flip_mode == NG_FLIP_MODE_VSYNC ? "" : " (not at the next vblank: no run is timed)");
+        else
+            snprintf(flips, sizeof flips, "no flip check (force_120hz=%d)", s->force);
+        added_part(&a, NG_ADDED_DISPLAY, "40 to 120 adds 1 frame, not 2: the display frame the core runs on is %.2f ms, "
+                   "10 ms or more (%s)", ms_of(v, v->vblank), flips);
+    }
+    if (v->mode_live == 2 && two && v->added == 1)
+        added_part(&a, NG_ADDED_MIX, "40 to 120 adds 1 frame, not 2: the last frame of the game had the mix, none of the "
+                   "generator's (%u of %u frames of the game so far; why the generator made none: upscaler_hooked=, fsr3=, "
+                   "motion_memory=)", v->mix, v->shown);
+    /* a measure, not a cause: a flip late for the GPU or the game reads slower (core/show.c rate_look), so a game
+     * slower than the mode reads a slower rate too */
+    if (v->mode_live && v->rate_other)
+        added_part(&a, NG_ADDED_RATE, "the flips read rate %d, NG set %u (a game slower than the mode reads so too; "
+                   "flip_rate_live=)", (int)v->rate_found, v->rate_asked);
+    if (v->mode_live && ng_mode_lifts(s->launch) && (s->unlock < 0 || s->limit_back > 0 || v->floor_fps == 30))
+        added_part(&a, NG_ADDED_LIMIT, "the game's frame limit holds the game at 30 FPS: %s (frame_limit=, pace_grid= "
+                   "floor_fps=%u)", s->unlock < 0 ? "its places were not as expected at the launch: not lifted"
+                   : s->limit_back > 0 ? "put back after the system's no (limit_back=1)"
+                   : "lifted at the launch, but the game's frame step reads its own 1/30 s now", v->floor_fps);
+    if (a.head < 0)
+        added_part(&a, NG_ADDED_AS_SET, "as set: %s, %u added to each frame of the game (%ux)", mode_name((int)v->mode_live - 1),
+                   v->added, v->added + 1);
+    if (a.n < 0 || (size_t)a.n + 1 >= cap)
+        return 0;
+    out[a.n++] = '\n', out[a.n] = 0;
+    if (head)
+        *head = a.head;
+    return a.n;
+}
+
+int ng_screen_added_log(struct ng_added_log *g, int head)
+{
+    const int held = head == g->next;
+    g->next = head;
+    if (!held || head == g->head)
+        return 0;
+    g->head = head;
+    return g->lines++ < NG_ADDED_LOGS;
 }
 
 int ng_screen_step_back(uint8_t put[4], const uint8_t have[4], const uint8_t lifted[4], int32_t n)

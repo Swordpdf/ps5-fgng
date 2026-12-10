@@ -31,12 +31,18 @@ struct ng_screen_seen {
     int32_t wait_rc;            /* the last refusal of a wait, 0 = none */
     int forced;                 /* 1 = the core runs on 119.88 Hz in the measure's place (force_120hz=2) */
     uint32_t flip_check;        /* the flip check (force_120hz=1): 0 = none, 1 = timing, 2 = 120 Hz shown by the flips */
-    uint32_t flip_runs, flip_short; /* its runs timed, and those at 12.5 ms a flip or less */
+    uint32_t flip_runs, flip_short; /* its runs timed, and those at the flip check's limit (ng_flip_limit_us) */
     uint64_t flip_min;          /* the shortest time a flip of a run; 0 = none yet */
     uint32_t flip_mode;         /* the game's flip mode at its last flip (NG_FLIP_MODE_VSYNC = at the next vblank); 0 = none */
     int hdr;                    /* the core's HDR path: 1 = 10-bit (hdr_on) */
     uint32_t mode_live;         /* the stage's mode + 1, 0 = not shown yet */
     uint32_t added;             /* frames added to each frame of the game as last shown, 0 = none yet */
+    uint64_t vblank;            /* the display frame the core runs on (vblank_ticks): the measure, or 119.88 Hz */
+    uint32_t shown, mix;        /* frames of the game shown with NG's (show_flips), and of them with the mix only (mix_frames) */
+    int32_t rate_found;         /* the flips' rate found (-1 = not measured) and the one NG set (rate_asked) */
+    uint32_t rate_asked;
+    int rate_other;             /* 1 = found, and not NG's (common/ng_inject.h ng_rate_live) */
+    uint32_t floor_fps;         /* the time grid's floor (grid_floor_fps): 30 = the game's frame step is its own 1/30 s */
     int output_read;            /* 1 = the output's status is read (output_read was 1 when NG went into the game); 0 =
                                  * not; -1 = output_read is 1 now, but was 0 then or the system's function not found */
     uint32_t out_reads, out_changes;
@@ -60,6 +66,8 @@ struct ng_screen_run {
                                  * the game's frame limit by it: ng_change_answer) */
     int no_measure;             /* 1 = the core's display measure will not come (loader/main.c): a notification that
                                  * waited for it goes as the system's answer says */
+    int flip_wide;              /* the switch flip_wide at the start: the flip check's limit (ng_flip_limit_us), the
+                                 * core's too (ng_inject_run_set) */
     struct ng_screen_seen seen;
 };
 
@@ -86,6 +94,25 @@ int ng_screen_status(char *out, size_t cap, const struct ng_screen_run *s);
  * output_status= (the output's own status, the switch output_read). Returns the length written (< cap), 0 when it does
  * not fit */
 int ng_screen_output(char *out, size_t cap, const struct ng_screen_run *s);
+
+/* What holds this start below the mode set, the first that holds (status.txt added_why=; ng_screen_added) */
+enum ng_added_why { NG_ADDED_NOT_YET, NG_ADDED_AS_SET, NG_ADDED_RUN, NG_ADDED_DISPLAY, NG_ADDED_MIX, NG_ADDED_RATE, NG_ADDED_LIMIT };
+
+/* status.txt: the line added_why=, every decision that holds this start below the mode set, the first in *head (enum
+ * ng_added_why; head may be NULL). Returns the length written (< cap), 0 when it does not fit */
+int ng_screen_added(char *out, size_t cap, const struct ng_screen_run *s, int *head);
+
+/* blackbox.txt's lines of added_why='s head (loader/main.c tick): a head is written once it held at two ticks in a row,
+ * so one of a single tick (the mix while a stage starts, a flip rate read slow for a while) writes none, and at most
+ * NG_ADDED_LOGS lines a start. Returns 1 = write this tick's line */
+#define NG_ADDED_LOGS 16
+struct ng_added_log {
+    int head;  /* the head blackbox.txt last has; -1 = none yet */
+    int next;  /* the head at the tick before; -1 = none */
+    int lines; /* lines written this start */
+};
+#define NG_ADDED_LOG_INIT { -1, -1, 0 }
+int ng_screen_added_log(struct ng_added_log *g, int head);
 
 /* The player's notification when this start runs another mode than the one set: the text into out, 1; else 0; -1 = not
  * known yet: the system said no, and a display that measures 120 Hz would still give the mode (ng_mode_run_waits: ask

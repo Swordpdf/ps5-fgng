@@ -90,10 +90,11 @@ GPU:
    2 minutes after its waits are over). (b) ps5-mvfg's driver rule for a screen with VRR, which idles at its lowest
    rate while nothing flips: when the system granted 120 Hz but the bare vblanks came 10 ms or more apart, the core
    times the game's flips while frames are added, only while the game flips at the next vblank (`NG_FLIP_MODE_VSYNC`;
-   `core/show.c` `flip_check_look`), and runs of 12.5 ms a flip or less, which no 60 Hz output shows with such flips,
-   make the display 119.88 Hz. 2 takes 119.88 Hz always (a console trial for testers). A frame limit the loader put
-   back (`limit_back`) always means 30 to 60. The core takes the start's `mode`, `force_120hz` and the `limit_back` result
-   from the loader at the start (`ng_shared` `run_mode`, `run_force`, `run_limit_back`), as `status.txt` does: a Frame
+   `core/show.c` `flip_check_look`), and runs of 12.5 ms a flip or less (15.0 with the trial switch `flip_wide`=1),
+   which no 60 Hz output shows with such flips, make the display 119.88 Hz. 2 takes 119.88 Hz always (a console trial
+   for testers). A frame limit the loader put back (`limit_back`) always means 30 to 60. The core takes the start's
+   `mode`, `force_120hz`, `flip_wide` and the `limit_back` result from the loader at the start (`ng_shared`
+   `run_mode`, `run_force`, `run_flip_wide`, `run_limit_back`), as `status.txt` does: a Frame
    Rates or Preset row changed while the game runs waits for the next start, also over a pause of the stage. With the
    trial switch `mode_now=1` (off by default) such a change takes effect while the game runs, as ps5-mvfg's Mode does,
    in one place and one order (`loader/main.c` `mode_change`, decided by `loader/screen.c` `ng_change_*`): the loader
@@ -110,7 +111,11 @@ GPU:
    or from Unlocked waits for the next start (the core decides Unlocked once for its life), and so do the upscaler's
    and graphics' autos (code patches of the launch). `status.txt` `mode_change=` says what the core did (the request,
    the measure, how long the request took) and what waits. `status.txt` `output_decision=` says
-   which case a start was, `output_status=` what the system's own output status says (`output_read`, off by default). The setting `mode` is never changed. Patches made at the start
+   which case a start was, `output_status=` what the system's own output status says (`output_read`, off by default).
+   `status.txt` `added_why=` names every decision that holds the start below the mode set (the mode run, the display
+   frame, the mix, the flips' rate read, the frame limit), with what it was decided by; `blackbox.txt` keeps each
+   change of its first that holds over two of the loader's ticks, 16 a start at most (`loader/screen.c`
+   `ng_screen_added`, `ng_screen_added_log`). The setting `mode` is never changed. Patches made at the start
    from a setting's value (the render size, `render`) are data like the table's (`struct ng_patch_plan` `made`),
    checked and applied by the same rules. The console's model, the presets and the mode a start is made for are
    decided in the launch stop (`loader/main.c` decided, `loader/screen.c` ng_console_decide): the direct memory the
@@ -152,9 +157,11 @@ GPU:
    Anti-Lag (setting `anti_lag`, off by default as in ps5-mvfg) is ps5-mvfg's pre-input pacer v3 (`core/antilag.c`):
    the game's import of scePadReadState points at a blob in the code padding (`core/padstub.c`, `common/ng_pad.h`),
    which calls the core before each read of the controller. While the stage shows, the read waits until just in time
-   for the GPU's end of the frame in flight or for the next flip the flip queue lets go. NG has no thread that waits
-   for the GPU: a frame's end is taken at the last look at the stage's end marker that did not see it yet (at the
-   flip, the queue's waits, the read and the wait's naps), so NG waits less than ps5-mvfg would, never more.
+   for the GPU's end of the frame in flight or for the next flip NG's pacing lets go (where the time grid runs, one
+   period after the frame's place on the grid, as ps5-mvfg's Anti-Lag aims at his frame limit's; else one frame time
+   of the mode by the display measure after the frame went). NG has no thread that waits for the GPU: a frame's end
+   is taken at the last look at the stage's end marker that did not see it yet (at the flip, the queue's waits, the
+   read and the wait's naps), so NG waits less than ps5-mvfg would, never more.
    `status.txt` `anti_lag=`, `game_pad=`. The hook goes in with the core whether Anti-Lag is on or not, since its row
    turns it on in a running game. The debug build's `pad_hook=0` leaves that import slot alone at each game start while
    it is 0, so the PC test kit, which puts its own input into the same slot, can press buttons; Anti-Lag cannot run
@@ -330,7 +337,7 @@ the card out on last moved; at once when there is no address to show (`loader/we
 `games/gta6/gametab_vipatch.py` (facts learnt from VI-Patch, the method's source). The tab is "FGNG Settings"; its rows
 come in the order of the `NG_MENU` lines, each under the header of the `NG_SECTION` line above it (a section is the
 records' section key `ng_sec_<id>` with an order counting down from 0x7FFFFFFF in line order). The first `BASE_ROWS`
-(19, the sections Frame Generation to Game Start, whole) rows go in game memory proven zero on the console, as before;
+(18, the sections Frame Generation to Overlay, whole) rows go in game memory proven zero on the console, as before;
 the rest go in NG's menu block (below). The generator refuses a page of more rows and section headers than
 `PAGE_ROWS_MAX` (64; a header is counted as a row, since the console has not shown that it takes none). At the launch
 the loader writes code into the code padding and data into those places, checks every byte first, and hooks three sites:
@@ -341,7 +348,7 @@ nothing the game does while it builds reaches `settings.txt`. The game writes a 
 steps the row, without X (seen on the console 2026-12-09 on a number row and an on/off row); the loader takes a change
 after two equal reads, about a second.
 
-NG's menu block holds the rows past the first 19: their value words, row blocks, records, and the text objects and
+NG's menu block holds the rows past the first 18: their value words, row blocks, records, and the text objects and
 strings of their titles and descriptions (`common/ng_gametab.h`, the head at +0 with the magic "FGNGMEN1"). Their
 text keys are one run from K0 = joaat("fgng_menu_keys"), title and description of each row, so the text piece
 answers them with one range compare; the generator refuses a run that wraps, holds 0 or meets an image key. The
@@ -354,7 +361,7 @@ address the blob gives (not in the image or the shared block, aligned, the size 
 zero, writes its content with the settings' values, reads all of it back, and only then, with the Settings menu
 closed and the game's row pool holding every row, header and 16 rows to spare, writes MENU, last. The code reads the
 block only through MENU: while it is 0 the register piece adds the image's rows alone and the text piece answers no
-block key, so every refusal leaves the 19 rows working (`status.txt` `game_menu_block=` says taken or refused and
+block key, so every refusal leaves the 18 rows working (`status.txt` `game_menu_block=` says taken or refused and
 why, its size and how many rows are on). A later run of the loader never fills a block: it takes the block's rows
 over only when MENU is the block the launch block names and the block holds what this build would write, values
 aside. Not proven on the console yet: that a section header takes no pool row (hence the cap counts it), and the
@@ -735,9 +742,10 @@ game's own texels (`pause_image_step=1`), so such a crash shows before any art (
 ### Frame times
 
 The stage takes one time stamp per shown frame (`show_t1`). The text layer's graph, the counter and the hitch
-recorder (`core/hitch.c`) all use it. The hitch recorder's aim is the frame time of the stage's own flip rate (set
-when the stage starts), so a mode changed while the game runs does not change it. While the stage is paused the
-graph takes its own time stamps; no hitches are recorded then.
+recorder (`core/hitch.c`) all use it. The hitch recorder's aim is Anti-Lag's frame time (`core/show.c` `al_period`):
+the time grid's period where the grid runs (its 30 FPS floor included, while the game's frame step holds its own
+1/30 s), else (added + 1) flips at the flip rate set when the stage started, so a mode changed while the game runs does
+not change it. While the stage is paused the graph takes its own time stamps; no hitches are recorded then.
 
 ## Milestones
 

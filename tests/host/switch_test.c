@@ -100,10 +100,10 @@ int main(void)
     EXPECT(cfg.intro == 1 && cfg.pause_image == 2 && cfg.pause_image_style == 0 && cfg.pad_hook == 1);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 86); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
+    EXPECT(ng_switch_count == 89); /* with counter_box, hdr_rehold, hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
                                     * pause_image_step, pause_image_scale, pad_hook,
                                     * lsfg_flow, lsfg_perf, pan_fix, same_place, hold_fix, hud_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
-                                    * debugger_wait, menu_graphics, menu_graphics_all, limit_back, force_120hz, output_read, closefix_left, pace_grid,
+                                    * debugger_wait, menu_graphics, menu_graphics_all, limit_back, force_120hz, flip_wide, output_read, closefix_left, pace_grid,
                                     * rate_again, scope_cut, snap_once, mode_now, menu_follow, menu_restore,
                                     * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep,
                                     * haze_fix, web, web_port, web_qr and the 14 vi_* of VI-Patch's patches */
@@ -134,9 +134,9 @@ int main(void)
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 71); /* with hud, ui_masks, intro_style, pause_mark, lsfg_flow,
+    EXPECT(ng_switch_count == 74); /* with counter_box, hdr_rehold, hud, ui_masks, intro_style, pause_mark, lsfg_flow,
                                     * lsfg_perf, pan_fix, same_place, hold_fix, hud_fix,
-                                    * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, force_120hz, output_read,
+                                    * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, force_120hz, flip_wide, output_read,
                                     * closefix_left, pace_grid,
                                     * rate_again, scope_cut, snap_once, mode_now, menu_follow, menu_restore, render,
                                     * pair_drop, live_taa,
@@ -167,6 +167,14 @@ int main(void)
     EXPECT(NG_DEF_force_120hz == 1 && cfg.force_120hz == 1 && ng_cfg_set(&cfg, "force_120hz", 11, "2", 1) == 0 &&
            cfg.force_120hz == 2 && ng_cfg_set(&cfg, "force_120hz", 11, "3", 1) == -3 && cfg.force_120hz == 2);
     cfg.force_120hz = 1;
+    /* flip_wide: the flip check's limit, a console trial (common/ng_launch.h ng_flip_limit_us), off by default */
+    EXPECT(NG_DEF_flip_wide == 0 && cfg.flip_wide == 0 && ng_cfg_set(&cfg, "flip_wide", 9, "1", 1) == 0 &&
+           cfg.flip_wide == 1 && ng_cfg_set(&cfg, "flip_wide", 9, "2", 1) == -3 && cfg.flip_wide == 1);
+    cfg.flip_wide = 0;
+    /* hdr_rehold: core/hdr.c's hold again at a new registration, a console trial, off by default */
+    EXPECT(NG_DEF_hdr_rehold == 0 && cfg.hdr_rehold == 0 && ng_cfg_set(&cfg, "hdr_rehold", 10, "1", 1) == 0 &&
+           cfg.hdr_rehold == 1 && ng_cfg_set(&cfg, "hdr_rehold", 10, "2", 1) == -3 && cfg.hdr_rehold == 1);
+    cfg.hdr_rehold = 0;
     EXPECT(NG_DEF_output_read == 0 && cfg.output_read == 0 && ng_cfg_set(&cfg, "output_read", 11, "2", 1) == -3);
     /* rate_again: 2 by default since the console run of 2026-12-10 (core/show.c rate_repair), 0 and 1 stay choices */
     EXPECT(NG_DEF_rate_again == 2 && cfg.rate_again == 2 && ng_cfg_set(&cfg, "rate_again", 10, "3", 1) == -3);
@@ -240,7 +248,8 @@ int main(void)
            ng_cfg_set(&cfg, "same_place", 10, "3", 1) == -3 && NG_SW(&cfg, same_place) == 2 &&
            ng_cfg_set(&cfg, "hold_fix", 8, "3", 1) == 0 && NG_SW(&cfg, hold_fix) == 3 &&
            ng_cfg_set(&cfg, "hold_fix", 8, "4", 1) == -3 && NG_SW(&cfg, hold_fix) == 3);
-    /* hud_fix: MOTION's HUD trials (shaders/common/ng_hud.glsl), settable in every build, off by default, bits 1, 2, 4 */
+    /* hud_fix: MOTION's HUD trials (shaders/common/ng_hud.glsl), settable in every build, off by default, bits 2, 4;
+     * bit 1 not used, still taken (a value from the earlier trial stays valid; inject_test: 3 does what 2 does) */
     EXPECT(NG_DEF_hud_fix == 0 && ng_cfg_set(&cfg, "hud_fix", 7, "7", 1) == 0 && NG_SW(&cfg, hud_fix) == 7 &&
            ng_cfg_set(&cfg, "hud_fix", 7, "8", 1) == -3 && NG_SW(&cfg, hud_fix) == 7);
     cfg.hud_fix = 0;

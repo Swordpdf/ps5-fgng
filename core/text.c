@@ -391,6 +391,7 @@ static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
     t->banner = view.banner;
     t->hold = !running && can_draw && !g->stop && (view.banner == NG_BANNER_REFUSED || view.banner == NG_BANNER_RATE);
     view.level = (uint32_t)NG_SW(&cfg, fps_counter);
+    view.counter_box = (uint32_t)NG_SW(&cfg, counter_box);
     view.mark = NG_SW(&cfg, pause_mark) && k == 1; /* not in 10-bit frames: the VI's colours there are not measured */
     /* the sunset look: 8-bit frames only (its colours are not made for the 10-bit pass's encoding), else the outline */
     view.intro_style = NG_SW(&cfg, intro_style) == 1 && k == 1 && picture_ok && !qr_wrote;

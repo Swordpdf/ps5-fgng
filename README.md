@@ -61,7 +61,7 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   not run on 10-bit frames (MOTION runs then).
 - **Picture**: sharpening and colour presets (`sharpen`, `color`, `core/post.c`), the game's UI kept exactly by its
   own UI layer (`ui_masks`, `hud`), scene changes as REAL, BLEND or MIXED (`scenes`).
-- **Text layer** (`fps_counter`, `intro_style`): frame rates, stats (generator, the game's render size and its display
+- **Text layer** (`fps_counter`, `counter_box`, `intro_style`): frame rates, stats (generator, the game's render size and its display
   buffers' size, frame time, NG's delay, temperatures, fan, power), a graph of the game's last 120 frame times,
   banners (NG's version, why a generator did not run) and NG's logo in the middle of the game's black screen at its
   start (until the game's own picture comes, 2 s at least), as the pink outline or, with `intro_style=1`, as filled
@@ -211,13 +211,14 @@ page, new in this build and not yet tested on a console: its first row TAA Live 
 under it do nothing while it is Off), Game Patches, More Game Patches with VI-Patch's patches, Tools;
 `docs/SWITCHES.md`, column "Pause menu", gives section and row). The rows
 are made at build time by `tools/gen_gametab.py` (the method of adding a tab and rows to the game's menu is VI-Patch's).
-The game memory proven free holds the first 19 rows (Frame Generation to Game Start). The rows after them live in NG's
+The game memory proven free holds the first 18 rows (Frame Generation to Overlay). The rows after them live in NG's
 menu block, 256 KiB of the console's memory (128 KiB for the rows, the rest for the pause menu's logo) that the launch
 blob takes with NG's own blocks at the game's first register call and never gives back. The loader checks it, fills it,
 reads it back and only then, with the Settings menu closed and the game's row pool large enough for every row and
 section header and 16 rows to spare, turns those rows on; they show from the next opening of the Settings menu. If
 anything of that is not as expected (NG took no memory at this start, the system refused the block, a write did not read
-back, the pool is too small) the tab shows the first 19 rows as before and `status.txt` `game_menu_block=` says why. A
+back, the pool is too small) the tab shows the first 18 rows and `status.txt` `game_menu_block=` says why. Game
+Start's rows Skip Intro and Auto-Launch are among the block's rows: at such a start they are not in the tab. A
 later run of the loader takes the block's rows over only when they are as this build writes them. `game_menu`,
 `pair_drop`, `debugger_wait` and `limit_back` have no row: they are set in `settings.txt`, as are the XML entries'
 `xml_<id>` lines. So are the engineering switches `pan_fix` and `fsr3_cost`, which have no row by choice: they stay
@@ -227,14 +228,14 @@ for those features. A row that names its choices is a number with the names in i
 give such a row the game's own Stepper, which shows the names ("MOTION 1 / 3"): it borrows an option list of the game's
 that no screen shows, and NG's text hook answers that list's texts with FGNG's names (`games/gta6/gametab.py`
 `BORROWED_LISTS`, filled from the console probe `listprobe.py`; `BORROW_ROWS` gives 18 rows a list, Preset, Generator,
-Upscaler and Field of View among them; `status.txt` `game_menu_lists=` says which rows have one). Three rows stay
-numbers: Sharpening (0 to 100) and Queue (1 to 4) are amounts, and TAA Render names its values in its description (no
-free list of the game's has 3 options). An on/off row is the game's own toggle with its Off and On names.
+Upscaler and Field of View among them; `status.txt` `game_menu_lists=` says which rows have one). Four rows stay
+numbers: Sharpening and Counter Background (0 to 100) and Queue (1 to 4) are amounts, and TAA Render names its values in
+its description (no free list of the game's has 3 options). An on/off row is the game's own toggle with its Off and On names.
 A change in a row takes effect about a second after you step it; no button is needed. Rows marked "Takes effect at the
 next game start" are read when the game starts. The game never saves these rows: the loader keeps them in step with
 `settings.txt` both ways while it runs. `game_menu=0` leaves the game's menu as it is. The debug build's switch
-`menu_page=1` puts the first 19 rows at the top of the game's Display tab instead, with no tab of its own and no menu
-block (a console trial).
+`menu_page=1` puts the first 18 rows at the top of the game's Display tab instead, with no tab of its own and no menu
+block, so without Skip Intro and Auto-Launch (a console trial).
 
 The second tab "FGNG Graphics" with the game's own Graphics settings is always there while NG runs (the owner's
 decision after its console run of 2026-12-09: 76 rows, a pool of 240 rows, no crash). `menu_graphics` is a debug

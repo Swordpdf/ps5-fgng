@@ -28,7 +28,8 @@
  * Stricter than his where NG can afford it: only the 0x81 registration lets the test decide (he also let it decide
  * with nothing registered; NG's buffers ride on a registration, so there always is one). Until the test has agreed
  * three times, and in every case it is unsure, the path stays 8-bit. Before the first answer that agrees with the
- * path (in the core's life, or since a change of the setting hdr) the stage shows the game's own frames on a 0x81
+ * path (in the core's life, or since a change of the setting hdr; with the trial hdr_rehold=1 also since the game's
+ * last registration) the stage shows the game's own frames on a 0x81
  * registration (hdr_hold, his copy mode until the test has answered: mvfg.inc g_fg_copy = !g_fg_hdr_voted), for
  * HOLD_MAX frames at most; otherwise NG does what it does with 8-bit buffers. His copy mode for a format the passes cannot read is
  * NG's stage refusing such a registration: the game's own frames are shown (core/show.c display_fits).
@@ -174,6 +175,11 @@ static void poll(int showing)
         reg_seen = 1, reg_calls = launch->expand_calls, reg_on = -1;
         /* the test's answers were about the buffers registered before: none yet for these */
         sampled = high = full = 0, eight_votes = 0;
+        /* the trial hdr_rehold=1: hdr_hold holds them as it held the first ones, and reg_on below is learnt only from
+         * an answer about them. With 0, as ps5-mvfg, the answer settled before stands: no hold, and reg_on may be
+         * learnt SETTLE_S after the registration before the test has answered about the new buffers */
+        if (NG_SW(&cfg, hdr_rehold))
+            settled = 0, hold_frames = 0;
         g->hdr_test = NG_HDR_TEST_NONE;
     }
     if (want != want_before) { /* the setting changed: what the path settles on from now is learnt anew, from the test */
@@ -278,6 +284,9 @@ int hdr_pending(void)
  * settled it does not hold again for a dissenting answer, nor for a new registration (his copy mode neither; a 0x80
  * registration settles it too, as it sets his vote): only after a change of the setting, which is learnt anew (poll),
  * and then only while the path is 8-bit (a path left 10-bit by hdr=1 runs on, as his forced switch leaves his vote).
+ * The console trial hdr_rehold=1 holds again after a new 0x81 registration too: else, as his MOTION, NG's passes run
+ * 8-bit over the frames of a 10-bit registration made mid-session (HDR switched on in the game) for the three answers
+ * the path takes to change (tests/host/inject_test.c HDR_TEN_LATE).
  * The text layer draws nothing into such frames (core/text.c kind: 10-bit registered and not taken as 10-bit, no 8-bit
  * answer); they count for its wait all the same (text_held). His copy mode has no end but an answer; NG's ends after
  * HOLD_MAX frames of the game, so a picture the test never settles does not keep frame generation off: then the 8-bit

@@ -293,19 +293,20 @@ struct ng_shared {
     volatile int32_t out_rc[2];
     volatile uint32_t out_refresh[2], out_w[2], out_h[2];
     volatile uint32_t out_reads, out_changes;
-    /* L  this start's setting mode (Frame Rates, loader/main.c screen.mode: the one the start was made for), its switch
-     *    force_120hz and the launch's struct ng_launch_result limit_back (> 0: the game's frame limit put back), as the
-     *    loader took them at the start: the core decides its mode by these (core/core.h mode_run; Unlocked, core/show.c
+    /* L  this start's setting mode (Frame Rates, loader/main.c screen.mode: the one the start was made for), its
+     *    switches force_120hz and flip_wide (the flip check's limit: core/show.c flip_check_look) and the launch's
+     *    struct ng_launch_result limit_back (> 0: the game's frame limit put back), as the loader took them at the
+     *    start: the core decides its mode (and its flip check) by these (core/core.h mode_run; Unlocked, core/show.c
      *    show_first_rate; the banner, core/text.c), not by a settings.txt or a menu row changed since: the mode takes
      *    effect when the game starts (switches/switches.def), its copy in `cfg` is not read by the core. With the switch
      *    mode_now=1 a Frame Rates change while the game runs comes through change_* below: then the core writes
      *    run_mode and run_limit_back itself, together, at a frame of the game (core/show.c change_step; loader/main.c
      *    mode_change). C  the flip check (force_120hz=1, core/show.c flip_check_look): 0 = none, 1 =
      *    timing the flips, 2 = 120 Hz confirmed by them (vblank_ticks then 119.88 Hz); runs of two flips or more timed,
-     *    those at 12.5 ms a flip or less, the game's flip mode at its last flip (sceAgcDcbSetFlip's, ps5-mvfg's
-     *    g_game_flip_mode; runs are timed only at NG_FLIP_MODE_VSYNC; 0 = none seen) and the shortest time a flip of a
-     *    run in ticks (0 = none yet) */
-    volatile int32_t run_mode, run_force, run_limit_back;
+     *    those at the flip check's limit (common/ng_launch.h ng_flip_limit_us), the game's flip mode at its last flip
+     *    (sceAgcDcbSetFlip's, ps5-mvfg's g_game_flip_mode; runs are timed only at NG_FLIP_MODE_VSYNC; 0 = none seen)
+     *    and the shortest time a flip of a run in ticks (0 = none yet) */
+    volatile int32_t run_mode, run_force, run_limit_back, run_flip_wide;
     volatile uint32_t flip_check, flip_check_runs, flip_check_short, flip_mode;
     volatile uint64_t flip_check_min;
     /* C  core/hdr.c hdr_hold (ps5-mvfg's copy mode): frames of the game shown as they are, nothing of NG's, while a

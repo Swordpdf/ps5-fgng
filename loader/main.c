@@ -241,6 +241,7 @@ static void web_tick(struct ng_cfg *cfg)
 
 static struct ng_screen_run screen; /* this start's frame rates: the mode set, the screen, the mode it runs */
 static int screen_launch_known;     /* the screen as the launch takes it (ng_screen_launch_known: force_120hz) */
+static struct ng_added_log added_log = NG_ADDED_LOG_INIT; /* status.txt added_why='s head in blackbox.txt */
 
 /* the players' XML files and the patches' settings read for the start (loader/patch.c), with the mode the start is
  * made for: before the wait for the game, and again in it when they changed (waiting); the launch applies them */
@@ -594,6 +595,8 @@ static int write_status(const char *state, int code)
         n += ng_change_status(text + n, sizeof text - (size_t)n, &change, &screen, change_want, change_now);
     if (n > 0 && (size_t)n < sizeof text - 1024) /* which case the start was, and the output's own status (loader/screen.c) */
         n += ng_screen_output(text + n, sizeof text - (size_t)n, &screen);
+    if (n > 0 && (size_t)n < sizeof text - 1536) /* what holds the start below the mode set (loader/screen.c) */
+        n += ng_screen_added(text + n, sizeof text - (size_t)n, &screen, NULL);
     if (n > 0 && (size_t)n < sizeof text - 1024) /* preset, hitches, heat, report (loader/extras.c) */
         n += ng_extras_status(text + n, sizeof text - (size_t)n);
     if (n > 0 && (size_t)n < sizeof text - 1024) /* one loader, the start left alone or not, notifications (loader/life.c) */
@@ -648,6 +651,9 @@ static void screen_seen(const struct ng_shared *p)
     v->flip_check = p->flip_check, v->flip_runs = p->flip_check_runs, v->flip_short = p->flip_check_short;
     v->flip_min = p->flip_check_min, v->flip_mode = p->flip_mode;
     v->mode_live = p->mode_live, v->added = p->added_per_frame;
+    v->vblank = p->vblank_ticks, v->shown = p->show_flips, v->mix = p->mix_frames;
+    v->rate_found = p->rate_found, v->rate_asked = p->rate_asked, v->floor_fps = p->grid_floor_fps;
+    ng_rate_live(p, &v->rate_other);
     /* the function is looked up only with output_read=1 at the probe (loader/inject.c); a TUNE switch: in both builds */
     v->output_read = p->fn_resolution_status ? 1 : p->cfg.output_read ? -1 : 0;
     v->out_reads = p->out_reads, v->out_changes = p->out_changes;
@@ -695,7 +701,7 @@ static void mode_change(const struct ng_shared *p, const struct ng_cfg *cfg)
             screen.limit_back = -1; /* not back: it stays lifted (status.txt mode_run=, as at the launch) */
         screen.unlock = lr.unlock;
         const int kept = change.last_did & NG_CHANGE_DID_ASKED ? ng_screen_keep_measured(NG_SCREEN, &screen) : 0;
-        ng_inject_run_set(screen.mode, screen.force, screen.limit_back);
+        ng_inject_run_set(screen.mode, screen.force, screen.limit_back, screen.flip_wide);
         ng_bb("mode_change: %d -> %d applied, runs %d; 120 Hz %d (did %#x in %.1f ms, offered %#x, answer %#x), kept %d; "
               "frame limit %d answer %d (unlock %d, back %d)", from, screen.mode, run, ng_screen_answer(&lr.launch),
               change.last_did, change.last_hz_ms, (unsigned)lr.launch.hz_supported, (unsigned)lr.launch.hz_rc, kept, act,
@@ -758,6 +764,13 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
     screen.display_ms = p->vblank_ticks && p->tsc_hz ? (double)p->vblank_ticks * 1000.0 / (double)p->tsc_hz : 0.0;
     screen_seen(p);
     mode_change(p, cfg);
+    { /* each change of added_why='s head that holds into blackbox.txt, with its time: a start falling below its mode,
+       * or back */
+        char why[1536];
+        int head;
+        if (ng_screen_added(why, sizeof why, &screen, &head) > 0 && ng_screen_added_log(&added_log, head))
+            ng_bb("%.*s", (int)strcspn(why, "\n"), why);
+    }
     const int relift = ng_inject_limit_hold(&lr); /* a frame step lifted while the game runs stays lifted */
     if (relift > 0 && (lr.step_relifts <= 8 || lr.step_relifts % 100 == 0))
         ng_bb("mode_change: the game put its own frame step back: NG's written again (%u so far)", lr.step_relifts);
@@ -946,6 +959,7 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     memset(&r, 0, sizeof r);
     flips0 = shown0 = 0, calls = captures = 0, game_fps = shown_fps = 0, went_in = 0;
     ng_life_wait_status_new(); /* the next wait writes its status at once (loader/life.c) */
+    added_log = (struct ng_added_log)NG_ADDED_LOG_INIT;
     left_why[0] = 0, closefix_said[0] = 0, left_go = NG_LIFE_GO;
     /* the settings card's count and ends are this game's (status.txt is per game); the address block itself stays */
     ng_webqr_block.frames = 0, ng_webqr_block.menu = NG_WEBQR_MENU_UNKNOWN;
@@ -987,6 +1001,7 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     /* taken here, as limit_back below: the launch's screen (screen_launch_known) is decided by it before the launch stop,
      * so decided() does not take it again; one value for the whole start, the core's included (ng_inject_run_set) */
     screen.force = NG_SW(&boot.cfg, force_120hz), screen.back_on = NG_SW(&boot.cfg, limit_back);
+    screen.flip_wide = NG_SW(&boot.cfg, flip_wide);
     screen_launch_known = ng_screen_launch_known(screen.known, screen.force); /* force_120hz=2: a "no" kept does not count */
     prepare_patches(&boot.cfg); /* applied by the launch */
     ng_gametab_prepare(&boot.cfg, NG_SETTINGS);
@@ -1022,7 +1037,8 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
             ng_note(NG_NOTE_INFO, "%s", note);
         screen_note_due = said < 0; /* the system said no: the display measure decides (tick) */
     }
-    ng_inject_run_set(screen.mode, screen.force, lr.limit_back); /* the core decides its mode by the start's (core/core.h mode_run) */
+    /* the core decides its mode by the start's (core/core.h mode_run) */
+    ng_inject_run_set(screen.mode, screen.force, lr.limit_back, screen.flip_wide);
     ng_bb("launch ended: code %d, pid %d, hooked %d, %s", launch_code, (int)lr.pid, lr.hooked, lr.why[0] ? lr.why : "ok");
     /* A start NG leaves as it is runs without the game's close fix, which NG writes only in its launch stop: with
      * closefix_left=1 that one byte goes in (beta1 report 2, not proven: a switch); with 0 it is only read. Not when

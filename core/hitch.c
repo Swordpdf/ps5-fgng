@@ -14,17 +14,11 @@
 static uint64_t last_t, last_flips, mem_seen;
 static uint32_t waits_seen, scenes_seen, started;
 
-/* the frame time the stage aims at, in ticks: (added + 1) display frames per frame of the game, each held `hold`
- * vblanks: the flip rate show_rate set when the stage started (ps5-mvfg's g_hold2), not the setting `mode` now, which
- * a player may have changed since (a mode applies at the next start) */
-static uint64_t aim_ticks(uint32_t hold)
-{
-    return g->vblank_ticks * (g->added_per_frame + 1) * (hold ? hold : 1);
-}
-
-/* t: the frame's time stamp (ticks); gen: 0 mix, 1 MOTION, 2 FSR3, 3 LSFG; lag: NG frames still on the GPU; hold:
- * vblanks per flip */
-void hitch_note(uint64_t t, uint32_t gen, uint32_t lag, uint32_t hold)
+/* t: the frame's time stamp (ticks); gen: 0 mix, 1 MOTION, 2 FSR3, 3 LSFG; lag: NG frames still on the GPU; period:
+ * the frame time the stage aims at, in ticks (core/show.c al_period: the time grid's period where it runs, else
+ * (added + 1) flips each held by the flip rate show_rate set when the stage started, ps5-mvfg's g_hold2; not the
+ * setting `mode` now, which a player may have changed since) */
+void hitch_note(uint64_t t, uint32_t gen, uint32_t lag, uint64_t period)
 {
     struct ng_hitch *const h = (struct ng_hitch *)((uint8_t *)g + NG_HITCH_OFFSET);
     const uint64_t flips = g->flips, hz = g->tsc_hz;
@@ -35,7 +29,7 @@ void hitch_note(uint64_t t, uint32_t gen, uint32_t lag, uint32_t hold)
         started = 1;
     }
     if (last_t && hz && flips == last_flips + 1 && t > last_t) {
-        const uint64_t us = (t - last_t) * 1000000u / hz, aim = aim_ticks(hold) * 1000000u / hz;
+        const uint64_t us = (t - last_t) * 1000000u / hz, aim = period * 1000000u / hz;
         const int late = aim && us * 2 >= aim * 3;
         const uint32_t word = (uint32_t)(us > NG_HITCH_US_MASK ? NG_HITCH_US_MASK : us) | (gen & 3u) << NG_HITCH_GEN_SHIFT |
                               (lag > 3 ? 3u : lag) << NG_HITCH_LAG_SHIFT | (waits != waits_seen ? NG_HITCH_QUEUE : 0) |

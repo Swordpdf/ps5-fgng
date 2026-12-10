@@ -1514,10 +1514,10 @@ int ng_inject_change_answered(struct ng_launch *launch)
     return 1;
 }
 
-static int32_t run_mode, run_force, run_limit_back; /* ng_inject_run_set */
-void ng_inject_run_set(int32_t mode, int force, int32_t limit_back)
+static int32_t run_mode, run_force, run_limit_back, run_flip_wide; /* ng_inject_run_set */
+void ng_inject_run_set(int32_t mode, int force, int32_t limit_back, int flip_wide)
 {
-    run_mode = mode, run_force = force, run_limit_back = limit_back;
+    run_mode = mode, run_force = force, run_limit_back = limit_back, run_flip_wide = flip_wide;
     change.pending = 0, change.seq = 0, change.answered = 0; /* the values in force: no change waits (a new start, or
                                                               * the change answered: loader/main.c mode_change) */
 }
@@ -1690,6 +1690,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     memcpy((void *)&s.cfg, cfg, sizeof s.cfg);
     s.cfg_set = 1;
     s.run_mode = run_mode, s.run_force = run_force, s.run_limit_back = run_limit_back; /* the start's, for the core's mode_run */
+    s.run_flip_wide = run_flip_wide; /* and for its flip check */
     s.direct_end = (uint64_t)sceKernelGetDirectMemorySize();
     s.region_bytes = (head->memory_bytes + 0x1ffff) & ~0x1ffffull;
     s.image_bytes = head->image_bytes;
