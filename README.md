@@ -100,6 +100,16 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   `hitches.txt`, `hitches-prev.txt`, the sensor history of the last ten minutes, the timeline of the last game, and `debug.txt` in the debug build. It holds no personal data: no account or user name, no user id, no IP
   address, no console id; files are taken by fixed name, never a folder, and a player's own comments in
   `settings.txt` stay out.
+- **Settings page for a phone or a PC** (`web`, on by default; `loader/web.c`): the loader serves every setting of
+  this build as one web page at `http://<the console's address>:8111/` (`web_port`), for a browser on the same
+  network. A change there is a line of `settings.txt`, as a row of the game's menu makes it, and shows in the menu's
+  row. **Phone Settings (QR Code)** in the FGNG tab (`web_qr`) puts the page's address on the screen as a QR code,
+  with the address and the page's code as text under it; it goes away once a phone opened the page, or after 90 s. On
+  10-bit (HDR) frames only the text shows. Reading the settings needs no code; changing them, `status.txt` and
+  `report.zip` (the page has a download for the tester's report) need the page's 6-digit code, which the QR code's
+  address carries (`web-key.txt`; remove the file for a new code). The address with the code is also in `web.txt`.
+  The page takes no memory from the game and runs no thread: the loader serves it from its own waits. Not yet run on
+  a console.
 - **Timeline** (ps5-mvfg's, `loader/timeline.c`): one line a minute of the game, kept in the loader's memory (ten
   hours at most) and written only into the report, as `timeline.txt`, so "it got worse after N minutes" shows there.
   Each line covers the minute before it: `min` (minutes since the game's first line), `real` and `gen` (frames of
@@ -228,6 +238,7 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 | `core.img` | the core, written by the loader at each start (the core reads LSFG's file next to it) |
 | `hitches.txt`, `hitches-prev.txt` | this game's hitches, and the last game's. At most 256 KiB, then only counted |
 | `report`, `report.zip`, `report-prev.zip` | a report request, the bundle, the bundle before |
+| `web.txt`, `web-key.txt` | the settings page's address with its code (while the page is on), and the code alone: 6 digits, made at the first start (remove the file for a new one). Neither goes into a report |
 | `state/uimask-ok.txt` | UI layers confirmed in earlier games (the UI masks start at once with a known layer) |
 | `state/loader.pid` | the running loader: its process and start time |
 | `state/unhealthy` | NG is in a start that has not run well yet; still there at the next start, that start is left alone |
@@ -252,6 +263,7 @@ the game gives the core's memory back, and the loader waits for the next start.
 | `games/<name>/` | Everything that belongs to one game: how to recognise it, where its frames and motion are, its patches (`patches_gen.c`; VI-Patch's optional ones in `patches_vipatch.c`), its menu rows (`gametab*.py`, `gametab_gen.c`) |
 | `switches/switches.def` | The one table of every setting. C code, shader constants, `docs/SWITCHES.md` and the menu rows are made from it |
 | `common/` | What the parts share: the settings code, the blocks in the game's spare data, the debug macros |
+| `web/` | The settings page the loader serves (`index.html`: one file, no outside resource). `tools/gen_webui.py` puts the settings table into it at build time |
 | `tools/` | The PC tools: shader compiler `ngsc`, the generators of the switch block, the docs, the menu rows and the patch table, LSFG's importer, the font |
 | `tests/host/` | Tests that run on the PC, among them the stub and the core against a stand-in game and GPU |
 

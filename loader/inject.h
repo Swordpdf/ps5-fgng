@@ -12,8 +12,17 @@
 #include "../common/ng_hitch.h"
 #include "../common/ng_ui.h"
 #include "../common/ng_text.h"
+#include "../common/ng_webqr.h"
 
 #define NG_CAPTURE_PATH "/data/ps5-fg-ng/capture.raw"
+
+/* The loader's two long waits (for a game to start; between two looks at the core while it stays in the game): what
+ * the loader does in place of each sleep there, for `ms` (loader/web.c serves the settings page). NULL = it sleeps.
+ * Not asked in the stops of the game's start, nor while the core is handed over: those keep their plain sleeps */
+extern void (*ng_inject_idle)(unsigned ms);
+/* The settings page's address for the screen (common/ng_webqr.h, the setting web_qr), as the loader has it now: it
+ * goes into the game with the settings while the core stays, when it changed. All zero = none */
+extern struct ng_webqr ng_webqr_block;
 
 enum ng_inject_code {
     NG_INJ_OK,            /* the core ran; the probe's numbers are in `shared` */

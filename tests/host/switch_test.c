@@ -93,11 +93,11 @@ int main(void)
     EXPECT(cfg.hdr == 0 && ng_cfg_set(&cfg, "hdr", 3, "2", 1) == 0 && cfg.hdr == 2 && ng_cfg_set(&cfg, "hdr", 3, "3", 1) == -3);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 68); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_step,
+    EXPECT(ng_switch_count == 71); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_step,
                                     * lsfg_flow, lsfg_perf, pan_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
                                     * debugger_wait, menu_graphics, menu_graphics_all, limit_back,
                                     * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep,
-                                    * haze_fix and the 14 vi_* of VI-Patch's patches */
+                                    * haze_fix, web, web_port, web_qr and the 14 vi_* of VI-Patch's patches */
     /* pause_image_step: the picture of NG's pause image, debug build only; pause_image itself in both, off by default */
     EXPECT(cfg.pause_image == 0 && cfg.pause_image_step == 0 && ng_cfg_set(&cfg, "pause_image_step", 16, "2", 1) == 0 &&
            cfg.pause_image_step == 2 && ng_cfg_set(&cfg, "pause_image", 11, "3", 1) == -3);
@@ -105,9 +105,9 @@ int main(void)
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 57); /* with hud, ui_masks, intro, intro_style, pause_mark, pause_image, lsfg_flow, lsfg_perf, pan_fix,
+    EXPECT(ng_switch_count == 60); /* with hud, ui_masks, intro, intro_style, pause_mark, pause_image, lsfg_flow, lsfg_perf, pan_fix,
                                     * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, render, pair_drop, live_taa,
-                                    * live_render, live_output, lod_bias, live_keep, haze_fix and the 14 vi_* */
+                                    * live_render, live_output, lod_bias, live_keep, haze_fix, web, web_port, web_qr and the 14 vi_* */
     /* the live render's settings: settings.txt only, all off by default (ps5-mvfg's Upscaling page starts OFF) */
     EXPECT(NG_DEF_live_taa == 0 && NG_DEF_live_render == 0 && NG_DEF_live_output == 0 && NG_DEF_lod_bias == 0 &&
            NG_DEF_live_keep == 0 && NG_DEF_haze_fix == 0 && ng_cfg_set(&cfg, "live_render", 11, "3", 1) == -3);

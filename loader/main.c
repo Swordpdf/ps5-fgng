@@ -16,6 +16,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
@@ -38,6 +39,8 @@
 #include "sensors.h"
 #include "uiscan.h"
 #include "text.h"
+#include "web.h"
+#include "../core/text.h" /* the sunset picture's head, for the settings page */
 
 uint64_t sceKernelGetTscFrequency(void);
 
@@ -136,9 +139,11 @@ static long long now_s(void)
     return (long long)t.tv_sec;
 }
 
+/* the loader's waits: the settings page's clients are served meanwhile (web_idle below; a plain sleep without a page) */
+static void web_idle(unsigned ms);
 static void nap(unsigned ms)
 {
-    usleep(ms * 1000u);
+    web_idle(ms);
 }
 
 static int end_proc(pid_t pid)
@@ -149,6 +154,88 @@ static int end_proc(pid_t pid)
 static const struct ng_life_os life_os = { now_s, nap, ng_inject_proc_start, ng_inject_named, end_proc, ng_inject_game, send_note,
                                            ng_inject_rights };
 
+/* --- the settings page (loader/web.c) --- */
+#define NG_WEB_QR_S 90 /* the page's address stays on screen this long at most (the setting web_qr) */
+extern const unsigned char ng_core_img[];
+extern const unsigned ng_core_img_len;
+static const char *web_game = "starting"; /* the state the page shows: status.txt's state= */
+static double game_fps, shown_fps;        /* over the last second or so, while the core stays */
+
+static long long web_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static int web_live(char *out, size_t cap)
+{
+    return snprintf(out, cap, "\"game\":\"%s\",\"fps\":[%.1f,%.1f],", web_game, game_fps, shown_fps);
+}
+
+static void web_random(void *out, size_t n)
+{
+    arc4random_buf(out, n);
+}
+
+static struct ng_web_host web_host = { NG_DIR, NG_VERSION, NG_FLAVOUR, NULL, 0, load_settings, web_live, web_now, web_random };
+
+/* the page follows the settings web and web_port: started, stopped, moved to another port */
+static void web_follow(const struct ng_cfg *cfg)
+{
+    if (!NG_SW(cfg, web)) {
+        ng_web_stop();
+        return;
+    }
+    if (!web_host.picture) { /* NG's mark, as the core carries it for the start screen: the page's logo */
+        web_host.picture = ng_web_picture(ng_core_img, ng_core_img_len, TEXT_PICTURE_MAGIC, TEXT_PICTURE_W | TEXT_PICTURE_H << 16,
+                                          TEXT_PICTURE_BYTES);
+        web_host.picture_len = web_host.picture ? TEXT_PICTURE_BYTES : 0;
+    }
+    ng_web_start(&web_host, NG_SW(cfg, web_port));
+}
+
+/* One of the loader's waits, `ms` long: the page's clients are served meanwhile. A setting the page set is followed
+ * at once where it is the page's own (web, web_port); every other one is read where the loader reads its settings
+ * anyway (the game's start, the tick while the core stays) */
+static void web_idle(unsigned ms)
+{
+    ng_web_wait(ms);
+    if (ng_web_changed()) {
+        struct ng_cfg cfg;
+        load_settings(&cfg);
+        web_follow(&cfg);
+    }
+}
+
+/* Each tick while the core stays: the page's address for the screen (loader/inject.c sends it), and the setting web_qr
+ * back to 0 by itself: once a browser came with the code (the phone has scanned it), after NG_WEB_QR_S seconds, or at
+ * once when there is no address to show */
+static void web_tick(struct ng_cfg *cfg)
+{
+    static long long since;
+    static unsigned opens;
+    web_follow(cfg);
+    ng_web_qr(&ng_webqr_block);
+    if (!NG_SW(cfg, web_qr)) {
+        since = 0;
+        return;
+    }
+    const long long now = web_now();
+    if (!since) {
+        since = now ? now : 1;
+        opens = ng_web_opens();
+        if (!ng_webqr_block.magic)
+            ng_note(NG_NOTE_ALWAYS, NG_SW(cfg, web) ? "no QR code: the settings page has no address yet (is the console on a network?)."
+                                                    : "no QR code: the web settings page is off (the setting web is 0).");
+    }
+    if (ng_webqr_block.magic && ng_web_opens() == opens && now - since <= NG_WEB_QR_S * 1000ll)
+        return;
+    cfg->web_qr = 0;
+    if (ng_settings_set(NG_SETTINGS, "web_qr", 0) == 0) /* that one line only, as capture's */
+        since = 0;
+}
+
 /* While the loader waits for the game to be started: the status, once, and 1 when the stop file or a newer loader
  * ends the wait */
 static int waiting(void)
@@ -158,9 +245,12 @@ static int waiting(void)
         int n = snprintf(w, sizeof w, "version=" NG_VERSION "\nbuild=" NG_FLAVOUR "\nstate=waiting-for-game\n"
                                       "why=start the game now: NG takes its memory while the game starts\n");
         n += ng_life_status(w + n, sizeof w - (size_t)n);
+        if ((size_t)n < sizeof w - 320)
+            n += ng_web_status(w + n, sizeof w - (size_t)n);
         write_file(NG_STATUS, w, (size_t)n);
     }
     waiting_shown = 1;
+    web_game = "waiting-for-game";
     ng_extras_tick(NULL, NULL, NULL); /* a report asked for (loader/extras.c) */
     if (ng_life_replaced()) {
         ng_bb("a newer loader took the lock while this one waited for a game: about to end");
@@ -195,7 +285,6 @@ static struct ng_inject_result r;
 static char text[32768]; /* status.txt: with 64 XML entries listed one a line (loader/patch.c) */
 static struct ng_sensors sensors = { -1, -1, -1, -1, -1, -1 };
 static struct ng_screen_run screen; /* this start's frame rates: the mode set, the screen, the mode it runs */
-static double game_fps, shown_fps; /* over the last second or so, while the core stays */
 
 /* The waits after the launch (loader/life.c): with intro=1 the core goes in early, for the logo over the game's black
  * screen, and frame generation waits for their end (loader/inject.c ng_inject_probe `held`) */
@@ -203,6 +292,7 @@ static struct ng_life_hold hold_wait;
 
 static int write_status(const char *state, int code)
 {
+    web_game = state; /* the settings page shows it */
     const struct ng_shared *p = &r.shared;
     const struct ng_launch *l = &lr.launch;
     int n = snprintf(text, sizeof text,
@@ -374,6 +464,8 @@ static int write_status(const char *state, int code)
         n += ng_life_status(text + n, sizeof text - (size_t)n);
     if (n > 0 && (size_t)n < sizeof text - 256) /* the core in early for the intro's logo, or not (loader/life.c) */
         n += ng_life_hold_status(text + n, sizeof text - (size_t)n, &hold_wait);
+    if (n > 0 && (size_t)n < sizeof text - 320) /* the settings page (loader/web.c): neither its address nor its code */
+        n += ng_web_status(text + n, sizeof text - (size_t)n);
     if (n < 0 || (size_t)n >= sizeof text)
         return -1;
     return write_file(NG_STATUS, text, (size_t)n);
@@ -401,6 +493,7 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
     if (load_settings(&fresh) >= 0)
         *cfg = fresh;
     ng_gametab_tick(cfg); /* FGNG's rows in the game's menu, both ways */
+    web_tick(cfg);        /* the settings page: the setting web, and its address for the screen (web_qr) */
     if (res->captures != captures) { /* the picture is taken: the setting goes back to 0, in the file too */
         captures = res->captures;
         cfg->capture = 0;
@@ -471,6 +564,9 @@ static int starting(void)
 {
     struct ng_cfg now;
     load_settings(&now); /* auto_launch as it is at the start; the defaults without a file */
+    if (NG_SW(&now, web_qr)) /* left on by a game that ended meanwhile: the page's address is asked for anew each time */
+        ng_settings_set(NG_SETTINGS, "web_qr", 0);
+    web_follow(&now);
     ng_life_quiet(!NG_SW(&now, intro));
     went_in = ng_life_start(&now, left_why, sizeof left_why) == NG_LIFE_GO;
     return went_in;
@@ -490,7 +586,7 @@ static int debugger_wait(const struct ng_cfg *cfg)
     ng_note(NG_NOTE_INFO, "frame generation comes in %d seconds (a debugger payload is running). Keep playing.", s);
     const pid_t pid = ng_inject_game();
     for (int i = 0; i < s * 2; i++) {
-        usleep(500000);
+        nap(500);
         if (ng_inject_gone(pid)) { /* asked before the menu rows' poll, which reads and writes the game */
             ng_bb("game pid %d gone during the debugger wait", (int)pid);
             return 0;
@@ -635,7 +731,7 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
                 ng_bb("about to wait up to 10 s for the game's flip to be linked: the core goes in early for the logo");
                 int linked = 0;
                 while (!left && !linked && now_ms() < hold_wait.until_ms) {
-                    usleep(500000);
+                    nap(500);
                     left = lr.pid > 0 && ng_inject_gone(lr.pid); /* before the menu rows' poll, which reads and writes the game */
                     if (!left)
                         ng_gametab_poll();
@@ -653,7 +749,7 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
             /* 10 s: the game links the rest of its imports and begins to draw. At the first try from the launch's end */
             const long long until = tries ? now_ms() + NG_LIFE_DRAW_WAIT_MS : hold_wait.until_ms;
             while (fresh && !early && !left && now_ms() < until) {
-                usleep(500000);
+                nap(500);
                 left = lr.pid > 0 && ng_inject_gone(lr.pid); /* asked before the menu rows' poll, which reads and writes the game */
                 if (!left)
                     ng_gametab_poll();
@@ -733,7 +829,7 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
 static void wait_closed(void)
 {
     while (!stop_asked && !replaced && ng_inject_game() > 0) {
-        sleep(1);
+        nap(1000);
         ng_extras_tick(NULL, NULL, NULL);
         if (unlink(NG_STOP) == 0) {
             ng_bb("stop file seen while the game ran without NG: about to end");
@@ -786,6 +882,12 @@ int main(void)
         return 1; /* another loader is with the running game (notified) */
     }
     ng_sensors_start();
+    {
+        struct ng_cfg cfg; /* the settings page, from now on in each of the loader's long waits (loader/web.c) */
+        load_settings(&cfg);
+        web_follow(&cfg);
+        ng_inject_idle = web_idle;
+    }
     unlink(NG_STOP); /* a stop file from before this loader was sent is not for it (seen: it ended the next run at once) */
     ng_note(NG_NOTE_INFO, "FrameGen NextGeneration " NG_VERSION " is ready. Start the game: NG goes in at each start.");
     for (;;) {
@@ -806,6 +908,7 @@ int main(void)
         if (stop_asked)
             break;
     }
+    ng_web_stop();
     ng_bb("loader ends: %s", replaced ? "a newer loader took over" : "the stop file was made");
     if (!replaced)
         ng_life_drop();

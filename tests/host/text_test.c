@@ -674,10 +674,123 @@ static void picture_tests(const char *path)
     tg_frame(&d, 3840, 2160);
 }
 
+/* --- the settings page's QR code: its picture (tq_picture) and its panel (ti_compose with qr) --- */
+static uint32_t qr_pic[TEXT_PICTURE_BYTES / 4];
+
+static uint32_t qr_texel(uint32_t x, uint32_t y, uint32_t n)
+{
+    const uint32_t i = y * n + x;
+    return qr_pic[260 + i / 4] >> ((i & 3u) * 8u) & 255u; /* as the pass: PIC_INDEX 260 */
+}
+
+static uint32_t find_row(const char *what)
+{
+    for (uint32_t r = 0; r < TEXT_ROWS; r++)
+        if (row_has(r, what))
+            return r;
+    return TEXT_ROWS;
+}
+
+static void qr_tests(void)
+{
+    static const char *const texts[4] = { "FGNG", "http://10.0.0.2:8111/?k=000000", "http://192.168.1.100:8111/?k=482913",
+                                          "a text of seventy-eight bytes, which is the most that version 4 holds at L...." };
+    for (uint32_t t = 0; t < 4; t++) {
+        uint8_t bits[NG_QR_BITS];
+        const uint32_t side = ng_qr_encode(texts[t], (unsigned)strlen(texts[t]), bits);
+        EXPECT(side == 21u + 4u * t);
+        memset(qr_pic, 0xa5, sizeof qr_pic);
+        const uint32_t n = (side + 8u) * 4u, bytes = tq_picture(bits, side, qr_pic, sizeof qr_pic);
+        EXPECT(bytes == 16u + 1024u + n * n && bytes <= TEXT_PICTURE_BYTES && bytes % 4u == 0);
+        EXPECT(qr_pic[0] == TEXT_PICTURE_MAGIC && qr_pic[1] == (n | n << 16) && qr_pic[2] == 4 && qr_pic[3] == 0);
+        EXPECT(qr_pic[4] == 0 && qr_pic[5] == 0 && qr_pic[4 + TEXT_QR_LIGHT] == 0xffffffffu && qr_pic[4 + TEXT_QR_DARK] == 0xff000000u);
+        EXPECT(qr_pic[bytes / 4] == 0xa5a5a5a5u); /* nothing past its end */
+        uint32_t bad = 0, dark = 0;
+        for (uint32_t y = 0; y < n; y++)
+            for (uint32_t x = 0; x < n; x++) {
+                const uint32_t mx = x / 4u, my = y / 4u, i = qr_texel(x, y, n);
+                const int in = mx >= 4u && mx < side + 4u && my >= 4u && my < side + 4u;
+                const uint32_t want = in && ng_qr_dark(bits, side, mx - 4u, my - 4u) ? TEXT_QR_DARK : TEXT_QR_LIGHT;
+                bad += i != want, dark += i == TEXT_QR_DARK;
+            }
+        EXPECT(bad == 0 && dark > n * n / 8u); /* no texel that draws nothing (0, 1); the finders alone are dark enough */
+        EXPECT(qr_texel(16, 16, n) == TEXT_QR_DARK && qr_texel(15, 16, n) == TEXT_QR_LIGHT && qr_texel(20, 20, n) == TEXT_QR_LIGHT &&
+               qr_texel(24, 24, n) == TEXT_QR_DARK); /* the top left finder: its ring, the light ring inside, its middle */
+        EXPECT(tq_picture(bits, side, qr_pic, bytes - 4u) == 0);
+    }
+    uint8_t none[NG_QR_BITS] = { 0 };
+    EXPECT(tq_picture(none, 0, qr_pic, sizeof qr_pic) == 0 && tq_picture(none, 22, qr_pic, sizeof qr_pic) == 0 &&
+           tq_picture(none, 37, qr_pic, sizeof qr_pic) == 0);
+
+    /* the panel: right of the middle, the code a square of whole cells, the lines under it centred on it */
+    struct text_view v;
+    static const uint32_t sizes[3][2] = { { 3840, 2160 }, { 2560, 1440 }, { 1920, 1080 } };
+    for (uint32_t i = 0; i < 3; i++) {
+        tg_frame(&d, sizes[i][0], sizes[i][1]);
+        view_base(&v);
+        v.level = 0, v.qr = 2, v.qr_addr = "192.168.1.100:8111", v.qr_code = "482913";
+        EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && d.grid.head.pic_pal == PAL_QR);
+        const struct text_box_words *b = &d.grid.head.box[0];
+        const uint32_t bx0 = b->a & 0xffffu, by0 = b->a >> 16, bx1 = b->z & 0xffffu, by1 = b->z >> 16;
+        const uint32_t px0 = d.grid.head.pic_a & 0xffffu, py0 = d.grid.head.pic_a >> 16, px1 = d.grid.head.pic_z & 0xffffu,
+                       py1 = d.grid.head.pic_z >> 16;
+        EXPECT(px1 - px0 == py1 - py0 && px1 - px0 >= d.layout_h / 3u && (px0 & 1u) == 0 && py0 % TEXT_CELL_H == 0);
+        EXPECT(sizes[i][1] == 1440 || px1 - px0 == d.layout_h * 2u / 5u); /* 4K and 1080p: 40 % of the frame's height */
+        /* clear of the menu's rows (the left half), of a row's description (down to 36 %) and of the button hints */
+        EXPECT(bx0 >= d.layout_w / 2u + 40u && bx1 <= d.layout_w - 40u && by0 >= d.layout_h * 36u / 100u && by1 <= d.layout_h * 9u / 10u);
+        EXPECT(px0 >= bx0 + 20u && px1 + 20u <= bx1 && py0 >= by0 + 64u && py1 + 96u <= by1);
+        EXPECT((px0 + px1) / 2u + 10u >= (bx0 + bx1) / 2u && (px0 + px1) / 2u <= (bx0 + bx1) / 2u + 10u);
+        const uint32_t title = find_row("FGNG SETTINGS ON YOUR PHONE"), how = find_row("SCAN THE CODE, OR OPEN");
+        EXPECT(title * TEXT_CELL_H >= by0 + TEXT_CELL_H && (title + 2u) * TEXT_CELL_H == py0 && how * TEXT_CELL_H >= py1 + TEXT_CELL_H);
+        EXPECT(row_has(how + 1, "192.168.1.100:8111") && colour_of(how + 1, "192.168.1.100:8111") == PAL_AMBER);
+        EXPECT(row_has(how + 2, "CODE 482913") && (how + 3u) * TEXT_CELL_H < by1 && colour_of(title, "FGNG") == PAL_MARK);
+        /* its four lines, each inside the panel; no text on the code's rows */
+        uint32_t lines = 0;
+        for (uint32_t r = 0; r < TEXT_ROWS; r++) {
+            const char *t = row_text(r);
+            uint32_t first = 0, last = (uint32_t)strlen(t);
+            while (t[first] == ' ')
+                first++;
+            if (first == last)
+                continue;
+            lines++;
+            EXPECT((r == title || r >= how) && first * TEXT_CELL_W >= bx0 + TEXT_CELL_W && last * TEXT_CELL_W + TEXT_CELL_W <= bx1);
+        }
+        EXPECT(lines == 4);
+    }
+    /* the text alone: no picture box (10-bit frames; or the code is not in its place yet) */
+    tg_frame(&d, 3840, 2160);
+    view_base(&v);
+    v.level = 0, v.qr = 1, v.qr_addr = "10.0.0.2:8111", v.qr_code = "000000";
+    EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && d.grid.head.pic_z == 0);
+    uint32_t how = find_row("ON THE SAME NETWORK, OPEN");
+    EXPECT(how < TEXT_ROWS && row_has(how + 1, "10.0.0.2:8111") && row_has(how + 2, "CODE 000000") && find_row("SCAN") == TEXT_ROWS);
+    v.hdr = 1;
+    EXPECT(ti_compose(&d, &v) == 1 && find_row("NO QR CODE ON HDR. OPEN") < TEXT_ROWS);
+    /* no address from the loader: status.txt is named, nothing is read through a null pointer */
+    v.hdr = 0, v.qr_addr = 0, v.qr_code = 0;
+    EXPECT(ti_compose(&d, &v) == 1 && find_row("SEE STATUS.TXT") < TEXT_ROWS);
+    /* with the counter: both; under the intro: not the panel (the picture's place is the intro's) */
+    view_base(&v);
+    v.qr = 2, v.qr_addr = "10.0.0.2:8111", v.qr_code = "000000";
+    EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 2 && d.grid.head.pic_z != 0 && row_has(2, "R 30"));
+    v.level = 0, v.intro = 1, v.intro_alpha = 255, v.intro_style = 0;
+    EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 0 && d.grid.head.pic_z == 0 && d.grid.head.logo_z != 0 &&
+           find_row("FGNG SETTINGS") == TEXT_ROWS);
+    /* the mark alone stays "alone" only without the panel */
+    view_base(&v);
+    v.level = 0, v.mark = 1;
+    EXPECT(ti_compose(&d, &v) == 1 && (d.grid.head.mark_pal & TEXT_MARK_ALONE));
+    v.qr = 2, v.qr_addr = "10.0.0.2:8111", v.qr_code = "000000";
+    EXPECT(ti_compose(&d, &v) == 1 && !(d.grid.head.mark_pal & TEXT_MARK_ALONE) && d.grid.head.pic_z != 0);
+    tg_frame(&d, 3840, 2160);
+}
+
 int main(int argc, char **argv)
 {
     grid_tests();
     compose_tests();
+    qr_tests();
     banner_intro_tests();
     mark_tests();
     if (argc > 1)

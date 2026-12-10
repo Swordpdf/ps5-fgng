@@ -85,6 +85,19 @@ static void sleep_ms(unsigned ms)
     usleep(ms * 1000u);
 }
 
+void (*ng_inject_idle)(unsigned ms);
+struct ng_webqr ng_webqr_block;
+_Static_assert(sizeof(struct ng_shared) <= NG_WEBQR_OFFSET, "struct ng_shared runs into struct ng_webqr (common/ng_webqr.h)");
+
+/* a sleep in one of the two long waits (loader/inject.h ng_inject_idle) */
+static void idle_ms(unsigned ms)
+{
+    if (ng_inject_idle)
+        ng_inject_idle(ms);
+    else
+        sleep_ms(ms);
+}
+
 /* --- reading and writing the game: only through the system's debugger call; the raw way only into a game held
  * stopped (loader/access.h) --- */
 static int held_stopped(pid_t pid);
@@ -745,7 +758,7 @@ int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*wa
     for (unsigned i = 0; pid <= 0 && i < wait_seconds * 1000u / 30u; i++) {
         if (waiting && i % 32 == 0 && waiting()) /* about once a second: the caller's status, and its way to end the wait */
             STOP(NG_INJ_NO_GAME, "stopped while it waited for the game");
-        sleep_ms(30);
+        idle_ms(30);
         pid = find_game(&game);
     }
     if (pid <= 0)
@@ -1549,8 +1562,15 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     memcpy(&stats_sent, (const void *)&ng_text_block.stats, sizeof stats_sent);
     struct ng_cfg cfg_sent; /* the settings as the game has them: written with the shared block above */
     memcpy(&cfg_sent, (const void *)&s.cfg, sizeof cfg_sent);
+    /* the settings page's address as the game has it: not known (an earlier loader may have left one), so the first
+     * tick writes this loader's, a block of zeros too */
+    struct ng_webqr webqr_sent;
+    memset(&webqr_sent, 0xff, sizeof webqr_sent);
     for (int i = 0; i < 7500; i++) { /* 150 s in all */
-        sleep_ms(20);
+        if (resident)
+            idle_ms(20); /* the core stays: the loader's own time (the settings page) */
+        else
+            sleep_ms(20);
         /* each pass, before any read or write: the game's process gone or on its way out, or the fence's word gone.
          * Nothing to take out then (crash1.json change 3) */
         if (game_ended(pid)) {
@@ -1690,6 +1710,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             /* the settings when they differ from what the game was last given: a write that was refused is asked
              * again on the next tick (loader/undo.h) */
             ng_send_changed(wr, pid, shared_at + offsetof(struct ng_shared, cfg), cfg, &cfg_sent, sizeof cfg_sent);
+            /* the settings page's address for the screen, when it changed; its last word is the core's */
+            ng_send_changed(wr, pid, shared_at + NG_WEBQR_OFFSET, &ng_webqr_block, &webqr_sent, offsetof(struct ng_webqr, frames));
             if (text) {
                 /* only when they changed (about once a second, with the sensors): most ticks write nothing here */
                 ng_send_changed(wr, pid, text_at + offsetof(struct ng_text, stats), (const void *)&ng_text_block.stats,
@@ -1894,6 +1916,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             wr(pid, shared_at + NG_UI_OFFSET, zero, sizeof(struct ng_ui));
             wr(pid, shared_at + NG_HITCH_OFFSET, zero, sizeof(struct ng_hitch));
             wr(pid, shared_at, zero, sizeof s);
+            wr(pid, shared_at + NG_WEBQR_OFFSET, zero, sizeof(struct ng_webqr)); /* written or not, as the text block */
             ng_text_clear(pid, shared_at, game->shared_bytes, wr); /* whether or not the block went in */
             ng_bb_nosync("probe: cleared; about to resume pid %d", (int)pid);
             resume(pid);

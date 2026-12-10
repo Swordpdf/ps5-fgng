@@ -28,9 +28,12 @@ GAMETAB_C  := loader/gametab.c games/gametabs.c games/gta6/gametab_gen.c
 # NG's texels for the pause menu's image (pause_image = 2), made at build time: the mark, and the debug build's test card
 PAUSE_IMAGE_C := $(BUILD)/gen/pause_image_bin.c $(BUILD)/gen/pause_card_bin.c
 EXTRAS_C   := loader/hitch.c loader/preset.c loader/report.c loader/screen.c loader/timeline.c
+# the settings page (loader/web.c) and its QR code; the page itself is made for each build ($(BUILD)/<flavour>/gen/webui_bin.c)
+WEB_C      := loader/web.c common/ng_qr.c
+WEB_SRC    := web/index.html tools/gen_webui.py switches/switches.def
 LIFE_C     := loader/life.c loader/blackbox.c
 LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/lsfg.c loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/game.c $(COMMON_C) $(PATCH_C) \
-              $(GAMETAB_C) loader/extras.c $(EXTRAS_C) loader/live.c
+              $(GAMETAB_C) loader/extras.c $(EXTRAS_C) loader/live.c $(WEB_C)
 
 .PHONY: all test test-inject gen ngsc shaders core loader check-release clean gen-patches gen-gametab gen-vipatch
 all: gen test shaders core test-inject loader check-release
@@ -53,6 +56,7 @@ $(BUILD)/debug/gen/ng_switches.glsl: switches/switches.def tools/gen_switches.py
 test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/gpu_test.ok $(BUILD)/host/place_test.ok \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/patch_test.ok) $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/gametab_test.ok) \
       $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
+      $(BUILD)/host/qr_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/web_test.ok) \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok \
       $(BUILD)/host/pause_image_test.ok
 
@@ -124,12 +128,37 @@ $(BUILD)/host/uiscan_test.ok: tests/host/uiscan_test.c loader/uiscan.c loader/ui
 	$(@:.ok=)
 	@touch $@
 
+# the settings page's QR code (common/ng_qr.c): every length read back by the test's own reader, and a few codes by a
+# library's (OpenCV, when this PC's Python has it)
+$(BUILD)/host/qr_test.ok: tests/host/qr_test.c tests/host/qr_decode.py common/ng_qr.c common/ng_qr.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/qr_test.c common/ng_qr.c
+	$(@:.ok=)
+	$(PY) tests/host/qr_decode.py $(@:.ok=)
+	@touch $@
+
+# the settings page (loader/web.c): its pieces, and the server answering over the loopback with the page of this build.
+# The test writes its files into $(BUILD)/<flavour>/host/web and replaces them on each run
+define WEB_TEST
+$(BUILD)/$(1)/gen/webui_bin.c: $(WEB_SRC)
+	@mkdir -p $$(@D)
+	$(PY) tools/gen_webui.py switches/switches.def web/index.html $$@ $(if $(filter debug,$(1)),--debug)
+
+$(BUILD)/$(1)/host/web_test.ok: tests/host/web_test.c $(WEB_C) loader/web.h loader/preset.c loader/preset.h common/ng_webqr.h common/ng_qr.h \
+                                $(BUILD)/$(1)/gen/webui_bin.c $(SWITCH_SRC)
+	@mkdir -p $$(@D)/web
+	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/web_test.c $(WEB_C) loader/preset.c $(COMMON_C) $(BUILD)/$(1)/gen/webui_bin.c
+	$$(@:.ok=) $$(@D)/web
+	@touch $$@
+endef
+$(foreach f,$(FLAVOURS),$(eval $(call WEB_TEST,$(f))))
+
 # the text layer's grid, upload choice, stats lines, graph, banner and intro clocks (core/textgrid.c, core/textinfo.c)
 # (and the sunset picture as the pass reads it)
 $(BUILD)/host/text_test.ok: tests/host/text_test.c core/textgrid.c core/textinfo.c core/text.h common/ng_text.h common/ng_stats.h \
-                            $(BUILD)/text_sunset.bin
+                            common/ng_qr.c common/ng_qr.h $(BUILD)/text_sunset.bin
 	@mkdir -p $(@D)
-	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/text_test.c core/textgrid.c core/textinfo.c
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/text_test.c core/textgrid.c core/textinfo.c common/ng_qr.c
 	$(@:.ok=) $(BUILD)/text_sunset.bin
 	@touch $@
 
@@ -411,7 +440,7 @@ define LOADER
 $(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(wildcard loader/*.h common/*.h) switches/switches.def \
                              $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/regstub.bin $(BUILD)/$(1)/core/applystub.bin \
                              $(BUILD)/$(1)/core/sizestub.bin $(BUILD)/$(1)/core/padstub.bin $(BUILD)/$(1)/core/core.img tools/bin2c.py \
-                             $(PAUSE_IMAGE_C)
+                             $(PAUSE_IMAGE_C) $(BUILD)/$(1)/gen/webui_bin.c
 	@test -n "$$(PS5_PAYLOAD_SDK)" || { echo "set PS5_PAYLOAD_SDK (ps5-payload-dev SDK)"; exit 1; }
 	@mkdir -p $$(@D)
 	$(PY) tools/bin2c.py ng_stub_bin $(BUILD)/$(1)/core/stub.bin $$(@D)/gen/stub_bin.c
@@ -422,7 +451,7 @@ $(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(wildcard loader/*.h common/*.h) switc
 	$(PY) tools/bin2c.py ng_core_img $(BUILD)/$(1)/core/core.img $$(@D)/gen/core_img.c
 	$$(PS5_PAYLOAD_SDK)/bin/prospero-clang $(WARN) -Os -ffunction-sections -fdata-sections -Wl,--gc-sections \
 	    $(DEF_$(1)) -DNG_SWITCH_TEXT -o $$@ $(LOADER_C) $$(@D)/gen/stub_bin.c $$(@D)/gen/regstub_bin.c $$(@D)/gen/applystub_bin.c $$(@D)/gen/sizestub_bin.c $$(@D)/gen/padstub_bin.c \
-	    $$(@D)/gen/core_img.c $(PAUSE_IMAGE_C) 2> $$@.log; rc=$$$$?; \
+	    $$(@D)/gen/core_img.c $(PAUSE_IMAGE_C) $$(@D)/gen/webui_bin.c 2> $$@.log; rc=$$$$?; \
 	    grep -v 'no version information' $$@.log; rm -f $$@.log; exit $$$$rc
 	@test -s $$@ || { echo "BUILD FAILED: $$@"; exit 1; }
 	@echo "$$@ $$$$(stat -c %s $$@) bytes"

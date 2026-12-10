@@ -56,6 +56,7 @@
 #include "core.h"
 #include "text.h"
 #include "../common/ng_text.h"
+#include "../common/ng_webqr.h"
 
 extern const uint8_t ng_text_text[], ng_text_text_end[], ng_text_text_hdr[], ng_text_text_hdr_end[], ng_text_font[],
     ng_text_font_end[], ng_text_picture[], ng_text_picture_end[];
@@ -98,6 +99,11 @@ static int picture = -1;           /* ti_picture of the last frame done with the
 static int others;                 /* 1 = the draft has more than the mark: the game's frame is copied first */
 static int picture_ok;             /* 1 = the intro's sunset picture is in NG's block and the 8-bit pass can read it */
 static struct ng_text none;        /* in place of the loader's block when it wrote none */
+/* the settings page's QR code (web_qr, common/ng_webqr.h): it takes the sunset picture's place once the intro is over */
+static uint32_t qr_seq;            /* the code in the picture's place (the loader's seq); 0 = the sunset is still there */
+static uint32_t qr_quiet;          /* frames in a row whose draft laid out no picture: none in flight reads the place */
+static int qr_laid;                /* the last draft laid out a picture (the sunset or the code) */
+static char qr_addr[24], qr_code[8];
 
 static struct ng_text *block(void)
 {
@@ -249,6 +255,44 @@ static uint32_t reasons(int running, const struct ng_apply *a)
     return w;
 }
 
+/* The settings page's address on screen (the setting web_qr): what this frame's draft shows of it (struct text_view qr).
+ * The loader's block has the address, the page's code and the QR code's modules. The QR code is a picture as the
+ * intro's sunset and takes its place in NG's block (the 8-bit pass's binding 5): only once the intro is over, and only
+ * after TEXT_QR_FRAMES frames whose draft laid out no picture, so no pass in flight reads the place while its bytes
+ * change (a new code from the loader waits the same way, the text alone meanwhile). From then on the intro of this
+ * core is the outline (frame_draft): its picture is gone. 10-bit frames have no picture pass: the text alone */
+static uint32_t qr_step(uint32_t k)
+{
+    struct ng_webqr *const q = (struct ng_webqr *)((uint8_t *)g + NG_WEBQR_OFFSET);
+    qr_quiet = qr_laid ? 0 : qr_quiet + (qr_quiet < TEXT_QR_FRAMES);
+    if (!k || !NG_SW(&cfg, web_qr) || q->magic != NG_WEBQR_MAGIC || !q->seq || intro.state != TI_INTRO_DONE)
+        return 0;
+    for (uint32_t i = 0; i + 1 < sizeof qr_addr; i++)
+        qr_addr[i] = q->addr[i];
+    for (uint32_t i = 0; i + 1 < sizeof qr_code; i++)
+        qr_code[i] = q->code[i];
+    view.qr_addr = qr_addr, view.qr_code = qr_code;
+    if (q->frames != 0xffffffffu)
+        q->frames++;
+    if (k != 1 || !picture_ok || !q->side)
+        return 1;
+    if (qr_seq == q->seq)
+        return 2;
+    if (qr_quiet < TEXT_QR_FRAMES)
+        return 1;
+    uint8_t bits[NG_QR_BITS];
+    const uint32_t seq = q->seq, side = q->side;
+    for (uint32_t i = 0; i < NG_QR_BITS; i++)
+        bits[i] = q->bits[i];
+    const uint32_t bytes = tq_picture(bits, side, (volatile uint32_t *)(gpu + OFF_TEXT_PICTURE), TEXT_PICTURE_BYTES);
+    if (!bytes || q->seq != seq) /* not a code, or the loader wrote a new one meanwhile: the text alone, and again */
+        return 1;
+    flush(gpu + OFF_TEXT_PICTURE, bytes);
+    qr_seq = seq;
+    return 1; /* the code from the next frame on: this one's passes are made after the place was flushed all the same,
+               * but the draft that names the picture is a new grid, and one frame more costs nothing */
+}
+
 /* this frame's draft: the clocks always, the draft only when the layer may draw and has anything. k: kind(). 1 = draw */
 static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
 {
@@ -285,10 +329,13 @@ static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
     view.level = (uint32_t)NG_SW(&cfg, fps_counter);
     view.mark = NG_SW(&cfg, pause_mark) && k == 1; /* not in 10-bit frames: the VI's colours there are not measured */
     /* the sunset look: 8-bit frames only (its colours are not made for the 10-bit pass's encoding), else the outline */
-    view.intro_style = NG_SW(&cfg, intro_style) == 1 && k == 1 && picture_ok;
-    others = view.level || view.intro || view.banner;
-    if (!can_draw || !g->tsc_hz || (!others && !view.mark))
+    view.intro_style = NG_SW(&cfg, intro_style) == 1 && k == 1 && picture_ok && !qr_seq;
+    view.qr = qr_step(k);
+    others = view.level || view.intro || view.banner || view.qr;
+    if (!can_draw || !g->tsc_hz || (!others && !view.mark)) {
+        qr_laid = 0;
         return 0;
+    }
 
     struct ti_times_sum s;
     ti_times_sum(&times, &s);
@@ -321,7 +368,9 @@ static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
     view.refusal = 0;
     for (uint32_t r = NG_BANNER_START + 1; r < NG_BANNER_COUNT && !view.refusal; r++)
         view.refusal = want >> r & 1 ? r : 0;
-    return ti_compose(&draft, &view);
+    const int drawn = ti_compose(&draft, &view);
+    qr_laid = draft.grid.head.pic_z != 0;
+    return drawn;
 }
 
 static void table_write(uint8_t *table, const struct ngs_header *s, uint32_t frame_block, uint64_t target, uint32_t grid,

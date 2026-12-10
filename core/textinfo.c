@@ -188,7 +188,7 @@ static void palette(struct text_draft *d, const struct text_view *v)
     /* the logo and the mark: the pink of the game's VI (owner's decision 2026-12-09: the same mark in both places) */
     tg_palette(d, PAL_LOGO, fade(RGBA(MARK_R, MARK_G, MARK_B, 255), v->intro_alpha));
     tg_palette(d, PAL_MARK, RGBA(MARK_R, MARK_G, MARK_B, 255));
-    tg_palette(d, PAL_SPARE, 0);
+    tg_palette(d, PAL_QR, RGBA(255, 255, 255, 255));
     tg_palette(d, PAL_INTRO_WARN, fade(RGBA(255, 196, 96, 255), v->intro_alpha));
     tg_palette(d, PAL_BANNER_TITLE, fade(RGBA(255, 120, 230, 255), v->banner_alpha));
     tg_palette(d, PAL_BANNER_TEXT, fade(RGBA(176, 182, 204, 255), v->banner_alpha));
@@ -354,6 +354,52 @@ static void intro(struct text_draft *d, const struct text_view *v)
     tg_put(d, col, row, t, PAL_INTRO_WARN, 1);
 }
 
+/* The settings page's address (the setting web_qr): a panel in the lower right of the frame, where the FGNG tab of
+ * the game's Settings menu has nothing (its rows fill the left half; a row's description the right half's top, down
+ * to about 36 % of the frame for its longest texts; the button hints the last 5 %): a title, the QR code (40 % of a
+ * 4K or 1080p frame's height: a module near 1 cm on a 65 inch screen, a phone reads it from across the room), and
+ * under it the address and the page's code for a browser without a camera. v->qr 1: the text alone (10-bit frames have
+ * no picture pass; or the code is not in the picture's place yet). Text stands on the grid's cells, so the panel's
+ * rows are whole cells: at most 53 % of the frame's, from 37 % down; the picture's box is an even layout texel (as the
+ * intro's). The panel: the deep violet of the sunset mark's sky (tools/gen_sunset.py SKY), the mark's pink as its line
+ * and title */
+static void qr_panel(struct text_draft *d, const struct text_view *v)
+{
+    const uint32_t cols = d->layout_w / TEXT_CELL_W, rows = d->layout_h / TEXT_CELL_H;
+    const uint32_t most = rows * 53u / 100u; /* the panel's rows with the code: 35 at 4K and 1080p, 23 at 1440p */
+    const uint32_t side = v->qr == 2 && most > 16u ? (most - 8u) * TEXT_CELL_H : 0; /* 864 layout texels, 480 at 1440p */
+    const uint32_t body = side ? side / TEXT_CELL_H + 1u : 0;  /* the code's rows and one free row under it */
+    const uint32_t lines = 5u + body;                           /* title, a free row, [the code], three lines of text */
+    const uint32_t wide = (side / TEXT_CELL_W > 30u ? side / TEXT_CELL_W + 1u : 30u) & ~1u; /* cells, even: the longest line is 27 */
+    if (rows < lines + 2u || cols < wide + 8u)
+        return;
+    const uint32_t mid = cols * 3u / 4u, col0 = mid - wide / 2u - 2u, col1 = mid + wide / 2u + 2u;
+    const uint32_t row0 = (rows * 37u + 50u) / 100u, row1 = row0 + lines + 2u;
+    if (col1 > cols || row1 > rows)
+        return;
+    tg_box(d, (int32_t)(col0 * TEXT_CELL_W), (int32_t)(row0 * TEXT_CELL_H), (int32_t)(col1 * TEXT_CELL_W), (int32_t)(row1 * TEXT_CELL_H),
+           RGBA(34, 10, 72, 240), RGBA(14, 6, 30, 240), 28, 0, RGBA(MARK_R, MARK_G, MARK_B, 255), 3);
+    uint32_t row = row0 + 1u;
+    static const char title[] = "FGNG SETTINGS ON YOUR PHONE";
+    tg_put(d, mid - (sizeof title - 1u) / 2u, row, title, PAL_MARK, 0);
+    row += 2u;
+    if (side) {
+        const uint32_t x0 = (mid * TEXT_CELL_W - side / 2u) & ~1u, y0 = row * TEXT_CELL_H;
+        tg_picture(d, x0, y0, x0 + side, y0 + side, PAL_QR);
+        row += body;
+    }
+    struct line a, b;
+    l_start(&a);
+    l_add(&a, v->qr_addr && v->qr_addr[0] ? v->qr_addr : "SEE STATUS.TXT");
+    l_start(&b);
+    l_add(&b, "CODE ");
+    l_add(&b, v->qr_code && v->qr_code[0] ? v->qr_code : "?");
+    const char *const how = side ? "SCAN THE CODE, OR OPEN" : v->hdr ? "NO QR CODE ON HDR. OPEN" : "ON THE SAME NETWORK, OPEN";
+    tg_put(d, mid - tg_len(how) / 2u, row, how, PAL_LABEL, 0);
+    tg_put(d, mid - a.n / 2u, row + 1u, a.s, PAL_AMBER, 0);
+    tg_put(d, mid - b.n / 2u, row + 2u, b.s, PAL_VALUE, 0);
+}
+
 /* top left: the place of NG's mark over the game's VI. Only for a 16:9 frame up to 3840 wide (the PS5's outputs): the
  * VI's place on any other is not known */
 void ti_mark(struct text_draft *d, uint32_t shown_w, uint32_t shown_h)
@@ -381,9 +427,11 @@ int ti_compose(struct text_draft *d, const struct text_view *v)
     palette(d, v);
     if (v->mark)
         ti_mark(d, v->shown_w, v->shown_h);
-    const int others = v->level || (v->banner && v->banner_alpha) || v->intro;
+    const int others = v->level || (v->banner && v->banner_alpha) || v->intro || v->qr;
     if (v->level)
         rates(d, v);
+    if (v->qr && !v->intro) /* the picture's place is the intro's while the intro is up */
+        qr_panel(d, v);
     if (v->banner && v->banner_alpha)
         banner(d, v);
     if (v->intro)
