@@ -23,7 +23,7 @@
  * Also NG's own: the pieces img_hook and qm_hook at the end, for the pause menu's image (pause_image). img_hook is
  * reached only by a hook at the game's texture lookup that the loader writes apart from the others, and only with
  * pause_image = 1 or 2; qm_hook only by a hook at the game's quad maker, written with img_hook's only with
- * pause_image = 2 and pause_image_scale above 100 (debug builds).
+ * pause_image = 2 and the scale armed (200 % in a release build; pause_image_scale above 100 in the debug build).
  */
     .intel_syntax noprefix
     .text
@@ -287,8 +287,8 @@ reg_hook:
  * of the lookup's calls asked). IMG_MODE 1, the proof: the hash becomes IMG_ICON, one of the same dictionary's icons,
  * and the game's own lookup goes on with it. IMG_MODE 2: NG's texture object (IMG_OBJ; 0 = not ready) goes to the
  * game's image maker as the game's own tail at 0x8CF0DF2 sends a texture it found (the same two instructions first),
- * with no store slot (0x3FFFFF), so no reference of the game's dictionary is taken. IMG_MODE 3 (pause_image_scale,
- * debug builds): the same answer, and every request for the VI first sets IMG_FILL to 0; when a request it answers
+ * with no store slot (0x3FFFFF), so no reference of the game's dictionary is taken. IMG_MODE 3 (the quad's scale,
+ * every release build; pause_image_scale in the debug build): the same answer, and every request for the VI first sets IMG_FILL to 0; when a request it answers
  * returns to GAME_QUAD_BACK (the draw command's quad, path D) it keeps path D's fill style from that caller's own frame
  * in IMG_FILL, the gate of qm_hook below, and for the line pause_image_trace= the caller's return address in IMG_CALLER
  * and a copy of the frame's 0x30 bytes from [rbp - IMG_FRAME_UNDER] in IMG_FRAME (rbp is still the caller's: the
@@ -354,7 +354,7 @@ img_hook:
 
 /* NG's own, not in VI-Patch's caves. The game's quad maker 0x137C420 (rdi the heap's owner, rsi = &{u32, fill style},
  * rdx = &(width, height), two f32 the caller owns and reads no more), entered by a jump at its first byte that the
- * loader writes only with pause_image = 2 and pause_image_scale armed (IMG_MODE 3). A call passes the gate when IMG_MODE
+ * loader writes only with pause_image = 2 and the scale armed (IMG_MODE 3). A call passes the gate when IMG_MODE
  * is 3, its fill is the one img_hook kept from path D's answer (IMG_FILL), and that fill's image is of the class the
  * image maker makes for a whole texture (GAME_IMG_VTABLE) with NG's texture's size (IMG_WH_TEXELS at +IMG_SIZE_AT): then
  * the width and height are multiplied by IMG_SCALE in place, so the quad and the image fitted onto it grow together, and

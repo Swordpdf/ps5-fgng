@@ -48,6 +48,11 @@ static uint64_t game_flips, last_index;
 static int copies, blends, overlays, tile_copies, tile_fault, warps, motion_passes, post_passes;
 static uint64_t blend_dst; /* where the last mix went */
 static int ui_masks_run, ui_checks_run, ui_huds_run, ui_motions_run; /* core/ui.c's passes */
+/* the HUD check's half 1 (the element boxes' votes: 1024 x 8 threads), the UI flags (shaders/common/ng_hud.glsl) the HUD
+ * check's blocks and the resolves' UI blocks carried, and the setting hud_fix the 10-bit sessions run with */
+static int ui_hud1_run;
+static uint32_t ui_hud_flags_or, resolve_ui_flags_or;
+static int hud_fix_now;
 static uint32_t ui_layer_words[8]; /* the UI layer the stand-in game names */
 static int ui_check_bad;           /* 1: the stand-in GPU's self-check answers "the layer and the frame disagree" */
 /* with 10-bit buffers: self-checks asked with UI_HDR (core/ui.c), and checks whose frame was not read in the format of
@@ -455,7 +460,8 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                 continue;
             }
             if ((code & 0x1fffff) == 0x58000) { /* shaders/motion/resolve: the stand-in checks its table and writes the mean */
-                const struct { uint32_t ubo[4], a[12], b[12], snap[4], keys[4], field[4], dst[8]; } *t = (void *)(uintptr_t)(0x200000000ull | user[2]);
+                const struct { uint32_t ubo[4], a[12], b[12], snap[4], keys[4], field[4], dst[8], ui_buf[4], ui[4], ui_state[4]; } *t =
+                    (void *)(uintptr_t)(0x200000000ull | user[2]);
                 const uint64_t a_at = (uint64_t)t->a[0] << 8 | (uint64_t)(t->a[1] & 0xff) << 40;
                 const uint64_t b_at = (uint64_t)t->b[0] << 8 | (uint64_t)(t->b[1] & 0xff) << 40;
                 const uint64_t to = (uint64_t)t->dst[0] << 8 | (uint64_t)(t->dst[1] & 0xff) << 40;
@@ -469,6 +475,8 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                 if (format_of(t->a) != 56 || format_of(t->b) != 56 || format_of(t->dst) != 56)
                     return -31;
                 text_in_inputs += text_seen(a_at) + text_seen(b_at);
+                if (t->ui[0]) /* the UI block (core/ui.c ui_bind): its flags */
+                    resolve_ui_flags_or |= *(const uint32_t *)(uintptr_t)(t->ui[0] | (uint64_t)(t->ui[1] & 0xffff) << 32);
                 /* the block: t at 16, flags at 28. Scene changes (FLAG_REAL 8, with FLAG_MIX 64): the nearer game frame,
                  * or the two mixed at t (shaders/motion/scene.glsl) */
                 const uint8_t *mb = (const uint8_t *)(uintptr_t)(t->ubo[0] | (uint64_t)(t->ubo[1] & 0xffff) << 32);
@@ -506,6 +514,7 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                 const uint32_t *ub = (const uint32_t *)(uintptr_t)(t->ui[0] | (uint64_t)(t->ui[1] & 0xffff) << 32);
                 if (!t->ui_buf[0] || !ub || !t->ui_state[0])
                     return -38;
+                resolve_ui_flags_or |= ub[0];
                 if (ub[0] & 2u)
                     resolve_hdr_exact++, resolve_hdr_ui_at = t->ui_buf[0] | (uint64_t)(t->ui_buf[1] & 0xffff) << 32;
                 for (size_t i = 0; i < 65536 / 2; i++)
@@ -586,6 +595,11 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                     ui_checks_run++;
                 } else if (t[30] == 0x1080) {
                     ui_huds_run++;
+                    ui_hud_flags_or |= block[0];
+                    if (groups[0] * threads[0] >= 1024 && groups[1] * threads[1] >= 8) /* half 1: HUD_GROUPS x 1 groups of 8 x 8 */
+                        ui_hud1_run++;
+                    else if (groups[0] != 1 || groups[1] != 1) /* half 0: one group (one invocation works) */
+                        return -46;
                 } else {
                     if (memcmp(&t[4], ui_layer_words, 32) || groups[0] * threads[0] < 120 || groups[1] * threads[1] < 2160)
                         return -45;
@@ -933,6 +947,9 @@ struct hdr_result {
     uint32_t copy, pauses;            /* the stage and the pauses for HDR (hdr_pauses) at frame 2199 */
     int paused_frames, first_paused;  /* frames 600..2199 the stage was paused; the first frame it was (-1 = none) */
     int warps_dip;                    /* resolves in frames 1200..1699 */
+    int hud1, hud1_after;             /* the HUD check's half 1 (hud_fix 4), frames 600..2199 and 2300.. */
+    uint32_t hud_flags, res_flags, hud_flags_after, res_flags_after; /* the UI flags seen, the same windows */
+    uint32_t hud_by[6];               /* status hud_frames= (struct ng_ui), frames 600..2199 */
 };
 
 static void hdr_session(struct session *t, const char *stub_path, const char *core_path, uint64_t format, int ten, int hdr,
@@ -972,6 +989,7 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
     t->s->stay = 1;
     t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.fps_counter = 1, t->s->cfg.sharpen = 40;
     t->s->cfg.hdr = hdr;
+    t->s->cfg.hud_fix = hud_fix_now;
     t->s->cfg_set = 1;
     struct ng_apply *apply = (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET);
     memset(apply, 0, sizeof *apply);
@@ -1010,7 +1028,10 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
             blends = warps = motion_passes = overlays = 0;
             blends_hdr = warps_hdr = overlays_hdr = sharpens = sharpens_hdr = post_copies = 0;
             ui_masks_run = ui_checks_run = ui_huds_run = ui_motions_run = 0;
+            ui_hud1_run = 0, ui_hud_flags_or = resolve_ui_flags_or = 0;
             warp0 = t->s->warp_frames, real0 = t->s->real_frames;
+            for (int k = 0; k < 6; k++)
+                out->hud_by[k] = 0u - ((const struct ng_ui *)((const uint8_t *)t->s + NG_UI_OFFSET))->hud_frames[k];
         }
         if (i == 2200) {
             out->on = t->s->hdr_on, out->why = t->s->hdr_why, out->test = t->s->hdr_test, out->frames = t->s->hdr_frames;
@@ -1019,12 +1040,16 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
             out->sharpens_hdr = sharpens_hdr, out->post_copies = post_copies, out->passes = motion_passes;
             out->warp_frames = (int)(t->s->warp_frames - warp0), out->real_frames = (int)(t->s->real_frames - real0);
             out->ui = ui_masks_run + ui_checks_run + ui_huds_run + ui_motions_run;
+            out->hud1 = ui_hud1_run, out->hud_flags = ui_hud_flags_or, out->res_flags = resolve_ui_flags_or;
+            for (int k = 0; k < 6; k++)
+                out->hud_by[k] += ((const struct ng_ui *)((const uint8_t *)t->s + NG_UI_OFFSET))->hud_frames[k];
             out->copy = t->s->copy, out->pauses = t->s->hdr_pauses;
             t->s->cfg.hdr = 2; /* always 8-bit from here */
         }
         if (i == 2300) {
             warps = warps_hdr = motion_passes = 0;
             ui_masks_run = ui_checks_run = ui_huds_run = ui_motions_run = 0;
+            ui_hud1_run = 0, ui_hud_flags_or = resolve_ui_flags_or = 0;
             warp0 = t->s->warp_frames;
         }
         if (i >= 600) {
@@ -1065,6 +1090,7 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
     out->warps_after = warps, out->warps_hdr_after = warps_hdr, out->passes_after = motion_passes;
     out->warp_frames_after = (int)(t->s->warp_frames - warp0);
     out->ui_after = ui_masks_run + ui_checks_run + ui_huds_run + ui_motions_run;
+    out->hud1_after = ui_hud1_run, out->hud_flags_after = ui_hud_flags_or, out->res_flags_after = resolve_ui_flags_or;
     t->s->stop = 1;
     for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
         frame(t, core_path);
@@ -2179,6 +2205,34 @@ int main(int argc, char **argv)
         EXPECT(r.passes > 26 * r.warp_frames && r.passes <= 27 * r.warp_frames && r.ui == r.warp_frames);
         if (fails)
             hdr_print("registered 8-bit", &r);
+        /* hud_fix (shaders/common/ng_hud.glsl), MOTION's HUD trials. Off (above): no hud_fix flag in any block, no
+         * half 1. 4 with 10-bit buffers and no exact masks (no UI layer here): ps5-mvfg's element boxes, the HUD check's
+         * half 0 (the holds) and half 1 (the votes) each added frame, UI_BOXES and UI_HDR in their blocks and the 10-bit
+         * resolve's; with 8-bit buffers again (hdr=2 from 2200) half 0 alone, as before, and no UI_BOXES (the mark does
+         * their job there) */
+        EXPECT(!((r.hud_flags | r.res_flags | r.hud_flags_after | r.res_flags_after) & (64u | 512u | 1024u)) && r.hud1 == 0);
+        hud_fix_now = 4;
+        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 1, 0, &r, 4);
+        hud_fix_now = 0;
+        EXPECT(r.on == 1 && r.warp_frames > 1500 && r.hud1 == r.warp_frames && r.ui == 2 * r.warp_frames);
+        EXPECT((r.hud_flags & (64u | 256u)) == (64u | 256u) && (r.res_flags & 64u) && !(r.res_flags & 2u));
+        EXPECT(r.passes > 21 * r.warp_frames && r.passes <= 22 * r.warp_frames); /* MOTION's own, as without */
+        EXPECT(r.hud1_after == 0 && r.ui_after == r.warp_frames_after && !((r.hud_flags_after | r.res_flags_after) & 64u));
+        /* status hud_frames=: each game frame with added frames counted once, here all "10-bit by the minimap's place" */
+        EXPECT(r.hud_by[2] == (uint32_t)r.warp_frames && !r.hud_by[0] && !r.hud_by[1] && !r.hud_by[3] && !r.hud_by[4] && !r.hud_by[5]);
+        if (fails)
+            hdr_print("10-bit, hud_fix=4", &r);
+        /* 3 with 8-bit buffers: the flags of bits 1 and 2 in the HUD check's and the resolves' blocks, no half 1 */
+        hud_fix_now = 3;
+        hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, 0, 0, &r, 4);
+        hud_fix_now = 0;
+        EXPECT(r.on == 0 && r.warps > 1500 && r.hud1 == 0 && r.ui == r.warp_frames);
+        EXPECT((r.hud_flags & (512u | 1024u)) == (512u | 1024u) && (r.res_flags & (512u | 1024u)) == (512u | 1024u) &&
+               !((r.hud_flags | r.res_flags) & 64u));
+        /* no UI layer here, hud 0: "no layer in use" (the minimap's rings by place, the rest by the check) */
+        EXPECT(r.hud_by[4] == (uint32_t)r.warp_frames && !r.hud_by[0] && !r.hud_by[2] && !r.hud_by[5]);
+        if (fails)
+            hdr_print("8-bit, hud_fix=3", &r);
         /* registered 8-bit, but the frames look 10-bit (ps5-mvfg's veto: the game switched HDR without registering, or
          * the test misreads the picture): never 10-bit, and after three such answers (48 frames) paused, the game's
          * own frames shown, nothing of NG's, until hdr=2 at 2200 forces 8-bit: then NG runs again by itself */

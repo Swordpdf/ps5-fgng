@@ -68,6 +68,11 @@ struct ng_ui {
     volatile uint32_t hud;          /* C  the HUD check's last answer (bit 0 minimap, 1 compass, 8 = none yet) */
     volatile uint32_t tiles[4];     /* C  UI motion, all frames: tiles with UI, moving, unsure, list overflows */
     volatile uint32_t no_room;      /* C  layers named whose buffer could not be taken (MOTION ran on without masks) */
+    volatile uint32_t hud_frames[6]; /* C  MOTION's game frames with added frames, by the HUD rules they ran: the exact masks,
+                                     *    none (hud 2), 10-bit by the minimap's place, hud 1 always, no layer in use
+                                     *    (the minimap's rings by its place), the HUD check's answer */
+    volatile uint32_t exact_gaps;   /* C  of them: the masks on (the self-check agrees) but not both there that frame */
+    volatile uint32_t exact_drops;  /* C  times the exact masks went from in use to not in use between two such frames */
 };
 
 _Static_assert(sizeof(struct ng_ui) <= 0x100, "struct ng_ui must fit the spare data");

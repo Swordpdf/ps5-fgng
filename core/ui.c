@@ -17,7 +17,11 @@
  *     turn the masks on, three that disagree turn them off. Always in this session: a layer the loader remembers
  *     from an earlier one is checked like any other (the console cannot be restarted when a guess is wrong).
  * Without a layer, or with the setting ui_masks 0, no pass reads the game's layer; the resolves get a block saying so,
- * and with hud 0 their HUD rules are what they were without this file.
+ * and with hud 0 their HUD rules run by the HUD check, with the minimap's rings by its place as well.
+ * The setting hud_fix: console trials of the HUD rules (shaders/common/ng_hud.glsl), all off by default: 1 ps5-mvfg's
+ * two same-place rules where the UI is not known (his nostillmean), 2 the check's "minimap up" held, 4 ps5-mvfg's
+ * element boxes with 10-bit buffers (the HUD check's halves 0 and 1 run there then). status.txt hud_frames= counts which HUD rules the
+ * added frames ran by.
  *
  * With 10-bit display buffers (core/hdr.c) as ps5-mvfg: the layer is RGBA8 either way, so the mask pass and UI motion
  * are the same; the game's frames are read with the 2_10_10_10 descriptors. The self-check then has no UI mark to
@@ -68,8 +72,16 @@ _Static_assert(OFF_UI_END <= GPU_BYTES_WANT, "the UI region is outside NG's GPU 
 #define UI_TINT   8u
 #define UI_HUD    16u
 #define UI_ALWAYS 32u
-#define UI_MARKS_ONLY 128u /* hud 0 with no layer in use: the HUD rules by the game's mark alone, as before this file */
+#define UI_BOXES  64u  /* hud_fix 4, 10-bit buffers without the exact masks: the element boxes (uihud.comp half 1) */
+#define UI_MARKS_ONLY 128u /* hud 0 with no layer in use: the minimap's place rules without the check's answer */
 #define UI_HDR    256u /* 10-bit buffers: the self-check by brightness alone (uihud.comp) */
+#define UI_MAP_HOLD 512u   /* hud_fix 2: the HUD check's "minimap up" held (shaders/common/ng_hud.glsl) */
+#define UI_SAME_OPEN 1024u /* hud_fix 1: ps5-mvfg's two same-place rules where the UI is not known */
+/* the setting hud_fix's bits (switches/switches.def) */
+#define HUD_FIX_SAME  1u
+#define HUD_FIX_HOLD  2u
+#define HUD_FIX_BOXES 4u
+#define HUD_GROUPS 128u /* uihud.comp half 1's work groups of 8 x 8 (shaders/common/ng_hud.glsl, tests/host/hud_test.c) */
 #define AGREE_ON  2u  /* checks in a row that agree: the masks on */
 #define GAP_DROP  8u  /* game frames MOTION did not plan (FSR3, a pause, its memory taken anew): the layer is dropped */
 #define DISAGREE_OFF 3u
@@ -102,6 +114,7 @@ static uint32_t check_of[4];         /* the game frame whose self-check each res
 static uint32_t agree_run, disagree_run, fail_run;
 static uint32_t last_frame;          /* the game frame ui_frame last ran in (0 = none) */
 static uint32_t idle_run;            /* flips in a row without a call of the game's upscaler */
+static uint32_t exact_before;        /* UI_EXACT in the last game frame with added frames (status: hud_frames=) */
 
 /* this frame, from ui_frame to the last ui_bind */
 static uint32_t now, flags, count, cur, render_w, render_h, slot_b, slot_a, check_slot;
@@ -507,13 +520,46 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
         flags |= UI_HUD;
     if (NG_SW(&cfg, hud) == 1)
         flags |= UI_ALWAYS;
-    /* hud 0 without a layer in use (none found, ui_masks 0, 10-bit buffers): the HUD rules as they were before this
-     * file, by the game's mark alone, so a layer search that fails on the console makes nothing worse. The HUD check
-     * still runs (its answer is in the status), it decides nothing then */
+    /* hud 0 without a layer in use (none found, ui_masks 0, 10-bit buffers): the minimap's hold and reject rings run
+     * by its place whatever the check says (NG's own: a check that misses keeps the rim's icons whole all the same);
+     * the rest of its rules (the panel as a source, the panel and its rim from the nearer frame) by the HUD check, as
+     * ps5-mvfg (shaders/common/ng_hud.glsl hud_map_rules; before, never without a layer) */
     if (NG_SW(&cfg, hud) == 0 && !have)
         flags |= UI_MARKS_ONLY;
     if (ten)
         flags |= UI_HDR;
+    /* the setting hud_fix: trials of the HUD rules (shaders/common/ng_hud.glsl). 4: ps5-mvfg's element boxes, only
+     * where his run them and NG's mark rules cannot (10-bit buffers), and only while the exact masks do not hold the UI */
+    const uint32_t fix = (uint32_t)NG_SW(&cfg, hud_fix);
+    if (fix & HUD_FIX_SAME)
+        flags |= UI_SAME_OPEN;
+    if (fix & HUD_FIX_HOLD)
+        flags |= UI_MAP_HOLD;
+    if ((fix & HUD_FIX_BOXES) && ten && (flags & UI_HUD) && !(flags & UI_EXACT))
+        flags |= UI_BOXES;
+    /* status (hud_frames=): which HUD rules the added frames of this game frame ran by. MOTION's only: FSR3 (which
+     * passes no snapshot) has HUD rules of its own */
+    if (!real && snap_at) {
+        const uint32_t exact_now = (flags & UI_EXACT) != 0;
+        if (exact_now)
+            u->hud_frames[0]++;
+        else if (!(flags & UI_HUD))
+            u->hud_frames[1]++;
+        else if (ten)
+            u->hud_frames[2]++;
+        else if (flags & UI_ALWAYS)
+            u->hud_frames[3]++;
+        else if (flags & UI_MARKS_ONLY)
+            u->hud_frames[4]++;
+        else
+            u->hud_frames[5]++;
+        /* the masks on (the self-check agrees) but not both there this frame: a frame without them between frames with */
+        if (!exact_now && u->on)
+            u->exact_gaps++;
+        if (exact_before && !exact_now)
+            u->exact_drops++;
+        exact_before = exact_now;
+    }
 #ifdef NG_DEBUG_BUILD
     if (NG_SW(&cfg, ui_masks) == 2)
         flags |= UI_TINT;
@@ -576,9 +622,14 @@ uint32_t ui_passes(uint32_t stage, uint32_t place, uint32_t j, struct ui_pass ou
         out[n++] = (struct ui_pass){ UI_CHECK, 8, 8 };
     }
     if (stage == UI_BEFORE_RESOLVE && !real) {
-        if ((flags & UI_HUD) && !ten) /* the setting hud 0 and 1 (1: it only writes "up"); by the 8-bit mark */
+        /* the setting hud 0 and 1 (1: it only writes "up"); by the 8-bit mark. With 10-bit buffers only for the element
+         * boxes' holds (UI_BOXES): it reads no mark there */
+        if ((flags & UI_HUD) && (!ten || (flags & UI_BOXES)))
             out[n++] = (struct ui_pass){ UI_HUD0, 1, 1 };
-        /* half 1, the element boxes: only where the game's mark cannot do their job (ps5-mvfg: HDR). Not in NG yet */
+        /* half 1, the element boxes' votes: only where the game's mark cannot do their job (ps5-mvfg: HDR); in NG a
+         * trial (hud_fix 4). After half 0, which clears the votes (each pass behind a barrier, motion.c) */
+        if (flags & UI_BOXES)
+            out[n++] = (struct ui_pass){ UI_HUD1, HUD_GROUPS * 8u, 8 };
         if (flags & UI_MOTION) {
             out[n++] = (struct ui_pass){ UI_MOTION0, 120, 68 };
             out[n++] = (struct ui_pass){ UI_MOTION1, 120, 68 };

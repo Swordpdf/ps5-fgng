@@ -15,7 +15,8 @@ subset modes 0 and 2 the tool does not write), and the game's tiling of the text
   - the default marks (pause_image_style 0 and 1, every build): the top at texel row 33, the VI's top, and nothing
     outside the VI's box (x 0..250, y 33..222); the pink one byte for byte the old one-line mark (OLD_MARK), the look
     the menu has always had
-  - the marks for path D's quad grown s = 2 and 3 times (pause_image_scale): the top at texel row 33 / s (16, 11), and
+  - the marks for path D's quad grown s = 2 times (every build: the release's 200 %) and 3 times (the debug build's
+    pause_image_scale from 250 up): the top at texel row 33 / s (16, 11), and
     once the quad is grown, on the 1080p capture's numbers (quad-size.md 1.7: the quad's top left near 33, 30 px,
     0.485 px a texel), ending above the first menu row (y 235) and inside the dark panel (545 px wide)
   - the pink marks: every block in mode 4, the VI's colour 255 132 176 exactly wherever alpha is above 0, alpha 0 and

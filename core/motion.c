@@ -21,6 +21,7 @@
  *   - everything the flip's passes read is written anew each frame into one of RING places.
  */
 #include "core.h"
+#include "motion_flags.h"
 
 /* SH_GUARD_HEAD: the LSFG Guard's last step (core/guard.c), last so that MOTION's own code stays where it was */
 enum { SH_RESOLVE, SH_SNAP, SH_CLEAR, SH_KEYS, SH_WRITE, SH_DOWN, SH_UP, SH_HOLES,
@@ -37,11 +38,8 @@ extern const uint8_t ng_motion_resolve[], ng_motion_resolve_end[], ng_motion_sna
 #define FLAG_LEVEL0  4u
 #define FLAG_REAL    8u
 #define FLAG_VIEW    16u
-#define FLAG_SAME    32u
 #define FLAG_MIX     64u /* with FLAG_REAL: the two game frames mixed at t, not the nearer one (shaders/motion/scene.glsl) */
-/* bits 8..15: the debug view. From bit 16 the setting pan_fix's bits 1, 2, 4, 8, 16 (shaders/common/ng_motion.glsl) */
-#define FLAG_PAN_SHIFT 16u
-#define PAN_MOTION     31u
+/* bits 8..15: the debug view. 32 and from bit 16 the rule settings same_place, pan_fix and hold_fix (motion_flags.h) */
 
 /* the pyramid: down to 5 x 3 at a 2560 x 1440 render. Sword's build 23 (FG_LEVELS 9: levels 0..9, was 6): a hole
  * farther than a coarsest cell or two from anything scattered finds no motion and shows A unwarped. Every sky texel
@@ -518,8 +516,7 @@ int motion_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int id
     /* FLAG_COUNTER is not set: no counter is in the game's frames any more. The text layer draws after the resolve,
      * and the older frame read here is its copy taken before the text went in (core/text.c, text_older) */
     uint32_t flags = (scene != SCENE_WARP ? FLAG_REAL : 0) | (scene == SCENE_MIX ? FLAG_MIX : 0) | (fresh && had_snapshot ? FLAG_PREV : 0) |
-                     (NG_SW(&cfg, same_place) ? FLAG_SAME : 0) |
-                     ((uint32_t)NG_SW(&cfg, pan_fix) & PAN_MOTION) << FLAG_PAN_SHIFT;
+                     motion_rule_flags(NG_SW(&cfg, same_place), NG_SW(&cfg, hold_fix), NG_SW(&cfg, pan_fix));
     const uint64_t older = text_older(index);
 #ifdef NG_DEBUG_BUILD
     if (NG_SW(&cfg, debug_view) == 8 || NG_SW(&cfg, debug_view) >= 11) /* the resolve's own views: see its end */

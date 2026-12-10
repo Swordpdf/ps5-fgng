@@ -43,7 +43,8 @@ const uint FLAG_COUNTER = 2u; // NG's counter is drawn into the game's frames: i
 const uint FLAG_LEVEL0 = 4u;  // pyramid up: the finer level is level 0
 const uint FLAG_REAL = 8u;    // no generating (a cut, a menu): the nearer game frame as it is (scene.glsl)
 const uint FLAG_VIEW = 16u;   // debug build: show the resolve's decisions in place of the picture
-const uint FLAG_SAME = 32u;   // the two same-place rules run (see the resolve: "pixels the game's vectors do not describe")
+const uint FLAG_SAME = 32u;   // the setting same_place 1: the two same-place rules everywhere (the resolve: "pixels the
+                              // game's vectors do not describe"); without it and FLAG_SAME_UNKNOWN, nowhere
 // bits 8..15: the debug view (FLAG_VIEW). From bit 16 the setting pan_fix (core/motion.c): NG's own fast-pan fixes,
 // each on its own bit so that the console can compare it with ps5-mvfg's rule (the resolve, fill.glsl)
 const uint FLAG_PASS_HOLD = 0x10000u; // the hold (hold.glsl) not for a thin thing passing over a still place
@@ -51,6 +52,10 @@ const uint FLAG_PASS_EDGE = 0x20000u; // the shadow's edge rule (3) not there
 const uint FLAG_PASS_LIKE = 0x40000u; // "the sample like this place" (rule 5) not there
 const uint FLAG_SKY_BAND = 0x80000u;  // the sky's no-motion vector starts no exit band and carries no gradient
 const uint FLAG_PASS_UI = 0x100000u;  // the UI rules by the mark (6 to 9) not there
+// from bit 21 (core/motion_flags.h)
+const uint FLAG_SAME_UNKNOWN = 0x200000u; // same_place 2: the two same-place rules where the UI is not known (nostillmean)
+const uint FLAG_HOLD_EDGE = 0x400000u;  // hold_fix 1: the hold's half-way test (hold.glsl) only with both its places inside
+const uint FLAG_HOLD_DARK = 0x800000u;  // hold_fix 2: the hold's tests on means also need one side clearly darker
 
 const float NEAR = 0.05;
 const uint EMPTY = 0u, FILLED = 1u, SCATTERED = 2u; // a field cell's state

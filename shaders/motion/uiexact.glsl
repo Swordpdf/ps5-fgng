@@ -61,11 +61,9 @@ bool ui_moved(vec2 c, float t, vec2 size, out vec4 col, out bool gone)
     return drawn;
 }
 
-// the HUD check's answer for this frame or the one before (the screen does not change from one frame to the next)
-uint ui_hud()
-{
-    if ((ui.flags & UI_ALWAYS) != 0u)
-        return HUD_MAP | HUD_COMPASS;
-    const uint h = uist.w[ST_HUD];
-    return ((ui.frame - (h >> HUD_SHIFT)) & HUD_SEQ) <= 1u ? h & 3u : 0u;
-}
+// the HUD check's answer for this frame or the one before (the screen does not change from one frame to the next;
+// ng_hud.glsl hud_answer)
+uint ui_hud() { return hud_answer(ui.flags, ui.frame, uist.w[ST_HUD]); }
+
+// element e (ng_hud.glsl: money, bars, popup, phone, notification) up for this added frame (the check's votes and holds)
+bool ui_element_up(uint e) { return hud_element_up(hud_fresh(ui.frame, uist.w[ST_HUD]), e, uist.w[ST_VOTES + e], uist.w[ST_HOLD]); }

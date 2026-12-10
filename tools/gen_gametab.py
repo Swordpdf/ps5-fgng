@@ -19,8 +19,8 @@ the lookup tables, the texts, the code pieces and the three hooks, and the game'
 tab. A fourth hook (route NG_GT_IMAGE) is written apart from the rest, only with pause_image = 1 or 2: a jump at the
 game's texture lookup into the piece img_hook, which answers the pause menu's VI texture (struct ng_gametab_image,
 with the texture store's words and the VI's texture object as NG read them on the console). A fifth (route NG_GT_QUAD)
-goes in with it only with pause_image = 2 and pause_image_scale above 100 (debug builds): a jump at the game's quad
-maker into the piece qm_hook, which scales the quad of NG's image. The texts in the game's image are FGNG's own and the titles of the second tab's rows (games/<game>/graphics_titles.py:
+goes in with it only with pause_image = 2 and the scale armed (200 % in a release build, pause_image_scale above 100
+in the debug build): a jump at the game's quad maker into the piece qm_hook, which scales the quad of NG's image. The texts in the game's image are FGNG's own and the titles of the second tab's rows (games/<game>/graphics_titles.py:
 the game's PS5 text data has none for them); the text piece finds a key in one sorted key list by bisection. Pointers in the file are offsets from the game's base (the loader adds the base; in the menu block's pieces, the
 pointers listed as `mptrs` are offsets from the block's start, and the loader adds the block's address); pointers into the code, the
 code's rel32 fields to anything outside it and the hooks' rel32 are listed, because the loader puts the code where it

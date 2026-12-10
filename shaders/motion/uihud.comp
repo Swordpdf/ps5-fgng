@@ -10,7 +10,8 @@
 //      and the compass - its centre marker, a dark ring with a flat grey fill, in A or B -> ST_HUD
 //   1  the elements (money, status bars, vehicle popup, phone, notification): their still edges, as votes. Only
 //      where the game's mark cannot do their job (UI_BOXES): with 8-bit buffers it can, and the boxes showed as
-//      rectangles in fast pans
+//      rectangles in fast pans. ps5-mvfg runs it with 10-bit buffers; NG there with the setting hud_fix 4 (a trial
+//      until the console has run it), and then half 0 runs with 10-bit buffers too, for the holds
 //   2  the self-check of B's mask, one group: at the grid points where the opaque mask has UI, is the newer game
 //      frame marked UI (alpha 255) there, and do the layer's and the frame's brightness rise and fall together?
 //      core/ui.c reads the counts and sums and turns the masks on and off. With 10-bit buffers (UI_HDR) there is no
@@ -38,19 +39,8 @@ vec4 fetch(sampler2D s, ivec2 q)
 }
 float mx3(vec3 v) { return max(v.r, max(v.g, v.b)); }
 
-const uint HUD_ELEMENTS = 5u;
-const uint HUD_HOLD = 60u;      // frames an element stays up after its last vote (a damage flash changes every pixel)
-const uint HUD_GROUPS = 128u;   // half 1's work groups: core/ui.c dispatches HUD_GROUPS * 8 x 8 threads
-const ivec4 BOX_MONEY = ivec4(3330, 40, 3840, 345), BOX_BARS = ivec4(60, 45, 540, 215), BOX_POPUP = ivec4(60, 1515, 675, 1755),
-            BOX_PHONE = ivec4(2990, 1560, 3780, 2112), BOX_NOTIF = ivec4(3150, 760, 3800, 1060);
-
-// votes needed (the status bars are a thin bar: fewer)
-bool votes_up(uint e, uint nv, uint nh)
-{
-    if (e == 1u)
-        return nv >= 4u && nh >= 1u;
-    return nv >= 6u && nh >= 3u;
-}
+// the elements, their boxes, votes and holds, half 1's work groups: ng_hud.glsl (HUD_ELEMENTS, HUD_HOLD, HUD_GROUPS,
+// hud_box, hud_votes_up, ...)
 
 #if HALF == 0
 const ivec2 DIRS[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, 1), ivec2(0, -1));
@@ -77,11 +67,13 @@ void main()
 #if HALF == 0
     if (gl_GlobalInvocationID.x != 0u || gl_GlobalInvocationID.y != 0u)
         return;
+    // what the state words hold, by the game frame this half last ran in (ng_hud.glsl hud_carry): with 10-bit buffers
+    // it runs only while the element boxes are on (hud_fix 4, no exact masks), and the votes and holds left from the
+    // last time are old then; they start anew
+    const uint carry = hud_carry(ui.frame, uist.w[ST_HUD]);
     uint hold = 0u;
-    for (uint e = 0u; e < HUD_ELEMENTS; e++) {
-        const uint c = (uist.w[ST_HOLD] >> (6u * e)) & 63u, v = uist.w[ST_VOTES + e];
-        hold |= (votes_up(e, v & 0xffffu, v >> 16) ? HUD_HOLD : (c > 0u ? c - 1u : 0u)) << (6u * e);
-    }
+    for (uint e = 0u; e < HUD_ELEMENTS; e++)
+        hold |= hud_hold_bits(carry, e, uist.w[ST_VOTES + e], uist.w[ST_HOLD]);
     uist.w[ST_HOLD] = hold;
     for (uint e = 0u; e < HUD_ELEMENTS; e++)
         uist.w[ST_VOTES + e] = 0u;
@@ -89,14 +81,19 @@ void main()
         uist.w[ST_HUD] = (ui.frame << HUD_SHIFT) | HUD_MAP | HUD_COMPASS;
         return;
     }
-    // the minimap: its panel carries the mark (99.3 % of it at 255); the rim tests alone fired on textured ground
+    // the minimap: its panel carries the mark (99.3 % of it at 255); the rim tests alone fired on textured ground.
+    // With 10-bit buffers there is no mark (this half runs there only for the elements' holds, hud_fix 4): the 10-bit
+    // resolve holds the panel by its place in every frame (hdr.glsl), so the answer says up
     uint inside = 0u;
     for (int j = 0; j < 4; j++)
         for (int i = 0; i < 4; i++) {
             const ivec2 q = ivec2(150 + 140 * i, 1830 + 65 * j);
             inside += fetch(older, q).a >= UI_A && fetch(newer, q).a >= UI_A ? 1u : 0u;
         }
-    const bool map = inside >= 12u;
+    // hud_fix 2 (UI_MAP_HOLD): "up" held HUD_HOLD game frames after the last one the panel was seen in (ng_hud.glsl)
+    const uint left = hud_map_hold(ui.flags, inside >= 12u, uist.w[ST_MAP_HOLD], carry);
+    uist.w[ST_MAP_HOLD] = left;
+    const bool map = (ui.flags & UI_HDR) != 0u || left != 0u;
     const bool compass = compass_in(older) || compass_in(newer);
     uist.w[ST_HUD] = (ui.frame << HUD_SHIFT) | (map ? HUD_MAP : 0u) | (compass ? HUD_COMPASS : 0u);
 #elif HALF == 1
@@ -106,13 +103,14 @@ void main()
     // and one of them carries the mark in both frames: a still edge of the HUD (the scene has none while the camera
     // moves). The same edge under a screen-wide tint (a damage flash) counts too. A constant stride: the driver did
     // not give the shader its group count (a stride of 0 hung the GPU)
-    const ivec4 BOXES[5] = ivec4[5](BOX_MONEY, BOX_BARS, BOX_POPUP, BOX_PHONE, BOX_NOTIF);
+    // (the money's votes in its own, smaller box: hud_box, as ps5-mvfg's half 1; it is held in the larger one)
+    const bool ten = (ui.flags & UI_HDR) != 0u;
     const uint stride = HUD_GROUPS * 64u;
     uint i = gl_GlobalInvocationID.y * (HUD_GROUPS * 8u) + gl_GlobalInvocationID.x;
     uint base = 0u;
-    for (int e = 0; e < 5; e++) {
-        const ivec4 b = BOXES[e];
-        const uint nx = uint(max((b.z - b.x - 12 + 11) / 12, 0)), ny = uint(max((b.w - b.y - 12 + 9) / 10, 0));
+    for (uint e = 0u; e < HUD_ELEMENTS; e++) {
+        const ivec2 b = ivec2(hud_box(e, 0u, true), hud_box(e, 1u, true));
+        const uint nx = uint(hud_grid_x(e)), ny = uint(hud_grid_y(e));
         for (; i < base + nx * ny; i += stride) {
             const uint j = i - base;
             const ivec2 q0 = ivec2(b.x + 4 + 12 * int(j % nx), b.y + 4 + 10 * int(j / nx));
@@ -127,7 +125,7 @@ void main()
                 const vec3 c = abs(B0.rgb - B1.rgb), s = abs((A0.rgb - A1.rgb) - (B0.rgb - B1.rgb));
                 const bool still = d0 < 8.0 && mx3(abs(A1.rgb - B1.rgb)) < 8.0;
                 const bool tinted = mx3(s) < 10.0;
-                const bool mark = (A0.a >= UI_A && B0.a >= UI_A) || (A1.a >= UI_A && B1.a >= UI_A);
+                const bool mark = hud_vote_mark(ten, A0.a, B0.a, A1.a, B1.a);
                 if (mark && (still || tinted) && mx3(c) > 40.0) {
                     if (k == 0)
                         nv++;
@@ -136,7 +134,7 @@ void main()
                 }
             }
             if (nv != 0u || nh != 0u)
-                atomicAdd(uist.w[ST_VOTES + uint(e)], nv | (nh << 16));
+                atomicAdd(uist.w[ST_VOTES + e], nv | (nh << 16));
         }
         base += nx * ny;
     }

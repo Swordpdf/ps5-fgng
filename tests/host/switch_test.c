@@ -97,9 +97,9 @@ int main(void)
            ng_cfg_set(&cfg, "pause_image_style", 17, "2", 1) == -3 && cfg.pause_image_style == 1);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 75); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
+    EXPECT(ng_switch_count == 77); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
                                     * pause_image_step, pause_image_scale,
-                                    * lsfg_flow, lsfg_perf, pan_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
+                                    * lsfg_flow, lsfg_perf, pan_fix, same_place, hold_fix, hud_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
                                     * debugger_wait, menu_graphics, menu_graphics_all, limit_back, closefix_left, pace_grid,
                                     * rate_again, scope_cut, snap_once,
                                     * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep,
@@ -111,16 +111,19 @@ int main(void)
            cfg.pause_image_step == 2 && ng_cfg_set(&cfg, "pause_image", 11, "3", 1) == -3 &&
            ng_cfg_set(&cfg, "pause_image_step", 16, "3", 1) == -3 && cfg.pause_image_step == 2 &&
            ng_cfg_set(&cfg, "pause_image_step", 16, "4", 1) != 0 && cfg.pause_image_step == 2);
-    /* pause_image_scale: the quad of path D in percent, 100 (off) to 300, debug build only */
-    EXPECT(cfg.pause_image_scale == 100 && ng_cfg_set(&cfg, "pause_image_scale", 17, "300", 3) == 0 &&
+    /* pause_image_scale: the quad of path D in percent, 100 (off) to 300, debug build only; 200 by default, the size a
+     * release build always uses */
+    EXPECT(cfg.pause_image_scale == 200 && NG_DEF_pause_image_scale == 200 &&
+           ng_cfg_set(&cfg, "pause_image_scale", 17, "100", 3) == 0 && cfg.pause_image_scale == 100 &&
+           ng_cfg_set(&cfg, "pause_image_scale", 17, "300", 3) == 0 &&
            cfg.pause_image_scale == 300 && ng_cfg_set(&cfg, "pause_image_scale", 17, "99", 2) != 0 &&
            ng_cfg_set(&cfg, "pause_image_scale", 17, "301", 3) != 0 && cfg.pause_image_scale == 300);
     /* menu_page: where FGNG's rows go in the game's Settings menu, debug build only */
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 63); /* with hud, ui_masks, intro, intro_style, pause_mark, pause_image, pause_image_style, lsfg_flow,
-                                    * lsfg_perf, pan_fix,
+    EXPECT(ng_switch_count == 66); /* with hud, ui_masks, intro, intro_style, pause_mark, pause_image, pause_image_style, lsfg_flow,
+                                    * lsfg_perf, pan_fix, same_place, hold_fix, hud_fix,
                                     * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, closefix_left, pace_grid,
                                     * rate_again, scope_cut, snap_once, render,
                                     * pair_drop, live_taa,
@@ -129,6 +132,10 @@ int main(void)
     EXPECT(NG_DEF_live_taa == 0 && NG_DEF_live_render == 0 && NG_DEF_live_output == 0 && NG_DEF_lod_bias == 0 &&
            NG_DEF_live_keep == 0 && NG_DEF_haze_fix == 0 && ng_cfg_set(&cfg, "live_render", 11, "3", 1) == -3);
     EXPECT(ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == -1 && NG_SW(&cfg, menu_page) == 0); /* debug build only */
+    /* the pause image's quad: the constant 200 % whatever the struct or settings.txt hold */
+    cfg.pause_image_scale = 100;
+    EXPECT(NG_SW(&cfg, pause_image_scale) == 200 && ng_cfg_set(&cfg, "pause_image_scale", 17, "100", 3) == -1);
+    cfg.pause_image_scale = 200;
 #endif
     /* the console trials for scopes (core/scene.c): off by default in both builds, set in settings.txt */
     EXPECT(NG_DEF_scope_cut == 0 && NG_DEF_snap_once == 0 && ng_cfg_set(&cfg, "scope_cut", 9, "25", 2) == 0 &&
@@ -184,6 +191,18 @@ int main(void)
     EXPECT(ng_cfg_set(&cfg, "pan_fix", 7, "0", 1) == 0 && NG_SW(&cfg, pan_fix) == 0 &&
            ng_cfg_set(&cfg, "pan_fix", 7, "63", 2) == 0 && NG_SW(&cfg, pan_fix) == 63 &&
            ng_cfg_set(&cfg, "pan_fix", 7, "64", 2) == -3);
+    /* same_place and hold_fix: MOTION's rules where NG and ps5-mvfg differ, settable in every build for a console A/B.
+     * same_place 0 (the two same-place rules nowhere, as 1.0.0-beta1) to 2; hold_fix bits 1 and 2, both off (ps5-mvfg's
+     * main) */
+    EXPECT(NG_DEF_same_place == 0 && NG_DEF_hold_fix == 0);
+    EXPECT(ng_cfg_set(&cfg, "same_place", 10, "2", 1) == 0 && NG_SW(&cfg, same_place) == 2 &&
+           ng_cfg_set(&cfg, "same_place", 10, "3", 1) == -3 && NG_SW(&cfg, same_place) == 2 &&
+           ng_cfg_set(&cfg, "hold_fix", 8, "3", 1) == 0 && NG_SW(&cfg, hold_fix) == 3 &&
+           ng_cfg_set(&cfg, "hold_fix", 8, "4", 1) == -3 && NG_SW(&cfg, hold_fix) == 3);
+    /* hud_fix: MOTION's HUD trials (shaders/common/ng_hud.glsl), settable in every build, off by default, bits 1, 2, 4 */
+    EXPECT(NG_DEF_hud_fix == 0 && ng_cfg_set(&cfg, "hud_fix", 7, "7", 1) == 0 && NG_SW(&cfg, hud_fix) == 7 &&
+           ng_cfg_set(&cfg, "hud_fix", 7, "8", 1) == -3 && NG_SW(&cfg, hud_fix) == 7);
+    cfg.hud_fix = 0;
     EXPECT(ng_cfg_set(&cfg, "fsr3_cost", 9, "0", 1) == 0 && NG_SW(&cfg, fsr3_cost) == 0 &&
            ng_cfg_set(&cfg, "fsr3_cost", 9, "7", 1) == 0 && NG_SW(&cfg, fsr3_cost) == 7 &&
            ng_cfg_set(&cfg, "fsr3_cost", 9, "8", 1) == -3);

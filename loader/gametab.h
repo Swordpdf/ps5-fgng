@@ -38,9 +38,10 @@
  * one of the pause menu's icons in place of its VI mark. 2: the piece answers the VI with NG's own texture object, which
  * the tick builds in NG's menu block once the pause menu's dictionary is loaded and its VI texture is as NG read it on
  * the console (a check that fails on two ticks in a row refuses it, and the VI stays), and publishes it once NG's core
- * has flushed it out of the CPU's cache. With 2 and the DEBUG switch pause_image_scale above 100 a second hook, at the
- * game's quad maker, goes in with the first in the same write (IMG_MODE 3): the piece qm_hook scales the quad that shows
- * NG's image at each build. status.txt pause_image= says what it did and how often the piece answered, and with the
+ * has flushed it out of the CPU's cache. With 2 a second hook, at the game's quad maker, goes in with the first in the
+ * same write (IMG_MODE 3) where the game's code for it is as NG read it: the piece qm_hook scales the quad that shows
+ * NG's image at each build, to 200 % in a release build (in the debug build pause_image_scale, 200 by default, 100 =
+ * no second hook); where it is not, the mark shows at the VI's own size. status.txt pause_image= says what it did and how often the piece answered, and with the
  * scale pause_image_trace= what the two pieces saw
  */
 #ifndef NG_LOADER_GAMETAB_H

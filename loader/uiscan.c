@@ -399,11 +399,17 @@ int ng_ui_status(char *out, size_t cap, const struct ng_ui *u)
                     "ui_last_check=%u points in B's opaque mask, %u of them the game's UI mark; r %.3f\n"
                     "ui_frames=masks %u, UI motion %u; layers without room for their buffer %u\n"
                     "ui_tiles=with UI %u moving %u unsure %u list_full %u\n"
-                    "hud_check=%s\n",
+                    "hud_check=%s\n"
+                    "hud_frames=exact masks %u, HUD rules %u (by the check %u, hud 1 always %u, no layer in use %u, "
+                    "10-bit by the minimap's place %u), none (hud 2) %u; masks on but not both there %u, exact masks "
+                    "dropped %u times\n",
                     u->gen && (u->words[0] || u->words[1]) ? "found" : "not found", u->gen, u->used_gen, u->known,
                     u->scans, u->links, u->tables, u->want, u->words[0], u->words[1], u->words[2], u->words[3],
                     u->words[4], u->words[5], u->words[6], u->words[7], u->on ? "on" : "off", u->checks, u->agree,
                     u->few, u->disagree, u->confirmed, u->last_set, u->last_good, (double)u->last_r / 1000.0,
                     u->mask_frames, u->motion_frames, u->no_room, u->tiles[0], u->tiles[1], u->tiles[2], u->tiles[3],
-                    u->hud & 8 ? "none yet" : hud[u->hud & 3]);
+                    u->hud & 8 ? "none yet" : hud[u->hud & 3], u->hud_frames[0],
+                    u->hud_frames[2] + u->hud_frames[3] + u->hud_frames[4] + u->hud_frames[5], u->hud_frames[5],
+                    u->hud_frames[3], u->hud_frames[4], u->hud_frames[2], u->hud_frames[1], u->exact_gaps,
+                    u->exact_drops);
 }

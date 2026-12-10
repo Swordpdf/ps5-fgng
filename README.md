@@ -66,6 +66,12 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   not run) and NG's logo in the middle of the game's black screen at its start (until the game's own picture comes,
   2 s at least), as the pink outline or, with `intro_style=1`, as filled capitals with a sunset inside them (made at
   build time by `tools/gen_sunset.py`). It is drawn after the generator, never into a frame a generator reads.
+- **Pause menu logo** (`pause_image=2`, `settings.txt` only, off by default, read at the game's start): NG's mark FGNG
+  in the place of the game's VI on the pause menu's front page, from the first opening, twice the VI's size, as the
+  pink outline or, with `pause_image_style=1`, the sunset. The game's own texture and quad are changed at their source
+  (its texture lookup and its quad maker), each only where the game's code is as NG read it; when the checks for the
+  larger quad fail, the mark shows at the VI's size and the quad maker is not touched. `status.txt` `pause_image=`
+  says what NG did and why.
 - **Game patches** at the game's start, from the settings: PSSR scale and the PS5 graphics preset on a Pro
   (`upscaler`, `graphics`), lighter shadows (`shadows`), weather (`weather`), field of view (`fov`), the game's own FPS
   counter (`game_fps`), motion blur off (`no_blur`), skip intro (`skip_intro`), the close game fix, and on a base PS5
@@ -223,7 +229,7 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 | File | What |
 |---|---|
 | `settings.txt` | the settings, `name=value` per line (`docs/SWITCHES.md`). Written at the first run with each line at its default behind a `#` (so a later default reaches it) and a version line; a file of 1.0.0-beta1 (every line active) is brought to that form once (`settings_file=` in `status.txt`); edited by you and by the pause-menu rows. Read twice a second while a game runs |
-| `status.txt` | what NG found and does, written every 2 s: versions, game, state, memory, generators, HDR, patches, the pause-menu tab, sensors, `preset=`, `settings_file=`, `hitches=`, `heat=`, `report=`, each XML entry (`xml_<id>=` with its state, its name and its file), the reads and writes into the game (`game_writes=`, `game_access=`), the loader (`loader=`, `loader_start=`, `next_start=`, `debugger=`, `notifications=`) |
+| `status.txt` | what NG found and does, written every 2 s: versions, game, state, memory, generators, HDR, the game's UI layer and MOTION's HUD rules (`ui_masks=`, `hud_check=`, `hud_frames=`: which HUD rules the added frames ran by, and how often the exact masks dropped out), patches, the pause-menu tab, sensors, `preset=`, `settings_file=`, `hitches=`, `heat=`, `report=`, each XML entry (`xml_<id>=` with its state, its name and its file), the reads and writes into the game (`game_writes=`, `game_access=`), the loader (`loader=`, `loader_start=`, `next_start=`, `debugger=`, `notifications=`) |
 | `status-prev.txt` | `status.txt` of the game before (a status of no game, or of a start left alone, is not kept) |
 | `patches.txt` | each game patch and XML entry: applied, already in place, or refused and why |
 | `patches/*.xml` | your own XML patches (`xml_patches=1`; one entry on or off: `xml_<id>=` in `settings.txt`). VI-Patch's patches are built in: the settings `vi_*` (rows of the pause menu) or the older `patch_<id>=1` lines in `settings.txt` (`docs/PATCHES.md`) |

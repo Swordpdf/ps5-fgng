@@ -112,9 +112,10 @@ static struct {
     int img, img_mode, img_step, img2;
     uint32_t img_seen, img_answered;
     uint64_t img_obj, img_block;
-    /* the mark's look (pause_image_style) and the quad's scale in percent (pause_image_scale, 100 = off), both read at
-     * the game's start; the scale armed (IMG_MODE 3) or why not; qm_hook's count of scaled builds and the return
-     * address of the last request for the VI (IMG_FROM, a real address; 0 = none yet) */
+    /* the mark's look (pause_image_style) and the quad's scale in percent (200 in a release build, pause_image_scale in
+     * the debug build, 100 = off), both read at the game's start; the scale armed (IMG_MODE 3) or why not; qm_hook's
+     * count of scaled builds and the return address of the last request for the VI (IMG_FROM, a real address; 0 = none
+     * yet) */
     int img_style, img_scale, img_scaled_in;
     uint32_t img_scaled;
     uint64_t img_from;
@@ -187,20 +188,19 @@ enum { NG_I2_NONE, NG_I2_WAIT, NG_I2_FLUSH, NG_I2_READY, NG_I2_WITHDRAW, NG_I2_R
 #define NG_IMG_TEXELS_MAX 0x20000u
 
 /* NG's texels for the pause image, made at build time (tools/gen_pause_image.py, tools/bin2c.py): NG's mark FGNG on one
- * line, its top at texel row 33 (the VI's top), in two looks (pause_image_style: 0 the pink outline, the old mark's
- * texels byte for byte; 1 the sunset), both in every build; and in the debug build a test card (pause_image_step = 2) */
-extern const unsigned char ng_pause_pink_line_bin[], ng_pause_sunset_line_bin[];
-extern const unsigned ng_pause_pink_line_bin_len, ng_pause_sunset_line_bin_len;
+ * line in two looks (pause_image_style: 0 the pink outline, 1 the sunset), each twice in every build: laid out for path
+ * D's quad grown 2 times (the release's 200 %), its top at texel row 16 so that the grown quad shows it where the VI's
+ * top is and not over the menu's rows (work/reports/pause-v2/quad-size.md 3.1); and at the VI's own size, its top at
+ * texel row 33 (the VI's top; the pink one the old mark's texels byte for byte), for a quad the scale was refused for */
+extern const unsigned char ng_pause_pink_line_bin[], ng_pause_sunset_line_bin[], ng_pause_pink_x2_bin[],
+    ng_pause_sunset_x2_bin[];
+extern const unsigned ng_pause_pink_line_bin_len, ng_pause_sunset_line_bin_len, ng_pause_pink_x2_bin_len,
+    ng_pause_sunset_x2_bin_len;
 #ifdef NG_DEBUG_BUILD
-extern const unsigned char ng_pause_card_bin[];
-extern const unsigned ng_pause_card_bin_len;
-/* and for path D's quad grown 2 or 3 times (pause_image_scale): the same one-line mark in each look, its top at texel
- * row 33 / s (16, 11) so that the grown quad shows it where the VI's top is and not over the menu's rows
- * (work/reports/pause-v2/quad-size.md 3.1) */
-extern const unsigned char ng_pause_pink_x2_bin[], ng_pause_pink_x3_bin[], ng_pause_sunset_x2_bin[],
-    ng_pause_sunset_x3_bin[];
-extern const unsigned ng_pause_pink_x2_bin_len, ng_pause_pink_x3_bin_len, ng_pause_sunset_x2_bin_len,
-    ng_pause_sunset_x3_bin_len;
+/* and in the debug build a test card (pause_image_step = 2) and the mark laid out for a quad grown 3 times
+ * (pause_image_scale 250 and above), its top at texel row 11 */
+extern const unsigned char ng_pause_card_bin[], ng_pause_pink_x3_bin[], ng_pause_sunset_x3_bin[];
+extern const unsigned ng_pause_card_bin_len, ng_pause_pink_x3_bin_len, ng_pause_sunset_x3_bin_len;
 #endif
 
 /* NG's menu block: no rows past the image's, or the table has none; asked for at the launch, the blob's answer not
@@ -627,14 +627,23 @@ static void menu_launch(const struct ng_game *game, const struct ng_gametab *t)
     MB_WHY("waiting: asked for at the launch; the launch blob takes it at the game's first register call");
 }
 
-/* pause_image, pause_image_style, pause_image_step and pause_image_scale as read at the game's start; until the hook is
+/* the size of NG's quad in a release build, in percent: 200, the size the owner chose on the console (twice the VI's
+ * place). The debug build's pause_image_scale starts there too, for trials of other sizes */
+#define IMG_SCALE_RELEASE 200
+_Static_assert(NG_DEF_pause_image_scale == IMG_SCALE_RELEASE, "pause_image_scale's default is the release's size");
+
+/* pause_image, pause_image_style, pause_image_step and the quad's scale as read at the game's start; until the hook is
  * in, the line says why it is not */
 static void image_begin(const char *why)
 {
     S.img_mode = NG_SW(&S.cfg, pause_image);
     S.img_style = NG_SW(&S.cfg, pause_image_style);
     S.img_step = NG_SW(&S.cfg, pause_image_step);
+#ifdef NG_DEBUG_BUILD
     S.img_scale = NG_SW(&S.cfg, pause_image_scale);
+#else
+    S.img_scale = IMG_SCALE_RELEASE;
+#endif
     S.img = S.img_mode ? NG_IM_NOT_IN : NG_IM_OFF;
     IM_WHY("%s", why);
 }
@@ -1483,17 +1492,19 @@ static void graphics_step(const struct ng_gametab *t)
  * mark as it has always been, or the sunset). The piece keeps the return address of the last request for the VI
  * (IMG_FROM) and the line names the call it belongs to (the table's callers: which path of the game draws the VI).
  *
- * The scale (pause_image_scale above 100, debug builds): the quad NG's image is drawn on is built by the game's quad
- * maker, first right after path D's request and again each time the draw command's size-only form rebuilds it at the
- * element's own size, with no request for the texture (work/reports/pause-v2/quad-size-2.md). So the scale sits in a
- * second hook, at the quad maker's first byte (route NG_GT_QUAD, the piece qm_hook), written with the lookup's in the
- * same all-or-none write, after IMG_SCALE and IMG_MODE 3, only where path D's function, the quad maker, the resize
- * handler and the image maker's image class are as NG read them and the quad maker's first 6 bytes are the game's;
- * otherwise IMG_MODE is 2, no second hook, and the line says why. img_hook (mode 3) answers as with 2 and keeps path D's
- * fill style (IMG_FILL); qm_hook scales the width and height of a call with that fill and NG's image (the caller's own
- * copy, so each build once) by IMG_SCALE. Both pieces keep a trace for the line pause_image_trace=. The second hook is
- * taken out with the first at NG's stop. The picture is then, with pause_image_step 0, the one-line mark laid out for
- * the grown quad (for 2x or 3x, the nearest), whose top stays where the VI's is and which ends above the menu's rows. */
+ * The scale (200 % in a release build, the size the owner chose; in the debug build pause_image_scale, 200 by default,
+ * 100 = off): the quad NG's image is drawn on is built by the game's quad maker, first right after path D's request and
+ * again each time the draw command's size-only form rebuilds it at the element's own size, with no request for the
+ * texture (work/reports/pause-v2/quad-size-2.md). So the scale sits in a second hook, at the quad maker's first byte
+ * (route NG_GT_QUAD, the piece qm_hook), written with the lookup's in the same all-or-none write, after IMG_SCALE and
+ * IMG_MODE 3, only where path D's function, the quad maker, the resize handler and the image maker's image class are as
+ * NG read them and the quad maker's first 6 bytes are the game's; otherwise IMG_MODE is 2, no second hook, and the line
+ * says why. img_hook (mode 3) answers as with 2 and keeps path D's fill style (IMG_FILL); qm_hook scales the width and
+ * height of a call with that fill and NG's image (the caller's own copy, so each build once) by IMG_SCALE. Both pieces
+ * keep a trace for the line pause_image_trace=. The second hook is taken out with the first at NG's stop. The picture
+ * is then, with pause_image_step 0, the one-line mark laid out for the grown quad (2x; 3x only in the debug build, from
+ * 250 up), whose top stays where the VI's is and which ends above the menu's rows; with the scale refused, the mark at
+ * the VI's own size. */
 
 /* a hook's chunk of the pause image: route NG_GT_IMAGE (the texture lookup's) or NG_GT_QUAD (the quad maker's) */
 static const struct ng_gametab_chunk *hook_chunk(const struct ng_gametab *t, uint8_t route)
@@ -1569,10 +1580,11 @@ static uint32_t image_code_differs(const struct ng_gametab_check *k, unsigned n)
     return 0;
 }
 
-/* pause_image_scale above 100 with pause_image = 2: IMG_MODE 3 and the quad maker's hook only where path D's
- * function, the quad maker, the resize handler and the image maker's image class are as NG read them in the dump, and
- * the quad maker's first bytes are the game's (or NG's hook already); else IMG_MODE 2, no second hook, and the line
- * says why. 1 = armed */
+/* the scale with pause_image = 2 (200 % in a release build, pause_image_scale in the debug build; 100 there = off):
+ * IMG_MODE 3 and the quad maker's hook only where path D's function, the quad maker, the resize handler and the image
+ * maker's image class are as NG read them in the dump, and the quad maker's first bytes are the game's (or NG's hook
+ * already); else IMG_MODE 2, no second hook, the mark at the VI's own size, and the line says why. 1 = armed */
+#define SCALE_KEPT "the quad keeps the game's size, NG's mark the VI's (1x)"
 static int image_scale_ok(const struct ng_gametab *t, const uint8_t *qnow)
 {
     const struct ng_gametab_image *im = t->image;
@@ -1580,26 +1592,26 @@ static int image_scale_ok(const struct ng_gametab *t, const uint8_t *qnow)
     if (S.img_mode != 2 || S.img_scale <= 100)
         return 0;
     if (!im->quad || !im->quads || !im->quad_back || !q) {
-        snprintf(S.img_scale_why, sizeof S.img_scale_why, "pause_image_scale=%d refused: this game's table has no quad "
-                 "to scale; the quad keeps its size", S.img_scale);
+        snprintf(S.img_scale_why, sizeof S.img_scale_why, "NG's quad at %d %% refused: this game's table has no quad to "
+                 "scale; " SCALE_KEPT, S.img_scale);
         return 0;
     }
     const uint32_t at = image_code_differs(im->quad, im->quads);
     if (at) {
-        snprintf(S.img_scale_why, sizeof S.img_scale_why, "pause_image_scale=%d refused: the game's code at %#x is not "
-                 "as NG read it (path D's quad); the quad keeps its size", S.img_scale, at);
+        snprintf(S.img_scale_why, sizeof S.img_scale_why, "NG's quad at %d %% refused: the game's code at %#x is not as NG "
+                 "read it (path D's quad); " SCALE_KEPT, S.img_scale, at);
         return 0;
     }
     uint8_t site[16] = { 0 };
     if (S.io.rd(S.io.pid, S.io.base + q->at, site, q->bytes) != 0) {
-        snprintf(S.img_scale_why, sizeof S.img_scale_why, "pause_image_scale=%d refused: the %u bytes at %#x (the quad "
-                 "maker's first) cannot be read; the quad keeps its size", S.img_scale, q->bytes, q->at);
+        snprintf(S.img_scale_why, sizeof S.img_scale_why, "NG's quad at %d %% refused: the %u bytes at %#x (the quad "
+                 "maker's first) cannot be read; " SCALE_KEPT, S.img_scale, q->bytes, q->at);
         return 0;
     }
     if (memcmp(site, q->was, q->bytes) && memcmp(site, qnow, q->bytes)) {
-        snprintf(S.img_scale_why, sizeof S.img_scale_why, "pause_image_scale=%d refused: the %u bytes at %#x (the quad "
-                 "maker's first) are not the game's (another mod, or another version of the game); the quad keeps its "
-                 "size", S.img_scale, q->bytes, q->at);
+        snprintf(S.img_scale_why, sizeof S.img_scale_why, "NG's quad at %d %% refused: the %u bytes at %#x (the quad "
+                 "maker's first) are not the game's (another mod, or another version of the game); " SCALE_KEPT,
+                 S.img_scale, q->bytes, q->at);
         return 0;
     }
     return 1;
@@ -1907,15 +1919,18 @@ static int image_check(const struct ng_gametab *t, uint64_t *live_at, uint64_t *
 static void image_publish(const struct ng_gametab *t);
 static void image_withdraw(const struct ng_gametab *t);
 
-/* the debug build's one-line mark for a grown quad: 2 or 3 (the picture laid out for that scale, the nearest to
- * pause_image_scale), only with the scale armed (IMG_MODE 3) and pause_image_step 0; else 0 */
+/* the one-line mark for a grown quad: 2 (the release's 200 %) or, in the debug build from pause_image_scale 250 up, 3
+ * (the picture laid out for the nearest scale), only with the scale armed (IMG_MODE 3) and pause_image_step 0; else 0,
+ * the mark at the VI's own size */
 static int image_line_for(void)
 {
+    if (!S.img_scaled_in || S.img_step != 0)
+        return 0;
 #ifdef NG_DEBUG_BUILD
-    if (S.img_scaled_in && S.img_step == 0)
-        return S.img_scale < 250 ? 2 : 3;
+    if (S.img_scale >= 250)
+        return 3;
 #endif
-    return 0;
+    return 2;
 }
 
 /* the picture NG's texels show, for the line */
@@ -1936,24 +1951,25 @@ static const char *image_picture(void)
     return said;
 }
 
-/* NG's texels for the mark (pause_image_style) or, in the debug build, the test card (pause_image_step 2) or the
- * one-line mark laid out for the grown quad (pause_image_scale armed) */
+/* NG's texels for the mark in its look (pause_image_style): laid out for the grown quad when the scale is armed, else
+ * at the VI's own size; in the debug build also the test card (pause_image_step 2) or the mark for 3x */
 static void image_source(const unsigned char **src, unsigned *len)
 {
-    if (S.img_style)
+    const int s = image_line_for();
+    if (s == 2 && S.img_style)
+        *src = ng_pause_sunset_x2_bin, *len = ng_pause_sunset_x2_bin_len;
+    else if (s == 2)
+        *src = ng_pause_pink_x2_bin, *len = ng_pause_pink_x2_bin_len;
+    else if (S.img_style)
         *src = ng_pause_sunset_line_bin, *len = ng_pause_sunset_line_bin_len;
     else
         *src = ng_pause_pink_line_bin, *len = ng_pause_pink_line_bin_len;
 #ifdef NG_DEBUG_BUILD
     if (S.img_step == 2)
         *src = ng_pause_card_bin, *len = ng_pause_card_bin_len;
-    const int s = image_line_for();
-    if (s && S.img_style)
-        *src = s == 2 ? ng_pause_sunset_x2_bin : ng_pause_sunset_x3_bin,
-        *len = s == 2 ? ng_pause_sunset_x2_bin_len : ng_pause_sunset_x3_bin_len;
-    else if (s)
-        *src = s == 2 ? ng_pause_pink_x2_bin : ng_pause_pink_x3_bin,
-        *len = s == 2 ? ng_pause_pink_x2_bin_len : ng_pause_pink_x3_bin_len;
+    else if (s == 3)
+        *src = S.img_style ? ng_pause_sunset_x3_bin : ng_pause_pink_x3_bin,
+        *len = S.img_style ? ng_pause_sunset_x3_bin_len : ng_pause_pink_x3_bin_len;
 #endif
 }
 
@@ -2295,8 +2311,8 @@ static void image_from_text(const struct ng_gametab_image *im, char *out, size_t
     if (n >= cap)
         return;
     if (S.img_scaled_in)
-        snprintf(out + n, cap - n, "; NG's quad scaled to %d %% (pause_image_scale) at the quad maker: %u build%s", S.img_scale,
-                 S.img_scaled, S.img_scaled == 1 ? "" : "s");
+        snprintf(out + n, cap - n, "; NG's quad scaled to %d %% at the quad maker: %u build%s", S.img_scale, S.img_scaled,
+                 S.img_scaled == 1 ? "" : "s");
     else if (S.img_scale_why[0])
         snprintf(out + n, cap - n, "; %s", S.img_scale_why);
 }

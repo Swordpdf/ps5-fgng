@@ -1,0 +1,372 @@
+/* hud_test.c - MOTION's HUD decisions (shaders/common/ng_hud.glsl), the same text the resolve and the HUD check compile.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ *   hud_test <core/ui.c> <resolve.comp> <hdr.glsl> <uihud.comp> <uiexact.glsl>
+ *
+ * ng_hud.glsl is written so that it is valid C as well as GLSL: its integer and scalar logic runs here as the shaders
+ * run it. Two parts:
+ *   - the shaders' text: they call the helpers at the places they decide (a shader that keeps its own copy of a rule
+ *     fails here), and core/ui.c's flags and HUD_GROUPS equal ng_hud.glsl's. On g-base the shaders call none of them;
+ *   - the helpers' answers, for each rule ported from ps5-mvfg (Sword's mvfg.comp at fbf7729 / 7c0eac3) with his
+ *     constants, and for what must stay as it was at the default (the answer of g-base is written next to each case).
+ * Not here: the picture rules themselves (what a held pixel looks like); those need the console.
+ */
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* GLSL's names in C: uint, and float(x) as a conversion (after the standard headers) */
+typedef uint32_t uint;
+#define float(x) ((float)(x))
+#include "../../shaders/common/ng_hud.glsl"
+
+static int fails;
+#define EXPECT(c) \
+    do { \
+        if (!(c)) { \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); \
+            fails++; \
+        } \
+    } while (0)
+
+/* a file's text (at most 256 KiB) */
+static char *read_text(const char *path)
+{
+    static char texts[5][262144];
+    static int used;
+    char *t = texts[used++ % 5];
+    FILE *f = fopen(path, "rb");
+    const size_t n = f ? fread(t, 1, sizeof texts[0] - 1, f) : 0;
+    if (f)
+        fclose(f);
+    t[n] = 0;
+    if (n < 1000)
+        printf("FAIL %s: not read\n", path), fails++;
+    return t;
+}
+
+/* the text must hold `call` (the shader decides by the helper there) */
+static const char *must_call(const char *text, const char *file, const char *call)
+{
+    const char *at = strstr(text, call);
+    if (!at)
+        printf("FAIL %s does not call %s\n", file, call), fails++;
+    return at;
+}
+
+/* the HUD check's half 0 in C, the helpers called in uihud.comp's order (the carry read before ST_HUD is written; the
+ * text check below holds uihud.comp to that order). w = its state words; seen = the minimap's panel in both frames */
+static void half0(uint *w, uint frame, uint flags, bool seen)
+{
+    const uint carry = hud_carry(frame, w[0]);
+    uint hold = 0u;
+    for (uint e = 0u; e < HUD_ELEMENTS; e++)
+        hold |= hud_hold_bits(carry, e, w[1 + e], w[6]);
+    w[6] = hold;
+    for (uint e = 0u; e < HUD_ELEMENTS; e++)
+        w[1 + e] = 0u;
+    const uint left = hud_map_hold(flags, seen, w[17], carry);
+    w[17] = left;
+    w[0] = (frame << HUD_SHIFT) | ((flags & UI_HDR) != 0u || left != 0u ? HUD_MAP : 0u);
+}
+
+/* core/ui.c's #define of a flag, read from its text: they must equal ng_hud.glsl's */
+static long define_of(const char *text, const char *name)
+{
+    char key[64];
+    snprintf(key, sizeof key, "#define %s ", name);
+    const char *at = strstr(text, key);
+    return at ? strtol(at + strlen(key), NULL, 0) : -1;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 6) {
+        printf("FAIL usage: hud_test <core/ui.c> <resolve.comp> <hdr.glsl> <uihud.comp> <uiexact.glsl>\n");
+        return 1;
+    }
+    /* --- the flags and HUD_GROUPS: core/ui.c writes and dispatches, the shaders read them --- */
+    {
+        const char *text = read_text(argv[1]);
+        static const struct { const char *name; uint value; } flag[] = {
+            { "UI_MASKS", UI_MASKS }, { "UI_EXACT", UI_EXACT }, { "UI_MOTION", UI_MOTION }, { "UI_TINT", UI_TINT },
+            { "UI_HUD", UI_HUD }, { "UI_ALWAYS", UI_ALWAYS }, { "UI_BOXES", UI_BOXES }, { "UI_MARKS_ONLY", UI_MARKS_ONLY },
+            { "UI_HDR", UI_HDR }, { "UI_MAP_HOLD", UI_MAP_HOLD }, { "UI_SAME_OPEN", UI_SAME_OPEN },
+            { "HUD_GROUPS", HUD_GROUPS },
+        };
+        for (unsigned i = 0; i < sizeof flag / sizeof flag[0]; i++) {
+            const long v = define_of(text, flag[i].name);
+            if (v != (long)flag[i].value)
+                printf("FAIL core/ui.c %s = %ld, ng_hud.glsl %u\n", flag[i].name, v, flag[i].value), fails++;
+        }
+        /* half 1 dispatched as HUD_GROUPS groups of 8 x 8 */
+        must_call(text, argv[1], "(struct ui_pass){ UI_HUD1, HUD_GROUPS * 8u, 8 }");
+    }
+    /* all flags distinct bits */
+    {
+        const uint all[] = { UI_MASKS, UI_EXACT, UI_MOTION, UI_TINT, UI_HUD, UI_ALWAYS, UI_BOXES, UI_MARKS_ONLY, UI_HDR,
+                             UI_MAP_HOLD, UI_SAME_OPEN };
+        uint seen = 0;
+        for (unsigned i = 0; i < sizeof all / sizeof all[0]; i++) {
+            EXPECT(all[i] && (all[i] & (all[i] - 1u)) == 0u && !(seen & all[i]));
+            seen |= all[i];
+        }
+    }
+
+    /* --- the shaders decide by these helpers (g-base: none of them is called; a copy of a rule kept in a shader would
+     * not be tested here) --- */
+    {
+        const char *res = read_text(argv[2]), *hdr = read_text(argv[3]), *hud = read_text(argv[4]), *exa = read_text(argv[5]);
+        must_call(res, argv[2], "hud_map_rules(ui.flags, ui_hud())");
+        must_call(res, argv[2], "hud_same_rules((ng.flags & FLAG_SAME) != 0u, ui.flags, NG_HDR != 0)");
+        must_call(res, argv[2], "hdr_elements_up()");
+        must_call(res, argv[2], "hdr_in_up_box(qA, size, boxesUp)");
+        must_call(res, argv[2], "hdr_in_up_box(qB, size, boxesUp)");
+        must_call(res, argv[2], "hdr_hold(p, c, m, t, size, K, nr, cA, cB, du, boxesUp, o)");
+        /* both same-place rules (2 and 4) ask `same` */
+        const char *r2 = must_call(res, argv[2], "if (du < 3.0 && moving && !passing && same)");
+        must_call(r2 ? r2 : res, argv[2], "du < 0.25 * dw && du < 24.0 && dw > 48.0 && same)");
+        must_call(hdr, argv[3], "ui_element_up(e)");
+        must_call(hdr, argv[3], "hud_in_box_at(q.x, q.y, size.x, size.y, e)");
+        must_call(hdr, argv[3], "hud_box_own(du, mx3(ad3(nr, other)), mx3(ad3(cA, cB)))");
+        must_call(hdr, argv[3], "ivec2(hud_box_beside_x(k), hud_box_beside_y(k))");
+        must_call(hdr, argv[3], "hud_box_still_beside(mx3(ad3(px(older, q), px(newer, q))))");
+        const char *carry = must_call(hud, argv[4], "const uint carry = hud_carry(ui.frame, uist.w[ST_HUD]);");
+        must_call(hud, argv[4], "hud_hold_bits(carry, e, uist.w[ST_VOTES + e], uist.w[ST_HOLD])");
+        must_call(hud, argv[4], "hud_map_hold(ui.flags, inside >= 12u, uist.w[ST_MAP_HOLD], carry)");
+        must_call(hud, argv[4], "hud_vote_mark(ten, A0.a, B0.a, A1.a, B1.a)");
+        must_call(hud, argv[4], "hud_box(e, 0u, true), hud_box(e, 1u, true)");
+        must_call(hud, argv[4], "uint(hud_grid_x(e)), ny = uint(hud_grid_y(e))");
+        must_call(hud, argv[4], "const uint stride = HUD_GROUPS * 64u;");
+        /* the carry is read before half 0 writes the frame into ST_HUD; HUD_GROUPS only in ng_hud.glsl */
+        const char *write = strstr(hud, "uist.w[ST_HUD] = (ui.frame << HUD_SHIFT)");
+        EXPECT(carry && write && carry < write);
+        EXPECT(!strstr(hud, "const uint HUD_GROUPS") && !strstr(hud, "BOX_MONEY") && !strstr(hdr, "ivec2(q * vec2(3840.0"));
+        must_call(exa, argv[5], "hud_answer(ui.flags, ui.frame, uist.w[ST_HUD])");
+        must_call(exa, argv[5], "hud_element_up(hud_fresh(ui.frame, uist.w[ST_HUD]), e, uist.w[ST_VOTES + e], uist.w[ST_HOLD])");
+    }
+
+    /* --- the check's answer: this frame's or the one before's, hud 1 always (ps5-mvfg r14) --- */
+    {
+        const uint word = (100u << HUD_SHIFT) | HUD_MAP;
+        EXPECT(hud_answer(UI_HUD, 100u, word) == HUD_MAP && hud_answer(UI_HUD, 101u, word) == HUD_MAP);
+        EXPECT(hud_answer(UI_HUD, 102u, word) == 0u && hud_answer(UI_HUD, 99u, word) == 0u);
+        EXPECT(hud_answer(UI_HUD | UI_ALWAYS, 5000u, 0u) == (HUD_MAP | HUD_COMPASS));
+        /* the frame number wraps in the 27 bits the word keeps */
+        EXPECT(hud_answer(UI_HUD, HUD_SEQ + 1u, (HUD_SEQ << HUD_SHIFT) | HUD_COMPASS) == HUD_COMPASS);
+        EXPECT(hud_fresh(101u, word) && !hud_fresh(103u, word));
+    }
+
+    /* --- the minimap's rules (8-bit resolve) --- */
+    {
+        const uint layer = UI_HUD, none = UI_HUD | UI_MARKS_ONLY;
+        /* PORT (ps5-mvfg map_up = fresh && HUD_MAP, beta1 image-quality D3): no layer in use, the check says up: his
+         * minimap rules (panel as a source, rules 10 / 13 / 14) run. g-base: MAP_ON alone (the rings by place) */
+        EXPECT(hud_map_rules(none, HUD_MAP) == (MAP_UP | MAP_ON));
+        /* as g-base: no layer and the check does not see it: the rings by place (NG's own), not his 10 / 13 / 14 */
+        EXPECT(hud_map_rules(none, 0u) == MAP_ON);
+        /* as g-base: a layer in use, by the check alone, as ps5-mvfg */
+        EXPECT(hud_map_rules(layer, HUD_MAP) == (MAP_UP | MAP_ON) && hud_map_rules(layer, HUD_COMPASS) == 0u);
+        /* as g-base: the exact masks or hud 2: no minimap rule at all (his hm without bit 0) */
+        EXPECT(hud_map_rules(layer | UI_EXACT, HUD_MAP) == 0u && hud_map_rules(none | UI_EXACT, HUD_MAP) == 0u);
+        EXPECT(hud_map_rules(UI_MARKS_ONLY, HUD_MAP) == 0u && hud_map_rules(0u, HUD_MAP | HUD_COMPASS) == 0u);
+        /* hud 1 through the answer */
+        EXPECT(hud_map_rules(none | UI_ALWAYS, hud_answer(none | UI_ALWAYS, 7u, 0u)) == (MAP_UP | MAP_ON));
+    }
+
+    /* --- ps5-mvfg's same-place rules (his 4 and 6): off at the default as in g-base, hud_fix 1 his nostillmean --- */
+    {
+        /* as g-base: without hud_fix 1 and same_place, nowhere: 8-bit and 10-bit, every HUD setting, masks or not */
+        static const uint cases[] = { 0u, UI_HUD, UI_HUD | UI_ALWAYS, UI_HUD | UI_MARKS_ONLY, UI_HUD | UI_MASKS,
+                                      UI_HUD | UI_MASKS | UI_EXACT, UI_EXACT, UI_HUD | UI_BOXES | UI_HDR, UI_MAP_HOLD };
+        for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++)
+            EXPECT(!hud_same_rules(false, cases[i], false) && !hud_same_rules(false, cases[i], true));
+        const uint o = UI_SAME_OPEN;
+        /* PORT (hud_fix 1): 10-bit buffers without the exact masks: the UI is not known (no mark), the rules run */
+        EXPECT(hud_same_rules(false, o | UI_HUD, true) && hud_same_rules(false, o | UI_HUD | UI_ALWAYS, true));
+        EXPECT(hud_same_rules(false, o | UI_HUD | UI_MASKS, true)); /* both masks there, the self-check not agreeing */
+        /* PORT (hud_fix 1): hud 2 (his nohudmask: marks false), 8-bit and 10-bit */
+        EXPECT(hud_same_rules(false, o, false) && hud_same_rules(false, o, true));
+        /* hud_fix 1, the UI known: the exact masks, or the 8-bit mark with the HUD rules on: not run (his uiKnown) */
+        EXPECT(!hud_same_rules(false, o | UI_HUD | UI_MASKS | UI_EXACT, true) && !hud_same_rules(false, o | UI_EXACT, false));
+        EXPECT(!hud_same_rules(false, o | UI_HUD, false) && !hud_same_rules(false, o | UI_HUD | UI_MARKS_ONLY, false));
+        /* as g-base: same_place (debug build) runs them everywhere */
+        EXPECT(hud_same_rules(true, UI_HUD | UI_EXACT, false) && hud_same_rules(true, UI_HUD, false) && hud_same_rules(true, 0u, true));
+    }
+
+    /* --- the check's state between its runs (hud_carry) --- */
+    {
+        const uint w = 500u << HUD_SHIFT;
+        EXPECT(hud_carry(501u, w) == CARRY_NEXT && hud_carry(500u, w) == CARRY_SAME);
+        EXPECT(hud_carry(502u, w) == CARRY_NONE && hud_carry(499u, w) == CARRY_NONE && hud_carry(100000u, w) == CARRY_NONE);
+        EXPECT(hud_carry(0u, HUD_SEQ << HUD_SHIFT) == CARRY_NEXT); /* across the 27 bits' wrap */
+    }
+
+    /* --- the check's minimap answer held (hud_fix 2, NG's own; as ps5-mvfg's element hold: HUD_HOLD frames after) --- */
+    {
+        uint st[32] = { 0 };
+        const uint f = UI_HUD | UI_MAP_HOLD;
+        half0(st, 100u, f, true);
+        int up = 0;
+        uint frame = 101u;
+        for (; frame < 300u; frame++) {
+            half0(st, frame, f, false);
+            if (!(st[0] & HUD_MAP))
+                break;
+            up++;
+        }
+        /* up in the frame it was seen in and HUD_HOLD game frames after it (g-base had no hold: 0 after) */
+        EXPECT(up == (int)HUD_HOLD && frame == 100u + HUD_HOLD + 1u);
+        /* two added frames per game frame: still HUD_HOLD game frames, not runs */
+        memset(st, 0, sizeof st);
+        half0(st, 100u, f, true), half0(st, 100u, f, false);
+        up = 0;
+        for (frame = 101u; frame < 300u; frame++) {
+            half0(st, frame, f, false);
+            const bool a = (st[0] & HUD_MAP) != 0u;
+            half0(st, frame, f, false);
+            EXPECT(a == ((st[0] & HUD_MAP) != 0u));
+            if (!a)
+                break;
+            up++;
+        }
+        EXPECT(up == (int)HUD_HOLD);
+        /* one frame missed in between: still up */
+        memset(st, 0, sizeof st);
+        half0(st, 100u, f, true), half0(st, 101u, f, false), half0(st, 102u, f, true), half0(st, 103u, f, false);
+        EXPECT((st[0] & HUD_MAP) && st[17] == HUD_HOLD);
+        /* the check not run for a while (a game frame with no added frame): the hold is not carried over the gap */
+        memset(st, 0, sizeof st);
+        half0(st, 100u, f, true), half0(st, 103u, f, false);
+        EXPECT(!(st[0] & HUD_MAP) && st[17] == 0u);
+        /* as g-base: hud_fix 2 off: the answer is the check's own, frame by frame */
+        memset(st, 0, sizeof st);
+        half0(st, 100u, UI_HUD, true);
+        EXPECT(st[0] & HUD_MAP);
+        half0(st, 101u, UI_HUD, false);
+        EXPECT(!(st[0] & HUD_MAP) && st[17] == 0u);
+        EXPECT(hud_map_hold(0u, false, HUD_HOLD, CARRY_NEXT) == 0u && hud_map_hold(0u, true, 0u, CARRY_NONE) != 0u);
+    }
+
+    /* --- the element boxes (hud_fix 4 with 10-bit buffers): ps5-mvfg's places and numbers --- */
+    {
+        /* held in (mvfg.comp BOX_MONEY .. BOX_NOTIF), x0 y0 x1 y1 */
+        static const int held[5][4] = { { 3330, 40, 3840, 345 }, { 60, 45, 540, 215 }, { 60, 1515, 675, 1755 },
+                                         { 2990, 1560, 3780, 2112 }, { 3150, 760, 3800, 1060 } };
+        /* votes counted in (his pass 7 half 1: the money's own smaller box) */
+        static const int votes[5][4] = { { 3495, 48, 3785, 205 }, { 60, 45, 540, 215 }, { 60, 1515, 675, 1755 },
+                                          { 2990, 1560, 3780, 2112 }, { 3150, 760, 3800, 1060 } };
+        for (uint e = 0; e < HUD_ELEMENTS; e++)
+            for (uint i = 0; i < 4; i++) {
+                EXPECT(hud_box(e, i, false) == held[e][i]);
+                EXPECT(hud_box(e, i, true) == votes[e][i]);
+            }
+        /* PORT: g-base's half 1 counted the money's votes in the held box (3330..3840 x 40..345): 42 x 30 points. His
+         * grid: 24 x 15 */
+        EXPECT(hud_grid_x(0u) == 24 && hud_grid_y(0u) == 15);
+        EXPECT(hud_grid_x(1u) == 39 && hud_grid_y(1u) == 16);
+        int points = 0;
+        for (uint e = 0; e < HUD_ELEMENTS; e++)
+            points += hud_grid_x(e) * hud_grid_y(e);
+        /* the dispatch (HUD_GROUPS groups of 8 x 8, core/ui.c): one point each, no stride loop needed */
+        EXPECT(HUD_GROUPS == 128u && points == 7233 && points <= (int)(HUD_GROUPS * 64u));
+        EXPECT(hud_in_box(3330, 40, 0u) && !hud_in_box(3329, 40, 0u) && !hud_in_box(3840, 100, 0u) && !hud_in_box(3500, 345, 0u));
+        EXPECT(hud_in_box(60, 1754, 2u) && !hud_in_box(60, 1755, 2u));
+        /* a shown position scaled to the boxes' 3840 x 2160 (NG's: his output is 4K, he compares it as it is) */
+        EXPECT(hud_in_box_at(3330.0f, 40.0f, 3840.0f, 2160.0f, 0u) && !hud_in_box_at(3329.9f, 40.0f, 3840.0f, 2160.0f, 0u));
+        EXPECT(hud_in_box_at(1665.0f, 20.0f, 1920.0f, 1080.0f, 0u) && !hud_in_box_at(1664.9f, 20.0f, 1920.0f, 1080.0f, 0u));
+        EXPECT(!hud_in_box_at(1665.0f, 19.9f, 1920.0f, 1080.0f, 0u) && hud_in_box_at(1919.9f, 172.4f, 1920.0f, 1080.0f, 0u));
+        EXPECT(!hud_in_box_at(1920.0f, 100.0f, 1920.0f, 1080.0f, 0u) && !hud_in_box_at(1700.0f, 172.5f, 1920.0f, 1080.0f, 0u));
+        EXPECT(hud_in_box_at(2220.0f, 26.7f, 2560.0f, 1440.0f, 0u) && hud_in_box_at(30.0f, 800.0f, 1920.0f, 1080.0f, 2u));
+        /* the same answer as the integer box test after truncating (g-base's ivec2(q * 4K / size)), for x, y >= 0 */
+        {
+            static const float sizes[3][2] = { { 1920.0f, 1080.0f }, { 2560.0f, 1440.0f }, { 3840.0f, 2160.0f } };
+            int differ = 0;
+            for (int z = 0; z < 3; z++)
+                for (float y = 0.0f; y < sizes[z][1]; y += 0.5f)
+                    for (float x = 0.0f; x < sizes[z][0]; x += 7.25f)
+                        for (uint e = 0; e < HUD_ELEMENTS; e++)
+                            differ += hud_in_box_at(x, y, sizes[z][0], sizes[z][1], e) !=
+                                      hud_in_box((int)(x * 3840.0f / sizes[z][0]), (int)(y * 2160.0f / sizes[z][1]), e);
+            EXPECT(differ == 0);
+        }
+        /* PORT: with 10-bit buffers any still edge votes (no mark there); with 8-bit ones the mark in both frames */
+        EXPECT(hud_vote_mark(true, 3.0f, 3.0f, 3.0f, 3.0f) && !hud_vote_mark(false, 255.0f, 170.0f, 85.0f, 255.0f));
+        EXPECT(hud_vote_mark(false, 255.0f, 215.0f, 0.0f, 0.0f) && hud_vote_mark(false, 0.0f, 0.0f, 215.0f, 250.0f));
+        /* votes needed: 6 along and 3 across, the bars 4 and 1 */
+        EXPECT(hud_votes_up(0u, 6u, 3u) && !hud_votes_up(0u, 5u, 3u) && !hud_votes_up(0u, 6u, 2u));
+        EXPECT(hud_votes_up(1u, 4u, 1u) && !hud_votes_up(1u, 3u, 9u) && !hud_votes_up(1u, 9u, 0u));
+        /* the hold: HUD_HOLD after a frame with votes, then one less each frame */
+        const uint v_up = 6u | 3u << 16;
+        uint holds = hud_hold_next(0u, v_up, 0u);
+        EXPECT(holds == HUD_HOLD);
+        holds = hud_hold_next(0u, 0u, holds) | hud_hold_next(1u, 4u | 1u << 16, 0u) << 6;
+        EXPECT((holds & 63u) == HUD_HOLD - 1u && (holds >> 6 & 63u) == HUD_HOLD);
+        EXPECT(hud_element_up(true, 0u, 0u, holds) && hud_element_up(true, 1u, 0u, holds) && !hud_element_up(true, 2u, 0u, holds));
+        EXPECT(hud_element_up(true, 2u, v_up, holds) && !hud_element_up(false, 0u, v_up, holds));
+        EXPECT(HUD_HOLD < 64u); /* six bits each */
+
+        /* half 0 over game frames: votes of frame 10 (as half 1 adds them) hold the money up through frame 70 */
+        uint st[32] = { 0 };
+        const uint f = UI_HUD | UI_HDR | UI_BOXES;
+        for (uint fr = 1u; fr <= 10u; fr++)
+            half0(st, fr, f, false);
+        st[1] = v_up;
+        int up = 0;
+        for (uint fr = 11u; fr < 200u; fr++) {
+            half0(st, fr, f, false);
+            up += hud_element_up(hud_fresh(fr, st[0]), 0u, st[1], st[6]);
+        }
+        EXPECT(up == (int)HUD_HOLD);
+        /* two added frames per game frame (half 0 twice, half 1 adds the same votes twice): the same game frames */
+        memset(st, 0, sizeof st);
+        half0(st, 10u, f, false);
+        st[1] = v_up;
+        half0(st, 10u, f, false);
+        st[1] = v_up;
+        up = 0;
+        for (uint fr = 11u; fr < 200u; fr++) {
+            half0(st, fr, f, false);
+            const bool a = hud_element_up(hud_fresh(fr, st[0]), 0u, st[1], st[6]);
+            half0(st, fr, f, false);
+            EXPECT(a == hud_element_up(hud_fresh(fr, st[0]), 0u, st[1], st[6]));
+            up += a;
+        }
+        EXPECT(up == (int)HUD_HOLD);
+        /* PORT of the reviewer's case: hud_fix 4, then the boxes off for minutes (the exact masks in use, or hud_fix 0:
+         * half 0 does not run, the words keep votes that say up), then on again: the old votes and holds do not count.
+         * g-base's step (hud_hold_next on the words as found) gave the money HUD_HOLD frames up from votes 5 min old */
+        memset(st, 0, sizeof st);
+        half0(st, 10u, f, false);
+        st[1] = v_up, st[2] = 4u | 1u << 16;
+        half0(st, 11u, f, false); /* holds from frame 10's votes */
+        st[1] = v_up;             /* frame 11's half 1 votes again, then the boxes go off */
+        EXPECT((st[6] & 63u) == HUD_HOLD);
+        EXPECT(hud_hold_next(0u, st[1], st[6]) == HUD_HOLD); /* what g-base's half 0 would build from them */
+        half0(st, 18011u, f, false);
+        EXPECT(st[6] == 0u && st[1] == 0u);
+        for (uint e = 0; e < HUD_ELEMENTS; e++)
+            EXPECT(!hud_element_up(hud_fresh(18011u, st[0]), e, st[1 + e], st[6]));
+    }
+
+    /* --- ps5-mvfg's rule 12 in an element's box that is up (his build 24), his numbers --- */
+    {
+        /* the HUD's own pixel: the same in A and B (du < 3), or unexplained by the motion (> 40), or its samples disagree (> 40) */
+        EXPECT(hud_box_own(2.9f, 0.0f, 0.0f) && !hud_box_own(3.0f, 0.0f, 0.0f));
+        EXPECT(hud_box_own(3.0f, 40.5f, 0.0f) && !hud_box_own(3.0f, 40.0f, 0.0f));
+        EXPECT(hud_box_own(3.0f, 0.0f, 40.5f) && !hud_box_own(3.0f, 40.0f, 40.0f));
+        /* or one 2 px beside it, right, left, below, above, the same in both game frames (< 3) */
+        EXPECT(hud_box_beside_x(0) == 2 && hud_box_beside_y(0) == 0 && hud_box_beside_x(1) == -2 && hud_box_beside_y(1) == 0);
+        EXPECT(hud_box_beside_x(2) == 0 && hud_box_beside_y(2) == 2 && hud_box_beside_x(3) == 0 && hud_box_beside_y(3) == -2);
+        EXPECT(hud_box_still_beside(2.9f) && !hud_box_still_beside(3.0f));
+    }
+
+    if (fails) {
+        printf("FAILED hud_test: %d\n", fails);
+        return 1;
+    }
+    printf("ok hud_test\n");
+    return 0;
+}

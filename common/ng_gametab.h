@@ -39,8 +39,8 @@ enum {
                      * written in the launch stop on its own, only with pause_image = 1 or 2, after the code's word
                      * IMG_MODE, and taken out at NG's stop */
     NG_GT_QUAD,     /* the hook at the game's quad maker (struct ng_gametab_image quad_hook): written only with the
-                     * image's, only with pause_image = 2 and pause_image_scale above 100 (IMG_MODE 3), and taken out
-                     * with it at NG's stop */
+                     * image's, only with pause_image = 2 and the scale armed (IMG_MODE 3: 200 % in a release
+                     * build, pause_image_scale above 100 in the debug build), and taken out with it at NG's stop */
 };
 
 /* bytes of the game's code that are only read: they must be as the game ships them */

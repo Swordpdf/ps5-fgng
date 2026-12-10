@@ -443,7 +443,7 @@ static int write_status(const char *state, int code)
                       (unsigned long long)p->hdr_format, p->hdr_test < 4 ? hdr_test[p->hdr_test] : "?", p->hdr_votes,
                       p->hdr_frames, p->hdr_pauses);
     }
-    if (n > 0 && (size_t)n < sizeof text - 1024) /* the game's UI layer (loader/uiscan.c): about 600 bytes at most */
+    if (n > 0 && (size_t)n < sizeof text - 1024) /* the game's UI layer (loader/uiscan.c): about 900 bytes at most (tests/host/uiscan_test.c) */
         n += ng_ui_status(text + n, sizeof text - (size_t)n, &r.ui);
     if (n > 0 && (size_t)n < sizeof text - NG_TEXT_STATUS_MAX) /* the text layer (core/text.c) */
         n += ng_text_status(text + n, sizeof text - (size_t)n, &r.text);

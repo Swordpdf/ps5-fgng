@@ -7,8 +7,9 @@
 The game's pause menu shows its VI mark from a texture of 260 x 256 texels in BC7, laid out in 4 KiB tiles
 (games/gta6/gametab.py IMG_*; work/reports/vi-replace/design-18.md 2.2). NG answers that texture with its own, in the
 same format and layout, so its texels need nothing but the game's own descriptor words with another address. NG's mark
-is the one-line FGNG, in two looks (both in every build; the loader picks one by pause_image_style), and in debug
-builds also laid out for a grown quad:
+is the one-line FGNG, in two looks (the loader picks one by pause_image_style), each at the VI's own size and laid out
+for path D's quad grown 2 times (all four in every build: a release build grows the quad to 200 %), and in debug builds
+also for a quad grown 3 times:
 
   - pink_line.bin: the outline capitals of tools/gen_font.py (mark_letters, inset: NG's own geometric capitals,
     nothing of the game's), the one-line mark FGNG as it has always been: x 1..249, letters 70 texels high, its top at
@@ -21,7 +22,8 @@ builds also laid out for a grown quad:
   - card.bin (debug builds, pause_image_step = 2): a test card, a frame of 1 texel round the whole 260 x 256 at full
     alpha and the VI's box filled at half alpha, in the VI's own colour: it shows which part of the texture the menu
     draws. Encoded as the pink marks (mode 4, the colour exact): the same bytes as before the sunset look came
-  - x2.bin, x3.bin (debug builds, pause_image_scale; SCALED below): for path D's quad grown 2 or 3 times
+  - x2.bin (every build: the release's 200 %, and the debug build's pause_image_scale below 250), x3.bin (debug
+    builds, pause_image_scale 250 and above; SCALED below): for path D's quad grown 2 or 3 times
     (work/reports/pause-v2/quad-size.md 3.1). The quad grows right and down from its top left corner, so the mark at
     row 33 would come down over the menu's rows. These hold the same one-line mark in each look, its top at texel row
     33 / s (16 for 2x, 11 for 3x) so that on screen it starts where the VI's top is, and its letters come out 2 or 3
@@ -69,7 +71,7 @@ TILE = 16                       # blocks a tile side; a tile is 16 x 16 x 16 byt
 ORDER = (("y", 0), ("y", 1), ("x", 0), ("x", 1), ("y", 2), ("x", 2), ("y", 3), ("x", 3))
 BYTES = BW // TILE * BH // TILE * 4096
 # the one-line mark FGNG as it was before, 249 texels wide from x 1 (letters 70 high), its top at row 33 (LINE_TOP, the
-# VI's top) for the plain quad, or at row 33 / s for path D's quad grown s times (pause_image_scale, debug builds;
+# VI's top) for the plain quad, or at row 33 / s for path D's quad grown s times (2: every build; 3: debug builds;
 # quad-size.md 3.1), so that the grown quad keeps its top where the VI's is. On the 1080p capture the quad's top left is
 # near (33, 30) px, a texel 0.485 px, the first menu row (Map) at y 235 and the dark left panel 545 px wide: the mark
 # must end above the Map row and inside the panel at each scale

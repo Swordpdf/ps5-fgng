@@ -41,16 +41,8 @@ layout(set = 0, binding = UI_BUF_BINDING, std430) UI_BUF_ACCESS buffer NgUiBuf {
 layout(set = 0, binding = UI_STATE_BINDING, std430) buffer NgUiState { uint w[]; } uist;
 #endif
 
-const uint UI_MASKS = 1u;   // the masks of A and B are both there (the debug tint needs no more)
-const uint UI_EXACT = 2u;   // ... and the self-check agrees: the UI is held by them, the HUD rules are left out
-const uint UI_MOTION = 4u;  // UI motion's tiles and lists are this frame's
-const uint UI_TINT = 8u;    // debug build: masked pixels magenta, moved UI cyan
-const uint UI_HUD = 16u;    // the HUD rules (setting hud 0 and 1; 2 = soft: none)
-const uint UI_ALWAYS = 32u; // hud 1: the minimap and the compass count as up, no check
-const uint UI_BOXES = 64u;  // the element boxes (money, bars, ...): only where the game's mark cannot do their job
-const uint UI_MARKS_ONLY = 128u; // hud 0 with no layer in use: the HUD rules by the game's mark alone, as before the HUD
-                                 // check (the minimap's rules by its place, ps5-mvfg's minimap rules 10/13/14 not run)
-const uint UI_HDR = 256u;   // 10-bit display buffers: the self-check by brightness alone, the layer's on PQ's curve
+// the block's flags (UI_*), the HUD check's answer (HUD_*) and the HUD rules' decisions: ng_hud.glsl
+#include "ng_hud.glsl"
 
 // the UI layer: 3840 x 2160, the HUD's places below are in its pixels
 const uint OW = 3840u, OH = 2160u, MW = OW / 32u, MN = MW * OH;
@@ -69,7 +61,7 @@ const uint ST_MO_COUNT = 10u; // 10..16: list overflows, moving, tiles with UI, 
 // a result slot
 const uint RES_STAMP = 0u, RES_COUNT = 1u, RES_SUMS = 33u;
 
-const uint HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_SHIFT = 5u, HUD_SEQ = 0x07ffffffu;
+const uint ST_MAP_HOLD = 17u; // hud_fix 2: the minimap's hold counter (the HUD check, ng_hud.glsl hud_map_hold)
 const uint TL_NONE = 0xffffffffu, TS_NONE = 0u, TS_STILL = 1u, TS_MOVING = 2u, TS_UNSURE = 3u;
 
 // a pixel of the UI layer's masks, base = a slot's plane; outside the layer: none

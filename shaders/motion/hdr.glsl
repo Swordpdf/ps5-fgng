@@ -4,11 +4,12 @@
 // A 10-bit pixel has two bits of alpha, and the game leaves 3 everywhere: there is no UI mark (ui.glsl). ps5-mvfg
 // then tells its HUD by place: the minimap's panel and the blips on its rim, with the HUD taken as always up (his
 // AUTO preset sets "HUD ALWAYS" with HDR output, as NG's: loader/preset.c; NG's HUD check reads the 8-bit mark, so it
-// does not run with 10-bit buffers, and his 10-bit one, the rim tests, is not ported). Its boxes for the money, the
-// bars and the pop-ups need that check (mvfg.comp pass 7): not here yet. Not with the exact UI masks on, nor with the
-// setting hud 2 (resolve.comp: hudRules). The numbers are his (mvfg.comp, the minimap rules
-// with map_up), in positions of a 3840 x 2160 picture scaled by k.
-// Needs: older / newer, on_minimap() (hold.glsl), mx3(), ad3().
+// does not run with 10-bit buffers, and his 10-bit one, the rim tests, is not ported: NG holds the panel always).
+// His boxes for the money, the bars, the pop-up, the phone and the notifications (mvfg.comp pass 7 half 1, the
+// resolve's in_up_box and its rule 12): with the setting hud_fix 4 (UI_BOXES, a trial in NG). Not with the exact UI
+// masks on, nor with the setting hud 2 (resolve.comp: hudRules). The numbers are his (mvfg.comp, the minimap rules
+// with map_up, the boxes), in positions of a 3840 x 2160 picture scaled by k.
+// Needs: older / newer, on_minimap() (hold.glsl), mx3(), ad3(), px(), ui_element_up() (uiexact.glsl).
 
 const float HDR_WHITE = 166.0; // the UI's paper white in 10-bit units of 255 (ps5-mvfg), not 10000 nits
 
@@ -20,23 +21,65 @@ void hdr_panel(vec2 qA, vec2 qB, bool inA, bool inB, float k, inout bool uiA, in
     uiB = inB && on_minimap(qB, 2.0, k);
 }
 
+// the elements that are up this added frame, one bit each (ng_hud.glsl's order), or 0 without UI_BOXES
+uint hdr_elements_up()
+{
+    uint up = 0u;
+    if ((ui.flags & UI_BOXES) != 0u)
+        for (uint e = 0u; e < HUD_ELEMENTS; e++)
+            up |= ui_element_up(e) ? 1u << e : 0u;
+    return up;
+}
+
+// q (shown pixels) inside the box of an element that is up
+bool hdr_in_up_box(vec2 q, vec2 size, uint up)
+{
+    bool in_ = false;
+    for (uint e = 0u; e < HUD_ELEMENTS; e++)
+        in_ = in_ || (((up >> e) & 1u) != 0u && hud_in_box_at(q.x, q.y, size.x, size.y, e));
+    return in_;
+}
+
+// ps5-mvfg's rule 12 (build 24), for a pixel in the box of an element that is up: only the HUD's own pixels from the nearer game
+// frame - one the world's motion does not explain, or whose two warped samples disagree, or that is the same in A and
+// B, or that has such a still pixel 2 px beside it (outlines, edges). The scene between the letters is generated.
+// The decisions and his numbers: ng_hud.glsl hud_box_own, hud_box_beside_*, hud_box_still_beside
+bool hdr_box_hold(ivec2 p, vec2 c, vec2 m, float t, vec2 size, vec4 nr, vec4 cA, vec4 cB, float du, uint up)
+{
+    const vec2 qo = t < 0.5 ? c - m : c + m;
+    const vec4 other = (t < 0.5 ? textureLod(newer, qo / size, 0.0) : textureLod(older, qo / size, 0.0)) * 255.0;
+    bool hudpx = hud_box_own(du, mx3(ad3(nr, other)), mx3(ad3(cA, cB)));
+    for (int k = 0; k < 4 && !hudpx; k++) {
+        const ivec2 q = p + ivec2(hud_box_beside_x(k), hud_box_beside_y(k));
+        hudpx = hud_box_still_beside(mx3(ad3(px(older, q), px(newer, q))));
+    }
+    return hudpx;
+}
+
 // The panel from the nearer game frame: its map moves, no rule per pixel tells it from the world. Around it (34 px:
 // the blips on its rim slide along it as the map turns) a pixel the world's motion does not explain - unlike the
 // place the motion gives it in the other frame, or whose two warped samples disagree - is a blip: the nearer game
-// frame too. True when o was replaced.
-bool hdr_hold(vec2 c, vec2 m, float t, vec2 size, float k, vec4 nr, vec4 cA, vec4 cB, inout vec4 o)
+// frame too. Returns the rule that replaced o (13 the panel, 14 its rim, as the 8-bit resolve's), else 0.
+// Between the two (ps5-mvfg's order: the panel, the boxes, the rim): the elements' boxes (up: hdr_elements_up), 15
+uint hdr_hold(ivec2 p, vec2 c, vec2 m, float t, vec2 size, float k, vec4 nr, vec4 cA, vec4 cB, float du, uint up, inout vec4 o)
 {
     if (on_minimap(c, 0.0, k)) {
         o = nr;
-        return true;
+        return 13u;
+    }
+    if (up != 0u && hdr_in_up_box(c, size, up)) {
+        if (!hdr_box_hold(p, c, m, t, size, nr, cA, cB, du, up))
+            return 0u;
+        o = nr;
+        return 15u;
     }
     if (!on_minimap(c, 34.0, k))
-        return false;
+        return 0u;
     const vec2 qo = t < 0.5 ? c - m : c + m;
     const vec4 other = (t < 0.5 ? textureLod(newer, qo / size, 0.0) : textureLod(older, qo / size, 0.0)) * 255.0;
     if (mx3(ad3(nr, other)) > 40.0 || mx3(ad3(cA, cB)) > 40.0) {
         o = nr;
-        return true;
+        return 14u;
     }
-    return false;
+    return 0u;
 }

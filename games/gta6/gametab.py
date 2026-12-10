@@ -245,7 +245,7 @@ IMG_CALLERS = [(0x8CF0CE7, "A", "Scaleform's img:// image"), (0x8CF14B4, "B", "S
 # its own frame from 0x240A2A2, before it calls the lookup at 0x240A343, and passes them to the quad maker 0x137C420
 # (lea rdx at 0x240A36E) only after it returns, with rsi = &{u32, fill} at [rbp-0x40] (the fill style it made at
 # [rbp-0x38]). When a request img_hook answers returns to IMG_QUAD_BACK, rbp is still that function's frame (the jump at
-# the lookup's first byte comes before its push rbp): with pause_image_scale the piece keeps that fill (IMG_FILL, the
+# the lookup's first byte comes before its push rbp): with IMG_MODE 3 the piece keeps that fill (IMG_FILL, the
 # gate of the quad maker's hook below) and a copy of IMG_QUAD_FRAME (offset from rbp, bytes): the rect at -0x60, the
 # flag at -0x4C, the width and height at -0x48, the pair at -0x40 and the fill at -0x38
 IMG_QUAD_BACK, IMG_QUAD_WH = 0x240A348, -0x48

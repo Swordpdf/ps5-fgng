@@ -14,6 +14,7 @@
 
 BUILD   ?= build
 HOSTCC  ?= cc
+HOSTCXX ?= c++
 PY      ?= python3 -I
 WARN    := -Wall -Wextra -Werror
 FLAVOURS := release debug
@@ -26,9 +27,10 @@ PATCH_C    := loader/patch.c loader/xml.c games/patch_sets.c games/gta6/patches.
               games/gta6/patches_vipatch.c
 GAMETAB_C  := loader/gametab.c games/gametabs.c games/gta6/gametab_gen.c
 # NG's texels for the pause menu's image (pause_image = 2), made at build time: the one-line mark FGNG at the VI's top in
-# its two looks (pink outline, sunset), both in every build; and the debug build's test card and the same mark laid out
-# for path D's quad grown 2 and 3 times (pause_image_scale). A release build never names the debug ones, so the linker's
-# --gc-sections leaves them out of its loader
+# its two looks (pink outline, sunset), each laid out for path D's quad grown 2 times (the release's 200 %) and at the
+# VI's own size (a quad the scale was refused for), all four in every build; and the debug build's test card and the
+# same mark for a quad grown 3 times (pause_image_scale 250 and above). A release build never names the debug ones, so
+# the linker's --gc-sections leaves them out of its loader
 PAUSE_PICTURES := pause_pink_line pause_sunset_line pause_card \
                   pause_pink_x2 pause_pink_x3 pause_sunset_x2 pause_sunset_x3
 PAUSE_BINS     := $(foreach p,$(PAUSE_PICTURES),$(BUILD)/$(p).bin)
@@ -58,9 +60,9 @@ $(BUILD)/debug/gen/ng_switches.glsl: switches/switches.def tools/gen_switches.py
 # --- host tests ---
 test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/gpu_test.ok $(BUILD)/host/place_test.ok \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/patch_test.ok) $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/gametab_test.ok) \
-      $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
+      $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(BUILD)/host/hud_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok \
-      $(BUILD)/host/pause_image_test.ok
+      $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok
 
 # the pause image's texels (tools/gen_pause_image.py checks its own output), as C arrays for the loader
 $(PAUSE_BINS) &: tools/gen_pause_image.py tools/gen_sunset.py tools/gen_font.py
@@ -121,6 +123,15 @@ $(BUILD)/host/blackbox_test.ok: tests/host/blackbox_test.c loader/blackbox.c loa
 	$(@:.ok=) $(@D)/blackbox
 	@touch $@
 
+# MOTION's HUD decisions: shaders/common/ng_hud.glsl is valid C as well as GLSL, its logic runs here as the shaders run it;
+# core/ui.c's flags must equal its own, and the shaders must call it where they decide
+$(BUILD)/host/hud_test.ok: tests/host/hud_test.c shaders/common/ng_hud.glsl core/ui.c shaders/motion/resolve.comp \
+                          shaders/motion/hdr.glsl shaders/motion/uihud.comp shaders/motion/uiexact.glsl
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/hud_test.c
+	$(@:.ok=) core/ui.c shaders/motion/resolve.comp shaders/motion/hdr.glsl shaders/motion/uihud.comp shaders/motion/uiexact.glsl
+	@touch $@
+
 # the UI layer's search leaves a game alone that has none: walks slow down, counters written on change (loader/uiscan.c)
 $(BUILD)/host/uiscan_test.ok: tests/host/uiscan_test.c loader/uiscan.c loader/uiscan.h common/ng_ui.h common/ng_game.h
 	@mkdir -p $(@D)
@@ -163,6 +174,23 @@ $(BUILD)/host/place_test.ok: tests/host/place_test.c loader/place.c loader/place
 $(BUILD)/host/gpu_test.ok: tests/host/gpu_test.c gpu/ng_gpu_words.c gpu/ng_gpu.h common/ng_shader_file.h
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/gpu_test.c gpu/ng_gpu_words.c
+	$(@:.ok=)
+	@touch $@
+
+# MOTION's shaders run on the PC (tests/host/motion_test.cpp): each pass's .comp as C++ by tools/glsl2cpp.py, in
+# $(BUILD)/host/motion. The generated code is the shader's own, so it is built without warnings; the test with them
+MOTION_HOST := snap:snap.comp clear:clear.comp keys:scatter.comp write:scatter.comp:-DWRITE=1 down:down.comp up:up.comp \
+               holes:holes.comp resolve:resolve.comp:-DNG_DEBUG_BUILD=1
+$(BUILD)/host/motion_test.ok: tests/host/motion_test.cpp tests/host/glsl.hpp tools/glsl2cpp.py core/motion_flags.h $(SWITCH_SRC) \
+                              $(wildcard shaders/motion/*.comp shaders/motion/*.glsl shaders/common/*.glsl)
+	@mkdir -p $(BUILD)/host/motion
+	@set -e; for p in $(MOTION_HOST); do \
+	    n=$${p%%:*}; r=$${p#*:}; f=$${r%%:*}; d=$${r#$$f}; d=$${d#:}; \
+	    $(PY) tools/glsl2cpp.py shaders/motion/$$f pass_$$n $(BUILD)/host/motion/$$n.cpp $$d; \
+	    $(HOSTCXX) -std=gnu++20 -O2 -w -Itests/host -c -o $(BUILD)/host/motion/$$n.o $(BUILD)/host/motion/$$n.cpp; \
+	done
+	$(HOSTCXX) -std=gnu++20 -O2 -g $(WARN) -Itests/host -o $(@:.ok=) tests/host/motion_test.cpp \
+	    $(foreach p,$(MOTION_HOST),$(BUILD)/host/motion/$(firstword $(subst :, ,$(p))).o)
 	$(@:.ok=)
 	@touch $@
 

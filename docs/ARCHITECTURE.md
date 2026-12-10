@@ -459,7 +459,8 @@ it replays the 3 instructions it took (push rbp, push rbx, mov r10d from the tex
 - `pause_image=2`: once the loader has built NG's own texture object (IMG_OBJ not 0), the piece answers the VI's
   request with it as the lookup's own end does (0x8CF0DF2): ecx the flags, xmm1 the rectangle turned, rsi the
   object, edx and r9d 0, r8d 0x3FFFFF (no dictionary slot to hold), then into the game's image maker 0x8CF0E10. Before
-  it writes the hook the loader checks the bytes of that end and of the maker's two slot checks.
+  it writes the hook the loader checks the bytes of that end and of the maker's two slot checks. The quad the menu
+  shows it on is grown to 200 % by a second hook (below, "The quad's size"), so the mark comes out twice the VI's size.
 
 NG's object is made from the table alone: `games/gta6/gametab.py` `IMG_OBJECT` (the object's template), `IMG_DESC`
 (the game's 8 descriptor words) and `IMG_NAME` (the texture's name, whose joaat is the hash), with NG's texels. So the
@@ -487,20 +488,25 @@ fails (part of NG's address may be in it) are both words written to 0, IMG_MODE 
 of them reads back 0. NG's object and texels stay for the game's life, as an image the game already made from them
 may still use them. Anything else not as expected refuses stage 2 for the game's life (IMG_OBJ stays 0).
 
-The picture (`tools/gen_pause_image.py`, BC7 in the game's tiling, 260 x 256, straight alpha) is NG's mark FGNG on
-one line, its top at texel row 33, where the VI's top is. `pause_image_style` (USER, read at the game's start) picks
-its look: 0, the default, the pink outline capitals of `tools/gen_font.py` in the VI's own colour RGB 255 132 176,
-x 1..249, letters 70 texels high, stroke 3.8 texels: the mark as it has always looked there, byte for byte the old
-mark's texels (the test checks their sha256), every block in BC7 mode 4 so that it decodes to that colour exactly; 1,
-the start screen's sunset look (`tools/gen_sunset.py`), as wide, letters about 73 texels high, encoded by the tool's
-full-colour BC7 encoder (modes 1 and 3 to 7; a block that would leave a texel's alpha off by more than 48, and a
-picture below 38 dB where it is opaque, are encoded again with every partition tried). Both pictures are in every
-build (80 KiB each), and they are the only ones a release build holds. A larger mark comes only from a larger quad
-(`pause_image_scale`, below), not from larger letters in the texture. `pause_image_step` (debug builds, 0 to 2) picks
-the picture: 0 the mark, 1 a copy of the game's own VI texels (the screen must look as before; these need the live
-texels, so with 1 the object is built only after the check passed, and the first opening still shows the game's VI),
-2 a test card (a frame round the whole texture and the VI's box filled, encoded as the pink mark: every block in
-mode 4, the VI's colour exact).
+The picture (`tools/gen_pause_image.py`, BC7 in the game's tiling, 260 x 256, straight alpha) is NG's mark FGNG on one
+line. In a release build it is drawn on the quad grown 2 times (below), so its top is at texel row 16, which the 2x quad
+puts where the VI's top is on screen; row 33, where the VI's top is in the texture, is the top of the 1x picture, used
+only when the scale was refused. `pause_image_style` (USER, read at the game's start) picks its
+look: 0, the default, the pink outline capitals of `tools/gen_font.py` in the VI's own colour RGB 255 132 176, x 1..249,
+letters 70 texels high, stroke 3.8 texels: the mark as it has always looked there, byte for byte the old mark's texels
+(the test checks their sha256), every block in BC7 mode 4 so that it decodes to that colour exactly; 1, the start
+screen's sunset look (`tools/gen_sunset.py`), as wide, letters about 73 texels high, encoded by the tool's full-colour
+BC7 encoder (modes 1 and 3 to 7; a block that would leave a texel's alpha off by more than 48, and a picture below 38 dB
+where it is opaque, are encoded again with every partition tried). Each look is in every build twice (80 KiB each): laid
+out for the quad grown 2 times (below), which is what a release build shows, and at the VI's own size, for a start where
+the larger quad was refused; these four are the only pictures a release build holds. The larger mark comes from a larger
+quad (below), not from larger letters in the texture. `pause_image_step` (debug builds, 0 to 2) picks the picture: 0 the
+mark, 1 a copy of the game's own VI texels (the screen looks as before only with `pause_image_scale=100`: the scale
+does not depend on the step, so at the default 200 the copied VI is drawn on the 2x quad, twice its size; these need
+the live texels, so with 1 the object is built only after the check passed, and the first opening still shows the
+game's VI), 2 a test card (a frame
+round the whole texture and the VI's box filled, encoded as the pink mark: every block in mode 4, the VI's colour
+exact).
 
 Who asks. The lookup has five calls in the dump (work/reports/pause-v2/quad-size.md 1.2; `IMG_CALLERS`): A and B in
 Scaleform's image creator (an `img://` image, an exported image), C and C' where the game resolves a shape's bitmap
@@ -509,26 +515,29 @@ the VI in IMG_FROM (in every mode, right after IMG_SEEN), and the line names it 
 for one of the five, by its letter. That answers which path draws the VI (quad-size.md test T1). Only the last one is
 kept: a count for each path would put five compares and counts into the answer's path.
 
-The quad's size (`pause_image_scale`, DEBUG, percent, 100 = off). The texture's size does not make the logo larger:
-on path D the quad is the draw command's width and height, and the texture is stretched onto it (quad-size.md 1.4).
-0x240A280 keeps those two floats at [rbp-0x48] of its own frame from 0x240A2A2, calls the lookup at 0x240A343 and then
-passes their address (rdx) and the pair {u32, its fill style} at [rbp-0x40] (rsi) to the quad maker 0x137C420. The
-quad maker makes the quad's vertices 20 w x 20 h twips and the fill's matrix that fits the whole image onto them
-(work/reports/pause-v2/quad-size-2.md 2). Scaling the floats at the lookup (the first try) made one 2x quad that did
-not last: the same draw command also has a size-only form (key 0, hash 0), which the element's update 0x31B1930 sends
-right after the image form, and its handler 0x1EF3240 rebuilds the quad through the same quad maker with the same fill
-at the element's unscaled size, with no texture lookup (quad-size-2.md 3; that this is what the console showed is a
-strong guess, which the trace below settles). So the scale sits at the quad maker, which every build of the quad goes
-through.
+The quad's size: 200 % in every release build, the size the owner chose on the console (2026-12-10: FGNG twice the size
+at the first opening of the menu); in the debug build `pause_image_scale` (DEBUG, percent, 100 to 300, default 200, 100
+= off) for trials of other sizes. The texture's size does not make the logo larger: on path D the quad is the draw
+command's width and height, and the texture is stretched onto it (quad-size.md 1.4). 0x240A280 keeps those two floats at
+[rbp-0x48] of its own frame from 0x240A2A2, calls the lookup at 0x240A343 and then passes their address (rdx) and the
+pair {u32, its fill style} at [rbp-0x40] (rsi) to the quad maker 0x137C420. The quad maker makes the quad's vertices 20
+w x 20 h twips and the fill's matrix that fits the whole image onto them (work/reports/pause-v2/quad-size-2.md 2).
+Scaling the floats at the lookup (the first try) made one 2x quad that did not last: the same draw command also has a
+size-only form (key 0, hash 0), which the element's update 0x31B1930 sends right after the image form, and its handler
+0x1EF3240 rebuilds the quad through the same quad maker with the same fill at the element's unscaled size, with no
+texture lookup (quad-size-2.md 3). The console's trace confirmed it: at the first opening the quad maker built NG's quad
+twice, first from handler 1 (0x240AE00) through path D and then from the resize handler, 256.00 x 252.06 before the
+scale each time. So the scale sits at the quad maker, which every build of the quad goes through.
 
-With a scale above 100 the loader checks, read only, the game's bytes of 0x240A280 up to the quad maker's call, of
-the quad maker after its first 6 bytes up to its last read of the size, of the resize handler 0x1EF3240 to its end,
-and of the image maker where it makes the image class (`IMG_QUAD_BYTES`), and that the quad maker's first 6 bytes are
-`55 48 89 e5 41 57` (push rbp; mov rbp,rsp; push r15) as the game ships them (`QUAD_SITE`). Then, in the same
+With a scale above 100 (every release build) the loader checks, read only, the game's bytes of 0x240A280 up to the quad
+maker's call, of the quad maker after its first 6 bytes up to its last read of the size, of the resize handler 0x1EF3240
+to its end, and of the image maker where it makes the image class (`IMG_QUAD_BYTES`), and that the quad maker's first 6
+bytes are `55 48 89 e5 41 57` (push rbp; mov rbp,rsp; push r15) as the game ships them (`QUAD_SITE`). Then, in the same
 all-or-none write as the lookup's hook, it writes IMG_SCALE (the factor as a float), IMG_MODE 3 instead of 2, the
 lookup's hook and last a jump and a nop over those 6 bytes into the piece `qm_hook` (route `NG_GT_QUAD`). If any of it
-differs the scale is refused: IMG_MODE 2, no second hook, and the line says why. A release build never writes it
-(the switch is DEBUG).
+differs the scale is refused: IMG_MODE 2, IMG_SCALE not written, no second hook (the quad maker's bytes are not
+touched), the mark at the VI's own size, and the line says why. The debug build's `pause_image_scale=100` asks for no
+scale: the same, with no words on it.
 
 In mode 3 `img_hook` answers as in mode 2. Every request for the VI first sets IMG_FILL to 0; when the request it
 answers returns to 0x240A348 (rbp is then path D's frame) it keeps path D's fill style [rbp-0x38] in IMG_FILL, path D's
@@ -556,32 +565,37 @@ every request for the VI, so a fill freed after the menu closed matches only unt
 with a 260 x 256 image of that class (seen as a wrong size of some other quad for that time, not as a fault).
 
 The mark at row 33 would come down over the menu's rows in a grown quad (on the 1080p capture the quad's top left is
-near 33, 30 px, a texel 0.485 px, the first row, Map, at y 235), so with `pause_image_step=0` the loader gives a
-picture laid out for the grown quad: the same one-line mark FGNG (the pink one the old mark's texels moved up), in the
-look `pause_image_style` picks, its top at texel row 33 / s, 16 for 2x (a scale below 250) and 11 for 3x (250 and
-above). On screen its top stays where the VI's is, its letters come out about 68 or 102 px high (2 or 3 times the old
-mark's 34; the sunset's, as wide, about 73 texels high) and it ends at y 113 or 148 (the sunset's 118 or 155), above
-the Map row and inside the dark panel; `tools/gen_pause_image.py` and `tests/host/pause_image_test.py` check that for
-each. These four pictures are named only by the debug build, so a release loader leaves them out. A request NG does
-not answer keeps the game's VI at its size: IMG_FILL is 0 then, so nothing scales its quad.
+near 33, 30 px, a texel 0.485 px, the first row, Map, at y 235), so with `pause_image_step=0` the loader gives a picture
+laid out for the grown quad: the same one-line mark FGNG (the pink one the old mark's texels moved up), in the look
+`pause_image_style` picks, its top at texel row 33 / s, 16 for 2x (the release's 200 %, and the debug build's scales
+below 250) and 11 for 3x (the debug build's 250 and above). On screen its top stays where the VI's is, its letters come
+out about 68 or 102 px high (2 or 3 times the old mark's 34; the sunset's, as wide, about 73 texels high) and it ends at
+y 113 or 148 (the sunset's 118 or 155), above the Map row and inside the dark panel; `tools/gen_pause_image.py` and
+`tests/host/pause_image_test.py` check that for each. The two 2x pictures are in every build; the two 3x pictures and
+the test card are named only by the debug build, so a release loader leaves them out. A request NG does not answer keeps
+the game's VI at its size: IMG_FILL is 0 then, so nothing scales its quad. The loader picks the picture at the start,
+before anything is drawn: when the scale is refused there, the 1x picture goes with the 1x quad. When the hook is in but
+NG's texture is drawn on a quad `qm_hook` does not scale (a request from a path other than D, which leaves IMG_FILL 0),
+that quad shows the 2x picture at 1x: the same mark at the VI's size, 17 texels (about 8 px at 1080p) higher than the 1x
+picture puts it. The line's "asked last from" names the path; the console has shown path D only.
 
-`status.txt` `pause_image=` says what the loader did (off; not in, and why; or the hook, with how often the VI was
-asked for and answered, and for 2 whether NG's image is waiting, "ready, not yet checked against the game's own",
-"ready, checked", withdrawn or refused, and why; which call asked last, "asked last from +0x240a348 (path D: the draw
-command's quad)"; and with the scale "NG's quad scaled to 200 % (pause_image_scale) at the quad maker: N builds" or
-why it was refused). With the scale a second line, `pause_image_trace=`, gives the trace: path D's last answer (its
-caller, named "handler 1" or "handler 2" for 0x240B219 and 0x240D7B2, the width and height before the scale, the
-rect, the flag and the fill style), the quad maker's hook (the builds it scaled, the last one's caller, "the first
-build" for 0x240A37A or "the resize handler" for 0x1EF33FD or else its offset, and its size before the scale) and the
-calls with NG's fill and another image. A later run of the loader reads the loader's own word IMG_CHECKED for that,
-IMG_MODE 3 as stage 2 with the scale (and reads whether the quad maker's hook is in), and IMG_MODE 0 as the piece
-passing every request; it never checks or withdraws. At NG's stop, with the game held, the loader writes IMG_MODE 0
-(from then on both pieces pass everything) and puts the game's bytes back at both sites, the lookup's 9 and with the
-scale the quad maker's 6, each only where the site holds NG's (read up to 3 times, `loader/undo.h`; a write that went
-in part way is written again, up to 3 times); the lines say which was taken out and which was left, and why. When the
-loader ends without that stop (it stopped before the core went in, or the stop could not hold the game), it holds the
-game once more for this alone. The pieces and NG's object stay for the game's life. A later run of the loader writes
-no hook.
+`status.txt` `pause_image=` says what the loader did (off; not in, and why; or the hook, with how often the VI was asked
+for and answered, and for 2 whether NG's image is waiting, "ready, not yet checked against the game's own", "ready,
+checked", withdrawn or refused, and why; which call asked last, "asked last from +0x240a348 (path D: the draw command's
+quad)"; and with the scale "NG's quad scaled to 200 % at the quad maker: N builds", or why it was refused, "NG's quad at
+200 % refused: ...; the quad keeps the game's size, NG's mark the VI's (1x)"). With the scale a second line,
+`pause_image_trace=`, gives the trace: path D's last answer (its caller, named "handler 1" or "handler 2" for 0x240B219
+and 0x240D7B2, the width and height before the scale, the rect, the flag and the fill style), the quad maker's hook (the
+builds it scaled, the last one's caller, "the first build" for 0x240A37A or "the resize handler" for 0x1EF33FD or else
+its offset, and its size before the scale) and the calls with NG's fill and another image. A later run of the loader
+reads the loader's own word IMG_CHECKED for that, IMG_MODE 3 as stage 2 with the scale (and reads whether the quad
+maker's hook is in), and IMG_MODE 0 as the piece passing every request; it never checks or withdraws. At NG's stop, with
+the game held, the loader writes IMG_MODE 0 (from then on both pieces pass everything) and puts the game's bytes back at
+both sites, the lookup's 9 and with the scale the quad maker's 6, each only where the site holds NG's (read up to 3
+times, `loader/undo.h`; a write that went in part way is written again, up to 3 times); the lines say which was taken
+out and which was left, and why. When the loader ends without that stop (it stopped before the core went in, or the stop
+could not hold the game), it holds the game once more for this alone. The pieces and NG's object stay for the game's
+life. A later run of the loader writes no hook.
 
 Not proven, and not checkable on the live object: how the game's renderer uses the descriptor pointer at +0x78 of the
 texture object. If it copies the 8 words, NG's descriptor works. If it uses the pointer's address itself (an index

@@ -261,6 +261,30 @@ int main(void)
     empty_reads = 0;
     EXPECT(w == 0 && c == 0 && writes == 0);
 
+    /* status.txt: the HUD rules the added frames ran by (core/ui.c hud_frames, exact_gaps, exact_drops); the whole UI
+     * text with every counter at its widest stays under the 1024 bytes loader/main.c leaves it */
+    {
+        static struct ng_ui u;
+        static char out[2048];
+        memset(&u, 0, sizeof u);
+        u.magic = NG_UI_MAGIC;
+        u.hud = 1;
+        u.hud_frames[0] = 900, u.hud_frames[1] = 1, u.hud_frames[2] = 2, u.hud_frames[3] = 3, u.hud_frames[4] = 4;
+        u.hud_frames[5] = 5, u.exact_gaps = 6, u.exact_drops = 7;
+        int n = ng_ui_status(out, sizeof out, &u);
+        EXPECT(n > 0 && strstr(out, "hud_check=minimap\n") &&
+               strstr(out, "\nhud_frames=exact masks 900, HUD rules 14 (by the check 5, hud 1 always 3, no layer in use 4, "
+                           "10-bit by the minimap's place 2), none (hud 2) 1; masks on but not both there 6, exact masks "
+                           "dropped 7 times\n"));
+        memset(&u, 0xff, sizeof u);
+        u.magic = NG_UI_MAGIC;
+        u.last_r = -2147483647 - 1;
+        n = ng_ui_status(out, sizeof out, &u);
+        EXPECT(n > 0 && n < 1024 && strstr(out, "hud_frames="));
+        if (n >= 1024)
+            printf("ui status %d bytes\n", n);
+    }
+
     if (fails)
         return 1;
     printf("ok uiscan_test\n");

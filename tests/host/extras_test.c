@@ -499,6 +499,20 @@ static int known(const char *name)
     return 0;
 }
 
+/* beta1's DEBUG switches: its release build knew none of them, so its file had no such line, whatever this build
+ * knows (same_place has been a TUNE switch since) */
+#ifndef NG_DEBUG_BUILD
+static int beta1_debug(const char *name)
+{
+    static const char *const debug[] = { "guard", "same_place", "fsr3_bits_off", "log_level", "debug_view", "capture",
+                                          "menu_page", "xml_unblock", "menu_graphics", "menu_graphics_all" };
+    for (unsigned i = 0; i < sizeof debug / sizeof debug[0]; i++)
+        if (!strcmp(debug[i], name))
+            return 1;
+    return 0;
+}
+#endif
+
 /* beta1's first-run file as its loader wrote it (ng_preset_print with preset AUTO: the preset's settings behind a #,
  * every other line active at beta1's default), each line of `mine` in place of its setting's line. Returns the
  * active lines at beta1's default it has */
@@ -512,6 +526,10 @@ static int beta1_file(char *out, size_t cap, const char *const *mine, unsigned m
     for (unsigned b = 0; b < sizeof beta1 / sizeof beta1[0]; b++) {
         if (!known(beta1[b].name)) /* the release build wrote no DEBUG switch */
             continue;
+#ifndef NG_DEBUG_BUILD
+        if (beta1_debug(beta1[b].name)) /* nor did beta1's */
+            continue;
+#endif
         const char *own = NULL;
         for (unsigned k = 0; k < mines; k++)
             if (!strncmp(mine[k], beta1[b].name, strlen(beta1[b].name)) && mine[k][strlen(beta1[b].name)] == '=')

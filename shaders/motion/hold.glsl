@@ -45,6 +45,19 @@ vec4 mean4(sampler2D s, vec2 q, vec2 size)
     return sum;
 }
 
+// The setting hold_fix, 2 (bsk193's box fix, his bottom-boxes branch, not on ps5-mvfg's main; the vault's
+// findings/2026-12-06-box-around-car-view-dependent-shading.md): the same point of the road is a few percent brighter
+// seen far off (A's sample, up the road) than near (B's), 15 to 35 of 255 at speed, over the tolerance of the tests on
+// means; they read it as a shadow and held the road inside a box around the car. A shadow darkens by far more: a hold
+// by the means also needs one side at least 20 % darker than the other (a factor, not only an amount). His code is
+// not in reach here: this is the rule as the finding states it, on the luma of the means each test compares.
+bool darker(vec4 a, vec4 b)
+{
+    const vec3 Y = vec3(0.299, 0.587, 0.114);
+    const float la = dot(a.rgb, Y), lb = dot(b.rgb, Y);
+    return min(la, lb) <= 0.8 * max(la, lb);
+}
+
 // Is the pixel p held? cA, cB: the warped samples (0..255) at qA, qB; m: the motion used; r: p's texel.
 bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, bool visA, bool visB, vec2 m, float s, vec2 size, float car_depth)
 {
@@ -71,6 +84,9 @@ bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, bool visA, bool 
             const float sb = 63.75 * mx3(ad3(bA, bB));
             const float eb = visA && visB ? mx3(ad3(bqA, bqB)) : min(mx3(ad3(bL, bA)), mx3(ad3(bL, bB)));
             hold = 63.75 * eb > min(71.0, max(16.0, 0.75 * sb)) && sb < 24.0;
+            // hold_fix 2: the same pairs, by a factor
+            if (hold && (ng.flags & FLAG_HOLD_DARK) != 0u)
+                hold = visA && visB ? darker(bqA, bqB) : darker(bL, bA) && darker(bL, bB);
         }
 #endif
     }
@@ -80,12 +96,23 @@ bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, bool visA, bool 
         // warped in the next (flicker). One more that is the same for both: B's own vector here, samples half way.
         // Near the player only (within twice the car's distance: the shadow is on the ground beside it).
         const vec2 m5 = motion_of(ng.cur, r) * s;
-        if (depth_of(ng.cur, r) >= 0.5 * car_depth && dot(m5, m5) > 4.0 && dot(m5, m5) < 1e6) {
+        const vec2 hA = c + 0.5 * m5, hB = c - 0.5 * m5;
+        // hold_fix 1 (bsk193's edge reads, his bottom-boxes branch, not on ps5-mvfg's main; the vault's
+        // findings/2026-12-06-bottom-band-edge-reads.md): both places at least 9 px inside the screen. In the exit band
+        // at speed hB lies below the screen, its reads clamp to the edge rows, and that "mismatch" held a band of road
+        // above the screen's lower edge, its texture from the edge rows: a seam across the band and long dark streaks.
+        // His code is not in reach here: rebuilt from the finding's text (whether his bound is 9 inclusive is not
+        // known), measured offline by him only; off by default until a console A/B
+        const bool inside = (ng.flags & FLAG_HOLD_EDGE) == 0u ||
+                            (all(greaterThanEqual(min(hA, hB), vec2(9.0))) && all(lessThanEqual(max(hA, hB), size - 9.0)));
+        if (depth_of(ng.cur, r) >= 0.5 * car_depth && dot(m5, m5) > 4.0 && dot(m5, m5) < 1e6 && inside) {
             const vec4 bA = mean4(older, c, size), bB = mean4(newer, c, size);
-            const vec4 bqA = mean4(older, c + 0.5 * m5, size), bqB = mean4(newer, c - 0.5 * m5, size);
+            const vec4 bqA = mean4(older, hA, size), bqB = mean4(newer, hB, size);
             const float s6 = 63.75 * mx3(ad3(bA, bB));
             const float e6 = 63.75 * max(mx3(ad3(bqA, bqB)), min(mx3(ad3(bqA, bA)), mx3(ad3(bqB, bB))));
             hold = e6 > min(71.0, max(16.0, 0.75 * s6)) && s6 < 24.0;
+            if (hold && (ng.flags & FLAG_HOLD_DARK) != 0u) // hold_fix 2, as above
+                hold = darker(bqA, bqB) || (darker(bqA, bA) && darker(bqB, bB));
         }
     }
 #endif

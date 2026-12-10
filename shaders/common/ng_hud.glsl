@@ -1,0 +1,200 @@
+// ng_hud.glsl - the HUD rules' decisions that need no picture: the UI block's flags, the HUD check's answer, the
+// elements' boxes, votes and holds. Plain integer logic, valid as GLSL and as C: the resolve and the HUD check compile
+// this text, and tests/host/hud_test.c runs the same text on the PC (with `typedef uint32_t uint`).
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The method and its numbers are ps5-mvfg's (Sword and contributors; its mvfg.comp pass 7 and the resolve's HUD rules,
+// mvfg.inc's hud_mask). Where NG decides otherwise it says so below. core/ui.c writes the flags (its UI_* defines must
+// stay equal to these: tests/host/hud_test.c compares them).
+// Only what C and GLSL share may be written here: no vectors, no `in`/`out`, no arrays, literal constants.
+#ifndef NG_HUD_GLSL
+#define NG_HUD_GLSL
+
+// the UI block's flags (common/ng_ui.glsl's block, core/ui.c)
+const uint UI_MASKS = 1u;       // the masks of A and B are both there (the debug tint needs no more)
+const uint UI_EXACT = 2u;       // ... and the self-check agrees: the UI is held by them, the HUD rules are left out
+const uint UI_MOTION = 4u;      // UI motion's tiles and lists are this frame's
+const uint UI_TINT = 8u;        // debug build: masked pixels magenta, moved UI cyan
+const uint UI_HUD = 16u;        // the HUD rules (setting hud 0 and 1; 2 = soft: none)
+const uint UI_ALWAYS = 32u;     // hud 1: the minimap and the compass count as up, no check
+const uint UI_BOXES = 64u;      // the element boxes (money, bars, popup, phone, notification): hud_fix 4, 10-bit only
+const uint UI_MARKS_ONLY = 128u; // hud 0 with no layer in use: the minimap's place rules run without the check's answer
+const uint UI_HDR = 256u;       // 10-bit display buffers: the self-check by brightness alone, the layer's on PQ's curve
+const uint UI_MAP_HOLD = 512u;  // hud_fix 2: the HUD check's "minimap up" held HUD_HOLD game frames (NG's own)
+const uint UI_SAME_OPEN = 1024u; // hud_fix 1: ps5-mvfg's two same-place rules where the UI is not known (hud_same_rules)
+
+// the HUD check's answer in the state word ST_HUD: (frame << HUD_SHIFT) | HUD_* bits
+const uint HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_SHIFT = 5u, HUD_SEQ = 0x07ffffffu;
+const uint HUD_ELEMENTS = 5u;   // money, status bars, vehicle popup, phone, notification
+const uint HUD_HOLD = 60u;      // game frames an element stays up after its last vote (a damage flash changes every pixel)
+const uint HUD_GROUPS = 128u;   // the HUD check's half 1: core/ui.c dispatches HUD_GROUPS * 8 x 8 threads, one grid point each
+
+// the HUD check's answer for this frame: written for this game frame or the one before (the resolves of an added frame
+// may run before the check's write is seen; what is on screen does not change from one frame to the next, ps5-mvfg r14),
+// else none. hud 1 (UI_ALWAYS): the minimap and the compass up, no check
+uint hud_answer(uint flags, uint frame, uint word)
+{
+    if ((flags & UI_ALWAYS) != 0u)
+        return HUD_MAP | HUD_COMPASS;
+    return ((frame - (word >> HUD_SHIFT)) & HUD_SEQ) <= 1u ? (word & 3u) : 0u;
+}
+
+// is the check's answer this frame's or the one before's (the elements' votes and holds are read with it)
+bool hud_fresh(uint frame, uint word)
+{
+    return ((frame - (word >> HUD_SHIFT)) & HUD_SEQ) <= 1u;
+}
+
+// The minimap's rules in the 8-bit resolve, from the flags and the answer:
+//   MAP_UP  ps5-mvfg's map_up: the panel as a source, the panel from the nearer game frame (his rule 10), the rim
+//           strip (his 13), and the hold and reject rings by the mark (mapHold 40 px, mapRej 110 px)
+//   MAP_ON  the hold and reject rings alone
+// None with the exact masks (they hold the panel: his hm without bit 0) or with hud 2. ps5-mvfg: the check decides
+// (map_up = always || fresh && HUD_MAP). Without a UI layer in use (UI_MARKS_ONLY) NG keeps its own addition: the rings
+// run by the panel's place whatever the check says (a check that misses then still keeps the rim's icons whole); the
+// rest of the minimap's rules there by the check, as his. (Before: never without a layer, beta1 image-quality D3.)
+const uint MAP_UP = 1u, MAP_ON = 2u;
+uint hud_map_rules(uint flags, uint answer)
+{
+    const bool rules = (flags & UI_HUD) != 0u && (flags & UI_EXACT) == 0u;
+    const bool up = rules && (answer & HUD_MAP) != 0u;
+    const bool on = rules && ((flags & UI_MARKS_ONLY) != 0u || up);
+    return (up ? MAP_UP : 0u) | (on ? MAP_ON : 0u);
+}
+
+// ps5-mvfg's two same-place rules (his rule 4, the unwarped mean of a pixel that is the same in both frames while the
+// field moves; his rule 6, the A/B crossfade of a nearly still place whose samples differ much). His default runs them
+// everywhere; his nostillmean (bit 18) leaves them out only where the UI is known: `uiKnown = (exact || marks)`, marks =
+// 8-bit buffers with the HUD rules on. NG leaves them out everywhere by default, as before (the tester of beta1 report 18
+// liked NG's car shadows without them). The setting hud_fix 1 (UI_SAME_OPEN, a trial) runs them as his nostillmean
+// does, where the UI is not known (10-bit buffers without the exact masks, or hud 2); same_place (debug build) everywhere
+bool hud_same_rules(bool same_place, uint flags, bool ten)
+{
+    const bool known = (flags & UI_EXACT) != 0u || (!ten && (flags & UI_HUD) != 0u);
+    return same_place || ((flags & UI_SAME_OPEN) != 0u && !known);
+}
+
+// How the HUD check's state words carry into this run of its half 0, from the game frame it last ran in (the frame in
+// ST_HUD, which it writes each run): CARRY_NEXT the game frame after it (holds counted down, the votes of that frame),
+// CARRY_SAME the same game frame again (more than one added frame per game frame: holds and votes as they are),
+// CARRY_NONE any other (the check did not run for a while, e.g. 10-bit buffers while the exact masks held the UI: what
+// the words hold is old, the holds start anew). ps5-mvfg runs his pass 7 in every frame: his never go stale
+const uint CARRY_NONE = 0u, CARRY_NEXT = 1u, CARRY_SAME = 2u;
+uint hud_carry(uint frame, uint word)
+{
+    const uint d = (frame - (word >> HUD_SHIFT)) & HUD_SEQ;
+    return d == 1u ? CARRY_NEXT : d == 0u ? CARRY_SAME : CARRY_NONE;
+}
+
+// The HUD check's minimap answer with hud_fix 2 (NG's own; ps5-mvfg holds only his elements so, and his 10-bit check's
+// last answer while undecided): "up" stays HUD_HOLD game frames after the last one the check saw the panel in, as his
+// element hold (hud_hold_next: HUD_HOLD frames after the frame of the votes). A faded or other minimap (on a bike, beta1
+// report 12) that fails the check for some frames keeps its rules. left: the counter the check kept, carry: hud_carry;
+// returns the new counter; the minimap counts as up while it is not 0. Without the flag: seen alone
+uint hud_map_hold(uint flags, bool seen, uint left, uint carry)
+{
+    if (seen)
+        return HUD_HOLD + 1u; // this frame, then HUD_HOLD more
+    if ((flags & UI_MAP_HOLD) == 0u || carry == CARRY_NONE)
+        return 0u;
+    if (carry == CARRY_SAME)
+        return left;
+    return left > 1u ? left - 1u : 0u;
+}
+
+// The elements (ps5-mvfg's pass 7 half 1 and the resolve's in_up_box): each a box of a 3840 x 2160 picture, x0 y0 x1 y1
+// (x1, y1 excluded). votes: the box its votes are counted in, which for the money is smaller than the one it is held in
+// (his half 1: 3495..3785 x 48..205, the money's text and icons; the resolve holds 3330..3840 x 40..345 with the wanted
+// stars and the "$0" line)
+int hud_box(uint e, uint side, bool votes)
+{
+    if (e == 0u) {
+        if (votes)
+            return side == 0u ? 3495 : side == 1u ? 48 : side == 2u ? 3785 : 205;
+        return side == 0u ? 3330 : side == 1u ? 40 : side == 2u ? 3840 : 345;
+    }
+    if (e == 1u) // the status bars
+        return side == 0u ? 60 : side == 1u ? 45 : side == 2u ? 540 : 215;
+    if (e == 2u) // the vehicle-name popup
+        return side == 0u ? 60 : side == 1u ? 1515 : side == 2u ? 675 : 1755;
+    if (e == 3u) // the phone / text-message notification
+        return side == 0u ? 2990 : side == 1u ? 1560 : side == 2u ? 3780 : 2112;
+    return side == 0u ? 3150 : side == 1u ? 760 : side == 2u ? 3800 : 1060; // the status notifications
+}
+
+bool hud_in_box(int x, int y, uint e)
+{
+    return x >= hud_box(e, 0u, false) && y >= hud_box(e, 1u, false) && x < hud_box(e, 2u, false) && y < hud_box(e, 3u, false);
+}
+
+// a position of the shown picture (w x h pixels; x, y >= 0) in element e's box. The boxes are in pixels of a 3840 x 2160
+// picture: NG scales the position to it (ps5-mvfg compares the position as it is, his output is 3840 x 2160)
+bool hud_in_box_at(float x, float y, float w, float h, uint e)
+{
+    const float x4 = x * 3840.0 / w, y4 = y * 2160.0 / h;
+    return x4 >= float(hud_box(e, 0u, false)) && y4 >= float(hud_box(e, 1u, false)) &&
+           x4 < float(hud_box(e, 2u, false)) && y4 < float(hud_box(e, 3u, false));
+}
+
+// the points of element e's vote grid: x from x0 + 4 in steps of 12, y from y0 + 4 in steps of 10
+int hud_grid_x(uint e)
+{
+    const int n = (hud_box(e, 2u, true) - hud_box(e, 0u, true) - 12 + 11) / 12;
+    return n > 0 ? n : 0;
+}
+int hud_grid_y(uint e)
+{
+    const int n = (hud_box(e, 3u, true) - hud_box(e, 1u, true) - 12 + 9) / 10;
+    return n > 0 ? n : 0;
+}
+
+// a grid point's vote needs the game's UI mark in both frames at one of its two points. With 10-bit buffers there is
+// no mark (two bits of alpha): any still edge votes (ps5-mvfg: `mark = hdr() || ...`)
+bool hud_vote_mark(bool ten, float aA0, float aB0, float aA1, float aB1)
+{
+    return ten || (aA0 >= 215.0 && aB0 >= 215.0) || (aA1 >= 215.0 && aB1 >= 215.0);
+}
+
+// votes needed: still edges along (nv) and across (nh); the status bars are a thin bar, fewer
+bool hud_votes_up(uint e, uint nv, uint nh)
+{
+    if (e == 1u)
+        return nv >= 4u && nh >= 1u;
+    return nv >= 6u && nh >= 3u;
+}
+
+// element e's hold counter (6 bits of the word ST_HOLD) for the next frame, from the last frame's votes
+uint hud_hold_next(uint e, uint votes, uint holds)
+{
+    const uint c = (holds >> (6u * e)) & 63u;
+    return hud_votes_up(e, votes & 0xffffu, votes >> 16) ? HUD_HOLD : (c > 0u ? c - 1u : 0u);
+}
+
+// the HUD check's half 0: element e's bits of the new ST_HOLD, from the votes and holds it finds (carry: hud_carry)
+uint hud_hold_bits(uint carry, uint e, uint votes, uint holds)
+{
+    if (carry == CARRY_SAME)
+        return holds & (63u << (6u * e));
+    return hud_hold_next(e, carry == CARRY_NEXT ? votes : 0u, carry == CARRY_NEXT ? holds : 0u) << (6u * e);
+}
+
+// ps5-mvfg's rule 12 for a pixel in the box of an element that is up (his build 24): the HUD's own pixels from the nearer
+// game frame, the scene between the letters generated. A pixel is the HUD's when it is the same in A and B (du < 3), or
+// the world's motion does not explain it (en: unlike the place the motion gives it in the other frame, > 40), or its two
+// warped samples disagree (dwr > 40) ...
+bool hud_box_own(float du, float en, float dwr)
+{
+    return du < 3.0 || en > 40.0 || dwr > 40.0;
+}
+// ... or a pixel 2 px beside it (right, left, below, above: k = 0..3) is the same in both game frames (d < 3: outlines)
+int hud_box_beside_x(int k) { return k == 0 ? 2 : (k == 1 ? -2 : 0); }
+int hud_box_beside_y(int k) { return k == 2 ? 2 : (k == 3 ? -2 : 0); }
+bool hud_box_still_beside(float d) { return d < 3.0; }
+
+// is element e up for this added frame: votes enough now, or held, and the check's word this frame's
+bool hud_element_up(bool fresh, uint e, uint votes, uint holds)
+{
+    return fresh && (hud_votes_up(e, votes & 0xffffu, votes >> 16) || ((holds >> (6u * e)) & 63u) != 0u);
+}
+
+#endif
