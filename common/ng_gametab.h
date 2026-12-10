@@ -176,12 +176,15 @@ struct ng_gametab {
     unsigned page_rows_max;        /* the generator's cap on rows + section headers */
     /* NG's menu block: its content, the size the blob takes (0 = no block rows), the bytes the loader fills; the
      * code's u64 MENU (0, or the block's address) and u32 MCALLS (builds that added the block's rows); the block's run
-     * of text keys and where its text objects start */
+     * of text keys and where its text objects start; the descriptions of the second tab's rows (games/<name>/
+     * graphics_titles.py GRAPHICS_DESCS): how many, where their sorted u32 keys and their text objects start in the
+     * block (the text piece bisects that list after the run) */
     const struct ng_gametab_chunk *menu_chunk;
     unsigned menu_chunks;
     uint32_t menu_bytes, menu_content;
     uint32_t menu_word_at, mcalls_at;
     uint32_t menu_key0, menu_keys, menu_objects;
+    uint32_t graphics_descs, menu_gkeys, menu_gobjects;
     uint32_t code_origin, code_bytes;
     uint32_t text_hook;            /* the text piece's offset in the code: the text site's jump finds the code */
     uint32_t page_own, page_display; /* FGNG's own page id (its tab), the game's Display page (menu_page = 1) */

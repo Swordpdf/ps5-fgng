@@ -52,9 +52,11 @@ RESET_ASK = dict(back=0x8D4B0BB, name=0xE79938C)
 # start without FGNG cancelled)
 RESTORE_KEEPS = ("preset", "auto_launch", "web", "web_qr", "report")
 # The first BASE_ROWS rows live in the game's own memory proven free (DATA, BSS above), as every row did before; the
-# rows after them live in NG's menu block (MENU_* below). The BSS holds 21 rows and no more ("no room for values" at
-# 22); 20 leave room for the code's two words of the block (MENU, MCALLS). 18: the sections Frame Generation to
-# Overlay, whole (no section split between the image and the block, so a refused block leaves whole sections)
+# rows after them live in NG's menu block (MENU_* below). The BSS alone held 21 rows and no more ("no room for values"
+# at 22); 20 left room for the code's two words of the block (MENU, MCALLS). Now the second tab's attribute objects
+# take the room the data and the BSS have left (tools/gen_gametab.py), and 19 rows no longer fit ("no room for gobj").
+# 18: the sections Frame Generation to Overlay, whole (no section split between the image and the block, so a refused
+# block leaves whole sections)
 BASE_ROWS = 18
 # The most rows and section headers FGNG's page may have together: the game's row pool holds 80 rows as shipped
 # (console probe P2, work/reports/menu-probes-1.txt) and GRAPHICS_MARGIN of them are kept free. The code reads that a

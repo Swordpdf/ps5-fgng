@@ -28,6 +28,9 @@
     the text piece run on its bytes (a small reader of objdump's lines): every key of the list gets its object, a
     key not in it goes on to the game's code, the menu block's keys only while MENU is set; the instructions it
     takes per lookup counted; with GRAPHICS_TITLES_JSON=<work/reports/graphics-titles.json>: the table is the JSON's
+  - that tab's descriptions: one a shown row, within the panel (DESC_MAX, 3 lines of 45) with the common sentences
+    (the by-hand one on the rows the game never resets), the game's key or NG's (slots 20 and 39 to 42, which NG's
+    objects answer), in the menu block's second key list, which the text piece bisects only while MENU is set
   - which rows that tab shows: only the allowed ones (ALLOWED_SHOWN, none of NEVER_SHOWN), each with a title and a
     range of few steps; the hidden rows leave the page by the game's words of route PRUNE, each where graphics_titles.py
     has it; NG's attribute objects (one per row hidden or bounded) as the member add reads them, and run on the PC:
@@ -218,6 +221,9 @@ def main():
     gt = tool["graphics_titles"](gamedir)
     want_gtexts = tool["graphics_texts_of"](gt, [text_key(x) for x, _ in want_texts])
     want_table = tool["key_table"](want_texts, want_gtexts)
+    gplan = tool["graphics_plan"](gt, game, vi, joaat(game["PAGE_KEY"]))
+    want_gdescs = sorted((key, t) for _, key, t in tool["graphics_descs_of"](
+        gt, tool["graphics_keep_of"](gt, gplan, {x["name"] for x in sw}), gplan))
     expect([r["name"] for r in rows] == [r["name"] for r in want_rows], "rows as switches.def has them (make gen-gametab)")
     check_order(table, rows, want_rows, consts, game)
     for r, w in zip(rows, want_rows):
@@ -361,7 +367,7 @@ def main():
            "text keys: joaat of NG's key names, a borrowed list's own, the second tab's titles; one list, lowest first")
     # no padding after the keys: the text piece reads only the list's own keys (check_text_piece counts every read)
     expect(consts["texts"] == k and consts["graphics_texts"] == len(want_gtexts), "the texts counted")
-    lea = mem.rd(th, 0x100).find(bytes.fromhex("488d05"))  # lea rax, [rip + objects]
+    lea = mem.rd(th, 0x200).find(bytes.fromhex("488d05"))  # lea rax, [rip + objects]
     objects_at = rip(mem, th + lea, 7) if lea > 0 else 0
     expect(objects_at == consts["objects_at"], "text objects")
     text_of = {}
@@ -386,7 +392,7 @@ def main():
     expect(all(text_of.get(key) == t for key, t in want_gtexts), "the second tab's titles in the data")
     expect(text_of.get(0x6896DE76) == "Ambient Lighting Quality" and text_of.get(0xFB0E70C2) == "V-Sync",
            "the second tab's first and last title")
-    cost = check_text_piece(mem, at, code, th, keys, consts, vi, want_table)
+    cost = check_text_piece(mem, at, code, th, keys, consts, vi, want_table, menu_chunks, want_gdescs)
 
     # the row blocks: one run, each pointing at its value word
     block_runs = [c for c in chunks if c["kind"] == "DATA" and c["bytes"] == n * vi["BLOCK_BYTES"]]
@@ -435,7 +441,8 @@ def main():
     if got:
         run_attr_note(mem, cave, got[0]["attr_vt"], fields_at, code["rels"], game, vi, consts, len(rows))
     # the menu block's rows, as the game reads them once the block is at a made-up address and MENU names it
-    mgot = check_menu_block(tool, consts, menu_chunks, rows, want_rows, text_of, sections, game, vi, page, fields_at, mem)
+    mgot = check_menu_block(tool, consts, menu_chunks, rows, want_rows, text_of, sections, game, vi, page, fields_at, mem,
+                            want_gdescs)
     orders = [r["order"] for r in got + mgot]
     expect(orders == sorted(orders, reverse=True) and len(set(orders)) == len(rows), "row orders count down in table order")
     expect(not any(o in vi["VIPATCH_ORDERS"] for o in orders), "row orders clear of VI-Patch's")
@@ -504,7 +511,7 @@ def main():
         print("note: no objdump: the code is not disassembled")
 
     # the text piece answers the block's keys through MENU, the register piece adds the block's rows after the image's
-    th_body = mem.rd(th, 0x100)
+    th_body = mem.rd(th, 0x200)
     mv = th_body.find(bytes.fromhex("4c8b15"))  # mov r10, [rip + MENU]
     expect(mv > 0 and rip(mem, th + mv, 7) == consts["menu_word_at"], "text piece: reads MENU")
     expect(th_body.find(bytes.fromhex("4181eb") + struct.pack("<I", consts["menu_key0"])) > 0, "text piece: key - K0")
@@ -644,10 +651,10 @@ def run_text_piece(lines, mem, entry, key, back, reads=None):
     return "lost", None, n
 
 
-def check_text_piece(mem, at, code, th, keys, consts, vi, want_table):
+def check_text_piece(mem, at, code, th, keys, consts, vi, want_table, menu_chunks, gdescs):
     """the text piece run on its own bytes: every key of the list gets its object, a key not in it goes on to the
-    game's code with only r10 and r11 changed (and rsp by the game's first pushes), the menu block's run only while
-    MENU is set. Returns what it costs per lookup"""
+    game's code with only r10 and r11 changed (and rsp by the game's first pushes), the menu block's run and its list
+    of the Graphics rows' descriptions only while MENU is set. Returns what it costs per lookup"""
     lines = text_piece_lines(mem.rd(at, code["bytes"]), at)
     if not lines:
         print("note: no objdump: the text piece is not run")
@@ -675,22 +682,58 @@ def check_text_piece(mem, at, code, th, keys, consts, vi, want_table):
     ka = consts["keys_at"]
     expect(reads and all(ka <= a < ka + 4 * len(keys) and (a - ka) % 4 == 0 for a in reads),
            "text piece: it reads only the list's own keys (no padding after them)")
-    # the menu block's run, once MENU names a block
+    # the descriptions' keys are the game's or NG's for the second tab's rows: none goes anywhere while MENU is 0
+    gkeys = [key for key, _ in gdescs]
+    for key in gkeys:
+        expect(run_text_piece(lines, mem, th, key, back)[0] == "game", f"text piece: description key {key:#010x} with MENU 0")
+    # the menu block's run and its list of descriptions, once MENU names a block (the block's bytes at that address)
     MB = 0x7_1234_0000
+    for c in menu_chunks:
+        mem.put(MB + c["at"], c["now"])
     mem.put(consts["menu_word_at"], struct.pack("<Q", MB))
     for j in (0, mk - 1):
         what, rax, _ = run_text_piece(lines, mem, th, k0 + j, back)
         expect(what == "object" and rax == MB + consts["menu_objects"] + 16 * j, f"text piece: block key K0 + {j}")
     expect(run_text_piece(lines, mem, th, k0 + mk, back)[0] == "game", "text piece: the key after the run is not the block's")
     expect(run_text_piece(lines, mem, th, keys[0], back)[1] == consts["objects_at"], "text piece: the image's keys with MENU set")
+    ghit = ggone = 0
+    greads = []
+    for j, key in enumerate(gkeys):
+        what, rax, count = run_text_piece(lines, mem, th, key, back, greads)
+        expect(what == "object" and rax == MB + consts["menu_gobjects"] + 16 * j,
+               f"text piece: description key {key:#010x} gets the block's object {j}")
+        ghit = max(ghit, count)
+    gset = set(gkeys)
+    for key in foreign + [x for key in gkeys for x in ((key - 1) & 0xFFFFFFFF, (key + 1) & 0xFFFFFFFF)]:
+        if key in gset or key in keyset or k0 <= key < k0 + mk:
+            continue
+        what, regs, count = run_text_piece(lines, mem, th, key, back, greads)
+        expect(what == "game" and {r: v for r, v in regs.items() if r not in ("r10", "r11", "rsp", "rbp")} ==
+               dict(rax=0x5A5A5A5A5A5A5A5A, rsi=key, rdi=0x1111, rdx=0x2222, rcx=0x3333, r8=0x4444, r9=0x5555),
+               f"text piece: {key:#010x} with MENU set goes on to the game's code with its registers")
+        ggone = max(ggone, count)
+    gk = MB + consts["menu_gkeys"]
+    expect(all(ka <= a < ka + 4 * len(keys) or gk <= a < gk + 4 * len(gkeys) for a in greads),
+           "text piece: with MENU set it reads only the two lists' own keys")
+    gsteps = (len(gkeys) - 1).bit_length()
+    expect(ggone <= 2 + 3 * steps_of(keys) + 2 + 7 + 3 + 3 * gsteps + 2 + 5,
+           f"text piece: {ggone} instructions for a key it passes on with MENU set")
+    for c in menu_chunks:
+        mem.put(MB + c["at"], bytes(c["bytes"]))
     mem.put(consts["menu_word_at"], bytes(8))
     # the bisection: 2 or 3 instructions per step, the window's step and log2 of the window; then the compare, the block's run, the
     # game's first bytes. A scan of the list one key at a time (as before) took 5 instructions a key
-    steps = (len(keys) - 1).bit_length()
+    steps = steps_of(keys)
     expect(gone <= 2 + 3 * steps + 2 + 7 + 5 and hit <= 2 + 3 * steps + 4 + 4,
            f"text piece: {gone} instructions for a key it passes on, {hit} for one of NG's")
     return (f"{gone} instructions at most for a key it passes on, {hit} for one of its {len(keys)} keys "
-            f"(a scan of the list one key at a time: about {5 * len(keys) + 14})")
+            f"(a scan of the list one key at a time: about {5 * len(keys) + 14}); with MENU set {ggone} for a key it "
+            f"passes on, {ghit} for one of the {len(gkeys)} descriptions of the second tab")
+
+
+def steps_of(keys):
+    """the bisection's steps for a list of these keys: the window's step and log2 of the window"""
+    return (len(keys) - 1).bit_length()
 
 
 def range_text(rng):
@@ -730,6 +773,16 @@ def check_graphics(tool, table, gamedir, gt, want_texts, want_gtexts, want_rows,
     expect(want_gtexts == [(r[2], r[3]) for r in keyed] + sorted(gt.get("GRAPHICS_OPTION_TEXTS", {}).items()),
            "graphics titles: one text per keyed row, the title")
     expect(sorted(r[1] for r in G if not r[4]) == [25, 29, 33, 37, 46, 61], "graphics titles: the six GUESS rows")
+    # the one option name: option 3 of the level list, the game's key mo_gfx_ultra, blank on PS5 (its neighbours'
+    # keys are the game's mo_cs_low, mo_cs_med and mo_cs_high, which the console shows by name)
+    expect(gt.get("GRAPHICS_OPTION_TEXTS") == {joaat("mo_gfx_ultra"): "Ultra"} and joaat("mo_gfx_ultra") == 0x50A5E9C8 and
+           [joaat(x) for x in ("mo_cs_low", "mo_cs_med", "mo_cs_high")] == [0xD4F738DF, 0x5C989DF7, 0x9C1CC48D],
+           "graphics titles: Ultra for option 3 of the level list, under the game's own key")
+    lp = os.environ.get("LISTPROBE_JSON")
+    if lp:
+        level = json.load(open(lp))["registry"]["lists"].get("0xff1c2a78", {}).get("map", {})
+        expect([int(level.get(str(i), "0"), 16) for i in range(4)] == [0xD4F738DF, 0x5C989DF7, 0x9C1CC48D, 0x50A5E9C8],
+               "graphics titles: the level list's options 0 to 3 as the console's registry read has them")
     ng = {text_key(k) for k, _ in want_texts}
     expect(not ng & {k for k, _ in want_gtexts}, "graphics titles: no key of NG's own")
     image = sorted(ng | {k for k, _ in want_gtexts})
@@ -772,11 +825,12 @@ def check_graphics(tool, table, gamedir, gt, want_texts, want_gtexts, want_rows,
     # the table is the report's (work/reports/graphics-titles.json, outside the tree)
     jp = os.environ.get("GRAPHICS_TITLES_JSON")
     if jp:
-        import json
         J = json.load(open(jp))
         want = [(None if j["hidden"] else j["order"] + 1, j["pool_slot"], int(j["title_key"], 16), j["title"], j["proven"],
                  j["member_name"]) for j in J]
         expect(want == [tuple(r) for r in G], "graphics titles: the table is the JSON's, row by row")
+        expect(all(int(j["desc_key"] or "0", 16) == gt["GRAPHICS_DESCS"][j["pool_slot"]][0] for j in J
+                   if j["pool_slot"] in gt["GRAPHICS_DESCS"]), "graphics descriptions: the game's keys are the JSON's")
         print(f"note: graphics titles checked against {os.path.basename(jp)} ({len(J)} rows)")
 
 
@@ -861,15 +915,32 @@ def check_keep(tool, gt, game, vi, sw_names):
             continue
         expect(refused(with_(change)), f"graphics_keep refuses {what}")
     expect(refused(lambda: tool["graphics_keep_of"](gt, plan, sw_names | {"pomquality"})), "graphics_keep refuses a switch's name")
-    # the descriptions (D2, checked, not emitted yet): one a shown row, within the panel with the common sentences
+    # the descriptions: one a shown row, within the panel (the limits FGNG Settings' are tested against) with the
+    # common sentences: the restore one on the rows the game resets, the by-hand one on the 17 it never resets
     descs = tool["graphics_descs_of"](gt, keep, plan)
-    expect(len(descs) == 55 and all(len(t) <= tool["DESC_MAX"] and len(textwrap.wrap(t, 45)) <= 3 for _, _, t in descs) and
-           sum(1 for _, k, _ in descs if not k) == 5 and
-           all(t.endswith(gt["GRAPHICS_DESC_RESTORE"]) == bool(k["reset"]) for (_, _, t), k in zip(descs, keep)),
-           "graphics descriptions: 55, within the panel, the restore sentence on the rows the game resets")
+    expect(len(descs) == 55 and all(len(t) <= tool["DESC_MAX"] == 135 and len(textwrap.wrap(t, 45)) <= 3 for _, _, t in descs)
+           and all(t.endswith(" " + gt["GRAPHICS_DESC_KEPT"] + " " +
+                              (gt["GRAPHICS_DESC_RESTORE"] if k["reset"] else gt["GRAPHICS_DESC_BY_HAND"]))
+                   for (_, _, t), k in zip(descs, keep)) and sum(1 for k in keep if not k["reset"]) == 17,
+           "graphics descriptions: 55, within the panel, the restore sentence or the by-hand one")
+    expect(all(not re.search(r"settings\.txt|_[a-z]|loader|\bNG's\b|status\.txt", t) for _, _, t in descs),
+           "graphics descriptions: player's words")
+    # the game's key where its member has one (the dump's getters); NG's for the five without, which NG's objects answer
+    G = {r[1]: r for r in gt["GRAPHICS_TITLES"]}
+    expect(sorted(gt["GRAPHICS_DESC_ATTR"]) == [20, 39, 40, 41, 42] and
+           all(key == (gt["GRAPHICS_DESCS"][s][0] or joaat("fgng_gdesc_" + G[s][5].lower())) for s, key, _ in descs) and
+           len({key for _, key, _ in descs}) == 55 and all(descs_key for _, descs_key, _ in descs),
+           "graphics descriptions: the game's keys, NG's for slots 20 and 39 to 42, each once")
+    expect(all(gt["GRAPHICS_DESC_ATTR"][s][0] == gt["GRAPHICS_KEEP"][s][1] for s in gt["GRAPHICS_DESC_ATTR"]),
+           "graphics descriptions: NG's objects on the rows' own records")
     for what, change in (("a row without one", lambda g: g["GRAPHICS_DESCS"].pop(38)),
-                         ("one too long", lambda g: g["GRAPHICS_DESCS"].__setitem__(38, (0, "x" * 70))),
-                         ("one for a row not shown", lambda g: g["GRAPHICS_DESCS"].__setitem__(2, (0, "x")))):
+                         ("one too long", lambda g: g["GRAPHICS_DESCS"].__setitem__(38, (0x58c6a7b7, "x" * 70))),
+                         ("one of 4 lines of 45 in 120 characters",
+                          lambda g: g["GRAPHICS_DESCS"].__setitem__(38, (0x58c6a7b7, "a" * 20 + " " + "b" * 25))),
+                         ("one for a row not shown", lambda g: g["GRAPHICS_DESCS"].__setitem__(2, (0, "x"))),
+                         ("a key twice", lambda g: g["GRAPHICS_DESCS"].__setitem__(38, (0x0651dd7e, "x"))),
+                         ("a row with no key and no object of NG's", lambda g: g["GRAPHICS_DESC_ATTR"].pop(20)),
+                         ("an object of NG's for a row with a key", lambda g: g["GRAPHICS_DESC_ATTR"].__setitem__(38, (0xAB768E0, 0xAB75D90)))):
         g = copy.deepcopy(gt)
         change(g)
         expect(refused(lambda: tool["graphics_descs_of"](g, keep, plan)), f"graphics descriptions: {what} refused")
@@ -911,7 +982,7 @@ def check_prune(tool, table, gamedir, gt, game, vi, chunks, mem, cave):
            "graphics rows: volumetrics and water reach the PS5's level 4; anisotropic filtering 0 to 4")
     # the words: as graphics_titles.py has them, each written only where the game's bytes are read
     pr = [c for c in chunks if c["route"] == "PRUNE"]
-    expect(len(pr) == len(plan["words"]) == 21 and all(c["kind"] == "GAME" for c in pr), "graphics rows: 21 words")
+    expect(len(pr) == len(plan["words"]) == 26 and all(c["kind"] == "GAME" for c in pr), "graphics rows: 26 words")
     nobody = plan["nobody"]
     expect(nobody == joaat(gt["NOBODY_PAGE_KEY"]) and nobody and nobody not in game["GAME_PAGES"] and
            nobody != vi["VIPATCH_PAGE"] and nobody != joaat(game["PAGE_KEY"]), "graphics rows: a page id no page has")
@@ -924,11 +995,12 @@ def check_prune(tool, table, gamedir, gt, game, vi, chunks, mem, cave):
     expect(imax == [(0xAB98DA0, struct.pack("<I", 3), struct.pack("<I", 4)), (0xAB98DC8, struct.pack("<I", 2), struct.pack("<I", 4))],
            "graphics rows: two level bounds, 3 and 2 to 4")
     swaps = [c for c in pr if c["bytes"] == 8]
-    expect(len(swaps) == 15 and all(c["ptrs"] == [0] for c in swaps), "graphics rows: 15 attribute pointers, NG's into its data")
+    expect(len(swaps) == 20 and all(c["ptrs"] == [0] for c in swaps), "graphics rows: 20 attribute pointers, NG's into its data")
     lines = [c["at"] % 64 for c in swaps]
     expect(all(o <= 56 for o in lines), "graphics rows: no pointer write crosses a cache line")
     by_d = {d: (s, obj) for s, (d, obj) in gt["GRAPHICS_ATTR"].items()}
     by_d.update({d: (s, obj) for s, (d, obj, _) in gt["GRAPHICS_ANSWERS"].items()})
+    by_d.update({d: (s, obj) for s, (d, obj) in gt["GRAPHICS_DESC_ATTR"].items()})
     words = gt["ATTRIBUTE_WORDS"]
     ask = BASE + gt["GRAPHICS_PAGE_ASK_RET"]
     expect(gt["GRAPHICS_PAGE_ASK_RET"] == 0x52C00C0, "graphics rows: the member add's page question returns to 0x52C00C0")
@@ -948,11 +1020,15 @@ def check_prune(tool, table, gamedir, gt, game, vi, chunks, mem, cave):
         if s in hidden:
             expect(said == [(0, words["page"], struct.pack("<II", nobody, nobody), ask)],
                    f"graphics row {s}: NG answers only the member add's page question, with a page no page has")
+        elif s in gt["GRAPHICS_DESC_ATTR"]:
+            expect(s in shown and said == [(0, words["desc"], struct.pack("<II", joaat("fgng_gdesc_" + G[s][5].lower()), 0), 0)],
+                   f"graphics row {s}: NG answers only the description word, with NG's key, for every caller")
         else:
             expect(s == 1 and s in shown, "graphics rows: NG's own answers only for anisotropic filtering")
             expect(said == [(0, words[n], struct.pack("<II", v, 0), 0) for n, v in (("umin", 0), ("umax", 4), ("ustep", 1))],
                    "graphics rows: anisotropic filtering: NG answers the u32 bound 0 to 4, step 1, for every caller")
-    expect(len(lists) == 2, "graphics rows: the hidden rows share one list of answers")
+    expect(len(lists) == 7, "graphics rows: the hidden rows share one list of answers; one for anisotropic filtering, "
+                            "one for each of the five rows given a description key")
     expect(len(vts) == 1, "graphics rows: one table of functions for NG's objects")
     vt = vts.pop() if len(vts) == 1 else 0
     entry = [mem.q(vt + 8 * j) - BASE for j in range(3)]
@@ -1136,7 +1212,7 @@ def check_image(tool, gen, game, chunks, mem, at, cave, code):
     expect(len(words) == 1 and words[0]["kind"] == "DATA" and words[0]["now"] == bytes(nw) and words[0]["was"] is None and
            any(a <= im["words_at"] and im["words_at"] + nw <= b for a, b in game["BSS"]) and im["words_at"] % 8 == 0,
            "the pause image's words: zero in NG's writable place")
-    expect(code["bytes"] <= tool["GAMETAB_CODE_MAX"] == 0x480, "the code fits the place tests/host/patch_test.c gives it")
+    expect(code["bytes"] <= tool["GAMETAB_CODE_MAX"] == 0x500, "the code fits the place tests/host/patch_test.c gives it")
     # the lookup's known calls and path D's quad, against the dump's bytes as quad-size.md read them
     expect([(b, p) for b, p, _ in game["IMG_CALLERS"]] == [(0x8CF0CE7, "A"), (0x8CF14B4, "B"), (0x1EEC329, "C"),
                                                           (0x1EEC3D1, "C'"), (0x240A348, "D")] and
@@ -1672,9 +1748,10 @@ def check_order(table, rows, want_rows, consts, game):
     expect(not base_secs & {r["section"][0] for r in want_rows[nb:]}, "no section split between the image and the block")
 
 
-def check_menu_block(tool, consts, menu_chunks, rows, want_rows, text_of, sections, game, vi, page, fields_at, mem):
+def check_menu_block(tool, consts, menu_chunks, rows, want_rows, text_of, sections, game, vi, page, fields_at, mem,
+                     gdescs):
     """the block written at a made-up address: its head, values, row blocks, records and text objects as the game and
-    the text piece read them"""
+    the text piece read them, and the second tab's descriptions (gdescs: (key, text), lowest key first)"""
     nb, m = consts["rows_base"], len(rows) - consts["rows_base"]
     MB = 0x7_1234_0000  # a made-up block address, aligned as the system gives it
     RG = 0x2000_0000  # where the test's memory holds it (the image is at its offsets, past them nothing)
@@ -1695,12 +1772,27 @@ def check_menu_block(tool, consts, menu_chunks, rows, want_rows, text_of, sectio
         mem.put(RG + c["at"], bytes(b))
     head = mem.rd(RG, 0x40)
     expect(head[:8] == b"FGNGMEN1", "block magic")
-    content, mrows, k0, keys, mvalues, mblocks, mrecs, mobjects, mstrings = struct.unpack_from("<9I", head, 8)
+    content, mrows, k0, keys, mvalues, mblocks, mrecs, mobjects, mstrings, gn, mgkeys, mgobjects = \
+        struct.unpack_from("<12I", head, 8)
     expect((content, mrows, k0, keys) == (consts["menu_content"], m, consts["menu_key0"], consts["menu_keys"]) and
            keys == 2 * m and k0 == tool["joaat"](game["MENU_KEY_SEED"]), "block head")
     expect(mvalues == 0x40 and mblocks >= mvalues + 4 * m and mblocks % 8 == 0 and mrecs == mblocks + vi["BLOCK_BYTES"] * m
-           and mobjects == mrecs + vi["ROWREC_BYTES"] * m and mstrings == mobjects + 16 * keys and
-           mobjects == consts["menu_objects"] and mstrings < content, "block layout")
+           and mobjects == mrecs + vi["ROWREC_BYTES"] * m and mgkeys == mobjects + 16 * keys and
+           mgobjects == (mgkeys + 4 * gn + 7) // 8 * 8 and mstrings == mgobjects + 16 * gn and
+           mobjects == consts["menu_objects"] and (gn, mgkeys, mgobjects) ==
+           (consts["graphics_descs"], consts["menu_gkeys"], consts["menu_gobjects"]) and mstrings < content, "block layout")
+    expect(mem.rd(RG + 8 + 48, 0x40 - 8 - 48) == bytes(0x40 - 8 - 48), "block head: zero after its words")
+    # the second tab's descriptions: one list, lowest key first, each key's text object (the image's text table) and
+    # text in the block; no key the image's or in the run
+    gkeys = [mem.u32(RG + mgkeys + 4 * j) for j in range(gn)]
+    expect(gn == len(gdescs) == 55 and gkeys == [key for key, _ in gdescs] and gkeys == sorted(set(gkeys)),
+           "block: the 55 descriptions' keys, lowest first")
+    expect(not set(gkeys) & set(text_of) and not any(k0 <= key < k0 + keys for key in gkeys),
+           "block: no description key is the image's or in the run")
+    for j, (key, want) in enumerate(gdescs):
+        o = RG + mgobjects + 16 * j
+        expect(mem.q(o) == mem.q(consts["objects_at"]) and mem.cstr(mem.q(o + 8) - D) == want and
+               MB + mstrings <= mem.q(o + 8) < MB + content, f"block: description {key:#010x}")
     expect(mem.rd(RG + mvalues, 4 * m) == bytes(4 * m), "the values start 0 (the loader writes them from the settings)")
     expect(all(rows[nb + j]["word"] == mvalues + 4 * j for j in range(m)), "each block row's word in the block")
     got = read_tab(mem, D, [RG + mblocks + vi["BLOCK_BYTES"] * j for j in range(m)], fields_at, vi, game, gbase=BASE)

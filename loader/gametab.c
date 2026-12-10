@@ -28,8 +28,9 @@
  * all zero, writes its content (the rows' values from the settings), reads all of it back, and only then, with the
  * Settings menu closed and the game's row pool large enough for every row and section header and the margin, writes
  * the code's word MENU: from the next build of FGNG's page on, the code adds the block's rows after the image's, and
- * the text piece answers their keys. Anything not as expected leaves MENU 0: the tab shows the image's rows, as
- * before the block, and status.txt game_menu_block= says why. A later run of the loader never fills a block: it takes
+ * the text piece answers their keys and the description keys of the rows of FGNG Graphics (the block's second key
+ * list; the game's PS5 text data has no text under them). Anything not as expected leaves MENU 0: the tab shows the
+ * image's rows, as before the block, and status.txt game_menu_block= says why. A later run of the loader never fills a block: it takes
  * the block's rows over only when MENU is the launch block's block and the block holds what this build would write.
  *
  * The second tab "FGNG Graphics" (menu_graphics, a DEBUG switch, 1: always on in the release build). The game's
@@ -3208,8 +3209,9 @@ int ng_gametab_status(char *out, size_t cap)
                 m = snprintf(out + n, cap - (size_t)n, "game_menu_block=none: every row is in the game's memory\n");
             else if (S.menu == NG_MB_LIVE)
                 m = snprintf(out + n, cap - (size_t)n, "game_menu_block=%s; %u of its %#x bytes filled, %u rows on (%u rows "
-                             "in all), FGNG's page built with them %u time%s\n", S.menu_why, S.tab->menu_content,
-                             (unsigned)(S.menu_want ? S.menu_want : S.tab->menu_bytes), block, S.tab->rows, S.mcalls, S.mcalls == 1 ? "" : "s");
+                             "in all), FGNG's page built with them %u time%s; %u descriptions of FGNG Graphics' rows on\n",
+                             S.menu_why, S.tab->menu_content, (unsigned)(S.menu_want ? S.menu_want : S.tab->menu_bytes), block,
+                             S.tab->rows, S.mcalls, S.mcalls == 1 ? "" : "s", S.tab->graphics_descs);
             else
                 m = snprintf(out + n, cap - (size_t)n, "game_menu_block=%s; 0 of its %u rows on: FGNG Settings shows its "
                              "first %u rows\n", S.menu_why[0] ? S.menu_why : "not asked for", block, S.tab->rows_base);

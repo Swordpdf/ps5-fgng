@@ -339,6 +339,20 @@ static uint64_t text_object(uint32_t key)
     return 0;
 }
 
+/* the text of a key of the block's list of the Graphics rows' descriptions, as the block holds it; "" when none */
+static const char *block_desc(uint32_t key)
+{
+    for (unsigned j = 0; j < T->graphics_descs; j++) {
+        uint32_t k;
+        uint64_t text;
+        memcpy(&k, blk + T->menu_gkeys + 4 * j, 4);
+        memcpy(&text, blk + T->menu_gobjects + 16 * j + 8, 8);
+        if (k == key && text >= MB_AT && text < MB_AT + T->menu_content)
+            return (const char *)blk + (text - MB_AT);
+    }
+    return "";
+}
+
 static uint32_t joaat(const char *s)
 {
     uint32_t h = 0;
@@ -614,7 +628,10 @@ static void happy_path(void)
     }
     /* the second tab's row titles (games/gta6/graphics_titles.py): the game's PS5 text data has none for them */
     const uint64_t g0 = text_object(0x6896DE76), g75 = text_object(0xFB0E70C2);
-    EXPECT(T->graphics_texts == 69 && g0 && g75);
+    EXPECT(T->graphics_texts == 70 && g0 && g75);
+    /* the one option name of the Graphics page's level list NG gives: option 3, the game's key mo_gfx_ultra */
+    const uint64_t ultra = text_object(0x50A5E9C8);
+    EXPECT(ultra && joaat("mo_gfx_ultra") == 0x50A5E9C8 && !strcmp((const char *)mem + (q(ultra + 8) - GAME_BASE), "Ultra"));
     EXPECT(g0 && !strcmp((const char *)mem + (q(g0 + 8) - GAME_BASE), "Ambient Lighting Quality"));
     EXPECT(g75 && !strcmp((const char *)mem + (q(g75 + 8) - GAME_BASE), "V-Sync"));
     EXPECT(!text_object(0) && !text_object(0x0651DD7E)); /* key 0 and a description key: the game's */
@@ -744,6 +761,8 @@ static void happy_path(void)
     snprintf(want, sizeof want, "game_menu_block=live at %#llx: its rows show from the next opening of the Settings menu; "
              "%u of its %#x bytes filled, %u rows on", MB_AT, T->menu_content, T->menu_bytes, T->rows - T->rows_base);
     EXPECT(strstr(status, want));
+    snprintf(want, sizeof want, "; %u descriptions of FGNG Graphics' rows on\n", T->graphics_descs);
+    EXPECT(T->graphics_descs == 55 && strstr(status, want));
     EXPECT(strstr(status, "game_menu_refused=2 looks the game did not answer as a live one") &&
            strstr(status, " 0 ticks with more than 2 rows") && strstr(status, " 0 menu changes lost"));
     EXPECT(options ? strstr(status, "game_menu_lists=") && !strstr(status, "game_menu_lists=none")
@@ -1058,10 +1077,24 @@ static void menu_block(void)
     /* the block's values are the settings; its head, records and texts as the generator made them */
     EXPECT(word("fov") == 2 && word("weather") == 3 && word("vi_ultrawide") == 2 && word("vi_no_bloom") == 0);
     {
-        uint32_t head[9];
+        uint32_t head[12];
         memcpy(head, blk + 8, sizeof head);
         EXPECT(head[0] == T->menu_content && head[1] == T->rows - T->rows_base && head[2] == T->menu_key0 &&
                head[3] == T->menu_keys && head[3] == 2 * head[1]);
+        /* the descriptions of the rows of FGNG Graphics: one sorted list of keys in the block, each with its text */
+        EXPECT(head[9] == T->graphics_descs && T->graphics_descs == 55 && head[10] == T->menu_gkeys &&
+               head[11] == T->menu_gobjects && T->menu_gobjects + 16 * T->graphics_descs <= T->menu_content);
+        EXPECT(!strcmp(block_desc(0x0651DD7E), "Quality of indirect light in shaded areas. A change is kept over restarts. "
+                                               "Set it back by hand."));
+        EXPECT(!strcmp(block_desc(0x58C6A7B7), "Depth on flat surfaces such as stone and brick. A change is kept over "
+                                               "restarts. Restore Default: the value at game start."));
+        EXPECT(!strcmp(block_desc(joaat("fgng_gdesc_rtdirectionalshadows")), "Quality of ray-traced shadows from the "
+                       "sun. A change is kept over restarts. Restore Default: the value at game start."));
+        EXPECT(!strcmp(block_desc(joaat("fgng_gdesc_alphatransmission")), "Light passing through thin things such as "
+                       "leaves. A change is kept over restarts. Set it back by hand."));
+        EXPECT(!*block_desc(0x12345678) && !*block_desc(T->menu_key0));
+        for (unsigned j = 1; j < T->graphics_descs; j++)
+            EXPECT(*(const uint32_t *)(blk + T->menu_gkeys + 4 * (j - 1)) < *(const uint32_t *)(blk + T->menu_gkeys + 4 * j));
         /* the text piece's answer for the run's first key: the block's object, its text the first block row's title */
         const uint8_t *o = blk + T->menu_objects;
         uint64_t text;
@@ -1341,7 +1374,7 @@ static void graphics_prune(void)
         if (c->bytes == 4 && !word)
             word = c;
     }
-    EXPECT(n == 21 && ptr && word);
+    EXPECT(n == 26 && ptr && word);
     if (!ptr || !word)
         return;
     /* a pointer word: the game's object and NG's, each with the game's base added */
@@ -1892,7 +1925,7 @@ static void pause_image(void)
     struct ng_cfg cfg;
     char status[4096];
     EXPECT(im && im->key == 0xf12c8d5e71c5119bull && im->hash == 0x8803478e && im->icon == 0x22160851);
-    EXPECT(im->words_at % 8 == 0 && im->hook > 0 && im->hook < T->code_bytes && T->code_bytes <= 0x480 &&
+    EXPECT(im->words_at % 8 == 0 && im->hook > 0 && im->hook < T->code_bytes && T->code_bytes <= 0x500 &&
            im->quad_hook > im->hook && im->quad_hook < T->code_bytes);
     EXPECT(im->block_texels >= T->menu_content && im->block_object + im->object_bytes <= T->menu_bytes);
     EXPECT(ng_pause_pink_line_bin_len == im->texel_bytes && ng_pause_sunset_line_bin_len == im->texel_bytes &&

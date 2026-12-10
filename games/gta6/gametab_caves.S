@@ -19,6 +19,8 @@
  * of blocks from M_BLOCKS; their texts one run of keys MKEY0 .. MKEY0 + MKEYS - 1, text objects from M_OBJECTS). The
  * code reaches the block only through the word MENU, which the loader sets last, after it filled the block and read it
  * back: while MENU is 0 the pieces do what they did without the block. The generator refuses a rip-relative M_ operand.
+ * The block also holds the descriptions of the rows of the tab "FGNG Graphics": GKEYS keys, lowest first, at M_GKEYS,
+ * their text objects at M_GOBJECTS; the text piece bisects that list as it does the image's.
  *
  * Also NG's own: the pieces img_hook and qm_hook at the end, for the pause menu's image (pause_image). img_hook is
  * reached only by a hook at the game's texture lookup that the loader writes apart from the others, and only with
@@ -34,7 +36,9 @@
  * (key NKEYS_P2 - 1 not below esi) or the last ones (start NKEYS - NKEYS_P2); then a bisection in log2(NKEYS_P2) steps
  * finds in it the first key not below esi, or the window's last key (each step looks at the last key of the lower half
  * it may skip), then one compare. Every key looked at is one of the list's. Only r10 and r11 change before the game's
- * code. The menu block's keys are one run: one compare, only while MENU is set */
+ * code. The menu block's keys are one run: one compare, only while MENU is set; then, also only while MENU is set,
+ * the block's list of the Graphics rows' descriptions (GKEYS keys from M_GKEYS, GKEYS_P2 the largest power of two not
+ * above GKEYS), the same way as the image's list */
 .macro bisect step
 .if \step
     cmp     esi, dword ptr [r10 + r11 * 4 + (\step - 1) * 4]
@@ -65,10 +69,27 @@ text_hook:
     mov     r11d, esi
     sub     r11d, MKEY0
     cmp     r11d, MKEYS
-    jae     8f
+    jae     3f
     shl     r11, 4
     lea     rax, [r10 + r11 + M_OBJECTS]
     ret
+3:
+.if GKEYS
+    add     r10, M_GKEYS                    /* the block's list of the Graphics rows' descriptions */
+    xor     r11d, r11d
+.if GKEYS > GKEYS_P2
+    cmp     esi, dword ptr [r10 + (GKEYS_P2 - 1) * 4]
+    jbe     4f
+    add     r11d, GKEYS - GKEYS_P2          /* the window of the last GKEYS_P2 keys */
+4:
+.endif
+    bisect  (GKEYS_P2 / 2)
+    cmp     esi, dword ptr [r10 + r11 * 4]
+    jne     8f
+    shl     r11d, 4
+    lea     rax, [r10 + r11 + M_GOBJECTS - M_GKEYS]
+    ret
+.endif
 8:
 .endif
     push    rbp                             /* the game's first 8 bytes, then on in the game */
@@ -147,7 +168,9 @@ attr_note:
  * answers gets NG's answer; every other question goes on to the game's own object, with every argument register as it
  * came (only rax, r10 and r11 change). So every reader sees the row as the game ships it, except for NG's answers. An
  * answer with a return address is given only to a call that returns there (the page question of the member add): no
- * other reader sees it. The game's table: 0 has, 8 get, 16 how many attributes. */
+ * other reader sees it. NG's answers: a hidden row's page, Anisotropic Filtering's u32 bound, and the description key of
+ * a shown row whose member has none (graphics_titles.py GRAPHICS_DESC_ATTR). The game's table: 0 has, 8 get, 16 how
+ * many attributes. */
     .globl ovr_has
 ovr_has:
     xor     eax, eax                        /* the entry of the game's table: 0 has */

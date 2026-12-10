@@ -352,9 +352,11 @@ after two equal reads, about a second.
 NG's menu block holds the rows past the first 18: their value words, row blocks, records, and the text objects and
 strings of their titles and descriptions (`common/ng_gametab.h`, the head at +0 with the magic "FGNGMEN1"). Their
 text keys are one run from K0 = joaat("fgng_menu_keys"), title and description of each row, so the text piece
-answers them with one range compare; the generator refuses a run that wraps, holds 0 or meets an image key. The
-loader asks for it at the launch stop (`struct ng_launch` `menu_bytes`, only when NG takes its own blocks at this
-start and the rows have FGNG's own tab); the launch blob takes it at the game's first register call with the same
+answers them with one range compare; the generator refuses a run that wraps, holds 0 or meets an image key. After
+them the block holds the descriptions of the rows of FGNG Graphics (below): a second key list, lowest key first, and a
+text object for each key; the head says how many and where (`ng_gametab` `graphics_descs`, `menu_gkeys`,
+`menu_gobjects`). The loader asks for it at the launch stop (`struct ng_launch` `menu_bytes`, only when NG takes its
+own blocks at this start and the rows have FGNG's own tab); the launch blob takes it at the game's first register call with the same
 direct-memory call as NG's other blocks (type 12, aligned to 128 KiB, read and write for CPU and GPU) and never
 frees it, since the game's menu may point into it for the game's life. One word publishes it: the code's word MENU in
 NG's data (`MCALLS` beside it counts the builds of FGNG's page that added the block's rows). The loader checks the
@@ -362,8 +364,8 @@ address the blob gives (not in the image or the shared block, aligned, the size 
 zero, writes its content with the settings' values, reads all of it back, and only then, with the Settings menu
 closed and the game's row pool holding every row, header and 16 rows to spare, writes MENU, last. The code reads the
 block only through MENU: while it is 0 the register piece adds the image's rows alone and the text piece answers no
-block key, so every refusal leaves the 18 rows working (`status.txt` `game_menu_block=` says taken or refused and
-why, its size and how many rows are on). A later run of the loader never fills a block: it takes the block's rows
+block key (neither the run nor a description of FGNG Graphics), so every refusal leaves the 18 rows working
+(`status.txt` `game_menu_block=` says taken or refused and why, its size and how many rows are on). A later run of the loader never fills a block: it takes the block's rows
 over only when MENU is the block the launch block names and the block holds what this build would write, values
 aside. Not proven on the console yet: that a section header takes no pool row (hence the cap counts it), and the
 whole block path (`work/reports/settings-tab-recipe.md`, its console probes).
@@ -413,17 +415,34 @@ counted. `status.txt` says which (`game_menu_graphics=`), and whether the pool w
 
 The game's PS5 text data has no titles for the Graphics page's rows, so NG's text hook answers their title keys with
 English titles (`games/gta6/graphics_titles.py`, `docs/GRAPHICS_TITLES.md`). The tab shows only the 55 rows of use on
-a PS5, each with a range (the owner's decision of 2026-12-09): each time the loader turns the tab on it writes 21 words
+a PS5, each with a range (the owner's decision of 2026-12-09): each time the loader turns the tab on it writes 26 words
 of the game's own data (route `NG_GT_PRUNE`): page words set to a page id no page has, member records pointed at an
-attribute object of NG's per row, two level bounds raised to the PS5's level 4, and an object of NG's with a u32 bound
-for Anisotropic Filtering. NG's objects (code `ovr_get` in `games/gta6/gametab_caves.S`) pass every question on to
-the game's own object; a hidden row's object gives the page id no page has only to the member add's page question,
+attribute object of NG's per row, two level bounds raised to the PS5's level 4, an object of NG's with a u32 bound
+for Anisotropic Filtering, and objects of NG's that give five rows a description key (below). NG's objects (code
+`ovr_get` in `games/gta6/gametab_caves.S`) pass every question on to the game's own object; a hidden row's object gives the page id no page has only to the member add's page question,
 so the game's settings code sees the row as it ships. Each word is written only where the game's bytes or NG's are read; a write
 that fails puts the game's bytes back and refuses the tab. The DEBUG switch `menu_graphics_all` writes the game's
 bytes back (every row). The
 image's texts, FGNG's own and these, are one key list, lowest key first, with no padding; the text piece picks a
 window of the largest power of two keys (the first ones or the last ones), finds a key in it by bisection and reads
 only the list's own keys (at most 36 instructions for a key that is not NG's, then the menu block's range compare). The generator refuses a title key twice or one that is any other key NG answers.
+One option name is answered the same way: option 3 of the page's level list, the game's key joaat("mo_gfx_ultra"),
+which has no text on PS5 (the console showed "4 / 4" with no name), is "Ultra" (`GRAPHICS_OPTION_TEXTS`).
+
+The rows of FGNG Graphics have descriptions too (`graphics_titles.py` `GRAPHICS_DESCS`, `docs/GRAPHICS_TITLES.md`
+"Descriptions"). 50 members have the game's own description key (the attribute word 0xE799384, which the row fill asks
+at 0x52C9FAF and keeps at row + 0x20), with no text on PS5; the other five (slots 20 and 39 to 42) have none, so NG
+points their member records at an attribute object of its own (route PRUNE, as for Anisotropic Filtering's bound) that
+answers that word with NG's key joaat("fgng_gdesc_" + member) for every caller and passes every other question on.
+The 55 texts are in NG's menu block, as a second sorted key list: after the block's run, and only while MENU is set,
+the text piece bisects it the same way (a window of 32 keys, 5 steps; at most 62 instructions for a key that is not
+NG's with MENU set). Without the block the panel stays empty, as before. Each text fits the panel (135 characters, 3
+lines of 45, checked by the generator) and ends with "A change is kept over restarts." and, on the 38 rows the game
+resets, "Restore Default: the value at game start." or, on the 17 rows whose Restore Default stays grey (the owner's
+decision), "Set it back by hand." The second tab's attribute objects and their answers (848 bytes) go where the
+image's free data has room left after the texts and tables, then into the zeroed words (`tools/gen_gametab.py`); the
+code is 1221 bytes of the 1280 (`GAMETAB_CODE_MAX`) that `tests/host/patch_test.c` proves a place for in the game's
+code padding beside NG's other pieces and the built-in patches. Not yet seen on a console.
 
 The game does not keep a change on this page over a restart; the loader does (`graphics_keep`, `loader/gametab.c`
 gx_step, `docs/GRAPHICS_TITLES.md` "Kept over a restart"). It finds the game's settings manager through its holder

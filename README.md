@@ -292,8 +292,12 @@ game's settings manager is idle on two reads in a row (nothing being applied, no
 closed, its edit copy the same as its live copy). Restore Default on the 38 rows the game resets gives the value the
 game started with: while the Settings menu is open with the tab on, the loader writes that value into the row's
 record as its default, and the game's own bytes go back when the menu closes. Restore All on this page did nothing in
-the console run of 2026-12-10, for a reason not found yet. The rows of the tab have no description yet (the game's keys for them need a second lookup in NG's text
-piece; `docs/GRAPHICS_TITLES.md`, "Descriptions").
+the console run of 2026-12-10, for a reason not found yet. Each row of the tab has an English description in the
+game's description panel (the game's PS5 text data has none): what the row changes, that a change is kept over
+restarts, and how to set it back (Restore Default, or by hand on the 17 rows whose Restore Default stays grey). They
+show while NG's menu block is live (`status.txt` `game_menu_block=` counts them; `docs/GRAPHICS_TITLES.md`,
+"Descriptions"). A level row at its fourth level, which showed "4 / 4" with no name, shows "Ultra", the game's own
+name for it. Not yet seen on a console.
 
 The loader adds the rows at the game's start, all or none. It adds nothing, and `status.txt` (`game_menu=`) says why,
 when a place is not as the game ships it: VI-Patch's "Unlock hidden settings" is in (it and NG cannot run together),

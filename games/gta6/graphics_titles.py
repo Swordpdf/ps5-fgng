@@ -107,11 +107,16 @@ GRAPHICS_TITLES = [
 ]
 
 # Names for the options of the Graphics page's lists that are blank on PS5: {text key: name}. The lists map an option
-# to a text key in heap data the game loads at run time (not in the dump), so no key is known yet. Fill this only
-# from the console probe (work/reports/graphics-titles.md section 4: the registry read of the lists 0xFF1C2A78,
-# 0xA24F3F28, 0x5921450D, 0x0D2A5170, 0xE5F20A40, 0xA3D5AC32, then each option's key tested against the game's text),
-# only with keys the game has no text for. The generator treats them as the titles' keys.
-GRAPHICS_OPTION_TEXTS = {}
+# to a text key in heap data the game loads at run time (not in the dump). Fill this only from the console probe
+# (work/reports/graphics-titles.md section 4: the registry read of the lists 0xFF1C2A78, 0xA24F3F28, 0x5921450D,
+# 0x0D2A5170, 0xE5F20A40, 0xA3D5AC32), only with keys the game has no text for. The generator treats them as the
+# titles' keys.
+# - 0x50A5E9C8, option 3 of the level list 0xFF1C2A78 (the console's registry read, work/reports/listprobe.json): its
+#   key is joaat("mo_gfx_ultra"), the game's own name for it. Options 0 to 2 are joaat("mo_cs_low"), "mo_cs_med" and
+#   "mo_cs_high", which the console shows as Low, Medium and High. Option 3 has no text on PS5: the console showed
+#   Alpha Transmission Quality and Decal Quality at 3 as "4 / 4" with no name (2026-12-10). Options 4 and 5 are
+#   joaat("mo_cs_cust") and "mo_cs_spec": keys the game shares with its other menus, so NG leaves them alone.
+GRAPHICS_OPTION_TEXTS = {0x50A5E9C8: "Ultra"}
 
 # --- which rows the tab shows (the owner's decision of 2026-12-09: only rows usable on a PS5, each with a sane range) ---
 # tools/gen_gametab.py turns this into words of the game's own data the loader changes each time it turns the tab on
@@ -343,10 +348,15 @@ ENGINE_PROOFS = [
 # preset's). The lines kept belong to the one the start had (gfx__ps5preset): a start with the other forgets them
 ENGINE_PRESET = (0x3F71EE0, "6c57170a", "f44cd205")
 
-# --- descriptions for the shown rows (D2; not emitted yet: see docs/GRAPHICS_TITLES.md "Descriptions") ---
+# --- descriptions for the shown rows (docs/GRAPHICS_TITLES.md "Descriptions") ---
 # {slot: (the row's description key, 0 = the member has none, its text)}. Keys: the attribute word 0xE799384 of each
-# member (row + 0x20, 0x52C9FAF..0x52C9FC2; work/reports/graphics-titles.md). The panel shows about 3 lines of 45
-# characters: each text, then GRAPHICS_DESC_KEPT, then GRAPHICS_DESC_RESTORE on the rows the game resets.
+# member (row + 0x20, 0x52C9FAF..0x52C9FC2: the row fill asks the member's attribute object for it and reads a u32;
+# work/reports/graphics-titles.md; every key checked against its getter in the dump). The game's PS5 text data has no
+# text under these keys, so the description panel was empty: NG's text hook answers them from a second key list in
+# NG's menu block (docs/ARCHITECTURE.md). A member without a key (GRAPHICS_DESC_ATTR) gets NG's key
+# joaat("fgng_gdesc_" + its member name in lower case). The panel shows about 3 lines of 45 characters: each text,
+# then GRAPHICS_DESC_KEPT, then GRAPHICS_DESC_RESTORE on the rows the game resets or GRAPHICS_DESC_BY_HAND on the rows
+# it never resets (GRAPHICS_NO_RESET: Restore Default stays grey there, the owner's decision of 2026-12-10).
 # Plain sentences of what each row changes, and on the quality levels of shadows, ray tracing, volumetrics and
 # reflections that a higher one costs more GPU time, where the panel has room (by their nature; not measured on the
 # PS5). A row whose effect NG does not know from the game says only that it is the game's own.
@@ -409,3 +419,16 @@ GRAPHICS_DESCS = {
 }
 GRAPHICS_DESC_KEPT = "A change is kept over restarts."
 GRAPHICS_DESC_RESTORE = "Restore Default: the value at game start."
+GRAPHICS_DESC_BY_HAND = "Set it back by hand."
+# The shown rows whose member has no description key: {slot: (its member record, the game's attribute object)}. Their
+# getters answer no word 0xE799384 (alphaTransmission 0x8B17070: the int bounds, the reset question, the title;
+# rtDirectionalShadows 0x8B17CB0 and rtLocalShadows 0x8B17CF0: the int bounds, the title; rtLODLightShadows 0x8B17D40
+# and rtDynamicShadows 0x8B17D60: the title), so the row's description key stays 0 and no text can be answered. NG
+# points the record at an attribute object of its own (as GRAPHICS_ANSWERS) that answers that word, for every caller,
+# with NG's key; every other question goes on to the game's object. Record and object: the 8 bytes at the record in
+# the dump, less the dump's base 0x400000
+GRAPHICS_DESC_ATTR = {
+    20: (0xAB76237, 0xAB75C70), 39: (0xAB76917, 0xAB75D98), 40: (0xAB7694E, 0xAB75DA0), 41: (0xAB76985, 0xAB75DA8),
+    42: (0xAB769B1, 0xAB75DB0),
+}
+GRAPHICS_DESC_KEY_SEED = "fgng_gdesc_"

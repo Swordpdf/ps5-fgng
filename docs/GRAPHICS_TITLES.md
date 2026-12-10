@@ -50,7 +50,7 @@ after one step down never again.
 ## How NG hides a row and gives one a range
 
 `games/gta6/graphics_titles.py` lists each row as shown (with its range) or hidden (with its reason), and how. From
-that, `tools/gen_gametab.py` makes 21 words of the game's own data (route `NG_GT_PRUNE`, `common/ng_gametab.h`). The
+that, `tools/gen_gametab.py` makes 26 words of the game's own data (route `NG_GT_PRUNE`, `common/ng_gametab.h`). The
 loader writes them each time it turns the tab on, whole page or not, while the Settings menu is closed, and only where
 it reads the game's bytes or NG's (`loader/gametab.c`).
 
@@ -78,6 +78,8 @@ it reads the game's bytes or NG's (`loader/gametab.c`).
 - Anisotropic Filtering gets an object of NG's of the same kind (record 0xAB75826). It answers the three u32 bound
   words (0 to 4, step 1) for every caller, and passes every other question on to the game's object 0xAB754B0. So the
   row keeps its page, section, title, list, int bound and the word 0xE799354 as the game ships them.
+- Slots 20, 39, 40, 41 and 42 get an object of NG's of the same kind that answers only their description word (see
+  "Descriptions").
 - The generator refuses a slot shown and hidden, a hidden row with no way off the page or with two, a hidden row that
   also gets a bound, a shown row with title key 0, a range of more than 100 steps, a bound of NG's without its word, an
   answer of NG's that is not the row's range, a page answer for every caller, two words in one place, and a pointer
@@ -155,8 +157,9 @@ and the question at 0x52CA0DD) and Triangle on the page (the OR of +0x3A, handle
   So Restore Default gives the value the game started with, and NG forgets the line.
 - 17 shown rows are never reset by the game: the first Graphics section (slots 0, 1, 3, 5, 7 to 18) and Alpha
   Transmission (slot 20). Their attribute getters (0x8B162B0 ... 0x8B17070) answer 0xE79938C, so their Square stays
-  grey. Giving them a Restore needs an attribute object of NG's that answers 0xE79938C with nothing, a change of NG's
-  code. To go back on one of them, step it to the value it had at the game's start.
+  grey (the owner's decision of 2026-12-10: they stay so). Giving them a Restore would need an attribute object of
+  NG's that answers 0xE79938C with nothing, a change of NG's code. To go back on one of them, step it to the value it
+  had at the game's start; their descriptions end with "Set it back by hand." to say so.
 - Square lights only when the row differs from the record's default (console fact 6: slot 45 was grey at its default,
   slot 43 went back to record default 0), so with NG's defaults it lights exactly when the row differs from this
   start's value.
@@ -165,16 +168,26 @@ and the question at 0x52CA0DD) and Triangle on the page (the OR of +0x3A, handle
 
 ## Descriptions
 
-The rows of this page show no description: the game's PS5 text data has none of their keys, and NG's text piece
-answers only the keys of its own sorted list plus the menu block's run. `graphics_titles.py` `GRAPHICS_DESCS` holds a
-description for each of the 55 shown rows, with the game's own description key where the member has one (50 rows;
-slots 20, 39, 40, 41 and 42 have none), and the generator checks them (each within the panel's 135 characters with the
-common sentences "A change is kept over restarts." and, on the 38 rows the game resets, "Restore Default: the value
-at game start."; and within 3 lines of 45 characters). Where the setting's nature says it (quality levels of shadows,
-volumetrics and reflections), a text adds "Higher: more GPU time." when the panel has room; a row whose effect NG
-does not know from the game says only "The game's own setting, as the game ships it." They are not emitted yet: the image's free data has about 188 bytes left and the code 28 bytes, so
-they need a second key list in the menu block and a second bisection in the text piece, or the keys of the 5 rows
-without one given by NG's attribute objects.
+The game's PS5 text data has no text under the description keys of this page's rows, so on the console the
+description panel showed only the row's title. `graphics_titles.py` `GRAPHICS_DESCS` holds a description for each of
+the 55 shown rows. Each is the row's text, then "A change is kept over restarts.", then on the 38 rows the game resets
+"Restore Default: the value at game start." and on the 17 it never resets "Set it back by hand." The generator refuses
+one the panel would cut: more than 135 characters, or more than 3 lines of 45 characters (the limits the FGNG
+Settings descriptions are tested against). Where the setting's nature says it (quality levels of shadows, volumetrics
+and reflections), a text adds "Higher: more GPU time." when the panel has room; a row whose effect NG does not know
+from the game says only "The game's own setting, as the game ships it."
+
+- The keys. 50 members have a description key of the game's (the attribute word 0xE799384, which the row fill asks at
+  0x52C9FAF and stores at row + 0x20); each was read from the member's attribute getter in the dump. Slots 20, 39, 40,
+  41 and 42 have none (their getters 0x8B17070, 0x8B17CB0, 0x8B17CF0, 0x8B17D40 and 0x8B17D60 answer no such word),
+  so their row's key stays 0, which NG cannot answer. For them NG points the member record at an attribute object of
+  its own (`GRAPHICS_DESC_ATTR`, written with the other words of route PRUNE when the tab is turned on) that answers
+  the description word with NG's key joaat("fgng_gdesc_" + the member's name in lower case), for every caller; every
+  other question goes on to the game's object, as on Anisotropic Filtering.
+- The texts live in NG's menu block: a second key list, lowest key first, with a text object for each key. The text
+  piece looks there only while MENU is set, after the block's run of FGNG's keys, by the same bisection as the image's
+  list. So the descriptions show only when the menu block is live (`status.txt` `game_menu_block=` counts them); while
+  it is not, the panel stays empty as before and nothing else changes.
 
 ## What is not proven, and the console checks that would prove it
 
@@ -197,9 +210,10 @@ without one given by NG's attribute objects.
    PS5 does not use (the game's own bound is 2 and the PS5 holds 4): step Water Quality to 3 in the world and look for
    a crash or broken water. If it fails, the row goes back to the game's bound or is hidden.
 6. Option names that may show blank (known blanks): the names of options 0 to 4 of list 0xA24F3F28 (Anisotropic
-   Filtering) and of option 4 of list 0xFF1C2A78 are not known. Volumetrics Quality and Water Quality hold option 4 on
-   PS5, so they show a blank value name at the PS5's own setting (the console saw "5 / 5" with no name). These stay
-   until the list probe fills them (see "Option names").
+   Filtering) are not known. Option 4 of the level list 0xFF1C2A78 is the game's key joaat("mo_cs_cust"), which the
+   game shares with its other menus, so NG gives it no name: Volumetrics Quality and Water Quality hold option 4 on
+   PS5 and may show it with no name ("5 / 5"; graphics-titles.md read it so, the console has not been asked). Option 3
+   is named "Ultra" now (see "Option names"); that it shows needs the console.
 7. Values above the PS5's own (Texture Quality 3, Ray Tracing Quality 3, the level 4 rows) may go over the PS5's memory
    or GPU budget: stutter, or a crash. The game does not keep these values over a restart on the PS5; NG keeps a
    changed row (see "Kept over a restart"), so a bad choice comes back at every start. On Texture Quality and the
@@ -226,17 +240,21 @@ without one given by NG's attribute objects.
   keys of the table and passes every other key on, unchanged. The titles of the hidden rows stay in, so the DEBUG
   view with every row shows them named.
 - The generator refuses a title key twice, a key 0, and a key equal to any other key NG answers (FGNG's own, a
-  borrowed list's, the menu block's run). It does not answer the rows' description keys: they were not seen blank.
+  borrowed list's, the menu block's run, a description's).
 - The cost per text lookup of the game: the image's keys (FGNG's, the borrowed lists' and these, 185) are one list,
   lowest key first, with no padding; the text piece picks a window of 128 keys (the first or the last ones) and finds
   a key in it by bisection in 7 steps. A key that is not NG's takes at most 36 instructions before the game's own
   lookup, one of NG's at most 32. Before this change the piece scanned FGNG's 50
   keys one at a time (5 instructions a key, about 264 for a key that is not NG's); a scan of all 119 would take
-  about 610. The test `tests/host/gametab_gen_test.py` runs the piece on its own bytes and counts them.
-- Room: the image places keep 188 bytes free for data and 104 for zeroed words after the second tab's attribute
-  objects and their answers (528 bytes), the 18 Stepper rows' option names, the section Game TAA's title and RESETS
-  (a byte a row, 48 for the 46 rows) went in; the code uses 1124 of its 1152 bytes. The texts are stored once each (a text that ends a longer
-  one points into it), in pieces of at most 512 bytes so they fill the gaps.
+  about 610. While the menu block is live, a key that is not NG's then goes through the block's run and the
+  descriptions' list (55 keys: a window of 32, 5 steps): at most 62 instructions; a description takes at most 60. The
+  test `tests/host/gametab_gen_test.py` runs the piece on its own bytes and counts them.
+- Room: the second tab's attribute objects and their answers (848 bytes: the 14 hidden rows', Anisotropic
+  Filtering's and the five description rows') go where the image's free data has room after the texts and tables,
+  then into the zeroed words; 10 bytes of free data and 112 of zeroed words are left. The code uses 1221 of its 1280
+  bytes (`GAMETAB_CODE_MAX`, the size `tests/host/patch_test.c` proves a place for). The texts in the image are stored
+  once each (a text that ends a longer one points into it), in pieces of at most 512 bytes so they fill the gaps; the
+  descriptions take 7016 bytes of the menu block, whose content is now 16632 bytes.
 
 ## Guessed titles
 
@@ -267,12 +285,20 @@ once or after the page is built again.
 
 ## Option names
 
-Some options on the page show no name. The option lists map an option to a text key in heap data the game loads at
-run time, so the keys are not known yet, and nothing is answered for them. `GRAPHICS_OPTION_TEXTS` in
-`games/gta6/graphics_titles.py` takes {text key: name} once the console probe has read the lists 0xFF1C2A78 (the
-level list: Low, Medium, High, Ultra, and a fifth level two rows use), 0xA24F3F28 (anisotropic filtering),
-0x5921450D (FSR quality), 0x0D2A5170, 0xE5F20A40 (resolution scale) and 0xA3D5AC32 (V-Sync), and has tested each
-key against the game's text. Only keys with no text of the game's go in.
+Some options on the page show no name: a row at such a value shows only its place, such as "4 / 4". The option lists
+map an option to a text key in heap data the game loads at run time. `GRAPHICS_OPTION_TEXTS` in
+`games/gta6/graphics_titles.py` takes {text key: name} from the console's read of the lists (work/reports/
+listprobe.json), only for keys with no text of the game's; the text piece answers them as it answers the titles.
+
+- The level list 0xFF1C2A78 (45 rows of this page) has 6 options. Their keys, reversed by their hashes, are the
+  game's own names: mo_cs_low, mo_cs_med, mo_cs_high (shown as Low, Medium and High), mo_gfx_ultra, mo_cs_cust and
+  mo_cs_spec. On the console (2026-12-10) Alpha Transmission Quality and Decal Quality at 3 showed "4 / 4" with no
+  name, while 2 showed "High 3 / 4": the key mo_gfx_ultra (0x50A5E9C8) has no text on PS5. NG answers it with
+  "Ultra", the game's own name for that level. NG answers the key wherever the game asks for it: a screen of the
+  game that shows that option elsewhere had no name there either, and shows "Ultra" too.
+- Options 4 and 5 (mo_cs_cust, mo_cs_spec) are keys the game shares with its other menus: NG leaves them alone.
+- Not read yet: the lists 0xA24F3F28 (anisotropic filtering), 0x5921450D (FSR quality), 0x0D2A5170, 0xE5F20A40
+  (resolution scale) and 0xA3D5AC32 (V-Sync).
 
 ## Every row
 

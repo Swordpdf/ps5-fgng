@@ -22,7 +22,10 @@ game's texture lookup into the piece img_hook, which answers the pause menu's VI
 with the texture store's words and the VI's texture object as NG read them on the console). A fifth (route NG_GT_QUAD)
 goes in with it only with pause_image = 2 and the scale armed (200 % in a release build, pause_image_scale above 100
 in the debug build): a jump at the game's quad maker into the piece qm_hook, which scales the quad of NG's image. The texts in the game's image are FGNG's own and the titles of the second tab's rows (games/<game>/graphics_titles.py:
-the game's PS5 text data has none for them); the text piece finds a key in one sorted key list by bisection. Pointers in the file are offsets from the game's base (the loader adds the base; in the menu block's pieces, the
+the game's PS5 text data has none for them); the text piece finds a key in one sorted key list by bisection. The
+second tab's rows' descriptions (graphics_titles.py GRAPHICS_DESCS) are a second sorted key list in NG's menu block,
+which the text piece bisects only while MENU is set. Pointers in the file are offsets from the game's base (the loader
+adds the base; in the menu block's pieces, the
 pointers listed as `mptrs` are offsets from the block's start, and the loader adds the block's address); pointers into the code, the
 code's rel32 fields to anything outside it and the hooks' rel32 are listed, because the loader puts the code where it
 finds room. The output is kept in the tree.
@@ -35,6 +38,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 
 SECTION = re.compile(r'^NG_SECTION\(\s*(\w+)\s*,\s*"([^"]*)"\s*\)\s*$')
 SWITCH = re.compile(r'^NG_SWITCH\(\s*(\w+)\s*,\s*(USER|TUNE|DEBUG)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*[01]\s*,')
@@ -42,13 +46,15 @@ MENU = re.compile(r'^NG_MENU\(\s*(\w+)\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"([
 START_NOTE = "Takes effect at the next game start."
 # The game's description panel shows about 3 lines of about 45 characters: a longer description is cut
 DESC_MAX = 135
+DESC_LINES, DESC_WIDTH = 3, 45
 # The game writes a row's value word as soon as the player steps the row, without X (seen on the console 2026-12-09:
 # a number row and an on/off row; NG took each within about a second). So no row needs an apply hint: empty.
 APPLY_NOTE = ""
 CHUNK_MAX = 4096        # the most one patch line may write (loader/xml.h NG_XML_LINE)
 STACK_KEEP = 0xA0       # zero kept behind the context's first 0x20 bytes, at the least (as VI-Patch's tab has it)
 MENU_MAGIC = b"FGNGMEN1"  # the menu block's first 8 bytes
-MENU_HEAD = 0x40        # the block's head: magic, content bytes, rows, first key, keys, then where each part starts
+MENU_HEAD = 0x40        # the block's head: magic, content bytes, rows, first key, keys, where each part starts, then
+                        # the Graphics rows' descriptions: how many, where their keys and their text objects start
 
 
 def joaat(s):
@@ -60,6 +66,12 @@ def joaat(s):
     h = (h + (h << 3)) & 0xFFFFFFFF
     h ^= h >> 11
     return (h + (h << 15)) & 0xFFFFFFFF
+
+
+def fits_panel(text):
+    """whether the game's description panel shows the whole text: DESC_MAX characters at most, in DESC_LINES lines of
+    DESC_WIDTH at most when broken at spaces"""
+    return len(text) <= DESC_MAX and len(textwrap.wrap(text, DESC_WIDTH)) <= DESC_LINES
 
 
 def read_table(path):
@@ -306,7 +318,8 @@ def graphics_plan(gt, game, vi, ng_page):
     do it (games/<game>/graphics_titles.py GRAPHICS_SHOWN, GRAPHICS_HIDDEN and the route tables). Returns dict(
     shown=[(slot, row on the tab, title, range)], hidden=[(slot, title, why)], words=[dict(slot, at, was, wptrs, now,
     to)], objects=[(slot, the game's object or 0, [(attribute word, u32 answer, return address or None)])], nobody=page
-    id). A word's `now` is bytes, or None when it is a pointer to NG's object `to` (placed later; `gobj<slot>`). An
+    id). The objects are those of the rows hidden, bounded by NG's answers or given NG's description key. A word's
+    `now` is bytes, or None when it is a pointer to NG's object `to` (placed later; `gobj<slot>`). An
     empty plan when the table has no GRAPHICS_SHOWN"""
     out = dict(shown=[], hidden=[], words=[], objects=[], nobody=0)
     if "GRAPHICS_SHOWN" not in gt:
@@ -396,6 +409,15 @@ def graphics_plan(gt, game, vi, ng_page):
                 sys.exit(f"GRAPHICS_ANSWERS {s}: attribute {name!r}: one u32")
             said.append((w, value, None))
         out["objects"].append((s, obj, said))
+    # the shown rows whose member has no description key: NG's object answers the description word, for every caller,
+    # with NG's key for the row (graphics_desc_key), which the menu block's second key list answers
+    for s, (d, obj) in sorted(gt.get("GRAPHICS_DESC_ATTR", {}).items()):
+        if s not in shown or s in answers or not obj:
+            sys.exit(f"GRAPHICS_DESC_ATTR {s}: a shown row with an attribute object of the game's and no other answers of NG's")
+        if s in gt.get("GRAPHICS_KEEP", {}) and gt["GRAPHICS_KEEP"][s][1] != d:
+            sys.exit(f"GRAPHICS_DESC_ATTR {s}: the record is not the row's own (GRAPHICS_KEEP)")
+        W.append(dict(slot=s, at=d, was=struct.pack("<Q", obj), wptrs=[0], now=None, to=f"gobj{s}"))
+        out["objects"].append((s, obj, [(gt["ATTRIBUTE_WORDS"]["desc"], graphics_desc_key(gt, s), None)]))
     for w in W:  # an 8-byte pointer stays inside one cache line: the game never reads half of NG's write
         if w["now"] is None and w["at"] % 64 > 56:
             sys.exit(f"graphics rows: the pointer at {w['at']:#x} crosses a cache line")
@@ -451,11 +473,22 @@ def graphics_keep_of(gt, plan, switch_names):
     return out
 
 
+def graphics_desc_key(gt, slot):
+    """NG's description key for a shown row whose member has none: joaat of GRAPHICS_DESC_KEY_SEED and the member's
+    name in lower case"""
+    member = {r[1]: r[5] for r in gt["GRAPHICS_TITLES"]}.get(slot)
+    if not member:
+        sys.exit(f"GRAPHICS_DESC_ATTR {slot}: NG's description key needs the member's name")
+    return joaat(gt["GRAPHICS_DESC_KEY_SEED"] + member.lower())
+
+
 def graphics_descs_of(gt, keep, plan):
-    """the shown rows' descriptions (graphics_titles.py GRAPHICS_DESCS): [(slot, description key or 0, the whole text)],
-    the common sentences added (the restore one only on a row the game resets). Refused: a shown row without one or a
-    text for a row not shown, a key above u32, an empty text, or a whole text longer than the panel shows (DESC_MAX).
-    Checked, not emitted yet: NG's text piece answers no such key (docs/GRAPHICS_TITLES.md, "Descriptions")"""
+    """the shown rows' descriptions (graphics_titles.py GRAPHICS_DESCS): [(slot, description key, the whole text)],
+    the common sentences added: the restore one on a row the game resets, the by-hand one on a row it never resets.
+    A row whose member has no key (0 in the table) gets NG's (graphics_desc_key), and must be in GRAPHICS_DESC_ATTR,
+    whose object answers it; no other row may be there. Refused: a shown row without one or a text for a row not
+    shown, a key above u32, an empty text, a key twice, or a whole text the panel cuts (more than DESC_MAX characters
+    or DESC_LINES lines of DESC_WIDTH)"""
     descs = gt.get("GRAPHICS_DESCS")
     if descs is None or not plan["shown"]:
         return []
@@ -467,10 +500,16 @@ def graphics_descs_of(gt, keep, plan):
         key, text = descs[s]
         if not isinstance(key, int) or not 0 <= key <= 0xFFFFFFFF or not isinstance(text, str) or not text.strip():
             sys.exit(f"GRAPHICS_DESCS {s}: (u32 key or 0, a text)")
-        whole = " ".join([text, gt["GRAPHICS_DESC_KEPT"]] + ([gt["GRAPHICS_DESC_RESTORE"]] if k["reset"] else []))
-        if len(whole) > DESC_MAX:
-            sys.exit(f"GRAPHICS_DESCS {s}: {len(whole)} characters with the common sentences, more than {DESC_MAX}")
-        out.append((s, key, whole))
+        last = gt["GRAPHICS_DESC_RESTORE"] if k["reset"] else gt["GRAPHICS_DESC_BY_HAND"]
+        whole = " ".join([text, gt["GRAPHICS_DESC_KEPT"], last])
+        if not fits_panel(whole):
+            sys.exit(f"GRAPHICS_DESCS {s}: {len(whole)} characters with the common sentences: more than the panel shows "
+                     f"({DESC_MAX} characters, {DESC_LINES} lines of {DESC_WIDTH})")
+        out.append((s, key or graphics_desc_key(gt, s), whole))
+    if set(gt.get("GRAPHICS_DESC_ATTR", {})) != {s for s in shown if descs[s][0] == 0}:
+        sys.exit("GRAPHICS_DESC_ATTR: exactly the shown rows whose member has no description key (0 in GRAPHICS_DESCS)")
+    if len({key for _, key, _ in out}) != len(out):
+        sys.exit("GRAPHICS_DESCS: a description key twice: NG would answer it with one text")
     return out
 
 
@@ -553,9 +592,12 @@ def pack_strings(texts, most=512):
     return blobs, [at[b] for b in raw]
 
 
-def place_data(items, pieces):
-    """first fit, largest first; items: (name, bytes, align). Returns name -> offset"""
+def place_data(items, pieces, left=None):
+    """first fit, largest first; items: (name, bytes, align). Returns name -> offset; `left`, a list, gets the room
+    each piece has left after its last item, (from, to)"""
     free = [list(p) for p in pieces]
+    if left is not None:
+        left[:] = free
     at = {}
     for name, size, align in sorted(items, key=lambda i: -i[1]):
         for p in free:
@@ -577,12 +619,13 @@ def tool(name):
 
 
 CONSTANTS = ("NKEYS", "NKEYS_P2", "TABDEF_BYTES", "TAB_LIST_CURRENT", "TAB_FRAME_REMEMBERED", "TAB_OBJECT_BYTES", "CTX_R12_WORD",
-             "NROWS", "BLOCK_BYTES", "GRAPHICS_PAGE", "MROWS", "MKEY0", "MKEYS", "M_BLOCKS", "M_OBJECTS", "IMG_KEY", "IMG_HASH",
+             "NROWS", "BLOCK_BYTES", "GRAPHICS_PAGE", "MROWS", "MKEY0", "MKEYS", "M_BLOCKS", "M_OBJECTS", "GKEYS", "GKEYS_P2",
+             "M_GKEYS", "M_GOBJECTS", "IMG_KEY", "IMG_HASH",
              "IMG_ICON", "IMG_FRAME_UNDER", "IMG_FILL_UNDER", "IMG_WH_TEXELS", "IMG_SIZE_AT", "NROWS_ALL", "ROW_ORDER_FIRST",
              "ROW_ORDER_AT")
 # The most bytes the code may have: the size tests/host/patch_test.c gives the game tab's code when it proves that every
 # piece of NG at its largest size finds a place in the game's code padding (the same number there)
-GAMETAB_CODE_MAX = 0x480
+GAMETAB_CODE_MAX = 0x500
 # the pause image's words (writable, zero at the start): IMG_OBJ (u64: 0, or NG's texture object once the loader built
 # it), IMG_MODE (u32: pause_image, written with the hook), IMG_SEEN and IMG_ANSWERED (u32: the piece's counts),
 # IMG_CHECKED (u32: the loader's own mark that it checked the live texture, for a later run; the piece never reads it),
@@ -806,7 +849,16 @@ def build(table, gamedir):
         sys.exit("internal: the rows' page is not in the field table")
     plan = graphics_plan(gt, game, vi, page)
     keep = graphics_keep_of(gt, plan, {x["name"] for x in switches})
-    graphics_descs_of(gt, keep, plan)
+    # the shown Graphics rows' descriptions: a second key list in the menu block, lowest key first, which the text
+    # piece bisects after the block's run; none of its keys is the image's or in the run
+    gdescs = sorted((key, text) for _, key, text in graphics_descs_of(gt, keep, plan))
+    if gdescs and not m:
+        sys.exit("the Graphics rows' descriptions live in NG's menu block: they need rows in it (BASE_ROWS)")
+    if any(key in {x for x, _ in table} or mtexts and mtexts[0][0] <= key < mtexts[0][0] + len(mtexts)
+           for key, _ in gdescs):
+        sys.exit("a Graphics row's description key is one of the image's keys or inside the menu block's run")
+    gd = len(gdescs)
+    gkeys_p2 = 1 << (gd.bit_length() - 1) if gd else 0
     proofs = [(a, bytes.fromhex(b)) for a, b in gt.get("ENGINE_PROOFS", [])]
     if keep and (not proofs or any(not 0 < a < game["CODE_ORIGIN"] for a, _ in proofs)):
         sys.exit("ENGINE_PROOFS: the game's code bytes the manager's use rests on")
@@ -825,9 +877,10 @@ def build(table, gamedir):
     # RESETS: a byte a row, the image's and the menu block's, that the code adds 1 to at each reset visit of the row
     # (games/<game>/gametab.py RESET_ASK, gametab_caves.S attr_note)
     resets_bytes = (len(rows) + 7) // 8 * 8
+    bss_left = []
     bss = place_data([("ctx", 16 + ctx_bytes, 16), ("values", 4 * n, 8), ("blocks", vi["BLOCK_BYTES"] * n, 8),
                       ("gwords", 4 * len(GWORDS), 8), ("mwords", 16, 8), ("iwords", IWORDS_BYTES, 8),
-                      ("resets", resets_bytes, 8)], game["BSS"])
+                      ("resets", resets_bytes, 8)], game["BSS"], bss_left)
     calls, tabs, ctx = bss["ctx"], bss["ctx"] + 4, bss["ctx"] + 16
     values, blocks, gwords, mwords, iwords = bss["values"], bss["blocks"], bss["gwords"], bss["mwords"], bss["iwords"]
     resets = bss["resets"]
@@ -855,25 +908,31 @@ def build(table, gamedir):
              ("text_vt", 8 * vi["TEXT_VTABLE_SLOTS"], 8), ("keys", 4 * k, 8), ("objects", 16 * k, 8),
              ("page", 4, 4)] + [(f"strings{j}", len(b), 1) for j, b in enumerate(blobs)]
     items += [(f"rec{i}", vi["ROWREC_BYTES"], 8) for i in range(n)]
-    # the second tab's attribute objects, one per row NG hides or bounds: {NG's table, the game's object, NG's answers};
-    # the answers {word, answer, return address or 0} end with a 0 word, each answer is 8 bytes. Rows with the same
-    # answers share them
-    if plan["objects"]:
-        items += [("ovr_vt", 24, 8)]
+    data_left = []
+    at = place_data(items, game["DATA"], data_left)
+    # the second tab's attribute objects, one per row NG hides, bounds or gives a description key: {NG's table, the
+    # game's object, NG's answers}; the answers {word, answer, return address or 0} end with a 0 word, each answer is 8
+    # bytes. Rows with the same answers share them. They are read only, like the rest of NG's data, and go where the
+    # free data and then the writable place have room left (with the descriptions' objects the data has too little)
+    gitems = [("ovr_vt", 24, 8)] if plan["objects"] else []
     for said in sorted({tuple(a) for _, _, a in plan["objects"]}, key=answers_name):
-        items += [(answers_name(said), 24 * len(said) + 8, 8), (answers_name(said) + "_v", 8 * len(said), 8)]
+        gitems += [(answers_name(said), 24 * len(said) + 8, 8), (answers_name(said) + "_v", 8 * len(said), 8)]
     for slot, _, _ in plan["objects"]:
-        items += [(f"gobj{slot}", 24, 8)]
-    at = place_data(items, game["DATA"])
+        gitems += [(f"gobj{slot}", 24, 8)]
+    gplaces = [tuple(p) for p in data_left + bss_left if p[0] < p[1]]
+    at.update(place_data(gitems, gplaces))
 
     # --- NG's menu block: its layout, as offsets from its start (the loader fills it once the blob has taken it) ---
     mvalues = MENU_HEAD
     mblocks = (mvalues + 4 * m + 7) // 8 * 8
     mrecs = mblocks + vi["BLOCK_BYTES"] * m
     mobjects = mrecs + vi["ROWREC_BYTES"] * m
-    mstrings = mobjects + 16 * len(mtexts)
+    # the Graphics rows' descriptions: their sorted keys and their text objects, after the block rows' text objects
+    mgkeys = mobjects + 16 * len(mtexts)
+    mgobjects = (mgkeys + 4 * gd + 7) // 8 * 8
+    mstrings = mgobjects + 16 * gd
     mstr, moffs = b"", []
-    for _, t in mtexts:
+    for _, t in mtexts + gdescs:  # the block rows' texts, then the descriptions'
         moffs.append(len(mstr))
         mstr += t.encode("utf-8") + b"\0"
     mcontent = (mstrings + len(mstr) + 7) // 8 * 8 if m else 0
@@ -896,7 +955,7 @@ def build(table, gamedir):
     }
     syms.update({w: gwords + 4 * i for i, w in enumerate(GWORDS)})
     syms.update({"MENU": mwords, "MCALLS": mwords + 8, "MROWS": m, "MKEY0": k0, "MKEYS": 2 * m, "M_BLOCKS": mblocks,
-                 "M_OBJECTS": mobjects})
+                 "M_OBJECTS": mobjects, "GKEYS": gd, "GKEYS_P2": gkeys_p2, "M_GKEYS": mgkeys, "M_GOBJECTS": mgobjects})
     syms.update({"RESETS": resets, "NROWS_ALL": len(rows), "ROW_ORDER_FIRST": game["ROW_ORDER_FIRST"],
                  "ROW_ORDER_AT": R["order"], "GAME_RESET_NAME": ask["name"], "GAME_RESET_BACK": ask["back"]})
     image = image_plan(game)
@@ -1042,13 +1101,19 @@ def build(table, gamedir):
     img.put(resets, bytes(resets_bytes))
     # the menu block's head, values, texts (the row blocks and records are in above)
     if m:
-        mimg.put(0, MENU_MAGIC + struct.pack("<9I", mcontent, m, k0, 2 * m, mvalues, mblocks, mrecs, mobjects, mstrings))
-        mimg.put(len(MENU_MAGIC) + 36, bytes(MENU_HEAD - len(MENU_MAGIC) - 36))
+        head = struct.pack("<12I", mcontent, m, k0, 2 * m, mvalues, mblocks, mrecs, mobjects, mstrings, gd, mgkeys, mgobjects)
+        mimg.put(0, MENU_MAGIC + head)
+        mimg.put(len(MENU_MAGIC) + len(head), bytes(MENU_HEAD - len(MENU_MAGIC) - len(head)))
         mimg.put(mvalues, bytes(4 * m))
         mimg.put(mvalues + 4 * m, bytes(mblocks - mvalues - 4 * m))
         for j in range(len(mtexts)):
             mimg.ptr(mobjects + 16 * j, at["text_vt"])
             mimg.mptr(mobjects + 16 * j + 8, mstrings + moffs[j])
+        mimg.put(mgkeys, b"".join(struct.pack("<I", key) for key, _ in gdescs))
+        mimg.put(mgkeys + 4 * gd, bytes(mgobjects - mgkeys - 4 * gd))
+        for j in range(gd):
+            mimg.ptr(mgobjects + 16 * j, at["text_vt"])
+            mimg.mptr(mgobjects + 16 * j + 8, mstrings + moffs[len(mtexts) + j])
         mimg.put(mstrings, mstr + bytes(mcontent - mstrings - len(mstr)))
         if sorted(mimg.mem) != list(range(mcontent)):
             sys.exit("internal: the menu block's content has a hole or runs past its end")
@@ -1096,6 +1161,8 @@ def build(table, gamedir):
     chunks += runs(mwords, mwords + 16)
     chunks += runs(iwords, iwords + IWORDS_BYTES)
     chunks += runs(resets, resets + resets_bytes)
+    for lo, hi in bss_left:  # the second tab's objects that went into the writable place
+        chunks += runs(lo, hi)
     chunks.append(dict(kind="CODE", at=origin, now=code, ptrs=[], cptrs=[], rels=rels, was=None, route="ALWAYS"))
     for h in hooks:
         chunks.append(dict(kind="HOOK", at=h["at"], now=h["now"], ptrs=[], cptrs=[], rels=[1], was=h["was"],
@@ -1158,7 +1225,7 @@ def build(table, gamedir):
     return dict(keep=keep, proofs=proofs, preset=preset, engine=gt.get("ENGINE"), rows=rows, texts=texts, gtexts=gtexts, table=table, keys_p2=keys_p2, chunks=chunks, game=game, page=page, plan=plan, values=values, calls=calls, tabs=tabs,
                 gwords=gwords, mwords=mwords, resets=resets, image=image, base=n, sections=sections, mtexts=mtexts, menu_chunks=menu_chunks,
                 menu=dict(content=mcontent, rows=m, key0=k0, values=mvalues, blocks=mblocks, recs=mrecs, objects=mobjects,
-                          strings=mstrings),
+                          strings=mstrings, gkeys=mgkeys, gobjects=mgobjects), gdescs=gdescs,
                 code=code, sym=sym, rels=rels, origin=origin, at=at, blocks=blocks, ctx=ctx, ctx_bytes=ctx_bytes,
                 pages=sorted(pages))
 
@@ -1248,6 +1315,8 @@ def emit(m, out, gamedir):
         L.append(f" *   {key:#010x} ({game['GRAPHICS_TAB_TITLE']}): {t}".replace("*/", "* /"))
     for key, t in m["mtexts"]:
         L.append(f" *   {key:#010x} (the menu block's): {t}".replace("*/", "* /"))
+    for key, t in m["gdescs"]:
+        L.append(f" *   {key:#010x} (the menu block's, {game['GRAPHICS_TAB_TITLE']}): {t}".replace("*/", "* /"))
     L.append(" */")
     if m["plan"]["shown"]:
         L.append(f"/* the tab \"{game['GRAPHICS_TAB_TITLE']}\" shows these rows of the game's Graphics page (the PRUNE words take the")
@@ -1377,6 +1446,9 @@ def emit(m, out, gamedir):
     L.append(f"    .menu_key0 = {m['menu']['key0']:#x},")
     L.append(f"    .menu_keys = {len(m['mtexts'])},")
     L.append(f"    .menu_objects = {m['menu']['objects']:#x},")
+    L.append(f"    .graphics_descs = {len(m['gdescs'])},")
+    L.append(f"    .menu_gkeys = {m['menu']['gkeys']:#x},")
+    L.append(f"    .menu_gobjects = {m['menu']['gobjects']:#x},")
     L.append(f"    .code_origin = {m['origin']:#x},")
     L.append(f"    .code_bytes = {len(m['code'])},")
     L.append(f"    .text_hook = {m['sym']['text_hook']:#x},")
