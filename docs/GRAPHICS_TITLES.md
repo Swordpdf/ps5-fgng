@@ -68,7 +68,8 @@ it reads the game's bytes or NG's (`loader/gametab.c`).
   every argument as it came, except one: the member add's page question (the call at 0x52C00BD, which returns to
   0x52C00C0) gets the page id no page has. So the row leaves the page, and every other reader gets the game's own
   answers. This matters: the game's settings code asks these objects more than the page. The visitors at 0x8D4B090
-  and 0x8D4B110 look for the word 0xE79938C, and the descriptor at 0x2CA3820 and the menu's clamp at 0x52B5F60 read the
+  (the reset of a member: Restore Default and Restore All on the Settings screen reach it through 0x8C42830) and
+  0x8D4B110 look for the word 0xE79938C, and the descriptor at 0x2CA3820 and the menu's clamp at 0x52B5F60 read the
   word 0xE799354 and the bounds. An object that answered all of them with 0 could stop a hidden setting from being
   saved, kept or reset as the game ships it. The pointer writes are not aligned, but none crosses a cache line. The
   game's own pointer goes back with the DEBUG switch below.
@@ -144,8 +145,9 @@ it reads the game's bytes or NG's (`loader/gametab.c`).
   lookup, one of NG's at most 32. Before this change the piece scanned FGNG's 50
   keys one at a time (5 instructions a key, about 264 for a key that is not NG's); a scan of all 119 would take
   about 610. The test `tests/host/gametab_gen_test.py` runs the piece on its own bytes and counts them.
-- Room: the image places keep 61 bytes free after the second tab's attribute objects and their answers
-  (528 bytes) and the 18 Stepper rows' option names went in. The texts are stored once each (a text that ends a longer
+- Room: the image places keep 188 bytes free for data and 104 for zeroed words after the second tab's attribute
+  objects and their answers (528 bytes), the 18 Stepper rows' option names, the section Game TAA's title and RESETS
+  (a byte a row, 48 for the 46 rows) went in; the code uses 1124 of its 1152 bytes. The texts are stored once each (a text that ends a longer
   one points into it), in pieces of at most 512 bytes so they fill the gaps.
 
 ## Guessed titles

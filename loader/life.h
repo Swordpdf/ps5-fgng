@@ -212,6 +212,19 @@ int ng_life_closing_check(long long now_ms, int at_start);
 /* status.txt last_game_closing= ("" = nothing to say) */
 const char *ng_life_closing(void);
 
+/* --- status.txt while the loader waits for a game (loader/main.c waiting) ---
+ * The wait calls ng_life_wait_status_due about once a second, with the status as it would be written now: 1 = write
+ * it. It is due while this wait has not written one yet (a write that failed is tried again at the next call), when
+ * `closing_changed` (the game before's close changed), and when it differs from the text last written and that write
+ * was NG_LIFE_WAIT_STATUS_MS ago or more: what it reports (the settings page's requests and settings set, a report
+ * written) is never older than that in the file, and an idle loader writes nothing and wakes no more often.
+ * ng_life_wait_status_written: the text asked about last is in the file. ng_life_wait_status_new: a game started, the
+ * next wait writes its status at its first call */
+#define NG_LIFE_WAIT_STATUS_MS 3000
+int ng_life_wait_status_due(const char *text, size_t n, long long now_ms, int closing_changed);
+void ng_life_wait_status_written(long long now_ms);
+void ng_life_wait_status_new(void);
+
 /* host tests */
 void ng_life_reset(void);
 

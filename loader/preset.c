@@ -17,7 +17,7 @@
  *   - his base PS5 upscaling (his Upscaling page; NG: live_taa, live_render, live_output, live_keep, loader/live.c):
  *     BALANCED the game's own 1440p, PERFORMANCE the game's TAA from 1080p, kept after a restart. Left out until a
  *     console run proves NG's live render (its reset taken, the size back, a restart with live_keep): until then a
- *     preset turns it on nowhere. A tester sets those lines in settings.txt.
+ *     preset turns it on nowhere. The rows of the section Game TAA set them (TAA Live Sizes Off by default).
  *   - QUALITY is a Pro's only in his menu; on a base PS5 (or when the model is not known) NG gives AUTO's values.
  * His sharpness LOW / MED / HIGH is NG's sharpen 40 / 68 / 92; PSSR NATIVE is upscaler 1 (as the game ships it);
  * his Graphics PS5 / PS5 PRO is graphics 1 / 2.

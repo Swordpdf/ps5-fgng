@@ -88,10 +88,12 @@ def parse_c(path):
     rows = []
     body = s[s.index("ng_gametab_row rows[] = {"):]
     body = body[:body.index("};")]
-    for m in re.finditer(r'\{ "(\w+)", offsetof\(struct ng_cfg, \w+\), (0x[0-9a-f]+), (\d), (\d), (-?\d+), (-?\d+), (\w+), (0x[0-9a-f]+), ([01]) \}', body):
-        name, word, nb, restart, lo, hi, values, lid, space = m.groups()
+    for m in re.finditer(r'\{ "(\w+)", offsetof\(struct ng_cfg, (\w+)\), (0x[0-9a-f]+), (\d), (\d), (-?\d+), (-?\d+), (\w+), (0x[0-9a-f]+), ([01]) \}', body):
+        name, field, word, nb, restart, lo, hi, values, lid, space = m.groups()
+        expect(field == name, f"row {name}: its member is the switch's own field, not {field}")
         rows.append(dict(name=name, word=int(word, 16), bytes=int(nb), restart=int(restart), min=int(lo), max=int(hi),
                          values=arrays.get(values), list=int(lid, 16), space=int(space)))
+    expect(len(rows) == body.count('{ "'), "every row of the table read")
     consts = {k: int(v, 0) for k, v in re.findall(r"^    \.(\w+) = (0x[0-9a-f]+|\d+),", s, re.M)}
     strs = dict(re.findall(r'^    \.(\w+) = "([^"]*)",', s, re.M))
     return chunks, rows, consts, strs, arrays.get("page_at", []), menu_chunks
@@ -401,6 +403,11 @@ def main():
         expect(cave[0] <= mem.q(attr) - BASE < cave[1] and cave[0] <= mem.q(attr + 8) - BASE < cave[1] and
                mem.q(attr + 16) == BASE + vi["GAME"]["attr_slot2"], f"{row['name']}: attribute table")
         rec_pages |= {r["rec"] + vi["ROWREC"]["page"], r["rec"] + vi["ROWREC"]["page2"]}
+    # get of FGNG's rows notes the game's reset visit (Restore Default, Restore All) in RESETS, a byte a row
+    expect(any(a <= consts["resets_at"] and consts["resets_at"] + len(rows) <= b for a, b in game["BSS"]) and
+           mem.rd(consts["resets_at"], len(rows)) == bytes(len(rows)), "RESETS: a zero byte a row in NG's writable place")
+    if got:
+        run_attr_note(mem, cave, got[0]["attr_vt"], fields_at, code["rels"], game, vi, consts, len(rows))
     # the menu block's rows, as the game reads them once the block is at a made-up address and MENU names it
     mgot = check_menu_block(tool, consts, menu_chunks, rows, want_rows, text_of, sections, game, vi, page, fields_at, mem)
     orders = [r["order"] for r in got + mgot]
@@ -1441,6 +1448,86 @@ def run_objects(code, entry):
     buf.close()
 
 
+def run_attr_note(mem, cave, attr_vt, fields_at, rels, game, vi, consts, nrows):
+    """the attribute table's get (attr_note, then attr_get) run on the PC with its reaches out of the code linked to
+    stand-ins: the field table, the game's word with the reset's attribute name, the reset's return address and RESETS.
+    Every question gets the field's address in the row record (0 for a name not in the table); only the reset's
+    question from the reset's call adds 1 to row i's byte (i from the record's order), and only for i below the rows"""
+    import ctypes
+    import mmap
+    import platform
+    if platform.machine() not in ("x86_64", "AMD64"):
+        print("note: not an x86-64 PC: attr_note is not run")
+        return
+    at, end = cave
+    get_at = mem.q(attr_vt + 8) - BASE - at
+    expect(0 <= get_at < end - at and get_at != mem.q(attr_vt) - BASE - at, "attribute table: get is NG's own, not has")
+    code = bytearray(mem.rd(at, end - at))
+    nf = len(vi["FIELDS"])
+    F_AT = (len(code) + 15) // 16 * 16  # the stand-ins after the code: fields, names, RESETS, the reset's return
+    N_AT = F_AT + 16 * (nf + 1)
+    R_AT = N_AT + 4 * nf
+    BACK = R_AT + 64
+    THUNK = BACK + 16
+    try:
+        buf = mmap.mmap(-1, 8192, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
+    except (OSError, ValueError, AttributeError):
+        print("note: no page that may run code: attr_note is not run")
+        return
+    base = ctypes.addressof(ctypes.c_char.from_buffer(buf))
+    ask = game["RESET_ASK"]
+    names = {w: 0x5000 + j for j, (w, _) in enumerate(vi["FIELDS"])}
+    reach = {}
+    for r in rels:
+        t = at + r + 4 + struct.unpack_from("<i", code, r)[0]
+        to = {fields_at: F_AT, ask["name"]: N_AT + 4 * [w for w, _ in vi["FIELDS"]].index(ask["name"]),
+              ask["back"]: BACK, consts["resets_at"]: R_AT}.get(t)
+        if to is not None:
+            reach[t] = reach.get(t, 0) + 1
+            struct.pack_into("<i", code, r, to - (r + 4))
+    expect(set(reach) == {fields_at, ask["name"], ask["back"], consts["resets_at"]},
+           "attr_note reaches the field table, the reset's name and return address, and RESETS")
+    page = bytearray(THUNK + 32)
+    page[:len(code)] = code
+    for j, (w, off) in enumerate(vi["FIELDS"]):
+        struct.pack_into("<QQ", page, F_AT + 16 * j, base + N_AT + 4 * j, off)
+        struct.pack_into("<I", page, N_AT + 4 * j, names[w])
+    page[BACK] = 0xC3  # ret: the reset's own way on
+    th = bytes.fromhex("488d05") + struct.pack("<i", BACK - (THUNK + 7)) + b"\x50"  # lea rax, [rip + BACK]; push rax
+    th += b"\xe9" + struct.pack("<i", get_at - (THUNK + len(th) + 5))                 # jmp get
+    page[THUNK:THUNK + len(th)] = th
+    buf.write(bytes(page))
+    F = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint32)
+    get, reset = F(base + get_at), F(base + THUNK)
+    rec = (ctypes.c_uint8 * vi["ROWREC_BYTES"])()
+    obj = (ctypes.c_uint64 * 2)(0, ctypes.addressof(rec))
+    first, order_at = game["ROW_ORDER_FIRST"], vi["ROWREC"]["order"]
+    field = dict(vi["FIELDS"])
+
+    def counts():
+        return bytes(buf[R_AT:R_AT + nrows + 8])
+
+    def ask_row(fn, order, name):
+        struct.pack_into("<I", rec, order_at, order & 0xFFFFFFFF)
+        return fn(ctypes.addressof(obj), name)
+    want = bytearray(nrows + 8)
+    for i in (0, 3, nrows - 1):
+        got = ask_row(reset, first - i, names[ask["name"]])
+        want[i] += 1
+        expect(got == ctypes.addressof(rec) + field[ask["name"]] and counts() == bytes(want),
+               f"attr_note: the reset's question on row {i}: get's answer, row {i} counted")
+    for fn, order, name, what in ((get, first - 3, names[ask["name"]], "from another call"),
+                                  (reset, first - 3, names[vi["PAGE_WORD"]], "another attribute"),
+                                  (reset, first - nrows, names[ask["name"]], "an order past the rows"),
+                                  (reset, first + 1, names[ask["name"]], "an order above the first row's")):
+        got = ask_row(fn, order, name)
+        expect(got == ctypes.addressof(rec) + field[[w for w, n in names.items() if n == name][0]] and counts() == bytes(want),
+               f"attr_note: {what}: get's answer, nothing counted")
+    expect(ask_row(reset, first - 3, 0x77777) == 0 and counts() == bytes(want), "attr_note: a name not in the table: 0")
+    del get, reset
+    buf.close()
+
+
 def check_order(table, rows, want_rows, consts, game):
     """the rows in the order of switches.def's NG_MENU lines, each under the NG_SECTION line above it; the first
     BASE_ROWS in the game's image, the rest in the menu block"""
@@ -1615,8 +1702,9 @@ NEW_STEPPERS = {
     "vi_ultrawide": (0xF940DF08, ["Off", "21:9", "32:9"]),
     "vi_dismember": (0x6D126853, ["Off", "25 %", "50 %", "100 %"]),
 }
-# the rows that stay numbers: true amounts (Sharpening in percent, Frame Queue in frames)
-NUMBER_ROWS = {"sharpen": (0, 100), "queue": (1, 4)}
+# the rows that stay numbers: true amounts (Sharpening in percent, Frame Queue in frames), and TAA Render, whose three
+# names no free list of the game's holds (its description names them)
+NUMBER_ROWS = {"sharpen": (0, 100), "queue": (1, 4), "live_render": (0, 2)}
 
 
 def check_borrowed(tool, toolpath, table, gamedir, game, vi):
@@ -1631,10 +1719,10 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     # as shipped: every row of the tab is a toggle, a true number or a Stepper with FGNG's names; no named row shows a
     # number. Each Stepper on the list BORROW_ROWS gives it, its range the switch's options from 0
     expect(game["BORROW_ROWS"] == {n: lid for n, (lid, _) in steppers.items()}, "BORROW_ROWS: the eighteen named rows")
-    expect(len(plain) == 41 and {r["name"] for r in plain if r["kind"] == "stepper"} == set(steppers) and
+    expect(len(plain) == 46 and {r["name"] for r in plain if r["kind"] == "stepper"} == set(steppers) and
            {r["name"] for r in plain if r["kind"] == "slider"} == set(NUMBER_ROWS) and
            all(r["kind"] == "toggle" for r in plain if r["name"] not in steppers and r["name"] not in NUMBER_ROWS),
-           "the 41 rows: 18 Steppers with names, 2 numbers, the rest toggles")
+           "the 46 rows: 18 Steppers with names, 3 numbers, the rest toggles")
     for name, (lo, hi) in NUMBER_ROWS.items():
         expect((byp[name]["min"], byp[name]["max"], byp[name]["list"]) == (lo, hi, 0), f"{name}: a number {lo} to {hi}")
     for name, (lid, names) in steppers.items():

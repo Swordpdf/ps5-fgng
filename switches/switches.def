@@ -101,12 +101,14 @@ NG_SWITCH(web_qr,      USER,  0, 0,   1, 0, "1 = a small card in the bottom righ
 NG_SWITCH(render,      USER,  0, 0,  40, 0, "The game's render size, set at the game's start: 0 = as the game ships it (2560 x 1440 at 4K), else NN/60 of 4K for NN 27 to 40: 35 = 2240 x 1260, 33 = 2112 x 1188, 31 = 1984 x 1116 (ps5-mvfg's Balanced, Fast and Perf). Less GPU time per game frame: room for 60 to 120 and for a base PS5. The display stays 4K. A PS5 Pro whose PSSR runs at 35 % or 50 % (upscaler) keeps that; with PSSR as the game ships it, PSSR's share is set too. 1 to 26: none")
 /* ps5-mvfg's Upscaling page (m3b3/upscale_live.inc, lod_bias.inc, by Sword): the game's own TAA upscaler, its render
  * size and its output changed while the game runs, through the game's own device reset, and the heat haze fix after
- * such a reset (loader/live.c, core/sizestub.c, core/applystub.c). No rows: the pause menu's 21 rows are full
- * (tools/gen_gametab.py refuses a 22nd), so they are set in settings.txt only */
-NG_SWITCH(live_taa,    USER,  0, 0,   1, 0, "ps5-mvfg's Upscaler OFF / GAME TAA, while the game runs: 1 = live_render and live_output apply, through the game's own device reset (the picture rebuilds for a moment). Only while the game's own TAA upscaler runs: a base PS5, or a PS5 Pro with upscaler=4; a Pro on PSSR keeps its size. 0 = back to the size the game started with, then nothing of NG's in the game's sizes. Each game start begins with 0, 0 and 0 here (the three lines set to 0 in this file) unless live_keep=1. No preset sets it, and a PS5 Pro started with upscaler=4 is not switched to it (ps5-mvfg does both): not until a console run proves it")
+ * such a reset (loader/live.c, core/sizestub.c, core/applystub.c). New in this build and not yet proven on a console
+ * (work/reports/round3-plan.md 1.5: the owners' Pro first, then base PS5 testers): every one 0 by default, which
+ * leaves nothing of NG's in the game's sizes (the rows themselves are in NG's menu block at every start). Their rows are the section Game TAA in NG's menu block, live_taa's row first: the
+ * other rows do nothing while it is Off. haze_fix has no row */
+NG_SWITCH(live_taa,    USER,  0, 0,   1, 0, "ps5-mvfg's Upscaler OFF / GAME TAA, while the game runs: 1 = live_render and live_output apply, through the game's own device reset (the picture rebuilds for a moment). Only while the game's own TAA upscaler runs: a base PS5, or a PS5 Pro with upscaler=4; a Pro on PSSR keeps its size. 0 = back to the size the game started with, then nothing of NG's in the game's sizes. Each game start begins with 0, 0 and 0 here (the rows TAA Live Sizes, TAA Render and TAA Output back to Off and 0) unless live_keep=1. No preset sets it, and a PS5 Pro started with upscaler=4 is not switched to it (ps5-mvfg does both): not until a console run proves it")
 NG_SWITCH(live_render, USER,  0, 0,   2, 0, "The render size with live_taa=1: 0 = as the game started (1440p), 1 = 1080p, 2 = 720p. Only when the game started at 1440p or 1080p (render 0 or 30); never above the size it started with")
 NG_SWITCH(live_output, USER,  0, 0,   1, 0, "The output of the game's TAA with live_taa=1: 0 = 2/3 of the display (2560 x 1440, as the game ships it), 1 = the display's size (post chain 1.0: 3840 x 2160, the size of the game's display buffers; the console scales them to the TV). Only when the game started at its own 2/3 (render=0); at the display's size the render is 1/2 or 1/3 of it (live_render 0 counts as 1). Try it last: the game makes larger images inside its reset while NG has lowered its GPU memory budget")
-NG_SWITCH(lod_bias,    USER,  0, 0,   1, 0, "ps5-mvfg's Texture detail AUTO: 1 = the game's own texture LOD bias for a render below the output (sharper textures at 1080p or 720p; the game makes the bias itself), 0 = the game's own setting. Only with the game's own TAA upscaler; nothing at the output's size")
+NG_SWITCH(lod_bias,    USER,  0, 0,   1, 0, "ps5-mvfg's Texture detail AUTO: 1 = the game's own texture LOD bias for a render below the output (sharper textures at 1080p or 720p; the game makes the bias itself), 0 = the game's own setting. Only with live_taa=1 and the game's own TAA upscaler; nothing at the output's size")
 NG_SWITCH(live_keep,   USER,  0, 0,   1, 0, "ps5-mvfg's Keep after restart: 1 = live_taa, live_render and live_output stay as they are at the next game start (they apply as soon as the game draws), 0 = each start begins at the game's own size")
 NG_SWITCH(haze_fix,    USER,  0, 0,   1, 0, "ps5-mvfg's heat haze fix (his nohazefix switch, the other way round): 1 = after each device reset that went through NG's live render (live_taa=1), the heat haze's distortion input is cleared once (far detail turned to wavy glass after some resets), 0 = left as the game makes it. Off by default until a console run proves NG's way: NG clears it from the loader with the game stopped for a moment, and only by the system's debugger call (on firmware where that call cannot write, status.txt says so and nothing is cleared)")
 
@@ -179,13 +181,15 @@ NG_SWITCH(pace_grid,   TUNE,  1, 0,   1, 0, "1 = each frame of the game goes on 
 /* ps5-mvfg sets his flip rate again at every frame his worker shows (m3b3/loop_label_inline.inc worker_frame). The game
  * sets its own rate once each time it applies its video settings (the FGNG Graphics tab, its Graphics page): the apply
  * writes 0xff to its interval byte 0xe7bbb08 (0x3f73e57, 0x40d2bc8), its present function then calls the rate import
- * 0x8f67a00 with its 30 FPS lock, rate 1 (0x852232e), and keeps that (0x852233b): no second call. 2, NG's own trial: set
- * again at the next frame after a measure of 16 frames finds another rate (core/show.c rate_repair; not in Unlocked). A
- * measure also finds another when every flip of its 16 frames went out late, so 2 calls in a long GPU-bound stretch too.
- * A console A/B, 0 against 1 and 2 (flip_rate_live=, pace_grid=, hitches.txt, pace_full), decides the default; NG calls
- * it on the game's flip thread, where he called it on his worker's, and its cost there is not measured. No row; set in
- * settings.txt */
-NG_SWITCH(rate_again,  TUNE,  0, 0,   2, 0, "1 = NG sets its flip rate again at every frame it shows, as ps5-mvfg does, so a flip rate the game sets for itself lasts one frame at most. 2 = set again once, at the next frame after a measure of 16 frames found another rate (the game sets its own when its video settings are applied; a long stretch of late flips also reads as another rate). 0 = set once when frame generation starts or comes back, as before. status.txt flip_rate_live= says which rate the shown flips had and how often another one was found. Live")
+ * 0x8f67a00 with its 30 FPS lock, rate 1 (0x852232e), and keeps that (0x852233b): no second call. 2 is the default since
+ * the console run of 2026-12-10 (a PS5 Pro: with 0 one change on the FGNG Graphics tab left 20 to 60 for the session;
+ * with 2 NG's rate was back after one measure; 10 pause/resume cycles made no call): set again at the next frame after
+ * a measure of 16 frames finds another rate (core/show.c rate_repair; not in Unlocked). A measure also finds another
+ * when every flip of its 16 frames went out late (40 to 120 below about 27 FPS, 60 to 120 at 30 FPS or less, 30 to 60
+ * at about 17 FPS or less), so in such a GPU-bound stretch NG calls again only after NG_RATE_RETRY more measures that
+ * still find it (common/ng_inject.h; core/show.c rate_repair). NG calls it on the game's flip thread, where he called it
+ * on his worker's, and its cost there is not measured. No row; set in settings.txt */
+NG_SWITCH(rate_again,  TUNE,  2, 0,   2, 0, "2 (the default) = NG sets its flip rate again once, at the next frame after a measure of 16 frames found another rate: the game sets its own 30 FPS rate each time its video settings are applied (the FGNG Graphics tab too). A long stretch of late flips also reads as another rate (a game held back by its GPU work: in 60 to 120 at 30 FPS or less, in the other modes lower); while the measures keep finding it, NG sets its rate again only after a few more measures in a row (status.txt flip_rate_live= gives the number). 1 = again at every frame it shows, as ps5-mvfg does, so a rate the game sets for itself lasts one frame at most. 0 = only when frame generation starts or comes back, so a rate the game sets stays until then. Not in Unlocked. status.txt flip_rate_live= says which rate the shown flips had, how often another one was found and how many calls NG made. Live")
 /* Console trials for aiming and scopes, off by default; no row, set in settings.txt (core/scene.c). On a PS5 Pro with
  * PSSR the game's own field of view test never runs (it needs the TAA object), so a scope is a camera cut only when the
  * game sets its cut byte; whether it does is not known. status.txt upscaler_watch= and upscaler_last_jump=, and the
@@ -197,6 +201,19 @@ NG_SWITCH(snap_once,   TUNE,  0, 0,   1, 0, "1 = one snapshot of the game's moti
  * place and one order (loader/main.c mode_change; core/show.c change_step). Not proven on a console: off by default,
  * no row; set in settings.txt */
 NG_SWITCH(mode_now,    TUNE,  0, 0,   1, 0, "1 = a Frame Rates change while the game runs takes effect at once, as in ps5-mvfg: the 120 Hz request, the display measured again, the added frames and the game's frame limit. Unlocked, to or from it, and the upscaler and graphics autos still wait for the next game start, and status.txt mode_change= says what was applied and what waits. 0 = every Frame Rates change waits for the next game start, as before. Live")
+/* Restore Default (Square) and Restore All (Triangle) on FGNG's tab of the game's Settings screen: the game's own reset
+ * writes nothing into NG's rows (games/gta6/gametab.py RESET_ASK; that is so without this switch too). NG's code counts
+ * each row's reset (status.txt game_menu_restore=), at every start; this takes them. Off by default, no row: whether
+ * the screen sends the two buttons on a tab whose rows the game shows as not resettable is decided in the game's UI
+ * script, not in its code, and the same reset function is also an entry of a visitor's table (RESET_ASK). Before it is
+ * turned on, a console run at the default must show game_menu_restore= staying at Restore Default 0, Restore All 0
+ * while FGNG's tab is browsed, a change is applied on FGNG Graphics, the menu is left and opened again and the game is
+ * paused and resumed (a visit that walks FGNG's rows would read as Restore All), and then counting one press of each */
+/* A row of FGNG's open page shows a value set from outside the menu (the settings page, settings.txt) only after the page
+ * is built again (a tab switch): the row keeps the value it shows itself (games/gta6/gametab.py POOL_ROW). A console
+ * trial: off by default, no row (loader/gametab.c follow_rows) */
+NG_SWITCH(menu_follow, TUNE,  0, 0,   1, 0, "1 = a setting changed on the settings page (or in settings.txt) while FGNG's tab is open is also written into its row on screen, as the row's own start writes it, so the row should show it without switching tabs, and a step on that row starts from the new value. Whether the screen draws it at once is not proven yet (a console trial). 0 = the row shows it once the tab is built again (switch tab and back), and a step on it before that starts from the value it shows. status.txt game_menu_changes= counts the rows written. Live")
+NG_SWITCH(menu_restore, TUNE, 0, 0,   1, 0, "1 = Restore Default (Square) on a row of FGNG Settings, and Restore All (Triangle) on every row of it except Auto-Launch, Web Settings Page, Phone Settings (QR Code) and Write Report, put that row's line of settings.txt behind a #: the row follows the Preset again, or NG's default where the preset does not set it (the row shows that value once the tab is built again: switch tab and back; with menu_follow=1 it is also written into the open row at once). A row stepped back by hand to the preset's value keeps its own line (a row changed afterwards wins). 0 = the game's two buttons change nothing on FGNG's tab, as before; status.txt game_menu_restore= counts the presses either way. Live")
 
 /* --- debug build only --- */
 NG_SWITCH(guard,       DEBUG, 1, 0,   1, 0, "The Character guard of MOTION and LSFG (the player taken from the game's frame inside her outline; LSFG's with the head fix); 0 only to compare")
@@ -230,7 +247,9 @@ NG_SWITCH(menu_graphics_all, DEBUG, 0, 0, 1, 0, "1 = the tab FGNG Graphics shows
  * own memory proven free, as every row did before; the rows after them live in NG's menu block, which the launch blob
  * takes with NG's other memory at the game's first register call (core/regstub.c). Without that block the tab shows the
  * first rows only, and status.txt game_menu_block= says why. Rows for settings NG does not have yet wait for them:
- * ps5-mvfg's Frame timing, Save as preset, LSFG in HDR and the live upscaling page */
+ * ps5-mvfg's Frame timing, Save as preset and LSFG in HDR. The section Game TAA is his live Upscaling page (new in this
+ * build, unproven on a console: TAA Live Sizes is Off by default and the rows under it do nothing while it is Off; the
+ * game's menu cannot grey a row, so their descriptions say it) */
 NG_SECTION(fg, "Frame Generation")
 NG_MENU(preset, "Preset", "Sets the rows below together: Auto, the settings for this console. A row changed afterwards wins.", "None|Auto|Quality|Balanced|Performance", LIVE)
 NG_MENU(enabled, "Frame Generation", "Adds a frame between two frames of the game.", "", LIVE)
@@ -255,6 +274,12 @@ NG_MENU(game_fps, "Game FPS Counter", "The game's own FPS, CPU and GPU counter."
 NG_SECTION(start, "Game Start")
 NG_MENU(skip_intro, "Skip Intro", "Skips the logo movie.", "", START)
 NG_MENU(auto_launch, "Auto-Launch", "Off: only the next game start runs without FGNG, then this is On again.", "", START)
+NG_SECTION(taa, "Game TAA")
+NG_MENU(live_taa, "TAA Live Sizes", "New in this build, not yet tested on a console. On: the rows below apply at once. Base PS5, or a Pro on Upscaler Game TAA.", "", LIVE)
+NG_MENU(live_render, "TAA Render", "Only with TAA Live Sizes On, from Launch Render Size As shipped or 1080p.", "As started|1080p|720p", LIVE)
+NG_MENU(live_output, "TAA Output", "Only with TAA Live Sizes On and Launch Render Size As shipped. On: output at the display's size, 4K.", "", LIVE)
+NG_MENU(lod_bias, "Texture Detail", "Only with TAA Live Sizes On. On: textures as sharp as a render below the output allows.", "", LIVE)
+NG_MENU(live_keep, "Keep After Restart", "On: TAA Live Sizes, TAA Render and TAA Output stay as set when the game starts again.", "", START)
 NG_SECTION(patches, "Game Patches")
 NG_MENU(no_blur, "No Motion Blur", "Blur smears what frame generation moves.", "", START)
 NG_MENU(shadows, "Lighter Shadows", "Shadows and volumetrics. Auto: on a base PS5.", "Auto|On|The game's own", START)

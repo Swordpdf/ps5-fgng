@@ -11,6 +11,11 @@
  * where more than 2 rows changed at once is left whole. A page counter that reads 0 after a build, or less than
  * before, means the game's memory went: nothing is written into the rows then.
  *
+ * Restore Default and Restore All on FGNG's tab: the game's reset of a row asks the row's attribute object one question
+ * and writes nothing when the answer is not 0, which NG's always is (games/gta6/gametab.py RESET_ASK). So the two
+ * buttons reset none of FGNG's rows. The code counts those questions a row (RESETS); the loader reads the counts with
+ * the rows and, with the trial switch menu_restore=1, puts the asked rows' lines of settings.txt behind a # (restores).
+ *
  * "Changed at once" means changed since the tick before read them: a row that waits for its second read and still
  * holds its value does not count again, so changes made on neighbouring ticks never add up to a refusal that stays.
  * A game whose memory is going answers a read with an empty copy, which leaves the buffer as it was: every buffer is
@@ -84,6 +89,11 @@ static struct {
     unsigned too_many; /* ticks left because more than 2 rows changed since the tick before */
     unsigned lost; /* menu changes not taken yet when the page was built again: the settings went back in */
     unsigned took; /* menu changes the poll took at a rebuild, not yet handed to a tick's cfg */
+    /* Restore Default and Restore All (restores): the code's RESETS bytes at the last look (resets_known 0: not looked
+     * at yet), the presses seen, and the rows whose lines went behind a # */
+    uint8_t resets_seen[NG_GT_ROWS];
+    int resets_known;
+    unsigned restore_one, restore_all, restored;
     uint32_t calls, calls_seen, tabs;
     /* the second tab "FGNG Graphics" (menu_graphics = 1) */
     int graphics; /* NG_GR_* */
@@ -99,6 +109,9 @@ static struct {
     /* the game's row pool at the last look: 0 not read, 1 not as NG reads it, 2 read */
     int pool_state;
     uint32_t pool_rows, pool_used, pool_used_max, pool_size_seen, pool_mark_seen;
+    uint64_t pool_store; /* its rows (pool +0x00) */
+    /* menu_follow: rows of the open page given a value from settings.txt; slots that changed hands while it wrote */
+    unsigned followed, follow_raced;
     /* NG's menu block (NG_MB_*): the launch block and the menu block (real addresses), where the block may not be (the
      * game's image, NG's spare block), the system's answer, the code's count of builds with the block's rows */
     int menu;
@@ -705,6 +718,7 @@ void ng_gametab_launch(const struct ng_game *game, const struct ng_patch_io *io,
         NO("%s", why);
     S.added = 1;
     S.code_at = at;
+    S.resets_known = 1; /* RESETS as the patch leaves them, zeros: a press before the first look counts (restores) */
     snprintf(S.why, sizeof S.why, "%s", r == 2 ? "already in this game" : "put in");
     menu_launch(game, t);
     if (NG_SW(&S.cfg, menu_graphics)) {
@@ -820,6 +834,9 @@ void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io)
         for (uint32_t k = 0; t->menu_word_at && k < 16; k++) /* MENU and MCALLS: the loader's and the code's */
             if (t->menu_word_at + k >= l->at && t->menu_word_at + k < l->at + l->bytes)
                 mbuf[t->menu_word_at + k - l->at] = have[t->menu_word_at + k - l->at];
+        for (uint32_t k = 0; k < t->rows; k++) /* RESETS: the code's counts */
+            if (t->resets_at + k >= l->at && t->resets_at + k < l->at + l->bytes)
+                mbuf[t->resets_at + k - l->at] = have[t->resets_at + k - l->at];
         if (memcmp(have, mbuf, l->bytes))
             return;
     }
@@ -1029,7 +1046,7 @@ static void menu_step(const struct ng_gametab *t)
         menu_publish(t);
 }
 
-static int write_settings(const struct ng_cfg *cfg, const uint8_t *changed);
+static int write_settings(const struct ng_cfg *cfg, const uint8_t *changed, int hide);
 
 /* The page built again before a changed row's second read. A row whose word still holds the value the tick before
  * read is that second read (the build left the player's value in it): taken into S.cfg and settings.txt, as the tick
@@ -1066,7 +1083,7 @@ static unsigned take_pending(const struct ng_gametab *t)
             S.from_menu++;
         }
     }
-    if (taken && write_settings(&S.cfg, changed) != 0)
+    if (taken && write_settings(&S.cfg, changed, 0) != 0)
         S.file_failed++;
     return taken;
 }
@@ -1119,8 +1136,9 @@ enum ng_gametab_poll_result ng_gametab_poll(void)
     return look(1);
 }
 
-/* settings.txt with the lines of the changed switches replaced (or added); every other line stays */
-static int write_settings(const struct ng_cfg *cfg, const uint8_t *changed)
+/* settings.txt with the lines of the changed switches replaced (or added); with `hide`, put behind a # instead (none
+ * added), so each follows the preset again or NG's default; every other line stays */
+static int write_settings(const struct ng_cfg *cfg, const uint8_t *changed, int hide)
 {
     static char in[8192], out[8192 + 1024];
     const struct ng_gametab *t = S.tab;
@@ -1150,7 +1168,15 @@ static int write_settings(const struct ng_cfg *cfg, const uint8_t *changed)
                 (q[k] == '=' || q[k] == ' ' || q[k] == '\t'))
                 hit = (int)r;
         }
-        if (hit >= 0) {
+        if (hit >= 0 && hide) {
+            if (len + 2 >= sizeof out - o)
+                return -1;
+            out[o++] = '#';
+            memcpy(out + o, p, len);
+            o += len;
+            if (!end)
+                out[o++] = '\n';
+        } else if (hit >= 0) {
             const int w = snprintf(out + o, sizeof out - o, "%s=%d\n", t->row[hit].name,
                                    (int)*field((struct ng_cfg *)cfg, &t->row[hit]));
             if (w < 0 || (size_t)w >= sizeof out - o)
@@ -1167,7 +1193,7 @@ static int write_settings(const struct ng_cfg *cfg, const uint8_t *changed)
         }
         p += len;
     }
-    for (unsigned r = 0; r < t->rows; r++)
+    for (unsigned r = 0; r < t->rows && !hide; r++)
         if (changed[r] && !done[r]) {
             const int w = snprintf(out + o, sizeof out - o, "%s=%d\n", t->row[r].name, (int)*field((struct ng_cfg *)cfg, &t->row[r]));
             if (w < 0 || (size_t)w >= sizeof out - o)
@@ -1211,6 +1237,7 @@ static void pool_look(const struct ng_gametab *t)
     }
     S.pool_state = 2;
     S.pool_rows = rows, S.pool_used = used;
+    memcpy(&S.pool_store, h, 8);
     if (used > S.pool_used_max)
         S.pool_used_max = used;
 }
@@ -2434,6 +2461,122 @@ static int image_trace(char *out, size_t cap)
                     S.qm_miss == 1 ? "" : "s", tail);
 }
 
+/* menu_follow, a console trial: a row whose word took a value from settings.txt while FGNG's page is open (tick) shows
+ * it at once, not after the next build of the page. The row on screen keeps the value it shows itself (+0x68 of its row
+ * of the game's pool, games/<name>/gametab.py POOL_ROW), read from the member when the row is made; the game reads the
+ * member again only when the page's list is filled again (a tab switch), and a step starts from the value shown. So the
+ * loader writes the value as the row's own init does: u32: shown, and shown less the minimum; bool: shown, and the flag
+ * "not off". Only into a slot of the pool in use whose class is the row's (u32 or bool) and whose member is the row's
+ * word, and whose member holds the value; the page's counter, the slot's class and its member are read again just
+ * before its write. Whether the screen draws it without the game's own notice of a change (the refresh sends one, on
+ * the game's thread) is not proven: off by default. A slot that still changed hands between that read and the write (a
+ * page built in those microseconds) is counted, not undone: that row can show NG's value, and a step on it start from
+ * it, until the tab is built again. `put`: the rows written this tick */
+static void follow_rows(const struct ng_gametab *t, const uint8_t *put)
+{
+    static uint8_t slots[256 * 0x90]; /* the pool of 240 rows the second tab asks for fits */
+    const size_t size = t->pool_row_bytes;
+    pool_look(t);
+    if (S.pool_state != 2 || !S.pool_used || !S.pool_store || S.pool_rows * size > sizeof slots)
+        return;
+    memset(slots, 0, S.pool_rows * size);
+    if (S.io.rd(S.io.pid, S.pool_store, slots, S.pool_rows * size) != 0)
+        return;
+    for (unsigned i = 0; i < S.pool_rows; i++) {
+        const uint8_t *s = slots + i * size;
+        uint64_t vt, member;
+        memcpy(&vt, s, 8);
+        memcpy(&member, s + t->row_member, 8);
+        for (unsigned r = 0; r < t->rows; r++) {
+            const struct ng_gametab_row *row = &t->row[r];
+            const int u32 = row->bytes == 4;
+            uint32_t now = 0;
+            if (!put[r] || member != row_at(row) || vt != S.io.base + (u32 ? t->row_u32_class : t->row_bool_class) ||
+                S.io.rd(S.io.pid, member, &now, row->bytes) != 0 || now != S.last[r])
+                continue;
+            const uint32_t want = now;
+            const uint64_t at = S.pool_store + i * size;
+            uint64_t vt1 = 0, member1 = 0;
+            uint32_t calls = 0;
+            if (S.io.rd(S.io.pid, S.io.base + t->calls_at, &calls, 4) != 0 || calls != S.calls_seen)
+                return; /* the page built again since the tick's look: its rows got the settings */
+            if (S.io.rd(S.io.pid, at, &vt1, 8) != 0 || S.io.rd(S.io.pid, at + t->row_member, &member1, 8) != 0 ||
+                vt1 != vt || member1 != member)
+                continue; /* the slot is another row's now */
+            uint8_t b[2] = { (uint8_t)want, 0 };
+            uint32_t w[2] = { want, 0 };
+            int bad;
+            if (u32) {
+                uint32_t min;
+                memcpy(&min, s + t->row_u32_min, 4);
+                w[1] = want - min;
+                bad = S.io.wr(S.io.pid, at + t->row_shown, &w[0], 4) != 0 ||
+                      S.io.wr(S.io.pid, at + t->row_u32_from_min, &w[1], 4) != 0;
+            } else {
+                b[1] = (uint8_t)(b[0] != s[t->row_bool_off]);
+                bad = S.io.wr(S.io.pid, at + t->row_shown, &b[0], 1) != 0 || S.io.wr(S.io.pid, at + t->row_bool_on, &b[1], 1) != 0;
+            }
+            uint64_t vt2 = 0, member2 = 0;
+            if (bad || S.io.rd(S.io.pid, at, &vt2, 8) != 0 || S.io.rd(S.io.pid, at + t->row_member, &member2, 8) != 0)
+                continue;
+            if (vt2 != vt || member2 != member)
+                S.follow_raced++;
+            else
+                S.followed++;
+        }
+    }
+}
+
+/* Restore Default (the selected row) and Restore All (every row of the page) on FGNG's tab: the game's reset of a row
+ * asks its attribute object one question and, answered as before, writes nothing (games/<name>/gametab.py RESET_ASK);
+ * the code adds 1 to the row's byte in RESETS for it (gametab_caves.S attr_note). `now`: the bytes as this tick read
+ * them; a row whose byte moved since the last look was asked for. A look where every row the page shows moved (the
+ * menu block's too once it is live) is Restore All, which leaves out the rows of restore_keeps (a change there mid-game
+ * is not what Restore All is for: a web page or a report turned on, a game start without FGNG cancelled); any other
+ * look is a Restore Default for each row that moved, two presses on two rows within one tick too. A start the loader
+ * made begins from the zeros its patch wrote (ng_gametab_launch); a later run of the loader takes the counts of its
+ * first look as they are. With menu_restore=1 the asked rows' lines in settings.txt go behind a #, so each row follows
+ * the Preset again, or NG's default where the preset does not set it; the next tick reads the settings and writes
+ * that value into the row (as a change of settings.txt). `seen`: the rows' words as this tick read them */
+static const char *const restore_keeps[] = { "auto_launch", "web", "web_qr", "report" };
+static void restores(const struct ng_gametab *t, const struct ng_cfg *cfg, const uint8_t *now, const uint32_t *seen)
+{
+    if (!S.resets_known) { /* a later run's first look: what the counts are now is no press */
+        memcpy(S.resets_seen, now, t->rows);
+        S.resets_known = 1;
+        return;
+    }
+    uint8_t asked[NG_GT_ROWS] = { 0 };
+    unsigned n = 0;
+    for (unsigned r = 0; r < t->rows; r++)
+        n += asked[r] = now[r] != S.resets_seen[r];
+    memcpy(S.resets_seen, now, t->rows);
+    if (!n)
+        return;
+    const int all = n == (S.menu == NG_MB_LIVE ? t->rows : t->rows_base);
+    if (all)
+        S.restore_all++;
+    else
+        S.restore_one += n;
+    unsigned k = 0;
+    for (unsigned r = 0; r < t->rows; r++) {
+        for (unsigned i = 0; all && asked[r] && i < sizeof restore_keeps / sizeof restore_keeps[0]; i++)
+            asked[r] = strcmp(t->row[r].name, restore_keeps[i]) != 0;
+        k += asked[r];
+    }
+    if (!k || !NG_SW(cfg, menu_restore))
+        return; /* counted only */
+    for (unsigned r = 0; r < t->rows; r++)
+        if (asked[r]) { /* the row as it is now is no change of the player's: the settings go into it */
+            S.pending_set[r] = 0;
+            S.last[r] = S.prev[r] = seen[r];
+        }
+    if (write_settings(cfg, asked, 1) != 0)
+        S.file_failed++;
+    else
+        S.restored += k;
+}
+
 /* ng_gametab_tick (`all` 1) and ng_gametab_rows_tick (0: FGNG's rows only) */
 static int tick(struct ng_cfg *cfg, int all)
 {
@@ -2455,7 +2598,7 @@ static int tick(struct ng_cfg *cfg, int all)
     if (polled != NG_GT_POLL_BUILT)
         return 0; /* the page was not built yet, or built again: the rows got the settings, nothing is the player's;
                    * or the game did not answer as a live one: nothing more is read from it */
-    uint8_t changed[NG_GT_ROWS] = { 0 };
+    uint8_t changed[NG_GT_ROWS] = { 0 }, resets[NG_GT_ROWS] = { 0 };
     int any = 0;
     uint32_t now[NG_GT_ROWS];
     for (unsigned r = 0; r < t->rows; r++) {
@@ -2464,6 +2607,10 @@ static int tick(struct ng_cfg *cfg, int all)
             forget_pending();
             return 0; /* the game is going: nothing more */
         }
+    }
+    if (S.io.rd(S.io.pid, S.io.base + t->resets_at, resets, t->rows) != 0) {
+        forget_pending();
+        return 0;
     }
     /* A game that is closing still answers reads for a moment, with zeros where its memory already went: that is not
      * the player. The rows count only when, after they were read, the page's counter and the jump into FGNG's code
@@ -2504,6 +2651,9 @@ static int tick(struct ng_cfg *cfg, int all)
             return 0;
         }
     }
+    restores(t, cfg, resets, now); /* only from a look the game answered as a live one, not a closing game's counts */
+    uint8_t put[NG_GT_ROWS] = { 0 };
+    int puts = 0;
     for (unsigned r = 0; r < t->rows; r++) {
         const struct ng_gametab_row *row = &t->row[r];
         const uint32_t w = now[r];
@@ -2531,9 +2681,12 @@ static int tick(struct ng_cfg *cfg, int all)
         if (want != w && S.io.wr(S.io.pid, row_at(row), &want, row->bytes) == 0) { /* changed in settings.txt */
             S.last[r] = S.prev[r] = want; /* the next read of it is not a change */
             S.from_file++;
+            puts = put[r] = 1;
         }
     }
-    if (any && write_settings(cfg, changed) != 0)
+    if (puts && NG_SW(cfg, menu_follow))
+        follow_rows(t, put);
+    if (any && write_settings(cfg, changed, 0) != 0)
         S.file_failed++;
     S.cfg = *cfg;
     return any;
@@ -2568,11 +2721,15 @@ int ng_gametab_status(char *out, size_t cap)
         else
             snprintf(where, sizeof where, "in its own tab \"%s\"", S.tab->tab_title);
         const unsigned block = S.tab->rows - S.tab->rows_base;
+        char follow[160] = "";
+        if (NG_SW(&S.cfg, menu_follow) || S.followed || S.follow_raced)
+            snprintf(follow, sizeof follow, ", %u written into the open page's rows and %u into a row the game was making "
+                     "anew (menu_follow=1)", S.followed, S.follow_raced);
         n = snprintf(out, cap,
                      "game_menu=added: %u rows %s of the game's Settings menu (%u in the game's memory, %u in NG's menu "
                      "block%s), code at %#x (%s)\n"
                      "game_menu_game=FGNG's page built %u time%s, tab added %u time%s\n"
-                     "game_menu_changes=%u from the menu, %u from settings.txt%s\n"
+                     "game_menu_changes=%u from the menu, %u from settings.txt%s%s\n"
                      "game_menu_refused=%u looks the game did not answer as a live one (the game was closing: page counter "
                      "dropped, FGNG's hook gone, or a row held a value its widget cannot give), %u ticks with more than 2 "
                      "rows changed at once (left for one tick), %u menu changes lost to a page rebuild (the settings went "
@@ -2580,9 +2737,18 @@ int ng_gametab_status(char *out, size_t cap)
                      S.menu == NG_MB_LIVE ? S.tab->rows : S.tab->rows_base, where, S.tab->rows_base, block,
                      !block || S.menu == NG_MB_LIVE ? "" : ", not shown: see game_menu_block=", S.code_at, S.why, S.calls,
                      S.calls == 1 ? "" : "s", S.tabs,
-                     S.tabs == 1 ? "" : "s", S.from_menu, S.from_file, S.file_failed ? "; settings.txt could NOT be written" : "",
+                     S.tabs == 1 ? "" : "s", S.from_menu, S.from_file, follow,
+                     S.file_failed ? "; settings.txt could NOT be written" : "",
                      S.closing, S.too_many, S.lost);
         int m = 0;
+        if (n > 0 && (size_t)n < cap) { /* Restore Default and Restore All (restores) */
+            m = snprintf(out + n, cap - (size_t)n, "game_menu_restore=Restore Default %u, Restore All %u (presses seen on "
+                         "FGNG's tab); %u rows back to the preset or default%s\n", S.restore_one, S.restore_all,
+                         S.restored, NG_SW(&S.cfg, menu_restore) ? "" : " (menu_restore=0: counted, not taken)");
+            if (m < 0 || (size_t)m >= cap - (size_t)n)
+                m = 0;
+            n += m;
+        }
         if (n > 0 && (size_t)n < cap) {
             /* NG's menu block: taken or refused, its size, how many rows are on */
             if (!block)

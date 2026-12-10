@@ -100,7 +100,10 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   `settings.txt` wins over the preset, the mode's too. When a preset is chosen
   while NG runs, the loader puts the preset's lines of `settings.txt` behind a `#` (not a line changed in the same
   edit), so the new preset decides them; `status.txt` (`preset=`) says what the preset set and what the file sets
-  itself.
+  itself. A row changed in the menu keeps its own line, also when it is stepped back to the preset's value. To hand
+  the rows back to the preset, step the Preset row to another preset, wait a moment there (that preset applies
+  meanwhile), and step it back. The game's Restore Default (Square) and Restore All (Triangle) change nothing on FGNG's
+  tab yet; `status.txt` `game_menu_restore=` counts the presses.
 - **Hitch recorder**: each frame of the game that takes 1.5 times the frame time the stage aims at is a line of
   `hitches.txt` with what NG was doing then (generator, frames on the GPU, a held queue, a scene change, memory
   taken anew). `status.txt` (`hitches=`) sums them up: count, worst, 1 % low of the last minute, lowest FPS over one
@@ -202,9 +205,11 @@ The loader is sent once (or put in the payload manager's autoload) and stays, as
 ## Settings in the game's menu
 
 Pause menu > Settings > FGNG Settings: a row for each user and tuning setting that has an `NG_MENU` line in
-`switches/switches.def`, in the order of those lines, under the section headers of its `NG_SECTION` lines (the sections
-of ps5-mvfg's overlay: Frame Generation with the Preset row first, Tuning, LSFG, Upscaling, Overlay, Game Patches, More
-Game Patches with VI-Patch's patches, Tools; `docs/SWITCHES.md`, column "Pause menu", gives section and row). The rows
+`switches/switches.def`, in the order of those lines, under the section headers of its `NG_SECTION` lines (the sections:
+Frame Generation with the Preset row first, Tuning, Upscaling, Overlay, Game Start, Game TAA (ps5-mvfg's live Upscaling
+page, new in this build and not yet tested on a console: its first row TAA Live Sizes is Off by default and the rows
+under it do nothing while it is Off), Game Patches, More Game Patches with VI-Patch's patches, Tools;
+`docs/SWITCHES.md`, column "Pause menu", gives section and row). The rows
 are made at build time by `tools/gen_gametab.py` (the method of adding a tab and rows to the game's menu is VI-Patch's).
 The game memory proven free holds the first 19 rows (Frame Generation to Game Start). The rows after them live in NG's
 menu block, 256 KiB of the console's memory (128 KiB for the rows, the rest for the pause menu's logo) that the launch
@@ -222,8 +227,9 @@ for those features. A row that names its choices is a number with the names in i
 give such a row the game's own Stepper, which shows the names ("MOTION 1 / 3"): it borrows an option list of the game's
 that no screen shows, and NG's text hook answers that list's texts with FGNG's names (`games/gta6/gametab.py`
 `BORROWED_LISTS`, filled from the console probe `listprobe.py`; `BORROW_ROWS` gives 18 rows a list, Preset, Generator,
-Upscaler and Field of View among them; `status.txt` `game_menu_lists=` says which rows have one). Two rows stay numbers:
-Sharpening (0 to 100) and Queue (1 to 4) are amounts. An on/off row is the game's own toggle with its Off and On names.
+Upscaler and Field of View among them; `status.txt` `game_menu_lists=` says which rows have one). Three rows stay
+numbers: Sharpening (0 to 100) and Queue (1 to 4) are amounts, and TAA Render names its values in its description (no
+free list of the game's has 3 options). An on/off row is the game's own toggle with its Off and On names.
 A change in a row takes effect about a second after you step it; no button is needed. Rows marked "Takes effect at the
 next game start" are read when the game starts. The game never saves these rows: the loader keeps them in step with
 `settings.txt` both ways while it runs. `game_menu=0` leaves the game's menu as it is. The debug build's switch

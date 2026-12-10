@@ -766,6 +766,43 @@ static void test_closing(void)
     EXPECT(!ng_life_closing()[0] && ng_life_closing_check(13000, 0) == 0);
 }
 
+/* status.txt while the loader waits (loader/main.c waiting, about once a second): written at the wait's start, then
+ * only when what it says changed, and then at most every NG_LIFE_WAIT_STATUS_MS (tester run: the web= line stayed at
+ * "0 requests" through a whole wait); a write that failed is tried again; a game start makes the next wait write at
+ * once. `wrote`: the caller's write went through */
+static int wait_due(const char *text, long long now, int closing_changed, int wrote)
+{
+    const int due = ng_life_wait_status_due(text, strlen(text), now, closing_changed);
+    if (due && wrote)
+        ng_life_wait_status_written(now);
+    return due;
+}
+
+static void test_wait_status(void)
+{
+    const char *a = "state=waiting-for-game\nweb=... 0 requests, 0 settings set\n";
+    const char *b = "state=waiting-for-game\nweb=... 3 requests, 1 settings set\n";
+    const char *c = "state=waiting-for-game\nweb=... 4 requests, 1 settings set\n";
+    ng_life_reset();
+    EXPECT(wait_due(a, 100000, 0, 0) == 1);  /* the wait's first look; the write failed */
+    EXPECT(wait_due(a, 101000, 0, 1) == 1);  /* tried again at the next call, and written */
+    EXPECT(wait_due(a, 102000, 0, 1) == 0);  /* the same: nothing written */
+    EXPECT(wait_due(a, 500000, 0, 1) == 0);  /* idle for long: still nothing */
+    EXPECT(wait_due(b, 501000, 0, 1) == 1);  /* changed, the last write long ago: at once */
+    EXPECT(wait_due(c, 502000, 0, 1) == 0);  /* changed again 1 s later: waits */
+    EXPECT(wait_due(c, 503999, 0, 1) == 0);
+    EXPECT(wait_due(c, 504000, 0, 0) == 1);  /* NG_LIFE_WAIT_STATUS_MS after the last write; that write failed */
+    EXPECT(wait_due(c, 505000, 0, 1) == 1);  /* so the file is still b's: tried again */
+    EXPECT(wait_due(c, 508000, 0, 1) == 0);
+    EXPECT(wait_due(c, 508500, 1, 1) == 1);  /* the game before's close changed: at once */
+    EXPECT(wait_due(c, 509000, 0, 1) == 0);
+    ng_life_wait_status_new();               /* a game came and went: the next wait's first look writes */
+    EXPECT(wait_due(c, 509500, 0, 1) == 1 && wait_due(c, 510000, 0, 1) == 0);
+    ng_life_reset();                         /* the host tests' reset clears it too */
+    EXPECT(wait_due(c, 510500, 0, 1) == 1);
+    EXPECT(NG_LIFE_WAIT_STATUS_MS == 3000);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -788,6 +825,7 @@ int main(int argc, char **argv)
     test_hold();
     test_marks();
     test_closing();
+    test_wait_status();
     EXPECT(blind == 0); /* no look at another process before the rights, in any case above */
     printf("%s life_test\n", fails ? "FAILED" : "ok");
     return fails != 0;

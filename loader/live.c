@@ -18,7 +18,8 @@
  * chain 1.0: 3840 x 2160, the game's display buffers; the console scales them to the TV) only when the game started at
  * its own 2/3 and 2/3; at the display's size the render is 1/2 of it at most.
  *
- * The texture LOD bias (lod_bias) is the upscaler's blob's (core/applystub.c): this file only says it is wanted.
+ * The texture LOD bias (lod_bias) is the upscaler's blob's (core/applystub.c): this file only says it is wanted, and
+ * only with live_taa (the rows of the section Game TAA do nothing while TAA Live Sizes is Off).
  *
  * The heat haze (his #194): a reset frees the haze's 1/8-size targets and makes them again without clearing their
  * memory; the second one is the distortion input and nothing writes it, so after some resets far detail turned to
@@ -84,6 +85,7 @@ static struct {
     /* the LOD bias */
     int lod_places;
     uint8_t lod_sent;
+    uint8_t lod_gated; /* lod_bias=1 while live_taa is 0: nothing asked (status.txt says why) */
     struct ng_apply lod;      /* the apply block's last copy */
     uint32_t lod_now;
     /* the start */
@@ -411,7 +413,8 @@ static void lod_tick(const struct ng_game *g, const struct ng_live_io *io, const
         return;
     if (a)
         L.lod = *a;
-    const uint8_t want = (uint8_t)(NG_SW(cfg, lod_bias) == 1);
+    const uint8_t want = (uint8_t)(NG_SW(cfg, live_taa) == 1 && NG_SW(cfg, lod_bias) == 1); /* its row under TAA Live Sizes */
+    L.lod_gated = NG_SW(cfg, lod_bias) == 1 && !want;
     if (want != L.lod_sent && wr_at(io, apply_at + offsetof(struct ng_apply, lod_want), &want, 1) == 0) {
         L.lod_sent = want;
         note(io, "live: texture detail %s", want ? "AUTO (below the output)" : "the game's own");
@@ -631,8 +634,10 @@ int ng_live_status(char *out, size_t cap)
                                 L.lod.lod_refused - 1u), cap);
         else
             n = add(n, snprintf(out + n, cap - (size_t)n, "lod_bias=%s; the samplers made with %.3f; mode writes %u\n",
-                                !L.lod_sent ? "the game's own" : L.lod.lod_active ? "AUTO, in (the render is below the output)"
-                                                                                 : "AUTO, not needed (the render is the output's size)",
+                                L.lod_sent           ? (L.lod.lod_active ? "AUTO, in (the render is below the output)"
+                                                                         : "AUTO, not needed (the render is the output's size)")
+                                : L.lod_gated        ? "the game's own: TAA Live Sizes (live_taa) is Off"
+                                                     : "the game's own",
                                 (double)bias, (unsigned)L.lod.lod_writes), cap);
     }
     if (L.hz_n) {

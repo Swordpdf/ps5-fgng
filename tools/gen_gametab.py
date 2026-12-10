@@ -495,7 +495,8 @@ def tool(name):
 
 CONSTANTS = ("NKEYS", "NKEYS_P2", "TABDEF_BYTES", "TAB_LIST_CURRENT", "TAB_FRAME_REMEMBERED", "TAB_OBJECT_BYTES", "CTX_R12_WORD",
              "NROWS", "BLOCK_BYTES", "GRAPHICS_PAGE", "MROWS", "MKEY0", "MKEYS", "M_BLOCKS", "M_OBJECTS", "IMG_KEY", "IMG_HASH",
-             "IMG_ICON", "IMG_FRAME_UNDER", "IMG_FILL_UNDER", "IMG_WH_TEXELS", "IMG_SIZE_AT")
+             "IMG_ICON", "IMG_FRAME_UNDER", "IMG_FILL_UNDER", "IMG_WH_TEXELS", "IMG_SIZE_AT", "NROWS_ALL", "ROW_ORDER_FIRST",
+             "ROW_ORDER_AT")
 # The most bytes the code may have: the size tests/host/patch_test.c gives the game tab's code when it proves that every
 # piece of NG at its largest size finds a place in the game's code padding (the same number there)
 GAMETAB_CODE_MAX = 0x480
@@ -727,10 +728,20 @@ def build(table, gamedir):
     # nothing for them (STACK_MIN); 8 bytes for each of them would not fit NG's free data
     stack = max(STACK_KEEP, game["STACK_MIN"], 8 * n)
     ctx_bytes = (vi["CTX_USED"] + stack + 15) // 16 * 16
+    # RESETS: a byte a row, the image's and the menu block's, that the code adds 1 to at each reset visit of the row
+    # (games/<game>/gametab.py RESET_ASK, gametab_caves.S attr_note)
+    resets_bytes = (len(rows) + 7) // 8 * 8
     bss = place_data([("ctx", 16 + ctx_bytes, 16), ("values", 4 * n, 8), ("blocks", vi["BLOCK_BYTES"] * n, 8),
-                      ("gwords", 4 * len(GWORDS), 8), ("mwords", 16, 8), ("iwords", IWORDS_BYTES, 8)], game["BSS"])
+                      ("gwords", 4 * len(GWORDS), 8), ("mwords", 16, 8), ("iwords", IWORDS_BYTES, 8),
+                      ("resets", resets_bytes, 8)], game["BSS"])
     calls, tabs, ctx = bss["ctx"], bss["ctx"] + 4, bss["ctx"] + 16
     values, blocks, gwords, mwords, iwords = bss["values"], bss["blocks"], bss["gwords"], bss["mwords"], bss["iwords"]
+    resets = bss["resets"]
+    ask = game["RESET_ASK"]
+    if ask["name"] not in [w for w, _ in vi["FIELDS"]]:
+        sys.exit("RESET_ASK: its word must be one of FIELDS, so that NG's rows answer it and the game resets none of them")
+    if [r["order"] for r in rows] != [game["ROW_ORDER_FIRST"] - i for i in range(len(rows))]:
+        sys.exit("internal: attr_note finds row i by its order ROW_ORDER_FIRST - i")
     for name, lo, hi in (("values", values, values + 4 * n), ("blocks", blocks, blocks + vi["BLOCK_BYTES"] * n)):
         if lo < ctx + ctx_bytes and ctx < hi:
             sys.exit(f"internal: {name} inside the context's {ctx_bytes:#x} bytes")
@@ -786,6 +797,8 @@ def build(table, gamedir):
     syms.update({w: gwords + 4 * i for i, w in enumerate(GWORDS)})
     syms.update({"MENU": mwords, "MCALLS": mwords + 8, "MROWS": m, "MKEY0": k0, "MKEYS": 2 * m, "M_BLOCKS": mblocks,
                  "M_OBJECTS": mobjects})
+    syms.update({"RESETS": resets, "NROWS_ALL": len(rows), "ROW_ORDER_FIRST": game["ROW_ORDER_FIRST"],
+                 "ROW_ORDER_AT": R["order"], "GAME_RESET_NAME": ask["name"], "GAME_RESET_BACK": ask["back"]})
     image = image_plan(game)
     spans = sorted((v, v + IWORD_BYTES.get(k, 4)) for k, v in IWORDS.items())
     if spans[-1][1] > IWORDS_BYTES or any(a1 > b0 for (_, a1), (b0, _) in zip(spans, spans[1:])) or \
@@ -883,7 +896,7 @@ def build(table, gamedir):
     img.u32(at["page"], page)
     pages += [at["page"]]
     img.cptr(at["attr_vt"], origin + sym["attr_has"])
-    img.cptr(at["attr_vt"] + 8, origin + sym["attr_get"])
+    img.cptr(at["attr_vt"] + 8, origin + sym["attr_note"])
     img.ptr(at["attr_vt"] + 16, g["attr_slot2"])
     for j in range(vi["TEXT_VTABLE_SLOTS"]):
         img.cptr(at["text_vt"] + 8 * j, origin + (sym["text_get"] if j == vi["TEXT_GET_SLOT"] else sym["text_none"]))
@@ -919,6 +932,7 @@ def build(table, gamedir):
         img.put(at[f"strings{j}"], b)
     img.put(mwords, bytes(16))
     img.put(iwords, bytes(IWORDS_BYTES))
+    img.put(resets, bytes(resets_bytes))
     # the menu block's head, values, texts (the row blocks and records are in above)
     if m:
         mimg.put(0, MENU_MAGIC + struct.pack("<9I", mcontent, m, k0, 2 * m, mvalues, mblocks, mrecs, mobjects, mstrings))
@@ -974,6 +988,7 @@ def build(table, gamedir):
     chunks += runs(gwords, gwords + 4 * len(GWORDS))
     chunks += runs(mwords, mwords + 16)
     chunks += runs(iwords, iwords + IWORDS_BYTES)
+    chunks += runs(resets, resets + resets_bytes)
     chunks.append(dict(kind="CODE", at=origin, now=code, ptrs=[], cptrs=[], rels=rels, was=None, route="ALWAYS"))
     for h in hooks:
         chunks.append(dict(kind="HOOK", at=h["at"], now=h["now"], ptrs=[], cptrs=[], rels=[1], was=h["was"],
@@ -1034,7 +1049,7 @@ def build(table, gamedir):
                if c["kind"] != "CODE" and c["route"] != route):
             sys.exit(f"the {route.lower()} hook's site: inside another piece of NG's")
     return dict(rows=rows, texts=texts, gtexts=gtexts, table=table, keys_p2=keys_p2, chunks=chunks, game=game, page=page, plan=plan, values=values, calls=calls, tabs=tabs,
-                gwords=gwords, mwords=mwords, image=image, base=n, sections=sections, mtexts=mtexts, menu_chunks=menu_chunks,
+                gwords=gwords, mwords=mwords, resets=resets, image=image, base=n, sections=sections, mtexts=mtexts, menu_chunks=menu_chunks,
                 menu=dict(content=mcontent, rows=m, key0=k0, values=mvalues, blocks=mblocks, recs=mrecs, objects=mobjects,
                           strings=mstrings),
                 code=code, sym=sym, rels=rels, origin=origin, at=at, blocks=blocks, ctx=ctx, ctx_bytes=ctx_bytes,
@@ -1244,12 +1259,22 @@ def emit(m, out, gamedir):
     L.append(f"    .objects_at = {m['at']['objects']:#x},")
     L.append(f"    .page_graphics = {game['GRAPHICS_PAGE']:#x},")
     L.append(f"    .gwords_at = {m['gwords']:#x},")
+    L.append(f"    .resets_at = {m['resets']:#x},")
     L.append(f"    .graphics_rows = {game['GRAPHICS_ROWS']},")
     L.append(f"    .graphics_rows_full = {game['GRAPHICS_ROWS_FULL']},")
     L.append(f"    .graphics_margin = {game['GRAPHICS_MARGIN']},")
     L.append(f"    .pool_at = {game['POOL_PTR']:#x},")
     L.append(f"    .pool_row_bytes = {game['POOL_ROW_BYTES']:#x},")
     L.append(f"    .pool_mark = {game['POOL_MARK']:#x},")
+    pr = game["POOL_ROW"]
+    spans = sorted([(pr["member"], 8), (pr["shown"], 4), (pr["u32_min"], 4), (pr["u32_from_min"], 4)])
+    bytes1 = {pr["member"] + k for k in range(8)} | {pr["shown"], pr["bool_off"], pr["bool_on"]}
+    if any(a + n > b for (a, n), (b, _) in zip(spans, spans[1:])) or spans[-1][0] + 4 > game["POOL_ROW_BYTES"] or \
+            len(bytes1) != 11 or max(bytes1) >= game["POOL_ROW_BYTES"] or pr["u32_class"] == pr["bool_class"] or \
+            pr["member"] < 8:
+        sys.exit("POOL_ROW: the row's words overlap, run past POOL_ROW_BYTES, or the two classes are one")
+    for name in ("u32_class", "bool_class", "member", "shown", "u32_min", "u32_from_min", "bool_off", "bool_on"):
+        L.append(f"    .row_{name} = {pr[name]:#x},")
     L.append(f"    .pool_grow_times = {game['POOL_GROW_TIMES']},")
     L.append("    .image = &image,")
     L.append("};")

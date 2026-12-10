@@ -165,10 +165,18 @@ struct ng_gametab {
      * added}; how many of the game's rows that page takes at most without the game's first Graphics structure and as a
      * whole, with the margin kept free in the row pool */
     uint32_t page_graphics, gwords_at;
+    /* RESETS: a byte a row (row[i] at resets_at + i), which the code adds 1 to at each reset visit of the row: Restore
+     * Default (that row) and Restore All (every row) on the Settings screen (gametab_caves.S attr_note). The game itself
+     * resets none of NG's rows */
+    uint32_t resets_at;
     uint32_t graphics_rows, graphics_rows_full, graphics_margin;
     /* the game's row pool: the u64 that points at it, the row size and the mark word at +0x28 it must hold; how many
      * times larger the NG_GT_CAPACITY patch makes it */
     uint32_t pool_at, pool_row_bytes, pool_mark, pool_grow_times;
+    /* a row of the pool as the menu shows it (menu_follow): the u32 and bool classes' tables (offsets from the game's
+     * base), where the member's word is (absolute) and the value shown; u32: the minimum and the shown value less it;
+     * bool: the off value and the flag "not off" */
+    uint32_t row_u32_class, row_bool_class, row_member, row_shown, row_u32_min, row_u32_from_min, row_bool_off, row_bool_on;
     const struct ng_gametab_image *image; /* NULL = no pause image in this game */
 };
 

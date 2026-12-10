@@ -45,6 +45,12 @@ static struct {
         int state, said;
         char text[200];
     } closing;
+    struct { /* status.txt while the loader waits (ng_life_wait_status_*): the text of the last write (FNV-1a), its
+              * time, and whether this wait wrote one; the hash of the text asked about last */
+        uint64_t hash, due;
+        long long at;
+        int written;
+    } wait;
 } L;
 
 static void path(char *out, size_t cap, const char *name)
@@ -637,6 +643,26 @@ void ng_life_closing_begin(pid_t pid, long long start, long long closed_ms)
 {
     memset(&L.closing, 0, sizeof L.closing);
     L.closing.pid = pid, L.closing.start = start, L.closing.closed_ms = closed_ms;
+}
+
+int ng_life_wait_status_due(const char *text, size_t n, long long now_ms, int closing_changed)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ (uint8_t)text[i]) * 0x100000001b3ull;
+    L.wait.due = h;
+    return !L.wait.written || closing_changed ||
+           (h != L.wait.hash && now_ms - L.wait.at >= NG_LIFE_WAIT_STATUS_MS);
+}
+
+void ng_life_wait_status_written(long long now_ms)
+{
+    L.wait.written = 1, L.wait.hash = L.wait.due, L.wait.at = now_ms;
+}
+
+void ng_life_wait_status_new(void)
+{
+    L.wait.written = 0;
 }
 
 int ng_life_closing_check(long long now_ms, int at_start)

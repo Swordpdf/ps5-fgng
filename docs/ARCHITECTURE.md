@@ -142,10 +142,11 @@ GPU:
    (`queue`), at most 4 display frames a frame; a frame whose hold ran out is counted (`pace_full`), and with the trial
    switch `pair_drop` it shows the game's frame alone, ps5-mvfg's queued-pair drop. The timing is ps5-mvfg's EARLY one
    (the added frames and the game's frame k flip at frame k's own flip); his LATE timing is not ported. NG's flip rate
-   is set when the stage starts or comes back; with `rate_again=1` at every frame, as ps5-mvfg does, and with
-   `rate_again=2` (NG's trial) at the next frame once a measure of 16 frames finds another rate (the game sets its own
-   30 FPS rate once at each apply of its video settings, the FGNG Graphics tab's included). A console A/B decides the
-   default (0 until then), and `status.txt` `flip_rate_live=` says which rate the shown flips had. In Unlocked (`mode=3`) the stage does not start: the game's own flips pass at flip rate 0, with the
+   is set when the stage starts or comes back. With `rate_again=2`, the default, it is set again at the next frame once
+   a measure of 16 frames finds another rate (the game sets its own 30 FPS rate once at each apply of its video
+   settings, the FGNG Graphics tab's included), and while the measures keep finding it (late flips in a long GPU-bound
+   stretch read the same) only after `NG_RATE_RETRY` more (`common/ng_inject.h`); with `rate_again=1` at every frame, as ps5-mvfg does; with `rate_again=0`
+   only when the stage starts or comes back. `status.txt` `flip_rate_live=` says which rate the shown flips had. In Unlocked (`mode=3`) the stage does not start: the game's own flips pass at flip rate 0, with the
    text layer on them, and the game's rate comes back at `enabled=0` and at the stop. The upscaler's table entry (`core/applystub.c`) gives MOTION and FSR3 the game's motion and depth and
    tells NG when the world is shown.
    Anti-Lag (setting `anti_lag`, off by default as in ps5-mvfg) is ps5-mvfg's pre-input pacer v3 (`core/antilag.c`):
@@ -217,8 +218,10 @@ changes (`core/motion.c`).
 `lod_bias=1` is the AUTO texture detail: the apply blob writes the sampler mode 1 before the game's apply while the
 render is narrower than the output, and puts the game's own mode back after. Every game address is in the profile's
 `live` places, each checked against the game's code (`proof`) before anything is written. At each game start, without
-`live_keep`, the three size settings go back to 0 in `settings.txt`. All of it is off by default, has no row and no
-preset sets it: only a tester's lines in `settings.txt` (or the settings web page) turn it on. ps5-mvfg's base PS5
+`live_keep`, the three size settings go back to 0 in `settings.txt`. All of it is off by default (nothing of NG's in
+the game's sizes or its sampler mode) and no preset sets it. Its rows are the section Game TAA of FGNG Settings, in NG's menu block (new in
+this build, not yet proven on a console): TAA Live Sizes (`live_taa`) first, and `lod_bias` (Texture Detail) like the
+size rows does nothing while it is Off (`status.txt` `lod_bias=` says so); the settings web page and `settings.txt` set them too. ps5-mvfg's base PS5
 PERFORMANCE preset (the TAA from 1080p, kept) and his Pro started on the game's TAA (`live_taa=1` at 720p) are left
 out until a console run proves the reset path. `live_output=1` is post-chain scale 1.0, the display's size (3840 x
 2160, the size of the game's display buffers; the console scales them to the TV), with the GPU memory budget lowered

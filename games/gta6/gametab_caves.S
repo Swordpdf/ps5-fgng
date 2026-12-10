@@ -93,7 +93,8 @@ text_none:
     xor     eax, eax
     ret
 
-/* the attribute object {table, row record}: has(this, esi = name) and get(this, esi = name) -> the field */
+/* the attribute object {table, row record}: has(this, esi = name) and get(this, esi = name) -> the field (the table's
+ * get is attr_note below, which ends in attr_get) */
     .globl attr_has
 attr_has:
     call    attr_get
@@ -115,6 +116,29 @@ attr_get:
 3:  mov     rax, qword ptr [rdi + 8]
     add     rax, qword ptr [rcx + 8]
     ret
+
+/* NG's own, not in VI-Patch's caves: get of FGNG's rows, which notes the game's reset visit. Restore Default and Restore
+ * All on the Settings screen reach the game's reset of a member (0x8C42830, then 0x8D4B090), which asks the member's
+ * attribute object for the word GAME_RESET_NAME and writes nothing when the answer is not 0 (the call returns to
+ * GAME_RESET_BACK). attr_get's answer is a field of the row record, never 0: so the game resets none of NG's rows, as
+ * before. That question, from that call alone, adds 1 to the row's byte in RESETS (row i: its record's order is
+ * ROW_ORDER_FIRST - i); the loader reads them (loader/gametab.c restores). Every question gets attr_get's answer */
+    .globl attr_note
+attr_note:
+    cmp     esi, dword ptr [rip + GAME_RESET_NAME]
+    jne     attr_get
+    lea     rax, [rip + GAME_RESET_BACK]
+    cmp     rax, qword ptr [rsp]
+    jne     attr_get
+    mov     rax, qword ptr [rdi + 8]
+    mov     eax, dword ptr [rax + ROW_ORDER_AT]
+    neg     eax
+    add     eax, ROW_ORDER_FIRST
+    cmp     eax, NROWS_ALL
+    jae     attr_get
+    lea     rcx, [rip + RESETS]
+    inc     byte ptr [rcx + rax]
+    jmp     attr_get
 
 /* NG's own, not in VI-Patch's caves. The attribute object NG puts in place of the game's on a row of the tab "FGNG
  * Graphics": {this table, the game's object or 0, NG's answers}. NG's answers are a list of {the game's word with the

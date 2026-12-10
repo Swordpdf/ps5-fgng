@@ -29,6 +29,15 @@ TAB_TITLE = "FGNG Settings"
 TAB_NAME = "fgng"                # its joaat is the tab's identity in the game's tab code: kept from the first build
 PAGE_KEY = "fgng_page"           # FGNG's own tab: a page id of its own (joaat), as VI-Patch's working tab has one
 ROW_ORDER_FIRST = 0x3C8          # counting down: rows show in table order (a section sorts its rows largest first)
+# Restore Default (Square) and Restore All (Triangle) on the Settings screen (its message switch 0x2F8BA50: 0x52CB670 for
+# the selected row, 0x52CB4B0 for every row of every section of the page) call the game's reset of a member,
+# 0x8C42830 (its only callers 0x52CB543 and 0x52CB6C5), which calls 0x8D4B090 (0x8C4292F). That asks the member's
+# attribute object, get (call [rax + 8] at 0x8D4B0B8), for the attribute named by the word 0xE79938C and returns at
+# once, writing nothing, when the answer is not 0 (0x8D4B0BB, 0x8D4B0C0). NG's rows answer that word (FIELDS, 0x4C):
+# the game resets none of them. NG's get notes the question from that call (return address `back`) in a byte a row,
+# which the loader reads (menu_restore). 0x8D4B090 is also an entry of a table of functions (at 0xA3C05F0; most likely
+# the reset visitor's own, 0xA3C03B0 + 0x240), for members inside a struct a visit walks: NG's rows are in no game struct
+RESET_ASK = dict(back=0x8D4B0BB, name=0xE79938C)
 # The first BASE_ROWS rows live in the game's own memory proven free (DATA, BSS above), as every row did before; the
 # rows after them live in NG's menu block (MENU_* below). The BSS holds 21 rows and no more ("no room for values" at
 # 22); 20 leave room for the code's two words of the block (MENU, MCALLS). 19: the sections Frame Generation to Game
@@ -113,6 +122,17 @@ POOL_MARK = 0x1FFFF              # pool +0x28: the word the pool's maker writes 
 # 0x2BAF356 takes the new count, one stopped after it keeps 80: the loader reads the count before it uses it.
 POOL_GROW = [(0x2BAF356, bytes.fromhex("0f45d8"), bytes.fromhex("8d1c5b"))]
 POOL_GROW_TIMES = 3
+# A row of the pool as the menu shows it (menu_follow, loader/gametab.c follow_rows): +0x00 its class's table (absolute),
+# +0x50 the member's value word (absolute), +0x68 the value it shows, kept by the row itself (runs/menuprobe.py;
+# work/reports/menu-lists-probe.txt). NG's number rows and Steppers are of the u32 class 0xA0E0C90, its toggles of the bool
+# class 0xA0E0F00. Each class's init (table +0x68: 0x52EAD30, 0x52EC880; the member constructor's tail calls it, `call
+# [rax+0x68]` at 0x52C2295) reads the member into +0x68 (0x1F69B50 at 0x52EAF00, 0x52ECA3E), then u32: +0x78 = +0x68 -
+# +0x6C, the shown value less the minimum (0x52EAF09..0x52EAF16); bool: byte +0x6C = byte +0x68 != byte +0x69, the
+# value against the off value (0x52ECA47..0x52ECA54). Only the refresh (table +0x78: 0x52EAF80, 0x52ECAC0) reads the
+# member again later, and only when the page's list is filled again (0x52E8180 at 0x52E88BE): a member changed from
+# outside shows after a tab switch. A step starts from +0x68 (the commit, table +0x80: 0x52EAA10, reads it at 0x52EAA32)
+POOL_ROW = dict(u32_class=0xA0E0C90, bool_class=0xA0E0F00, member=0x50, shown=0x68, u32_min=0x6C, u32_from_min=0x78,
+                bool_off=0x69, bool_on=0x6C)
 
 # --- named options: a row shows the game's own Stepper widget, "MOTION 1 / 3", instead of a number (work/reports/
 # lists-design.md, route C4). Off until BORROWED_LISTS holds a list: rows without one stay numbers with the names in

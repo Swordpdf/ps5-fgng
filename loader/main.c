@@ -116,7 +116,6 @@ static int load_settings(struct ng_cfg *cfg)
     return skipped;
 }
 
-static int waiting_shown; /* the waiting status is written once for each wait */
 static int stop_asked;    /* the stop file was seen: the loader ends, it does not wait for the next game */
 static int replaced;      /* a newer loader took over (loader/life.c): this one ends and writes nothing more */
 /* the game before: how its process left the system's list (wait_left), kept for the next starts' status; while it is
@@ -252,29 +251,30 @@ static void prepare_patches(const struct ng_cfg *cfg)
     ng_patch_prepare(&made, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, NG_PATCH_LOG, NG_SETTINGS);
 }
 
-/* While the loader waits for the game to be started: the status, once, the players' patches read again when they
- * changed, and 1 when the stop file or a newer loader ends the wait */
+/* While the loader waits for the game to be started (called about once a second): the status, written at the wait's
+ * start and again when what it says changed, at most every few seconds (loader/life.c ng_life_wait_status_due), the
+ * players' patches read again when they changed, and 1 when the stop file or a newer loader ends the wait */
 static int waiting(void)
 {
     /* written anew when the game before is seen still closing, and again when it has left (loader/life.c) */
     const int closing_changed = ng_life_closing_check(now_ms(), 0);
-    if (!waiting_shown || closing_changed) {
-        static char w[2048];
-        int n = snprintf(w, sizeof w, "version=" NG_VERSION "\nbuild=" NG_FLAVOUR "\nstate=waiting-for-game\n"
-                                      "why=start the game now: NG takes its memory while the game starts\n"
-                                      "last_game_left=%s\n", last_left);
-        if (ng_life_closing()[0] && n > 0 && (size_t)n < sizeof w)
-            n += snprintf(w + n, sizeof w - (size_t)n, "last_game_closing=%s\n", ng_life_closing());
-        if (n > 0 && (size_t)n < sizeof w)
-            n += ng_life_status(w + n, sizeof w - (size_t)n);
-        if (n > 0 && (size_t)n < sizeof w - 320)
-            n += ng_web_status(w + n, sizeof w - (size_t)n);
-        if (n > 0 && (size_t)n < sizeof w)
-            write_file(NG_STATUS, w, (size_t)n);
-    }
-    waiting_shown = 1;
+    ng_extras_tick(NULL, NULL, NULL); /* a report asked for (loader/extras.c): its report= line below */
+    static char w[2560];
+    int n = snprintf(w, sizeof w, "version=" NG_VERSION "\nbuild=" NG_FLAVOUR "\nstate=waiting-for-game\n"
+                                  "why=start the game now: NG takes its memory while the game starts\n"
+                                  "last_game_left=%s\n", last_left);
+    if (ng_life_closing()[0] && n > 0 && (size_t)n < sizeof w)
+        n += snprintf(w + n, sizeof w - (size_t)n, "last_game_closing=%s\n", ng_life_closing());
+    if (n > 0 && (size_t)n < sizeof w)
+        n += ng_life_status(w + n, sizeof w - (size_t)n);
+    if (n > 0 && (size_t)n < sizeof w - 320)
+        n += ng_web_status(w + n, sizeof w - (size_t)n);
+    if (n > 0 && (size_t)n < sizeof w - 400 && ng_extras_report_said()[0])
+        n += snprintf(w + n, sizeof w - (size_t)n, "%s", ng_extras_report_said());
+    if (n > 0 && (size_t)n < sizeof w && ng_life_wait_status_due(w, (size_t)n, now_ms(), closing_changed) &&
+        write_file(NG_STATUS, w, (size_t)n) == 0)
+        ng_life_wait_status_written(now_ms());
     web_game = "waiting-for-game";
-    ng_extras_tick(NULL, NULL, NULL); /* a report asked for (loader/extras.c) */
     if (ng_patch_inputs_changed()) { /* an XML file or settings.txt changed while the loader waits: read them again */
         struct ng_cfg now;
         load_settings(&now);
@@ -530,6 +530,9 @@ static int write_status(const char *state, int code)
             snprintf(live, sizeof live, "%.0f to %.0f%s", shown / (double)(p->added_per_frame + 1), shown,
                      other ? " (the flips' rate is not the one NG set: flip_rate_live=)" : "");
         }
+        char again2[128];
+        snprintf(again2, sizeof again2, "off, once after a measure found another rate, and while measures still find it "
+                 "after %u more (rate_again=2, the default)", NG_RATE_RETRY);
         n += snprintf(text + n, sizeof text - (size_t)n,
                       "mode_live=%s (what frame generation runs now: the game's frames and the frames shown a second, by "
                       "the display frame, the flip rate found (until it is measured, the one NG asked) and the frames "
@@ -544,7 +547,7 @@ static int write_status(const char *state, int code)
                       live, p->mode_live < 4 ? modes[p->mode_live] : "?", p->rate_asked, (int)p->rate_found,
                       p->rate_checked, p->rate_other,
                       p->cfg.rate_again == 1   ? "on (rate_again=1)"
-                      : p->cfg.rate_again == 2 ? "off, once after a measure found another rate (rate_again=2)"
+                      : p->cfg.rate_again == 2 ? again2
                                                : "off (rate_again=0)",
                       p->rate_again_calls, (unsigned)p->rate_again_rc, p->cfg.pace_grid ? "on" : "off",
                       (double)p->grid_period * to_ms, p->grid_floor_fps, p->grid_waits,
@@ -941,7 +944,8 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     memset(&boot, 0, sizeof boot);
     memset(&lr, 0, sizeof lr);
     memset(&r, 0, sizeof r);
-    flips0 = shown0 = 0, calls = captures = 0, game_fps = shown_fps = 0, waiting_shown = 0, went_in = 0;
+    flips0 = shown0 = 0, calls = captures = 0, game_fps = shown_fps = 0, went_in = 0;
+    ng_life_wait_status_new(); /* the next wait writes its status at once (loader/life.c) */
     left_why[0] = 0, closefix_said[0] = 0, left_go = NG_LIFE_GO;
     /* the settings card's count and ends are this game's (status.txt is per game); the address block itself stays */
     ng_webqr_block.frames = 0, ng_webqr_block.menu = NG_WEBQR_MENU_UNKNOWN;

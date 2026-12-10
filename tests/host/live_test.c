@@ -574,13 +574,36 @@ static void test_lod(void)
     struct ng_cfg cfg;
     ng_cfg_defaults(&cfg);
     fresh_game(NG_LIVE_TWO_THIRDS);
-    EXPECT(begin(1, &a) == 1);
+    /* the size entry not the game's: the live sizes are left out, the LOD bias's places (proven) still go in. No game
+     * frame is run while the entry is not a function (ticks below without game_frame) */
+    U64(SLOT10) = 0x1234;
+    EXPECT(begin(1, &a) == 0 && a.lod_mode != 0);
     struct ng_apply *in = (struct ng_apply *)(void *)(mem + APPLY);
-    ticks(&cfg, 1);
+    ng_live_tick(g, io(), &cfg, A(APPLY), in);
     EXPECT(in->lod_want == 0);
+    /* its row Texture Detail is under TAA Live Sizes: nothing while that is Off */
     cfg.lod_bias = 1;
-    ticks(&cfg, 1);
+    ng_live_tick(g, io(), &cfg, A(APPLY), in);
+    ng_live_tick(g, io(), &cfg, A(APPLY), in);
+    EXPECT(in->lod_want == 0 && !noted("texture detail"));
+    char said[4096];
+    ng_live_status(said, sizeof said); /* status.txt says why */
+    EXPECT(strstr(said, "lod_bias=the game's own: TAA Live Sizes (live_taa) is Off; ") != NULL);
+    cfg.live_taa = 1;
+    ng_live_tick(g, io(), &cfg, A(APPLY), in);
     EXPECT(in->lod_want == 1 && noted("texture detail AUTO"));
+    cfg.live_taa = 0; /* Off again: the game's own */
+    ng_live_tick(g, io(), &cfg, A(APPLY), in);
+    EXPECT(in->lod_want == 0 && noted("texture detail the game's own"));
+    cfg.lod_bias = 0;
+    ng_live_tick(g, io(), &cfg, A(APPLY), in);
+    ng_live_status(said, sizeof said);
+    EXPECT(strstr(said, "lod_bias=the game's own; ") != NULL);
+    cfg.lod_bias = 1;
+    cfg.live_taa = 1;
+    ng_live_tick(g, io(), &cfg, A(APPLY), in);
+    EXPECT(in->lod_want == 1);
+    U64(SLOT10) = A(g->live.size_fn);
     /* the blob's mode in (as the apply blob leaves it), NG leaves: want off, then the game's own mode back in the stop */
     in->lod_active = 1, in->lod_saved = 2;
     U32(OBJ + 0xa8) = 1;
@@ -642,6 +665,45 @@ static void test_start(const char *dir)
     EXPECT(ng_settings_load(path, &cfg, NG_MODEL_PRO) == 0 && cfg.live_taa == 0 && cfg.live_keep == 0);
 }
 
+/* the rows of the section Game TAA (round3-plan 1.4): a row stepped in the menu writes its line as the loader writes one
+ * setting (ng_settings_set); the next read of the settings gives the live tick its mode. The next start without Keep
+ * After Restart puts the three lines back to 0, so the rows read 0 again; with it, they stay */
+static void test_rows(const char *dir)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/settings-rows.txt", dir);
+    FILE *f = fopen(path, "wb");
+    if (f)
+        fclose(f);
+    struct ng_apply a;
+    struct ng_cfg cfg;
+    fresh_game(NG_LIVE_TWO_THIRDS);
+    EXPECT(begin(1, &a) == 1);
+    struct ng_live *b = block();
+    EXPECT(ng_settings_load(path, &cfg, NG_MODEL_BASE) == 0);
+    ticks(&cfg, 3);
+    EXPECT(b->top == NG_LIVE_TWO_THIRDS && b->want == 0 && U64(SLOT10) == A(g->live.size_fn));
+    /* TAA Render 1080p alone: nothing while TAA Live Sizes is Off */
+    EXPECT(ng_settings_set(path, "live_render", 1) == 0 && ng_settings_load(path, &cfg, NG_MODEL_BASE) == 0 &&
+           cfg.live_render == 1 && cfg.live_taa == 0);
+    ticks(&cfg, 3);
+    EXPECT(b->want == 0 && U64(SLOT10) == A(g->live.size_fn) && U8(g->live.reset_pending) == 0);
+    /* TAA Live Sizes On: the entry in and 1080p wanted, the reset asked and run by the game's next frame */
+    EXPECT(ng_settings_set(path, "live_taa", 1) == 0 && ng_settings_load(path, &cfg, NG_MODEL_BASE) == 0 && cfg.live_taa == 1);
+    ticks(&cfg, 1);
+    EXPECT(U64(SLOT10) == (uint64_t)(uintptr_t)blob && b->want == NG_LIVE_HALF && b->applied == NG_LIVE_HALF &&
+           U32(OBJ + 0x44) == 1920);
+    /* the next start without Keep After Restart: the lines back to 0, and the rows read them */
+    EXPECT(ng_live_start(&cfg, path) == 2 && ng_settings_load(path, &cfg, NG_MODEL_BASE) == 0 && cfg.live_taa == 0 &&
+           cfg.live_render == 0 && cfg.live_output == 0);
+    /* with Keep After Restart On (written as its row writes it): they stay */
+    EXPECT(ng_settings_set(path, "live_taa", 1) == 0 && ng_settings_set(path, "live_render", 2) == 0 &&
+           ng_settings_set(path, "live_keep", 1) == 0 && ng_settings_load(path, &cfg, NG_MODEL_BASE) == 0);
+    EXPECT(ng_live_start(&cfg, path) == 0 && ng_settings_load(path, &cfg, NG_MODEL_BASE) == 0 && cfg.live_taa == 1 &&
+           cfg.live_render == 2 && cfg.live_keep == 1);
+    cfg_live(&cfg, 0, 0, 0);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4) {
@@ -692,6 +754,7 @@ int main(int argc, char **argv)
     test_haze();
     test_lod();
     test_start(argv[3]);
+    test_rows(argv[3]);
 
     printf("%s live_test\n", fails ? "FAILED" : "ok");
     return fails != 0;

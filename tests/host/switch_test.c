@@ -100,11 +100,11 @@ int main(void)
     EXPECT(cfg.intro == 1 && cfg.pause_image == 2 && cfg.pause_image_style == 0 && cfg.pad_hook == 1);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 84); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
+    EXPECT(ng_switch_count == 86); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
                                     * pause_image_step, pause_image_scale, pad_hook,
                                     * lsfg_flow, lsfg_perf, pan_fix, same_place, hold_fix, hud_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
                                     * debugger_wait, menu_graphics, menu_graphics_all, limit_back, force_120hz, output_read, closefix_left, pace_grid,
-                                    * rate_again, scope_cut, snap_once, mode_now,
+                                    * rate_again, scope_cut, snap_once, mode_now, menu_follow, menu_restore,
                                     * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep,
                                     * haze_fix, web, web_port, web_qr and the 14 vi_* of VI-Patch's patches */
     /* the debug build sets them for tests: intro 0 (no logo, no banners), pause_image 0 to 2, pause_image_style 0 or 1,
@@ -134,14 +134,15 @@ int main(void)
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 69); /* with hud, ui_masks, intro_style, pause_mark, lsfg_flow,
+    EXPECT(ng_switch_count == 71); /* with hud, ui_masks, intro_style, pause_mark, lsfg_flow,
                                     * lsfg_perf, pan_fix, same_place, hold_fix, hud_fix,
                                     * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, force_120hz, output_read,
                                     * closefix_left, pace_grid,
-                                    * rate_again, scope_cut, snap_once, mode_now, render,
+                                    * rate_again, scope_cut, snap_once, mode_now, menu_follow, menu_restore, render,
                                     * pair_drop, live_taa,
                                     * live_render, live_output, lod_bias, live_keep, haze_fix, web, web_port, web_qr and the 14 vi_* */
-    /* the live render's settings: settings.txt only, all off by default (ps5-mvfg's Upscaling page starts OFF) */
+    /* the live render's settings: rows in the section Game TAA (new, unproven on a console), all off by default, the game
+     * as before (ps5-mvfg's Upscaling page starts OFF) */
     EXPECT(NG_DEF_live_taa == 0 && NG_DEF_live_render == 0 && NG_DEF_live_output == 0 && NG_DEF_lod_bias == 0 &&
            NG_DEF_live_keep == 0 && NG_DEF_haze_fix == 0 && ng_cfg_set(&cfg, "live_render", 11, "3", 1) == -3);
     EXPECT(ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == -1 && NG_SW(&cfg, menu_page) == 0); /* debug build only */
@@ -167,6 +168,11 @@ int main(void)
            cfg.force_120hz == 2 && ng_cfg_set(&cfg, "force_120hz", 11, "3", 1) == -3 && cfg.force_120hz == 2);
     cfg.force_120hz = 1;
     EXPECT(NG_DEF_output_read == 0 && cfg.output_read == 0 && ng_cfg_set(&cfg, "output_read", 11, "2", 1) == -3);
+    /* rate_again: 2 by default since the console run of 2026-12-10 (core/show.c rate_repair), 0 and 1 stay choices */
+    EXPECT(NG_DEF_rate_again == 2 && cfg.rate_again == 2 && ng_cfg_set(&cfg, "rate_again", 10, "3", 1) == -3);
+    /* menu_follow and menu_restore: console trials on the game's Settings screen, off by default, 0 or 1 */
+    EXPECT(NG_DEF_menu_follow == 0 && NG_DEF_menu_restore == 0 && ng_cfg_set(&cfg, "menu_follow", 11, "2", 1) == -3 &&
+           ng_cfg_set(&cfg, "menu_restore", 12, "1", 1) == 0 && cfg.menu_restore == 1);
     /* the console trials for scopes (core/scene.c): off by default in both builds, set in settings.txt */
     EXPECT(NG_DEF_scope_cut == 0 && NG_DEF_snap_once == 0 && ng_cfg_set(&cfg, "scope_cut", 9, "25", 2) == 0 &&
            cfg.scope_cut == 25 && ng_cfg_set(&cfg, "scope_cut", 9, "101", 3) != 0 && ng_cfg_set(&cfg, "snap_once", 9, "2", 1) != 0 &&
