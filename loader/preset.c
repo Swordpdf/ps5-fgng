@@ -26,7 +26,9 @@
  * the loader puts the preset's lines of settings.txt behind a # when the preset changes while it runs (in the file, or
  * through a row once there is one): ng_settings_load. A line the same edit changed stays as written. A line written
  * afterwards (or a row of the game's menu changed afterwards, which writes its line) wins again. The first-run file
- * (ng_preset_print) has every line active while no preset is chosen, as without presets.
+ * (ng_preset_print) has each line whose value is its default behind a #, so that a default changed in a later NG
+ * reaches it; its version line tells such a file from 1.0.0-beta1's, which had every line active and is brought to
+ * the same form once (ng_settings_migrate).
  */
 #include <fcntl.h>
 #include <stddef.h>
@@ -185,11 +187,16 @@ int ng_preset_print(const struct ng_cfg *cfg, const char *text, unsigned len, ch
     const int n = ng_cfg_print(cfg, plain, sizeof plain);
     if (n < 0 || sizeof head - 1 >= cap)
         return -1;
+    static const char mark[] = NG_SETTINGS_MARK_LINE;
+    if (sizeof head - 1 + sizeof mark - 1 >= cap)
+        return -1;
     struct ng_cfg g;
     given(&g, text, len);
     unsigned o = sizeof head - 1;
     memcpy(out, head, o);
-    for (int i = 0; i < n;) {
+    memcpy(out + o, mark, sizeof mark - 1);
+    o += sizeof mark - 1;
+    for (int i = 0, k = 0; i < n; k++) { /* line k is the table's row k (ng_cfg_print) */
         int e = i;
         while (e < n && plain[e] != '\n')
             e++;
@@ -197,7 +204,10 @@ int ng_preset_print(const struct ng_cfg *cfg, const char *text, unsigned len, ch
         while (eq < e && plain[eq] != '=')
             eq++;
         const int r = is_row(plain + i, (unsigned)(eq - i));
-        const int hide = chosen && r >= 0 && *at(&g, &rows[r]) == UNSET; /* no preset: every line active */
+        const struct ng_switch_row *sw = &ng_switch_table[k];
+        const int32_t own = *(const int32_t *)((const char *)&g + sw->offset);
+        /* a value at its default behind a #, so a later default reaches it; the preset's settings while one is chosen */
+        const int hide = own == UNSET && ((chosen && r >= 0) || *(const int32_t *)((const char *)cfg + sw->offset) == sw->def);
         if (o + (unsigned)hide + (unsigned)(e - i) + 2 > cap)
             return -1;
         if (hide)
@@ -381,4 +391,162 @@ int ng_settings_load(const char *path, struct ng_cfg *cfg, int model)
             last.taken = took;
         return skipped;
     }
+}
+
+/* The defaults of 1.0.0-beta1, the tester builds 25cb2de and 207b5bf (switches/switches.def there; every switch both
+ * have has the same default in both, and 25cb2de has no switch 207b5bf lacks). Kept as they were: a default changed
+ * later must not change which lines of such a file were beta1's own. Its DEBUG switches only in the debug build: the
+ * release build knows no such line, and carries no debug name */
+static const struct {
+    const char *name;
+    int32_t def;
+} beta1[] = {
+    { "enabled", 1 }, { "generator", 0 }, { "lsfg_flow", 0 }, { "lsfg_perf", 1 }, { "mode", 0 }, { "fps_counter", 0 },
+    { "intro", 1 }, { "pause_mark", 0 }, { "sharpen", 0 }, { "color", 0 }, { "scenes", 0 }, { "hud", 0 },
+    { "ui_masks", 1 }, { "upscaler", 0 }, { "graphics", 0 }, { "shadows", 0 }, { "weather", 0 }, { "fov", 0 },
+    { "game_fps", 0 }, { "no_blur", 1 }, { "skip_intro", 1 }, { "xml_patches", 0 }, { "vi_no_bloom", 0 },
+    { "vi_no_lens_flare", 0 }, { "vi_no_camera_shake", 0 }, { "vi_no_vignette", 0 }, { "vi_no_dark_edges", 0 },
+    { "vi_no_dof", 0 }, { "vi_no_motion_blur", 0 }, { "vi_ultrawide", 0 }, { "vi_720p", 0 }, { "vi_uncensored", 0 },
+    { "vi_gore", 0 }, { "vi_dismember", 0 }, { "vi_explosion_dismember", 0 }, { "vi_no_criminal_profile", 0 },
+    { "game_menu", 1 }, { "preset", 1 }, { "report", 0 }, { "auto_launch", 1 }, { "render", 0 }, { "live_taa", 0 },
+    { "live_render", 0 }, { "live_output", 0 }, { "lod_bias", 0 }, { "live_keep", 0 }, { "haze_fix", 0 },
+    { "anti_lag", 0 }, { "queue", 2 }, { "pair_drop", 0 }, { "hdr", 0 }, { "pan_fix", 10 }, { "fsr3_cost", 2 },
+    { "debugger_wait", 25 }, { "limit_back", 0 },
+#ifdef NG_DEBUG_BUILD
+    { "guard", 1 }, { "same_place", 0 }, { "fsr3_bits_off", 0 }, { "log_level", 1 }, { "debug_view", 0 }, { "capture", 0 },
+    { "menu_page", 0 }, { "xml_unblock", 0 }, { "menu_graphics", 1 }, { "menu_graphics_all", 0 },
+#endif
+};
+
+enum { SF_UNREAD, SF_NONE, SF_MARKED, SF_LATER, SF_MOVED, SF_CUT, SF_FAILED };
+
+static struct {
+    int state, version, lines;
+    char news[192]; /* the settings that took a new default by it: " name=value" each */
+} sf;
+
+/* the version line's number; 0 = no version line */
+static int file_version(const char *text, unsigned n)
+{
+    const unsigned k = sizeof NG_SETTINGS_MARK - 1;
+    for (unsigned i = 0; i < n;) {
+        unsigned e = i;
+        while (e < n && text[e] != '\n')
+            e++;
+        if (e - i >= k && !memcmp(text + i, NG_SETTINGS_MARK, k)) {
+            int v = 0;
+            for (unsigned j = i + k; j < e && text[j] >= '0' && text[j] <= '9' && v < 100000; j++)
+                v = v * 10 + (text[j] - '0');
+            return v > 0 ? v : 1; /* a damaged number still marks a file NG wrote whole */
+        }
+        i = e + 1;
+    }
+    return 0;
+}
+
+static const struct ng_switch_row *switch_row(const char *name, unsigned len)
+{
+    for (unsigned i = 0; i < ng_switch_count; i++)
+        if (strlen(ng_switch_table[i].name) == len && !memcmp(ng_switch_table[i].name, name, len))
+            return &ng_switch_table[i];
+    return NULL;
+}
+
+int ng_settings_migrate(const char *path)
+{
+    static char text[8192], out[8192 + 8192 / 2 + 512];
+    const int moved_before = sf.state == SF_MOVED;
+    const int fd = open(path, O_RDONLY);
+    ssize_t n = fd >= 0 ? read(fd, text, sizeof text) : -1;
+    if (fd >= 0)
+        close(fd);
+    if (n < 0) {
+        sf.state = SF_NONE;
+        return 0;
+    }
+    const int version = file_version(text, (unsigned)n);
+    if (version) {
+        sf.version = version;
+        if (!moved_before) /* this run's rewrite stays in the status while the loader runs */
+            sf.state = version > NG_SETTINGS_VERSION ? SF_LATER : SF_MARKED;
+        return 0;
+    }
+    sf.version = 0, sf.lines = 0, sf.news[0] = 0;
+    if (n == (ssize_t)sizeof text) { /* a file cut by the read is never written back */
+        sf.state = SF_CUT;
+        return -1;
+    }
+    struct ng_cfg g; /* each setting's last valid value in the file, as the parser takes it */
+    given(&g, text, (unsigned)n);
+    static const char mark[] = NG_SETTINGS_MARK_LINE;
+    unsigned o = sizeof mark - 1;
+    memcpy(out, mark, o);
+    size_t w = 0;
+    for (unsigned i = 0; i < (unsigned)n;) {
+        unsigned e = i;
+        while (e < (unsigned)n && text[e] != '\n')
+            e++;
+        const char *at_name;
+        const unsigned len = line_name(text + i, text + e, &at_name);
+        const struct ng_switch_row *sw = len && is_row(at_name, len) < 0 ? switch_row(at_name, len) : NULL;
+        int hide = 0;
+        for (unsigned b = 0; sw && b < sizeof beta1 / sizeof beta1[0]; b++)
+            if (!strcmp(beta1[b].name, sw->name)) {
+                struct ng_cfg one; /* this line alone: a damaged line stays as written */
+                given(&one, text + i, e - i);
+                hide = *(const int32_t *)((const char *)&g + sw->offset) == beta1[b].def &&
+                       *(const int32_t *)((const char *)&one + sw->offset) != UNSET;
+                char item[48];
+                snprintf(item, sizeof item, " %s=%d", sw->name, (int)sw->def);
+                if (hide && sw->def != beta1[b].def && !strstr(sf.news, item) && w + strlen(item) < sizeof sf.news)
+                    w += (size_t)snprintf(sf.news + w, sizeof sf.news - w, "%s", item);
+                break;
+            }
+        if (hide)
+            out[o++] = '#';
+        sf.lines += hide;
+        memcpy(out + o, text + i, e - i);
+        o += e - i;
+        out[o++] = '\n';
+        i = e + 1;
+    }
+    if (write_whole(path, out, o) != 0) {
+        sf.state = SF_FAILED;
+        return -1;
+    }
+    sf.state = SF_MOVED;
+    return sf.lines;
+}
+
+int ng_settings_file_status(char *out, size_t cap)
+{
+    int n = 0;
+    switch (sf.state) {
+    case SF_UNREAD:
+        break;
+    case SF_NONE:
+        n = snprintf(out, cap, "settings_file=none at this start: the loader writes its first-run file, version %d (each "
+                     "line at its default behind a #)\n", NG_SETTINGS_VERSION);
+        break;
+    case SF_MARKED:
+        n = snprintf(out, cap, "settings_file=version %d\n", sf.version);
+        break;
+    case SF_LATER:
+        n = snprintf(out, cap, "settings_file=version %d, of a later NG: read as it is\n", sf.version);
+        break;
+    case SF_MOVED:
+        n = snprintf(out, cap, "settings_file=version %d since this loader's start: the file had no version line (1.0.0-"
+                     "beta1's first-run file); %d line%s at beta1's default put behind a #, so %s NG's defaults now%s%s; "
+                     "the lines changed from beta1's defaults stay as written\n", NG_SETTINGS_VERSION, sf.lines,
+                     sf.lines == 1 ? "" : "s", sf.lines == 1 ? "it follows" : "they follow",
+                     sf.news[0] ? ", new since beta1:" : "", sf.news);
+        break;
+    default:
+        n = snprintf(out, cap, "settings_file=no version line (1.0.0-beta1's first-run file), and it could NOT be brought "
+                     "to version %d: %s. Its lines stay as written, so NG's defaults changed since beta1 do not reach "
+                     "the settings it has a line for (put a # before such a line to take NG's default)\n",
+                     NG_SETTINGS_VERSION, sf.state == SF_CUT ? "the file is 8 KiB or more" : "it could not be written");
+        break;
+    }
+    return n > 0 && (size_t)n < cap ? n : 0;
 }

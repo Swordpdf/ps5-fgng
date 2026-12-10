@@ -81,6 +81,22 @@ static struct {
     int ent;
 } done[NG_PATCH_RANGES];
 
+/* NG's pieces in the code padding as planned at the launch stop (ng_patch_plan_pad), and the read-only watch line
+ * (ng_patch_watch); cleared with P */
+static struct {
+    struct ng_place_piece keep[NG_PLACE_PIECES]; /* NG's planned places: no XML line may change them */
+    unsigned keeps;
+    char keep_why[96];
+    char pad[1400];  /* status.txt padding= (without the key) */
+    char room[160];  /* why NG's pieces have no room together, one sentence */
+    char probe[720]; /* status.txt padding_at_probe= (without the key): the used runs as the probe found no room */
+    struct ng_patch_io io; /* the launch's, for the watch's reads */
+    int io_set, gate_done;
+    char gate[96];   /* the version check's answer for the watch ("" = this version's code) */
+    char watch[400]; /* the game's watch line, without its newline */
+    long long watch_ms;
+} W;
+
 int ng_patch_find(const struct ng_patch_set *set, const char *id)
 {
     for (unsigned i = 0; set && i < set->count; i++)
@@ -138,6 +154,7 @@ void ng_patch_reset(void)
     for (int f = 0; f < P.files; f++)
         free(P.file[f].buf);
     memset(&P, 0, sizeof P);
+    memset(&W, 0, sizeof W);
 }
 
 /* --- the players' files --- */
@@ -503,6 +520,254 @@ void ng_patch_mark_pad(const struct ng_game *game, uint8_t *pad, uint32_t bytes)
     write_log();
 }
 
+/* what a used run of the padding is: a built-in patch's place, a player's XML entry's (this start's files), a known
+ * piece of another mod, or none of these */
+struct run_hit {
+    uint32_t at, bytes;
+};
+
+static int run_line(const struct entry *u, uint32_t off, uint32_t bytes, void *arg)
+{
+    const struct run_hit *h = arg;
+    (void)u;
+    return overlaps(off, bytes, h->at, h->bytes);
+}
+
+static void run_name(const struct ng_game *game, const struct ng_patch_set *set, uint32_t at, uint32_t bytes, char *out,
+                     size_t cap)
+{
+    /* NG's own piece or held place, as planned at this start's launch (padding_at_probe=) */
+    for (unsigned i = 0; i < W.keeps; i++)
+        if (overlaps(at, bytes, W.keep[i].at, W.keep[i].bytes)) {
+            snprintf(out, cap, "the place planned for NG's %s", W.keep[i].name);
+            return;
+        }
+    /* inside a built-in patch's line (one that is in already: a modified game, or another tool wrote it) */
+    for (unsigned i = 0; set && i < set->count + set->opt_count; i++) {
+        const struct ng_patch_def *d = i < set->count ? &set->patch[i] : &set->opt[i - set->count];
+        for (unsigned j = 0; j < d->lines; j++)
+            if (at >= d->line[j].at && at + bytes <= d->line[j].at + d->line[j].bytes) {
+                snprintf(out, cap, "the built-in %s's place", d->id);
+                return;
+            }
+    }
+    struct run_hit h = { at, bytes };
+    for (int k = 0; set && k < P.ents; k++)
+        if (P.file[P.ent[k].file].set == set && each_line(&P.ent[k], run_line, &h)) {
+            snprintf(out, cap, "%s \"%.40s\"%s", P.file[P.ent[k].file].psp ? "the PS Patch System's entry" : "your XML entry",
+                     P.ent[k].e.name, P.ent[k].state == X_WANT ? ", which NG applies at this start" : "");
+            return;
+        }
+    for (unsigned i = 0; i < sizeof game->pad_known / sizeof game->pad_known[0] + sizeof game->pad_seen / sizeof game->pad_seen[0]; i++) {
+        const unsigned nk = sizeof game->pad_known / sizeof game->pad_known[0];
+        const struct ng_range *r = i < nk ? &game->pad_known[i] : &game->pad_seen[i - nk];
+        if (r->bytes && at >= r->at && at + bytes <= r->at + r->bytes) {
+            snprintf(out, cap, "a known VI-Patch place");
+            return;
+        }
+    }
+    snprintf(out, cap, "not a known piece: another tool's, or a modified game");
+}
+
+/* the padding's used runs (bytes not 0 in `raw`, gaps under 16 merged: ps5-mvfg's fwprobe report), named */
+static size_t used_runs(const struct ng_game *game, const struct ng_patch_set *set, const uint8_t *raw, char *out,
+                        size_t cap, unsigned most)
+{
+    const uint32_t size = game->pad_hi - game->pad_lo;
+    size_t n = 0;
+    unsigned runs = 0;
+    out[0] = 0;
+    for (uint32_t i = 0; i < size;) {
+        if (!raw[i]) {
+            i++;
+            continue;
+        }
+        uint32_t j = i + 1, zeros = 0;
+        for (uint32_t k = i; k < size && zeros < 16; k++) {
+            zeros = raw[k] ? 0 : zeros + 1;
+            if (raw[k])
+                j = k + 1;
+        }
+        if (runs++ < most && n < cap) {
+            char name[96];
+            run_name(game, set, game->pad_lo + i, j - i, name, sizeof name);
+            const int k = snprintf(out + n, cap - n, "%s%#x..%#x (%u bytes, %s)", n ? ", " : "", game->pad_lo + i,
+                                   game->pad_lo + j, j - i, name);
+            if (k > 0)
+                n = n + (size_t)k < cap ? n + (size_t)k : cap - 1;
+        }
+        i = j;
+    }
+    if (runs > most && n < cap) {
+        const int k = snprintf(out + n, cap - n, " and %u more", runs - most);
+        if (k > 0)
+            n = n + (size_t)k < cap ? n + (size_t)k : cap - 1;
+    }
+    if (!runs)
+        n = (size_t)snprintf(out, cap, "nothing");
+    return n;
+}
+
+static const char *const level_names[] = { "nothing: no room clear of the patches' places, the checks decide there",
+                                           "the built-in patches",
+                                           "the built-in patches and this start's XML entries",
+                                           "the built-in patches, this start's XML entries and the PS Patch System's entries" };
+
+int ng_patch_plan_pad(const struct ng_game *game, const uint8_t *raw, struct ng_place_piece *p, unsigned n)
+{
+    const struct ng_patch_set *set = set_for(game->title_id, game->version);
+    const uint32_t size = game->pad_hi > game->pad_lo ? game->pad_hi - game->pad_lo : 0;
+    uint8_t *copy = size ? malloc(size) : NULL;
+    int level = -1, largest = 0, known_all = 1;
+    /* each mark level with every piece, as ng_patch_mark_pad drops them for one piece. First the levels 3 to 1 with every
+     * known piece of other mods kept clear, then the same levels with only those that are there (ps5-mvfg's rule), then
+     * level 0 both ways. A known place that is empty now may still be written later by a tool NG does not see, over a
+     * live piece of NG's; an XML entry dropped from the marks is NG's to refuse (keep_hit) */
+    static const signed char order[][2] = { { 2, 1 }, { 1, 1 }, { 0, 1 }, { 2, 0 }, { 1, 0 }, { 0, 0 }, { -1, 1 }, { -1, 0 } };
+    for (unsigned o = 0; copy && o < sizeof order / sizeof order[0] && level < 0; o++) {
+        const int most = order[o][0], all = order[o][1];
+        memcpy(copy, raw, size);
+        for (int kind = 0; set && kind <= most; kind++)
+            mark_kind(game, set, copy, kind);
+        if (ng_place_plan(game, copy, raw, all, p, n, &largest))
+            level = most + 1, known_all = all;
+    }
+
+    char used[700], places[400], freed[300];
+    used_runs(game, set, raw, used, sizeof used, 8);
+    uint32_t fat[8], fbytes[8], widest = 0;
+    unsigned nf = 0;
+    if (copy) { /* the free stretches beside what is there and the built-in patches' places */
+        memcpy(copy, raw, size);
+        if (set)
+            mark_kind(game, set, copy, 0);
+        nf = ng_place_free(game, copy, fat, fbytes, 8);
+    }
+    free(copy);
+    size_t k = 0;
+    freed[0] = 0;
+    for (unsigned i = 0; i < nf && i < 8; i++) {
+        widest = fbytes[i] > widest ? fbytes[i] : widest;
+        if (fbytes[i] < NG_PLACE_ALIGN) /* too short for any piece: not listed */
+            continue;
+        const int w = snprintf(freed + k, sizeof freed - k, "%s%#x (%u bytes)", k ? ", " : "", fat[i], fbytes[i]);
+        if (w > 0)
+            k = k + (size_t)w < sizeof freed ? k + (size_t)w : sizeof freed - 1;
+    }
+    if (!k)
+        snprintf(freed, sizeof freed, "none");
+    k = 0;
+    places[0] = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (!p[i].bytes)
+            continue;
+        const int w = level >= 0 ? snprintf(places + k, sizeof places - k, "%s%s at %#x (%u bytes)", k ? ", " : "", p[i].name,
+                                            p[i].at, p[i].bytes)
+                                 : snprintf(places + k, sizeof places - k, "%s%s %u", k ? ", " : "", p[i].name, p[i].bytes);
+        if (w > 0)
+            k = k + (size_t)w < sizeof places ? k + (size_t)w : sizeof places - 1;
+    }
+    if (level >= 0)
+        snprintf(W.pad, sizeof W.pad, "in use %s; free beside it and the built-in patches' places (%u bytes clear around "
+                 "anything) %s; NG's pieces planned together%s: %s; clear of %s%s", used, NG_PLACE_MARGIN, freed,
+                 largest ? ", the largest first" : "", places, level_names[level],
+                 known_all ? "" : ", and of the known VI-Patch places only where they are there");
+    else
+        snprintf(W.pad, sizeof W.pad, "in use %s; free beside it and the built-in patches' places (%u bytes clear around "
+                 "anything) %s; NG's pieces do not fit together: %s bytes", used, NG_PLACE_MARGIN, freed, places);
+    if (level < 0) {
+        uint32_t sum = 0;
+        for (unsigned i = 0; i < n; i++)
+            sum += p[i].bytes;
+        snprintf(W.room, sizeof W.room, "no room in the game's code padding for NG's pieces (%u bytes; largest free "
+                 "stretch %u; padding= names what is in it)", sum, widest);
+    }
+    say("padding=%s\n", W.pad);
+    write_log();
+    return level;
+}
+
+const char *ng_patch_pad_room(void)
+{
+    return W.room[0] ? W.room : "no room in the game's code padding for NG's pieces together";
+}
+
+int ng_patch_plan_launch(const struct ng_game *game, const uint8_t *raw, struct ng_place_piece *p, uint32_t piece_alone,
+                         char *menu_why, size_t cap)
+{
+    W.keeps = 0; /* nothing kept until a plan stands */
+    if (cap)
+        menu_why[0] = 0;
+    int level = ng_patch_plan_pad(game, raw, p, NG_PLACE_PIECES);
+    if (level < 0 && p[3].bytes) {
+        if (cap)
+            snprintf(menu_why, cap, "no room for its %u bytes of code in the game's code padding beside NG's own pieces "
+                     "(status.txt padding= says what is in it): the rows are left out so frame generation keeps its place",
+                     p[3].bytes);
+        p[3].bytes = 0;
+        level = ng_patch_plan_pad(game, raw, p, NG_PLACE_PIECES);
+    }
+    if (level < 0 && p[2].bytes > piece_alone) { /* the upscaler's piece alone: frame generation keeps its place, Anti-Lag goes */
+        p[2].bytes = piece_alone;
+        level = ng_patch_plan_pad(game, raw, p, NG_PLACE_PIECES);
+    }
+    if (level >= 0)
+        ng_patch_keep_pad(p, NG_PLACE_PIECES);
+    return level;
+}
+
+uint32_t ng_patch_keep_bytes(void)
+{
+    uint32_t sum = 0;
+    for (unsigned i = 0; i < W.keeps; i++)
+        sum += W.keep[i].bytes;
+    return sum;
+}
+
+const char *ng_patch_pad_probe(const struct ng_game *game, const uint8_t *raw)
+{
+    char used[700];
+    used_runs(game, set_for(game->title_id, game->version), raw, used, sizeof used, 8);
+    snprintf(W.probe, sizeof W.probe, "in use %s", used);
+    say("padding_at_probe=%s\n", W.probe);
+    write_log();
+    return W.probe;
+}
+
+void ng_patch_keep_pad(const struct ng_place_piece *p, unsigned n)
+{
+    W.keeps = 0;
+    for (unsigned i = 0; i < n && W.keeps < NG_PLACE_PIECES; i++)
+        if (p[i].bytes && p[i].at)
+            W.keep[W.keeps++] = p[i];
+}
+
+/* the lines of the XML entries NG wrote at this start (applied) that are in the code padding, in bytes */
+struct pad_sum {
+    const struct ng_game *game;
+    uint32_t bytes;
+};
+
+static int pad_line_sum(const struct entry *u, uint32_t off, uint32_t bytes, void *arg)
+{
+    struct pad_sum *ps = arg;
+    (void)u;
+    const uint32_t lo = off > ps->game->pad_lo ? off : ps->game->pad_lo;
+    const uint32_t hi = off + bytes < ps->game->pad_hi ? off + bytes : ps->game->pad_hi;
+    if (lo < hi)
+        ps->bytes += hi - lo;
+    return 0;
+}
+
+uint32_t ng_patch_pad_xml(const struct ng_game *game)
+{
+    struct pad_sum ps = { game, 0 };
+    for (int k = 0; k < P.ents; k++)
+        if (P.ent[k].state == X_APPLIED)
+            each_line(&P.ent[k], pad_line_sum, &ps);
+    return ps.bytes;
+}
+
 /* --- the built-in patches --- */
 
 static int model_of(long long bytes)
@@ -655,6 +920,11 @@ static const char *keep_hit(const struct ng_game *g, uint32_t off, uint32_t n, u
         return "NG's controller hook";
     if (stub_bytes && overlaps(off, n, stub_at, stub_bytes))
         return "NG's launch blob";
+    for (unsigned i = 0; i < W.keeps; i++) /* the places planned for NG's pieces at the launch stop */
+        if (overlaps(off, n, W.keep[i].at, W.keep[i].bytes)) {
+            snprintf(W.keep_why, sizeof W.keep_why, "the place planned for NG's %s", W.keep[i].name);
+            return W.keep_why;
+        }
     if (g->upscaler_active && overlaps(off, n, g->upscaler_active, 8))
         return "the game's upscaler pointer NG reads";
     for (int i = 0; i < 2; i++)
@@ -709,6 +979,19 @@ static int keep_lines(const struct entry *u, int k, int ndone)
     return ndone;
 }
 
+/* the game's code is this version's (ps5-mvfg's fingerprint pieces): gate stays "" when so, else it says why not */
+static void version_gate(const struct ng_patch_set *set, const struct ng_patch_io *io, char *gate, size_t cap)
+{
+    gate[0] = 0;
+    for (unsigned r = 0; r < set->print_count && !gate[0]; r++) {
+        const uint32_t n = set->print[r].bytes;
+        if (n > sizeof cur || io->rd(io->pid, io->base + set->print[r].at, cur, n) != 0)
+            snprintf(gate, cap, "the game's code at %#x cannot be read", set->print[r].at);
+        else if (fnv64(cur, n) != set->print_sum[r])
+            snprintf(gate, cap, "the game's code is not %s's (%s differs)", set->version, set->print[r].what);
+    }
+}
+
 static void apply_xml(const struct ng_game *g, const struct ng_patch_io *io, uint32_t stub_at, uint32_t stub_bytes)
 {
     const struct ng_patch_set *set = P.set;
@@ -720,13 +1003,7 @@ static void apply_xml(const struct ng_game *g, const struct ng_patch_io *io, uin
 
     /* the game's code is this version's: ps5-mvfg's fingerprint pieces */
     char gate[96] = "";
-    for (unsigned r = 0; r < set->print_count && !gate[0]; r++) {
-        const uint32_t n = set->print[r].bytes;
-        if (n > sizeof cur || io->rd(io->pid, io->base + set->print[r].at, cur, n) != 0)
-            snprintf(gate, sizeof gate, "the game's code at %#x cannot be read", set->print[r].at);
-        else if (fnv64(cur, n) != set->print_sum[r])
-            snprintf(gate, sizeof gate, "the game's code is not %s's (%s differs)", set->version, set->print[r].what);
-    }
+    version_gate(set, io, gate, sizeof gate);
 
     int ndone = 0;
     for (int k = 0; k < P.ents; k++) {
@@ -923,6 +1200,7 @@ void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, l
     P.ran = 1;
     P.set = set_for(game->title_id, game->version);
     memset(P.result, 0, sizeof P.result);
+    W.io = *io, W.io_set = 1, W.gate_done = 0; /* for the watch line (ng_patch_watch): read only, later */
     if (!P.set) {
         snprintf(P.summary, sizeof P.summary, "no patch table for %s %s", game->title_id, game->version);
         say("%s\n", P.summary);
@@ -1000,6 +1278,12 @@ int ng_patch_status(char *out, size_t cap)
     if (!cap)
         return 0;
     out[0] = 0;
+    if (W.pad[0])
+        ADD("padding=%s\n", W.pad);
+    if (W.probe[0])
+        ADD("padding_at_probe=%s\n", W.probe);
+    if (W.watch[0])
+        ADD("%s\n", W.watch);
     if (!P.ran) {
         ADD("patch_plan=not applied: the launch did not reach the game's start\n");
         return (int)n;
@@ -1070,4 +1354,80 @@ int ng_patch_apply_def(const struct ng_patch_io *io, const struct ng_patch_def *
         r == R_REFUSED ? ": " : "", r == R_REFUSED ? why : "");
     write_log();
     return r;
+}
+
+void ng_patch_watch(long long now_ms, int ended, int (*rd)(pid_t pid, uint64_t at, void *buf, size_t n))
+{
+    const struct ng_patch_set *set = P.set;
+    if (!P.ran || !set || !set->watch)
+        return;
+    struct ng_patch_io io = W.io; /* the launch's game, read through the watch's own reader */
+    if (rd)
+        io.rd = rd;
+    const struct ng_patch_env env = { .cfg = &P.cfg, .model = P.model, .told_base = P.told, .pid = io.pid,
+                                      .base = io.base, .rd = io.rd };
+    char line[sizeof W.watch];
+    if (ended) { /* nothing is read from a game that has gone: the last reading stays, with its age */
+        if (W.watch_ms && W.watch[0]) {
+            const size_t len = strlen(W.watch);
+            snprintf(W.watch + len, sizeof W.watch - len, " (read %lld s before the game ended)",
+                     (now_ms - W.watch_ms) / 1000);
+            W.watch_ms = 0;
+        } else if (!W.watch[0] && set->watch(set, &env, P.result, "not read while the game ran: it is read once a "
+                                             "minute while NG's core is in", line, sizeof line) > 0)
+            snprintf(W.watch, sizeof W.watch, "%s", line);
+        return;
+    }
+    if (!W.io_set)
+        return;
+    if (!W.gate_done) { /* once a start: the version's own check, not only at a start with XML entries */
+        version_gate(set, &io, W.gate, sizeof W.gate);
+        W.gate_done = 1;
+    }
+    if (set->watch(set, &env, P.result, W.gate[0] ? W.gate : NULL, line, sizeof line) > 0) {
+        snprintf(W.watch, sizeof W.watch, "%s", line);
+        W.watch_ms = W.gate[0] ? 0 : now_ms;
+    }
+}
+
+int ng_patch_apply_alone(const struct ng_game *game, const struct ng_patch_io *io, char *why, size_t cap)
+{
+    const struct ng_patch_set *set = set_for(game->title_id, game->version);
+    const int i = set && set->alone ? ng_patch_find(set, set->alone) : -1;
+    if (i < 0) {
+        snprintf(why, cap, "this game has no such patch");
+        return R_REFUSED;
+    }
+    const struct ng_patch_def *d = (unsigned)i < set->count ? &set->patch[i] : &set->opt[(unsigned)i - set->count];
+    if (!d->stock_known) {
+        snprintf(why, cap, "the bytes the game ships at its places are not known yet");
+        return R_REFUSED;
+    }
+    return ng_patch_apply_def(io, d, why, cap);
+}
+
+int ng_patch_state_alone(const struct ng_game *game, const struct ng_patch_io *io, char *why, size_t cap)
+{
+    const struct ng_patch_set *set = set_for(game->title_id, game->version);
+    const int i = set && set->alone ? ng_patch_find(set, set->alone) : -1;
+    if (i < 0) {
+        snprintf(why, cap, "this game has no such patch");
+        return R_REFUSED;
+    }
+    const struct ng_patch_def *d = (unsigned)i < set->count ? &set->patch[i] : &set->opt[(unsigned)i - set->count];
+    unsigned now = 0;
+    for (unsigned a = 0; a < d->lines; a++) { /* lines_apply's check, nothing written */
+        const struct ng_patch_line *l = &d->line[a];
+        if (l->bytes > sizeof cur || io->rd(io->pid, io->base + l->at, cur, l->bytes) != 0) {
+            snprintf(why, cap, "%#x cannot be read", l->at);
+            return R_REFUSED;
+        }
+        if (!memcmp(cur, l->now, l->bytes))
+            now++;
+        else if (!d->stock_known || memcmp(cur, l->was, l->bytes)) {
+            snprintf(why, cap, "%#x holds %02x, neither the game's byte nor the patch's", l->at, cur[0]);
+            return R_REFUSED;
+        }
+    }
+    return now == d->lines ? R_ALREADY : R_NONE;
 }

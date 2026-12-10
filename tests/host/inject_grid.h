@@ -1,0 +1,322 @@
+/* inject_grid.h - part of inject_test.c: ps5-mvfg's time grid (core/show.c grid_hold) and the flip rate's reading
+ * (rate_look), with the real stub and core on a display that runs in time.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * The drawn counter is the clock (a tick a nanosecond, a microsecond for each read of it); the game's own work for a
+ * frame and the sleeps of the core move it on; the display's fakes (sim_*) show each flip at a vblank once the GPU is
+ * done with its frame. MOTION runs, so 40 to 120 adds two frames. For each mode the same game, with time to spare,
+ * runs once with NG's hold on the flip queue alone (pace_grid 0, as before) and once on the grid, and the time from
+ * each frame's release to the vblank its own flip went up is compared with what the report on input delay computes
+ * (reports/beta1-reports/latency-perf.md: the hold lets a frame go with `queue_base + queue` flips still waiting).
+ */
+
+static int grid_clock_us; /* the next start's flip status gives its times in microseconds (sim_clock_us) */
+static uint64_t grid_rel[64]; /* the release of each of the game's own flips (its call), the last 64 */
+static unsigned grid_rel_n;
+
+static void grid_begin(uint64_t v_ns, uint64_t gpu_ns)
+{
+    vblank_spin = 0;
+    drawn_tsc_set(1000); /* drawn_tsc = 10^9 */
+    sim_v = v_ns, sim_g = gpu_ns, sim_starved = 0, sim_clock_us = grid_clock_us;
+    sim_vblank = drawn_tsc / sim_v * sim_v, sim_since = 8, sim_shown = sim_shown_at = 0;
+    sim_head = sim_tail = 0, sim_timing = 0;
+    sim_delay_sum = sim_delay_n = sim_delay_min = sim_delay_max = 0;
+    grid_rel_n = 0;
+    sim_on = 1;
+}
+
+static void grid_end(void)
+{
+    sim_on = 0;
+    drawn_tsc_set(0);
+}
+
+/* the game works `work_ns` from its last release, then its frame: the upscaler, NG's snapshot, the flip */
+static void grid_step(struct scene_run *r, uint64_t work_ns)
+{
+    drawn_tsc += work_ns;
+    const unsigned tail = sim_tail;
+    scene_step(r, 1, 0, 1.0f, -1);
+    for (unsigned i = tail; i != sim_tail; i++)
+        if (sim_q[i % 64].real)
+            grid_rel[grid_rel_n++ % 64] = sim_q[i % 64].called;
+}
+
+/* a session as motion_start makes it, on the display in time (a vblank every v_ns). Before frame generation the game
+ * runs slower than its own flip rate, so no flips wait when it starts; then the hold's limit is the Pro's: every Pro
+ * run measured queue_before=2, so 2 + queue 2 = 4. `measured` (0 = as measured) stands for the display frame the
+ * console's measure at the start reads: 8.303 to 8.340 ms at 120 Hz and 16.656 to 16.680 at 60 Hz in the runs */
+static void grid_start(struct session *t, const char *stub, const char *core, struct ng_launch *l, struct scene_run *r,
+                       int32_t mode, uint64_t v_ns, int grid, uint64_t gpu_ns, uint64_t measured)
+{
+    grid_begin(v_ns, gpu_ns);
+    start(t, stub, core);
+    t->s->launch_at = (uint64_t)(uintptr_t)l;
+    t->s->stay = 1;
+    t->s->tsc_hz = 1000000000ull;
+    t->s->fn_usleep = (uint64_t)(uintptr_t)fake_usleep;
+    t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = mode, t->s->cfg.pace_grid = grid;
+    t->s->cfg_set = 1;
+    flip_rate = 1, rate_calls = queue_now = 0;
+    *r = (struct scene_run){ t, l, core, (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET), 1, 1, 1.0f, 0 };
+    struct ng_apply *a = r->apply;
+    a->magic = NG_APPLY_MAGIC;
+    a->words_at[NG_APPLY_MOTION] = 1;
+    for (int i = 0; i < 8; i++)
+        a->words[NG_APPLY_MOTION][i] = 0x55550000u + (uint32_t)i;
+    a->words[NG_APPLY_MOTION][1] = 0xc1d00000u, a->words[NG_APPLY_MOTION][2] = 23u | 63u << 14; /* 96 x 64 */
+    a->words_at[NG_APPLY_DEPTH] = 1;
+    a->words[NG_APPLY_DEPTH][0] = 0x66660000u;
+    for (int i = 0, set = 0; i < 3000 && (t->s->warp_frames < 8 || t->s->copy != NG_COPY_SHOWING); i++) {
+        grid_step(r, 40000000);
+        if (measured && t->s->vblank_ticks && !set)
+            t->s->vblank_ticks = measured, set = 1; /* right after the measure, before anything used it */
+    }
+    EXPECT(t->s->warp_frames >= 8 && t->s->copy == NG_COPY_SHOWING);
+    t->s->queue_base = 2;
+}
+
+static void grid_stop(struct session *t, const char *core)
+{
+    t->s->stop = 1;
+    for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
+        frame(t, core);
+    EXPECT(t->s->state == NG_ST_STOPPED);
+    grid_end();
+}
+
+/* the mean time from a frame's release to its own flip on screen, over `frames` frames after `settle` */
+static double grid_delay(struct scene_run *r, uint64_t work_ns, int settle, int frames)
+{
+    for (int i = 0; i < settle; i++)
+        grid_step(r, work_ns);
+    sim_delay_sum = sim_delay_n = sim_delay_min = sim_delay_max = 0;
+    sim_timing = 1;
+    for (int i = 0; i < frames; i++)
+        grid_step(r, work_ns);
+    sim_timing = 0;
+    return sim_delay_n ? (double)sim_delay_sum / (double)sim_delay_n / 1e6 : 0.0;
+}
+
+/* how far the release `k` frames back lies from a grid of period p that the release `k0` frames back is on (0 = on it) */
+static uint64_t grid_off(unsigned k0, unsigned k, uint64_t p)
+{
+    const uint64_t d = grid_rel[(grid_rel_n - 1 - k) % 64] - grid_rel[(grid_rel_n - 1 - k0) % 64];
+    const uint64_t m = d % p;
+    return m < p - m ? m : p - m;
+}
+
+static void grid_tests(struct session *t, const char *stub, const char *core, struct ng_launch *l)
+{
+    struct scene_run r;
+    const uint32_t blocks = l->blocks, want = l->display_want;
+    for (int i = 4; i < 6; i++)
+        if (!l->block_at[i])
+            l->block_at[i] = (uint64_t)(uintptr_t)mmap(NULL, l->block_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    l->blocks = 6, l->display_want = 4;
+
+    /* 1. each mode with time to spare: the game's work and the GPU's under the mode's frame time. Before: the hold lets
+     * a frame go with 4 flips waiting, so its own flip goes up (4 + added + 1) flips later, each held `hold` vblanks
+     * (the report's 7V at 40 to 120). On the grid it goes once the flips before are shown: when the GPU is done, then
+     * its added frames, G + added x hold vblanks + the wait for the vblank. The report's difference: */
+    static const struct { int32_t mode; uint32_t hz, hold, added; uint64_t work, gpu; const char *name; } cases[] = {
+        { 1, 120, 1, 2, 15000000, 15000000, "40 to 120" },
+        { 0, 60, 1, 1, 20000000, 20000000, "30 to 60 at 60 Hz" },
+        { 0, 120, 2, 1, 20000000, 20000000, "30 to 60 at 120 Hz" },
+        { 2, 120, 1, 1, 10000000, 8000000, "60 to 120" },
+    };
+    for (unsigned c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+        const double v = 1000.0 / cases[c].hz, g = (double)cases[c].gpu / 1e6;
+        const double hold = cases[c].hold, added = cases[c].added;
+        double delay[2];
+        uint64_t period = 0;
+        for (int grid = 0; grid < 2; grid++) {
+            grid_start(t, stub, core, l, &r, cases[c].mode, 1000000000ull / cases[c].hz, grid, cases[c].gpu, 0);
+            /* the grid's display frame: fitted to the times of the game's own flips while NG measured, in at the start */
+            EXPECT(t->s->grid_fits == 1 && t->s->grid_vblank + 2 >= 1000000000ull / cases[c].hz &&
+                   t->s->grid_vblank <= 1000000000ull / cases[c].hz + 2 && t->s->grid_fit_breaks == 0);
+            EXPECT(t->s->added_per_frame == cases[c].added && flip_rate == (int)cases[c].hold - 1);
+            grid_delay(&r, cases[c].work, 200, 0); /* from the slow start to the game with time to spare */
+            const uint32_t waits0 = t->s->grid_waits, pace0 = t->s->pace_waits, late0 = t->s->grid_late;
+            const uint32_t anchors0 = t->s->grid_anchors, checked0 = t->s->rate_checked, other0 = t->s->rate_other;
+            delay[grid] = grid_delay(&r, cases[c].work, 0, 400);
+            /* the display never without a flip; the flip rate measured every 16 frames, on the grid too, and it is NG's */
+            EXPECT(sim_starved == 0 && t->s->rate_checked - checked0 >= 24 && t->s->rate_other == other0 &&
+                   t->s->rate_found == (int)cases[c].hold - 1);
+            if (fails)
+                printf("  grid %s %d: starved %llu checked %u other %u found %d drains %u fits %u vblank %llu\n", cases[c].name,
+                       grid, (unsigned long long)sim_starved, t->s->rate_checked - checked0, t->s->rate_other - other0,
+                       t->s->rate_found, t->s->grid_drains, t->s->grid_fits, (unsigned long long)t->s->grid_vblank);
+            if (grid) {
+                /* every frame waits for its place, none for the flip queue; the releases are one period apart */
+                period = t->s->grid_period;
+                const uint64_t want_period = (uint64_t)((added + 1) * hold * 1e9 / cases[c].hz + 0.5);
+                EXPECT(period + 2 >= want_period && period <= want_period + 2 && t->s->grid_floor_fps == 0);
+                EXPECT(t->s->grid_waits - waits0 == 400 && t->s->pace_waits == pace0 && t->s->grid_late == late0 &&
+                       t->s->grid_anchors == anchors0 && t->s->grid_drains == 0);
+                int off_grid = 0;
+                for (unsigned k = 1; k < 60; k++)
+                    off_grid += grid_off(60, k, period) > 100000; /* 0.1 ms: the reads between the release and the flip */
+                EXPECT(off_grid == 0);
+            } else {
+                EXPECT(t->s->pace_waits - pace0 >= 400 && t->s->grid_waits == 0); /* held on the queue at each frame */
+            }
+            grid_stop(t, core);
+        }
+        const double before = (4 + added + 1) * hold * v, after_lo = g + added * hold * v, after_hi = g + (added + 1) * hold * v;
+        const double report = before - (g + (added + 0.5) * hold * v);
+        EXPECT(delay[0] > before - hold * v - 0.5 && delay[0] < before + 0.5);
+        EXPECT(delay[1] >= after_lo - 0.5 && delay[1] <= after_hi + 0.5);
+        EXPECT(delay[0] - delay[1] > report - hold * v && delay[0] - delay[1] < report + hold * v);
+        printf("  grid %s: release to its flip %.1f ms before, %.1f ms on the grid (%.1f ms less; the report: %.1f), period %.3f ms\n",
+               cases[c].name, delay[0], delay[1], delay[0] - delay[1], report, (double)period / 1e6);
+    }
+
+    /* 2. 40 to 120 on the grid: a frame late by less than half a period keeps its place, and the next is on the old
+     * grid; one later than that starts a new grid, one period on from it */
+    grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 15000000, 0);
+    for (int i = 0; i < 100; i++)
+        grid_step(&r, 15000000);
+    {
+        const uint64_t p = t->s->grid_period;
+        const uint32_t late0 = t->s->grid_late, anchors0 = t->s->grid_anchors;
+        grid_step(&r, p + p * 3 / 10); /* 0.3 of a period late */
+        EXPECT(t->s->grid_late == late0 + 1 && t->s->grid_anchors == anchors0);
+        EXPECT(grid_off(1, 0, p) > p * 3 / 10 - 100000 && grid_off(1, 0, p) < p * 3 / 10 + 100000);
+        for (int i = 0; i < 10; i++)
+            grid_step(&r, 15000000);
+        int off_grid = 0;
+        for (unsigned k = 0; k < 10; k++)
+            off_grid += grid_off(12, k, p) > 100000; /* the grid from before the late frame */
+        EXPECT(off_grid == 0 && t->s->grid_late == late0 + 1 && t->s->grid_anchors == anchors0);
+        grid_step(&r, p + p * 7 / 10); /* 0.7 of a period late */
+        EXPECT(t->s->grid_late == late0 + 1 && t->s->grid_anchors == anchors0 + 1);
+        for (int i = 0; i < 10; i++)
+            grid_step(&r, 15000000);
+        off_grid = 0;
+        for (unsigned k = 0; k < 10; k++)
+            off_grid += grid_off(10, k, p) > 100000; /* the new grid: from the late frame on */
+        EXPECT(off_grid == 0 && grid_off(11, 0, p) > p * 3 / 10 - 100000 && grid_off(11, 0, p) < p * 3 / 10 + 100000);
+        if (fails)
+            printf("  grid late: late %u anchors %u, off %d, last off the old grid %.3f ms\n", t->s->grid_late - late0,
+                   t->s->grid_anchors - anchors0, off_grid, (double)grid_off(11, 0, p) / 1e6);
+    }
+
+    /* 3. the frame the game is timed for: while its frame step holds the bytes it ships with (1/30 s), the grid is no
+     * faster than 30 FPS (4 vblanks at 120 Hz with 2 added frames); lifted, 3 again */
+    {
+        static volatile uint32_t step = 0x3d088889u;
+        t->s->step_at = (uint64_t)(uintptr_t)&step, t->s->step_stock = 0x3d088889u;
+        for (int i = 0; i < 4; i++)
+            grid_step(&r, 15000000);
+        EXPECT(t->s->grid_floor_fps == 30 && t->s->grid_period > 33300000 && t->s->grid_period < 33400000);
+        step = 0x39aec33eu; /* lifted */
+        for (int i = 0; i < 4; i++)
+            grid_step(&r, 15000000);
+        EXPECT(t->s->grid_floor_fps == 0 && t->s->grid_period > 24900000 && t->s->grid_period < 25100000);
+        t->s->step_at = 0;
+    }
+
+    /* 4. the flip rate: NG's (0) found while the flips wait back to back; the game sets its own (1): found, and kept
+     * while rate_again is 0; with rate_again 1 NG's is back at the next frame */
+    {
+        const uint32_t checked0 = t->s->rate_checked, other0 = t->s->rate_other;
+        for (int i = 0; i < 40; i++)
+            grid_step(&r, 15000000);
+        EXPECT(t->s->rate_asked == 0 && t->s->mode_live == 2 && t->s->rate_other == other0 && t->s->rate_again_calls == 0);
+        fake_set_flip_rate(2, 1); /* the game's own call */
+        for (int i = 0; i < 40; i++)
+            grid_step(&r, 15000000);
+        EXPECT(flip_rate == 1 && t->s->rate_found == 1 && t->s->rate_other > 0 && t->s->rate_checked > checked0);
+        t->s->cfg.rate_again = 1;
+        grid_step(&r, 15000000);
+        EXPECT(flip_rate == 0 && t->s->rate_again_calls == 1 && t->s->rate_again_rc == 0);
+        for (int i = 0; i < 40; i++)
+            grid_step(&r, 15000000);
+        EXPECT(flip_rate == 0 && t->s->rate_found == 0 && t->s->rate_again_calls == 41);
+        if (fails)
+            printf("  rate: asked %u found %d checked %u other %u again %u\n", t->s->rate_asked, t->s->rate_found,
+                   t->s->rate_checked, t->s->rate_other, t->s->rate_again_calls);
+        t->s->cfg.rate_again = 0;
+    }
+
+    /* 5. paused and back: the rate reads -1 (not measured) until the stage has measured it again; the grid's fit stays */
+    {
+        t->s->cfg.enabled = 0;
+        for (int i = 0; i < 200 && t->s->copy != NG_COPY_PAUSED; i++)
+            grid_step(&r, 15000000);
+        EXPECT(t->s->copy == NG_COPY_PAUSED && t->s->rate_found == 0);
+        for (int i = 0; i < 20; i++)
+            grid_step(&r, 15000000);
+        t->s->cfg.enabled = 1;
+        for (int i = 0; i < 20 && t->s->copy != NG_COPY_SHOWING; i++)
+            grid_step(&r, 15000000);
+        grid_step(&r, 15000000);
+        EXPECT(t->s->copy == NG_COPY_SHOWING && t->s->rate_found == -1);
+        const uint32_t fits = t->s->grid_fits, waits0 = t->s->grid_waits;
+        for (int i = 0; i < 40; i++)
+            grid_step(&r, 15000000);
+        EXPECT(t->s->rate_found == 0 && t->s->grid_fits == fits && t->s->grid_waits - waits0 >= 30);
+    }
+    grid_stop(t, core);
+
+    /* 6. the review's cases: the measure at the start reads the display frame 0.1 % off the other side of the snap
+     * between 120 and 119.88 Hz. The grid runs on the fitted frame, not on that reading: over 3000 frames at 40 to 120
+     * the display never goes without a flip, and the delay stays the grid's, below the hold's alone */
+    {
+        static const struct { uint64_t v, measured; const char *name; } off[] = {
+            { 8333333, 8340000, "120.00 Hz read as 8.340 ms" },
+            { 8341675, 8326000, "119.88 Hz read as 8.326 ms" },
+        };
+        for (unsigned c = 0; c < sizeof off / sizeof off[0]; c++) {
+            double delay[2];
+            uint64_t starved[2];
+            for (int grid = 0; grid < 2; grid++) {
+                grid_start(t, stub, core, l, &r, 1, off[c].v, grid, 15000000, off[c].measured);
+                EXPECT(t->s->vblank_ticks == off[c].measured && t->s->added_per_frame == 2);
+                grid_delay(&r, 15000000, 20, 0); /* from the slow start to the game with time to spare */
+                const uint32_t anchors0 = t->s->grid_anchors;
+                sim_timing = 1; /* the starved vblanks from here on */
+                grid_delay(&r, 15000000, 2580, 0);
+                delay[grid] = grid_delay(&r, 15000000, 0, 400);
+                starved[grid] = sim_starved;
+                if (fails)
+                    printf("  grid off: pace_grid %d starved %llu fits %u refused %u vblank %llu drains %u anchors %u late %u waits %u pace %u\n", grid,
+                           (unsigned long long)sim_starved, t->s->grid_fits, t->s->grid_fit_refused, (unsigned long long)t->s->grid_vblank,
+                           t->s->grid_drains, t->s->grid_anchors, t->s->grid_late, t->s->grid_waits, t->s->pace_waits);
+                if (grid)
+                    EXPECT(t->s->grid_fits >= 1 && t->s->grid_vblank + 2 >= off[c].v && t->s->grid_vblank <= off[c].v + 2 &&
+                           t->s->grid_drains == 0 && t->s->grid_anchors == anchors0);
+                grid_stop(t, core);
+            }
+            EXPECT(starved[0] == 0 && starved[1] == 0 && delay[1] < delay[0] - 10.0);
+            printf("  grid %s: release to its flip %.1f ms before, %.1f ms on the grid after 3000 frames, %llu starved\n",
+                   off[c].name, delay[0], delay[1], (unsigned long long)starved[1]);
+        }
+    }
+
+    /* 7. a flip status whose time is not the processor's clock: no fit, no grid, the hold alone as before. Once the
+     * times are good the fit comes in the middle of the stage, with the hold's pile of flips waiting: the grid starts
+     * when the pile has gone up, and from then on the delay is the grid's */
+    {
+        grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 0, 15000000, 0);
+        const double before = grid_delay(&r, 15000000, 200, 200);
+        grid_stop(t, core);
+        grid_clock_us = 1;
+        grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 15000000, 0);
+        grid_clock_us = 0;
+        EXPECT(t->s->grid_vblank == 0 && t->s->grid_fits == 0 && t->s->grid_fit_breaks > 0);
+        const double none = grid_delay(&r, 15000000, 200, 200);
+        EXPECT(t->s->grid_waits == 0 && t->s->grid_vblank == 0 && none > before - 0.5 && none < before + 0.5);
+        sim_clock_us = 0; /* good times from here */
+        sim_timing = 1;
+        grid_delay(&r, 15000000, 200, 0);
+        const double after = grid_delay(&r, 15000000, 0, 400);
+        EXPECT(t->s->grid_fits == 1 && t->s->grid_drains == 1 && after < before - 10.0 && sim_starved <= 1);
+        printf("  grid with a late fit: release to its flip %.1f ms the hold alone, %.1f ms with no fit, %.1f ms on the grid "
+               "after it, %llu starved\n", before, none, after, (unsigned long long)sim_starved);
+        grid_stop(t, core);
+    }
+    l->blocks = blocks, l->display_want = want;
+}

@@ -77,10 +77,10 @@ NG_SWITCH(xml_patches, USER,  0, 0,   2, 0, "Players' XML patches at the game's 
 NG_SWITCH(vi_no_bloom, USER,  0, 0,   1, 0, "VI-Patch's No Bloom (vi-no-bloom). Not with game_fps = 1: the game's FPS counter wins")
 NG_SWITCH(vi_no_lens_flare, USER, 0, 0, 1, 0, "VI-Patch's No lens flare (vi-no-lens-flare)")
 NG_SWITCH(vi_no_camera_shake, USER, 0, 0, 1, 0, "VI-Patch's No Camera Shake (vi-no-camera-shake)")
-NG_SWITCH(vi_no_vignette, USER, 0, 0,  1, 0, "VI-Patch's No Vignette (vi-no-vignette)")
-NG_SWITCH(vi_no_dark_edges, USER, 0, 0, 1, 0, "VI-Patch's No Dark Edges (vi-no-dark-edges)")
+NG_SWITCH(vi_no_vignette, USER, 1, 0,  1, 0, "VI-Patch's No Vignette (vi-no-vignette). On by default, as ps5-mvfg's testers ran it: the screen-fixed darkening is carried along with what frame generation moves, at the screen's edges most of all")
+NG_SWITCH(vi_no_dark_edges, USER, 1, 0, 1, 0, "VI-Patch's No Dark Edges (vi-no-dark-edges). On by default, for the same reason as vi_no_vignette")
 NG_SWITCH(vi_no_dof,   USER,  0, 0,   1, 0, "VI-Patch's No depth of field (vi-no-depth-of-field)")
-NG_SWITCH(vi_no_motion_blur, USER, 0, 0, 1, 0, "VI-Patch's No Motion Blur (vi-no-motion-blur): other places than no_blur; both can be on")
+NG_SWITCH(vi_no_motion_blur, USER, 1, 0, 1, 0, "VI-Patch's No Motion Blur (vi-no-motion-blur): other places than no_blur; both can be on. On by default: blur the vectors do not describe smears at speed")
 NG_SWITCH(vi_ultrawide, USER, 0, 0,   2, 0, "VI-Patch's Ultrawide: 0 = off, 1 = 21:9 (vi-ultrawide-21-9), 2 = 32:9 (vi-ultrawide-32-9). Not with fov: the field of view wins")
 NG_SWITCH(vi_720p,     USER,  0, 0,   1, 0, "VI-Patch's 720p render (vi-720p). Not with render: the patch wins. (render = 30 is VI-Patch's 1080p)")
 NG_SWITCH(vi_uncensored, USER, 0, 0,  1, 0, "VI-Patch's Uncensored (vi-uncensored), for Australia and New Zealand copies")
@@ -134,6 +134,24 @@ NG_SWITCH(debugger_wait, TUNE, 25, 0, 120, 0, "Seconds NG waits before it puts i
  * own writers set its frame step to 1.0 / N, N a count the dump does not hold; NG reads N at each start with the frame
  * limit lifted (status.txt frame_step_count=) until the console shows what it is */
 NG_SWITCH(limit_back,  TUNE,  0, 0,   1, 0, "A 40 to 120 or 60 to 120 start that finds no 120 Hz output (the first start on such a screen, before NG knows it; see mode) runs as 30 to 60. 1 = the loader also gives the game its own frame limit back for that start: it writes the game's frame step as the game's own writer does, 1.0 / N with N read from the game (status.txt frame_step_count=), and nothing when N cannot be read. 0 = the frame limit stays lifted for that start (NG's pacing holds the game while frames are added); the next start is made for 30 to 60 either way. Read when the game starts")
+/* A console trial, off by default; no row, set in settings.txt (loader/main.c, loader/inject.c ng_inject_closefix). Beta1
+ * report 2 (a base PS5: the game could not start again until the console restarted) may be the game's own hang at its
+ * close after a save, which the built-in closefix prevents; NG writes it only in its launch stop, so a start NG leaves
+ * alone runs without it. Not proven: off until a tester's status shows it helps */
+NG_SWITCH(closefix_left, TUNE, 0, 0, 1, 0, "1 = a game start NG otherwise leaves as it is (auto_launch=0, the start after one that went wrong, the loader sent after the game started, no room in the game's code padding) still gets the game's close fix (closefix, Eizovoid's: no hang and no CE-108255-1 when the game is closed from the PS menu after a save): one byte, written with the game stopped for a moment and only where the game holds its own byte. 0 = such a start runs as the game ships; status.txt closefix_left= says which. Not at a start ps5-mvfg takes (it has its own). Read when the game starts")
+/* ps5-mvfg's time grid, his frame limit (m3b3/loop_label_inline.inc flip_hook): core/show.c, before the hold on the flip
+ * queue, which stays as it is behind it. On, as his. No row; set in settings.txt */
+NG_SWITCH(pace_grid,   TUNE,  1, 0,   1, 0, "1 = each frame of the game goes on a time grid of the mode's frame time, (added frames + 1) display frames and never shorter than the frame the game is timed for, as ps5-mvfg's frame limit: with time to spare the game waits for its place on the grid instead of for a full flip queue, so its frame reaches the screen sooner (about 8 to 22 ms at 40 to 120). A frame up to half a frame time late keeps its place; a later one starts a new grid. The hold on the flip queue (queue) stays behind it. The grid runs on the display frame fitted to the times of the flips the system showed, from the start of frame generation on; until a fit is in, and with none, that hold alone. 0 = that hold alone, as before. status.txt pace_grid= says what it did. Live")
+/* ps5-mvfg sets his flip rate again at every frame his worker shows (m3b3/loop_label_inline.inc worker_frame). Whether the
+ * game sets its own rate while NG shows is not known: off until status.txt flip_rate_live= shows another rate found in
+ * play. No row; set in settings.txt */
+NG_SWITCH(rate_again,  TUNE,  0, 0,   1, 0, "1 = NG sets its flip rate again at every frame it shows, as ps5-mvfg does, so a flip rate the game sets for itself lasts one frame at most. 0 = set once when frame generation starts or comes back, as before. status.txt flip_rate_live= says which rate the shown flips had and how often another one was found. Live")
+/* Console trials for aiming and scopes, off by default; no row, set in settings.txt (core/scene.c). On a PS5 Pro with
+ * PSSR the game's own field of view test never runs (it needs the TAA object), so a scope is a camera cut only when the
+ * game sets its cut byte; whether it does is not known. status.txt upscaler_watch= and upscaler_last_jump=, and the
+ * upscaler lines of hitches.txt, show what the game gives at a scope-in */
+NG_SWITCH(scope_cut,   TUNE,  0, 0, 100, 0, "A trial cut for scopes: N = a frame of the game whose field of view moved by more than N percent of itself against the frame before (the larger of the two), while the game's cut byte stays 0 and its own test cannot run (PSSR), is a camera cut: the added frames there are the nearer game frame (MOTION, as the setting scenes says) or the game's frame as it is (FSR3). A field of view that is not a number, infinite or 0 is never a cut. 0 = off. 25 is a first value to try; status.txt upscaler_watch= counts the trial cuts. Live")
+NG_SWITCH(snap_once,   TUNE,  0, 0,   1, 0, "1 = one snapshot of the game's motion and depth for each frame of the game, as ps5-mvfg takes its own (keyed by the frame, taken with a compare-and-swap): a second call of the game's upscaler in the same frame adds none. 0 = a snapshot after every call, as before; such second snapshots are counted either way (status.txt snapshots_per_frame=). Live")
 
 /* --- debug build only --- */
 NG_SWITCH(guard,       DEBUG, 1, 0,   1, 0, "The Character guard of MOTION and LSFG (the player taken from the game's frame inside her outline; LSFG's with the head fix); 0 only to compare")

@@ -93,8 +93,14 @@ const struct ng_game ng_game_gta6 = {
         { 0x8f6a400, 506 }, /* VI-Patch: weather fix */
         { 0x8f6b880, 79 },  /* VI-Patch: hidden settings */
         { 0x8f6bfa8, 80 },  /* VI-Patch: field of view */
+        { 0x8f6b8d0, 129 }, /* VI-Patch: hidden settings, its tab hook (0x8f6b880..0x8f6b992 in all: its caves.map) */
+        { 0x8f6b954, 62 },  /* VI-Patch: hidden settings, its register hook */
         /* ps5-mvfg's places are not kept free: its pieces go all over this padding (0x8f692e0 up), NG does not
          * run beside it, and NG's own pieces (about 5 KiB with the game tab) need the room */
+    },
+    .pad_seen = {
+        { 0x8f69400, 331 }, /* VI-Patch: hidden settings, its names cave */
+        { 0x8f6954c, 49 },  /* VI-Patch: hidden settings, its own tab's lookup */
     },
 
     .shared_at = 0xe7c7000,

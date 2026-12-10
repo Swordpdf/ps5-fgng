@@ -44,6 +44,9 @@ static uint32_t fsr3_resolve_flags, fsr3_resolves;
 static uint64_t fsr3_skeys_dm;
 static int fsr3_cost_set = -1, fsr3_pan_set; /* the settings fsr3_cost (< 0: 0) and pan_fix for the next session */
 static int fsr3_ui_set; /* the next session: 1 a UI layer the loader named and ui_masks 1; 2 the layer, ui_masks 0 */
+/* the next session: >= 0, the game's field of view (on PSSR: fov_read 0) goes from 1 to 0.33 at one frame, its cut
+ * byte 0, with the trial scope_cut at this value (core/scene.c; 0 = off) */
+static int fsr3_trial_set = -1;
 static int fsr3_no120;  /* the next session: the launch's answer says the screen offers no 120 Hz (common/ng_launch.h) */
 static int fsr3_hdr_set; /* the next session: 1 the setting hdr=1; 2 registered 10-bit and frames that look it */
 static int fsr3_fmt_bad;   /* luma and resolve passes whose frames are not in the format their bit 7 says */
@@ -194,6 +197,7 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
     t->s->cfg.fps_counter = 1;
     t->s->cfg.fsr3_cost = fsr3_cost_set >= 0 ? fsr3_cost_set : 0;
     t->s->cfg.pan_fix = fsr3_pan_set;
+    t->s->cfg.scope_cut = fsr3_trial_set > 0 ? fsr3_trial_set : 0;
     t->s->cfg_set = 1;
     struct ng_ui *const u = (struct ng_ui *)((uint8_t *)t->s + NG_UI_OFFSET);
     if (fsr3_ui_set) { /* a 3840 x 2160 layer, named as loader/uiscan.c names it: the words, then a new gen */
@@ -256,8 +260,13 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
         }
         const int menu = apply_from >= 0 && i >= apply_from + 200 && i < apply_from + 205;
         apply->cut = apply_from >= 0 && i == apply_from + 300;
+        if (fsr3_trial_set >= 0) { /* a scope: the field of view a third from this frame on */
+            const float fov = apply_from >= 0 && i >= apply_from + 400 ? 0.33f : 1.0f;
+            memcpy((void *)&apply->fov, &fov, 4);
+        }
         if (apply_from >= 0 && !menu) { /* the game's upscaler, then the core's prep on the render thread */
             apply->calls++;
+            apply->cuts += apply->cut != 0; /* as core/applystub.c counts the calls with the cut byte */
             apply->busy++;
             if (apply->fn_after) {
                 render_cb->bottom = render_cb->up = render_words, render_cb->down = render_cb->top = render_words + 256;
@@ -345,10 +354,19 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
     if (motion_runs)
         *motion_runs = motion_passes;
     if (fsr3_flips) {
-        /* the first, the menu's five and the frame after it, the cut: the game's frame as it is; the rest from FSR3 */
+        /* the first, the menu's five and the frame after it, the cut (and the scope with the trial cut on): the game's
+         * frame as it is; the rest from FSR3 */
+        const int trial = fsr3_trial_set > 0;
         EXPECT(wrong == 0 && fsr3_bad == 0 && bad_preps == 0 && preps > 800);
         EXPECT(fsr3_late_bad == 0 && fsr3_lag_n == preps); /* a prep read up to F3_LAG frames late reads its own block */
-        EXPECT(first == 3 + pending && idle == 5 && active == fsr3_flips - 8 - pending && active > 800 && pending_wrong == 0);
+        EXPECT(first == 3 + trial + pending && idle == 5 && active == fsr3_flips - 8 - trial - pending && active > 800 &&
+               pending_wrong == 0);
+        /* the scope: a jump counted; a camera cut only by the trial (the game's byte stays 0, its own test cannot run) */
+        EXPECT(t->s->watch_trial_cuts == (uint32_t)trial && t->s->watch_fov_jumps == (fsr3_trial_set >= 0 ? 1u : 0u) &&
+               t->s->watch_byte_cuts == 1 && t->s->scene_cuts == 1u + (uint32_t)trial);
+        if (fails)
+            printf("  fsr3 scope %d: trial cuts %u jumps %u byte %u cuts %u first %d\n", fsr3_trial_set, t->s->watch_trial_cuts,
+                   t->s->watch_fov_jumps, t->s->watch_byte_cuts, t->s->scene_cuts, first);
         EXPECT(fsr3_hdr_set ? text_hdr_passes > 800 : 1); /* the text layer's 10-bit variant (core/text.c) */
         /* 10-bit buffers: every frame FSR3 read and wrote in the format the resolve's bit 7 says, and bit 7 in each
          * resolve once the path is 10-bit (forced: from the first; found: three answers of the buffer test) */
@@ -518,6 +536,10 @@ static void fsr3_switch_session(struct session *t, const char *stub_path, const 
     EXPECT(on >= 0 && fsr3_back >= to_motion + 12 && motion_back >= to_fsr3 + 12 && nbases >= 4);
     EXPECT(stale == 0 && fsr3_bad == 0 && text_in_inputs == 0 && motion_mid > 50);
     EXPECT(t->s->fsr3_generated > generated_back + 100 && two > 100 && t->s->fsr3_bytes > one && t->s->added_per_frame == 2);
+    /* the upscaler's watch (core/scene.c) through FSR3, MOTION, FSR3, a pause and a start again: one call at every flip,
+     * none counted as more, no cut */
+    EXPECT(t->s->apply_steps[2] == 0 && t->s->apply_steps[1] > 500 && t->s->scene_cuts == 0 && t->s->watch_byte_cuts == 0 &&
+           t->s->snap_extra == 0);
     t->s->stop = 1;
     for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++) {
         mem_frame = 100000 + i;
@@ -547,6 +569,11 @@ static void fsr3_tests(struct session *t, const char *stub_path, const char *cor
     EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 4, 0, ~0ull, &motion_runs) > 800);
     const uint64_t one = t->s->fsr3_bytes;
     EXPECT(motion_runs == 0 && one > 30ull << 20 && one < 40ull << 20 && (t->s->released & 8));
+    /* a scope on PSSR (core/scene.c): with the trial scope_cut at 25 FSR3 takes it as its cut (the game's frame as it
+     * is, once); off, FSR3 makes its frames across it */
+    for (fsr3_trial_set = 25; fsr3_trial_set >= 0; fsr3_trial_set -= 25)
+        EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 4, 0, ~0ull, &motion_runs) > 800 && motion_runs == 0);
+    fsr3_trial_set = -1;
     /* two added frames: the mode "40 to 120" with six blocks and a fast display */
     EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 6, 1, ~0ull, &motion_runs) > 800);
     EXPECT(motion_runs == 0 && t->s->fsr3_bytes > one && t->s->fsr3_bytes < 56ull << 20 && t->s->added_per_frame == 2);

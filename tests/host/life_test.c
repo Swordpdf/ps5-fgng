@@ -530,7 +530,13 @@ static void test_hold(void)
                          "waits: 10 s, then 25 s for a debugger payload)\n"));
     h.early = NG_EARLY_UNLINKED;
     EXPECT(ng_life_hold_status(line, sizeof line, &h) > 0 && strstr(line, "core_early=no: the game's flip was not linked"));
-    for (int e = NG_EARLY_NOT_ASKED; e <= NG_EARLY_STOPPED; e++) {
+    /* the flip linked, but the probe stopped before the core went in (no room in the code padding): not "in" */
+    h.early = NG_EARLY_NOT_IN, h.in_ms = 511;
+    snprintf(h.why, sizeof h.why, "no free place of 1912 bytes in the game's code padding for the flip stub");
+    EXPECT(ng_life_hold_status(line, sizeof line, &h) > 0 &&
+           !strcmp(line, "core_early=no: the game's flip was linked 511 ms after the launch, but the core did not go in: no "
+                         "free place of 1912 bytes in the game's code padding for the flip stub\n"));
+    for (int e = NG_EARLY_NOT_ASKED; e <= NG_EARLY_NOT_IN; e++) {
         h.early = e;
         EXPECT(ng_life_hold_status(line, sizeof line, &h) > 0 && !strncmp(line, "core_early=", 11));
     }
@@ -568,6 +574,37 @@ static void test_marks(void)
     EXPECT(ng_game_gta6.marks[2].mod && strstr(ng_game_gta6.marks[2].mod, "VI-Patch"));
 }
 
+/* the game before still listed after its close (loader/main.c wait_left): last_game_closing= says so, one notification,
+ * and the change to "left" is a change of its own, so that the waiting status is written anew (beta1 review: it kept
+ * saying "still closing" after the process had gone) */
+static void test_closing(void)
+{
+    fresh();
+    EXPECT(ng_life_closing_check(0, 0) == 0 && !ng_life_closing()[0]); /* nothing followed */
+    procs[nprocs++] = (struct proc){ 300, 7000, "eboot.bin", 1, 0 };
+    ng_life_closing_begin(300, 7000, 10000);
+    EXPECT(ng_life_closing_check(13000, 0) == 1 && strstr(ng_life_closing(), "pid 300 is still closing 3 s after the game "
+                                                                            "closed: the system may not start") && nsent == 0);
+    EXPECT(ng_life_closing_check(14000, 0) == 0); /* still closing: no change, the status stays as written */
+    EXPECT(ng_life_closing_check(21000, 0) == 0 && nsent == 1 && strstr(sent[0], "still closing (11 s after it closed)"));
+    EXPECT(ng_life_closing_check(22000, 0) == 0 && nsent == 1); /* one notification a game */
+    procs[nprocs - 1].alive = 0;
+    EXPECT(ng_life_closing_check(25000, 0) == 1 &&
+           !strcmp(ng_life_closing(), "pid 300 left the system's process list about 15 s after the game closed"));
+    EXPECT(ng_life_closing_check(26000, 0) == 0 && strstr(ng_life_closing(), "left")); /* said once, kept */
+    /* its number another process's now: it left */
+    procs[nprocs++] = (struct proc){ 301, 8000, "eboot.bin", 1, 0 };
+    ng_life_closing_begin(301, 7999, 10000);
+    EXPECT(ng_life_closing_check(11000, 0) == 1 && strstr(ng_life_closing(), "pid 301 left"));
+    /* still there at the next start: notified at once */
+    ng_life_closing_begin(301, 8000, 10000);
+    EXPECT(ng_life_closing_check(12000, 1) == 1 && strstr(ng_life_closing(), "2 s after the game closed, at the next start") &&
+           nsent == 2);
+    /* the next game's close: nothing said until it is followed again */
+    ng_life_closing_begin(0, -1, 0);
+    EXPECT(!ng_life_closing()[0] && ng_life_closing_check(13000, 0) == 0);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -589,6 +626,7 @@ int main(int argc, char **argv)
     test_port();
     test_hold();
     test_marks();
+    test_closing();
     EXPECT(blind == 0); /* no look at another process before the rights, in any case above */
     printf("%s life_test\n", fails ? "FAILED" : "ok");
     return fails != 0;

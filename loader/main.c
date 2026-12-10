@@ -29,6 +29,7 @@
 #include "blackbox.h"
 #include "extras.h"
 #include "gametab.h"
+#include "hitch.h"
 #include "inject.h"
 #include "life.h"
 #include "lsfg.h"
@@ -113,6 +114,12 @@ static int load_settings(struct ng_cfg *cfg)
 static int waiting_shown; /* the waiting status is written once for each wait */
 static int stop_asked;    /* the stop file was seen: the loader ends, it does not wait for the next game */
 static int replaced;      /* a newer loader took over (loader/life.c): this one ends and writes nothing more */
+/* the game before: how its process left the system's list (wait_left), kept for the next starts' status; while it is
+ * still listed, loader/life.c ng_life_closing_* follows it */
+static char last_left[160] = "none: no game ended since this loader was sent";
+static char closefix_said[300]; /* status.txt closefix_left= ("" = a start NG launched) */
+static int left_go;            /* ng_life_start's answer at this start (NG_LIFE_*) */
+static long long now_ms(void);
 
 /* the system's side of loader/life.c */
 typedef struct notify_request { /* ps5-mvfg's (ps5-payload-sdk samples/hello_world) */
@@ -153,12 +160,19 @@ static const struct ng_life_os life_os = { now_s, nap, ng_inject_proc_start, ng_
  * ends the wait */
 static int waiting(void)
 {
-    if (!waiting_shown) {
+    /* written anew when the game before is seen still closing, and again when it has left (loader/life.c) */
+    const int closing_changed = ng_life_closing_check(now_ms(), 0);
+    if (!waiting_shown || closing_changed) {
         static char w[2048];
         int n = snprintf(w, sizeof w, "version=" NG_VERSION "\nbuild=" NG_FLAVOUR "\nstate=waiting-for-game\n"
-                                      "why=start the game now: NG takes its memory while the game starts\n");
-        n += ng_life_status(w + n, sizeof w - (size_t)n);
-        write_file(NG_STATUS, w, (size_t)n);
+                                      "why=start the game now: NG takes its memory while the game starts\n"
+                                      "last_game_left=%s\n", last_left);
+        if (ng_life_closing()[0] && n > 0 && (size_t)n < sizeof w)
+            n += snprintf(w + n, sizeof w - (size_t)n, "last_game_closing=%s\n", ng_life_closing());
+        if (n > 0 && (size_t)n < sizeof w)
+            n += ng_life_status(w + n, sizeof w - (size_t)n);
+        if (n > 0 && (size_t)n < sizeof w)
+            write_file(NG_STATUS, w, (size_t)n);
     }
     waiting_shown = 1;
     ng_extras_tick(NULL, NULL, NULL); /* a report asked for (loader/extras.c) */
@@ -192,6 +206,47 @@ static struct ng_boot boot;
 static int skipped, launch_code;
 static struct ng_launch_result lr;
 static struct ng_inject_result r;
+static double bits_value(uint32_t bits)
+{
+    float f;
+    memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
+/* status.txt's lines of the upscaler's watch (core/scene.c, struct ng_shared watch_*, jump_*, snap_extra*); the length
+ * written (< cap) */
+static int watch_lines(char *out, size_t cap, const volatile struct ng_shared *p)
+{
+    uint32_t lines;
+    uint64_t missed, over;
+    ng_hitch_events(&lines, &missed, &over);
+    int n = snprintf(out, cap,
+                     "upscaler_watch=flips with the game's cut byte %u, field of view jumps %u (1/32 or more in one frame of the "
+                     "game; %u of them on the TAA object, where the game's own test runs), trial cuts %u (scope_cut=%d); "
+                     "upscaler lines in hitches.txt %u, not read in time %llu, not written (their share of the file full) %llu\n",
+                     p->watch_byte_cuts, p->watch_fov_jumps, p->watch_fov_jumps_own, p->watch_trial_cuts, p->cfg.scope_cut,
+                     lines, (unsigned long long)missed, (unsigned long long)over);
+    if (n <= 0 || (size_t)n >= cap)
+        return 0;
+    const uint32_t w = p->jump_word;
+    int m = !p->jump_now && !p->jump_ms
+                ? snprintf(out + n, cap - (size_t)n, "upscaler_last_jump=none\n")
+                : snprintf(out + n, cap - (size_t)n,
+                           "upscaler_last_jump=%.3f s: field of view %.6g -> %.6g, calls %u%s, cut byte %u, %s%s\n",
+                           p->jump_ms / 1000.0, bits_value(p->jump_was), bits_value(p->jump_now), w & NG_HITCH_EV_CALLS,
+                           (w & NG_HITCH_EV_CALLS) == 3 ? " or more" : "", w >> NG_HITCH_EV_CUTS_SHIFT & 3u,
+                           !(w & NG_HITCH_EV_CUT) ? "no camera cut" : w & NG_HITCH_EV_TRIAL ? "a camera cut by the trial"
+                                                                                           : "a camera cut",
+                           w & NG_HITCH_EV_OWN_TEST ? " (the TAA object: the game's own test ran)" : "");
+    if (m <= 0 || (size_t)(n + m) >= cap)
+        return n;
+    n += m;
+    m = snprintf(out + n, cap - (size_t)n,
+                 "snapshots_per_frame=a second one in a frame of the game %u, refused %u (snap_once=%d)\n", p->snap_extra,
+                 p->snap_extra_refused, p->cfg.snap_once);
+    return m > 0 && (size_t)(n + m) < cap ? n + m : n;
+}
+
 static char text[32768]; /* status.txt: with 64 XML entries listed one a line (loader/patch.c) */
 static struct ng_sensors sensors = { -1, -1, -1, -1, -1, -1 };
 static struct ng_screen_run screen; /* this start's frame rates: the mode set, the screen, the mode it runs */
@@ -320,6 +375,8 @@ static int write_status(const char *state, int code)
                       p->cfg.scenes, p->scene_cuts, p->scene_cuts_fov, p->scene_stale, p->scene_real, p->scene_mix,
                       r.apply.cuts, r.apply.fov_read, r.apply.fov_was, r.apply.fov_limit);
     }
+    if (n > 0 && (size_t)n < sizeof text - 1024) /* the upscaler's watch (core/scene.c): the same for every generator */
+        n += watch_lines(text + n, sizeof text - (size_t)n, p);
     if (n > 0 && (size_t)n < sizeof text - 512) { /* Anti-Lag (core/antilag.c, core/show.c) on the controller read */
         static const char *const al_states[] = { "off", "on", "on, waiting for NG's frames (paused, Unlocked or starting)",
                                                  "on, but the controller read is not hooked (game_pad=)",
@@ -333,6 +390,34 @@ static int write_status(const char *state, int code)
                       p->al_early_wakes, p->al_bubbles, p->al_sleep_us, p->al_ren_cpu_us, p->al_gpu_dt_us, p->al_ft_us,
                       p->al_margin_us, r.pad_hooked ? "hooked" : "not hooked", (unsigned long long)r.pad.calls,
                       r.pad_why[0] ? ": " : "", r.pad_why);
+    }
+    if (n > 0 && (size_t)n < sizeof text - 1024) { /* the flip rate and the time grid while frames are added (core/show.c) */
+        static const char *const modes[] = { "none", "30 to 60", "40 to 120", "60 to 120" };
+        /* what runs: a second of the display, by its frame (the grid's fit, else the measure at the start), over the
+         * display frames each flip is held, and over the flips of each frame of the game (its own and those added) */
+        const uint64_t vb = p->grid_vblank ? p->grid_vblank : p->vblank_ticks;
+        char live[48] = "none yet (starting, or Unlocked)";
+        if (p->mode_live && p->added_per_frame && vb && tsc_hz) {
+            const double shown = (double)tsc_hz / (double)vb / (double)(p->rate_asked + 1);
+            snprintf(live, sizeof live, "%.0f to %.0f", shown / (double)(p->added_per_frame + 1), shown);
+        }
+        n += snprintf(text + n, sizeof text - (size_t)n,
+                      "mode_live=%s (what frame generation runs now: the game's frames and the frames shown a second, by "
+                      "the display frame, the flip rate asked and the frames added to each frame of the game; the mode "
+                      "asked: %s; mode_run= is the start's)\n"
+                      "flip_rate_live=asked %u, found %d (display frames a flip, less one: the fewest seen in 16 frames, "
+                      "by the flip status; -1 = not measured since the stage last started) in %u measures of 16 frames, "
+                      "%u of them with another rate than asked; set again at each frame %s, %u calls, last answer %#x\n"
+                      "pace_grid=%s period_ms=%.3f floor_fps=%u (0 = none: the game's frame limit is lifted) waits=%u "
+                      "(%.1f ms in all) late_kept=%u new_grids=%u started_after_pile=%u vblank_ms=%.4f (the display "
+                      "frame the grid runs on, fitted to the times of the shown flips; 0 = not measured yet: no grid) "
+                      "fits=%u not_used=%u not_clock=%u (flip status times not of the processor's clock: no fit from them)\n",
+                      live, p->mode_live < 4 ? modes[p->mode_live] : "?", p->rate_asked, (int)p->rate_found,
+                      p->rate_checked, p->rate_other, p->cfg.rate_again ? "on (rate_again=1)" : "off (rate_again=0)",
+                      p->rate_again_calls, (unsigned)p->rate_again_rc, p->cfg.pace_grid ? "on" : "off",
+                      (double)p->grid_period * to_ms, p->grid_floor_fps, p->grid_waits,
+                      (double)p->grid_wait_ticks * to_ms, p->grid_late, p->grid_anchors, p->grid_drains,
+                      (double)p->grid_vblank * to_ms, p->grid_fits, p->grid_fit_refused, p->grid_fit_breaks);
     }
     if (n > 0 && (size_t)n < sizeof text - 256) /* core/fsr3.c; its memory is motion_memory */
         n += snprintf(text + n, sizeof text - (size_t)n,
@@ -374,6 +459,13 @@ static int write_status(const char *state, int code)
         n += ng_life_status(text + n, sizeof text - (size_t)n);
     if (n > 0 && (size_t)n < sizeof text - 256) /* the core in early for the intro's logo, or not (loader/life.c) */
         n += ng_life_hold_status(text + n, sizeof text - (size_t)n, &hold_wait);
+    if (n > 0 && (size_t)n < sizeof text - 1024) { /* the game before's close, and the close fix at a start left alone */
+        n += snprintf(text + n, sizeof text - (size_t)n, "last_game_left=%s\n", last_left);
+        if (ng_life_closing()[0])
+            n += snprintf(text + n, sizeof text - (size_t)n, "last_game_closing=%s\n", ng_life_closing());
+        if (closefix_said[0])
+            n += snprintf(text + n, sizeof text - (size_t)n, "closefix_left=%s\n", closefix_said);
+    }
     if (n < 0 || (size_t)n >= sizeof text)
         return -1;
     return write_file(NG_STATUS, text, (size_t)n);
@@ -417,6 +509,8 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
         ng_text_sensors(&sensors);   /* for the stats on screen: loader/inject.c writes them into the game */
     }
     ng_extras_tick(res, &sensors, cfg); /* hitches, sensor history, report (loader/extras.c) */
+    if (calls % 120 == 2) /* about once a minute, the first a second in: status.txt weather= (read only) */
+        ng_patch_watch(now_ms(), 0, ng_inject_watch_rd);
     told_seen(res);
     /* screen.mode and by_preset stay as the launch read them: mode takes effect at the start, and a row changed since
      * must not change what status.txt says of this start */
@@ -472,7 +566,9 @@ static int starting(void)
     struct ng_cfg now;
     load_settings(&now); /* auto_launch as it is at the start; the defaults without a file */
     ng_life_quiet(!NG_SW(&now, intro));
-    went_in = ng_life_start(&now, left_why, sizeof left_why) == NG_LIFE_GO;
+    ng_life_closing_check(now_ms(), 1); /* the game before still in the system's list while this one starts */
+    left_go = ng_life_start(&now, left_why, sizeof left_why);
+    went_in = left_go == NG_LIFE_GO;
     return went_in;
 }
 
@@ -557,19 +653,24 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     memset(&lr, 0, sizeof lr);
     memset(&r, 0, sizeof r);
     flips0 = shown0 = 0, calls = captures = 0, game_fps = shown_fps = 0, waiting_shown = 0, went_in = 0;
-    left_why[0] = 0;
+    left_why[0] = 0, closefix_said[0] = 0, left_go = NG_LIFE_GO;
     ng_ui_reset(); /* the UI layer's search (loader/uiscan.c) starts afresh with each game: r.ui is cleared above */
     boot.abi = NG_ABI_VERSION;
     boot.firmware = kernel_get_fw_version() >> 16; /* 0x13000000 -> 0x1300 */
     boot.console = NG_CONSOLE_UNKNOWN;
     ng_extras_new_start(); /* the console as known until this start's launch stop (decided()) */
 
+    /* 1.0.0-beta1's first-run file had every line active: its lines at beta1's defaults go behind a # once, so NG's
+     * defaults since then reach them (loader/preset.c; status.txt settings_file=) */
+    const int migrated = ng_settings_migrate(NG_SETTINGS);
+    if (migrated)
+        ng_bb("settings.txt without a version line: %d lines at beta1's defaults put behind a # (-1 = not written)", migrated);
     skipped = load_settings(&boot.cfg);
     NG_LOG(1, &boot.cfg, "loader start, firmware %x, settings: %d lines skipped", boot.firmware, skipped);
     ng_life_quiet(!NG_SW(&boot.cfg, intro));
 
     if (skipped < 0) { /* first run: write the defaults, so the user has a file to edit */
-        int n = ng_preset_print(&boot.cfg, NULL, 0, text, sizeof text); /* every line active: no preset yet */
+        int n = ng_preset_print(&boot.cfg, NULL, 0, text, sizeof text); /* each line behind a #: all are defaults */
         if (n > 0)
             write_file(NG_SETTINGS, text, (size_t)n);
     }
@@ -610,6 +711,37 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
             ng_note(NG_NOTE_INFO, "%s", note);
     }
     ng_bb("launch ended: code %d, pid %d, hooked %d, %s", launch_code, (int)lr.pid, lr.hooked, lr.why[0] ? lr.why : "ok");
+    /* A start NG leaves as it is runs without the game's close fix, which NG writes only in its launch stop: with
+     * closefix_left=1 that one byte goes in (beta1 report 2, not proven: a switch); with 0 it is only read. Not when
+     * ps5-mvfg takes the start or runs in the game (it has its own), nor when an earlier run's launch was in this game
+     * (its patches are in), nor in a loader a newer one replaced (that one decides now) */
+    const int alone = lr.pid > 0 && !lr.already && !replaced &&
+                      ((launch_code == NG_INJ_LEFT && left_go != NG_LIFE_LEFT_MVFG) ||
+                       (launch_code == NG_INJ_TOO_LATE && !lr.hooked && !ng_life_mvfg_running()) ||
+                       launch_code == NG_INJ_NO_ROOM) &&
+                      !ng_life_replaced();
+    if (alone && !NG_SW(&boot.cfg, closefix_left)) {
+        char why[160] = "";
+        const int rc = ng_inject_closefix(&lr, 0, why, sizeof why);
+        if (rc == 0)
+            snprintf(closefix_said, sizeof closefix_said, "off: this start runs without the game's close fix: its byte holds "
+                     "the game's own value (NG left the start as it is, launch code %d); closefix_left=1 in settings.txt "
+                     "writes that one byte at such a start", launch_code);
+        else if (rc == 2)
+            snprintf(closefix_said, sizeof closefix_said, "off: NG did not write the game's close fix at this start (launch "
+                     "code %d), but it is in already (not NG's: another tool, or a game that ships with it)", launch_code);
+        else
+            snprintf(closefix_said, sizeof closefix_said, "off: NG did not write the game's close fix at this start (launch "
+                     "code %d; its state not known: %.100s); closefix_left=1 in settings.txt writes it at such a start",
+                     launch_code, why);
+    } else if (alone) {
+        char why[160] = "";
+        const int rc = ng_inject_closefix(&lr, 1, why, sizeof why);
+        snprintf(closefix_said, sizeof closefix_said, "%s%s%s", rc == 1 ? "applied: this start NG left as it is has the game's close fix"
+                                                               : rc == 2 ? "already in place at this start NG left as it is"
+                                                                         : "refused",
+                 rc == 3 ? ": " : "", rc == 3 ? why : "");
+    }
     *launch = launch_code;
     *game = lr.pid, *game_start = lr.pid_start;
     if (replaced)
@@ -675,7 +807,14 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
             told_seen(&r);
             if (early) {
                 waited = hold_wait.stage == NG_HOLD_OVER;
-                hold_wait.early = r.early_free ? NG_EARLY_IN : stop_asked ? NG_EARLY_STOPPED : NG_EARLY_ENDED;
+                /* in only once the probe really put the core in: a probe that stopped before (no room in the code
+                 * padding) is no core that ended */
+                hold_wait.early = !r.core_in      ? NG_EARLY_NOT_IN
+                                  : r.early_free ? NG_EARLY_IN
+                                  : stop_asked   ? NG_EARLY_STOPPED
+                                                 : NG_EARLY_ENDED;
+                if (!r.core_in)
+                    snprintf(hold_wait.why, sizeof hold_wait.why, "%s", r.why);
             }
             ng_bb("probe try %d ended: code %d, core in %d, hook left %d, %s", tries, code, r.core_in, r.hooked,
                   r.why[0] ? r.why : "ok");
@@ -720,6 +859,8 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     }
     say_why(launch_code, code);
 
+    /* weather=: a last reading, or the one before */
+    ng_patch_watch(now_ms(), lr.pid <= 0 || ng_inject_gone(lr.pid), ng_inject_watch_rd);
     const struct ng_shared *p = &r.shared;
     write_status(launch_code == NG_INJ_LEFT ? "left-alone"
                  : code != NG_INJ_OK        ? "stopped"
@@ -754,6 +895,8 @@ static void wait_left(pid_t pid, long long start)
         const long long now = ng_inject_proc_start(pid);
         if (now < 0 || (start >= 0 && now != start)) { /* gone, or its number is another process's now */
             ng_bb("game pid %d has left the process list after %d ms", (int)pid, i * 30);
+            snprintf(last_left, sizeof last_left, "pid %d left the system's process list %d ms after the game closed",
+                     (int)pid, i * 30);
             return;
         }
         usleep(30000);
@@ -765,6 +908,9 @@ static void wait_left(pid_t pid, long long start)
     }
     ng_bb("game pid %d still in the process list after 3 s: the loader goes on (the launch wait passes over it)",
           (int)pid);
+    snprintf(last_left, sizeof last_left, "pid %d still in the system's process list 3 s after the game closed (a zombie "
+             "or still closing): the loader went on to wait for the next start", (int)pid);
+    ng_life_closing_begin(pid, start, now_ms() - 3000); /* followed while the loader waits (loader/life.c) */
 }
 
 /* The loader stays: it is sent once, and each start of the game gets NG, until the stop file is made or a newer
@@ -802,6 +948,7 @@ int main(void)
             break;
         ng_bb("the game closed (pid %d): waiting until it has left the process list", (int)game);
         NG_LOG(1, &boot.cfg, "the game closed: waiting for the next start");
+        ng_life_closing_begin(0, -1, 0); /* this game's close: said anew */
         wait_left(game, game_start);
         if (stop_asked)
             break;

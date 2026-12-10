@@ -379,6 +379,8 @@ static void after_apply(struct ng_apply *a, uint64_t context)
     const uint32_t set = snap_set;
     if (set > 1 || !context || (context & 7) || (a->seq & 1))
         return;
+    if (!snap_take()) /* one prep for each frame of the game (core/scene.c, the setting snap_once) */
+        return;
     struct thread_cb *cb = (struct thread_cb *)(uintptr_t)(context + CONTEXT_CB);
     if (!cb->bottom || cb->bottom > cb->up || cb->up > cb->down) {
         g->snap_refused++;
@@ -716,7 +718,7 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
     /* his block (fsr3.inc fsr3_record, phase 2). B: the newest prep, A: the one before */
     const uint32_t seq = (uint32_t)(snap_used - 1 + TAG_BASE), slot = seq % SLOTS;
     const uint32_t cur = block_no++ & 1;
-    const int cut = fresh && a->cut;
+    const int cut = fresh && (a->cut || scene_trial_cut()); /* the trial scope_cut (core/scene.c), off by default */
     const int stale = !fresh && zero_run >= STALE_RUN;
     if (hdr_format() != last_format) { /* 8-bit to 10-bit or back: the history's frames are the other encoding */
         last_format = hdr_format();

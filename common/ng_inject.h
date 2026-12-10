@@ -157,7 +157,8 @@ struct ng_shared {
     volatile uint32_t real_frames;     /* added frames that were the newer game frame as it is (a menu, a camera cut) */
     volatile uint64_t motion_base, motion_phys, motion_bytes; /* C  MOTION's work memory, from the game's free direct
                                         * memory; base 0 = none. The stub gives it back with the GPU memory */
-    volatile uint32_t apply_steps[3];  /* flips of the game with 0, 1, 2 or more calls of the upscaler since the one before */
+    volatile uint32_t apply_steps[3];  /* flips of the game with 0, 1, 2 or more calls of the upscaler since the one before,
+                                        * while the stage shows, whatever the generator (core/scene.c) */
     volatile uint32_t snaps;           /* snapshots of the game's motion and depth put into its command stream */
     volatile uint32_t snap_refused;    /* ... that found no usable command buffer or no room */
     volatile uint32_t capture_done;    /* the request that was answered; the picture is plain rows of 8-bit RGBA */
@@ -171,7 +172,8 @@ struct ng_shared {
                                     *    bit 4 = the UI layer's buffer (uimask_base), bit 5 = the LSFG Guard's (guard_base) */
     volatile int32_t release_rc;   /* S  the last refusal of a give-back, 0 = none */
 
-    /* scene changes (C, core/scene.c): counted per frame of the game while MOTION runs */
+    /* scene changes (C, core/scene.c): counted per frame of the game while the stage shows (what the added frames
+     * became: while MOTION runs) */
     volatile uint32_t scene_cuts;      /* frames that start a camera cut: the game's byte, or its field of view jumped */
     volatile uint32_t scene_cuts_fov;  /* ... of those, found by the field of view alone */
     volatile uint32_t scene_stale;     /* frames without new motion: the game's upscaler rested two flips or more (a menu) */
@@ -241,6 +243,40 @@ struct ng_shared {
     volatile uint64_t flush_at, flush_bytes; /* L */
     volatile uint32_t flush_req;             /* L */
     volatile uint32_t flush_done;            /* C */
+    /* L  the game's frame step in the game (the profile's unlock_data) and its four bytes as the game ships them (1/30 s);
+     *    step_at 0 = not known. The core's time grid is never faster than the frame the game is timed for: 30 FPS while
+     *    the step holds those bytes, no floor once it is lifted (core/show.c, ps5-mvfg's game_fps_read) */
+    uint64_t step_at;
+    uint32_t step_stock;
+    /* C  the flip rate while the stage shows (core/show.c): the mode it runs (0 = not shown yet, else mode + 1), the rate
+     *    NG asks (vblanks a flip, less one), the rate the shown flips had by the flip status (-1 = not measured yet), the
+     *    frames measured and of those the frames with another rate; the calls of the setting rate_again (NG's rate set
+     *    again at each frame, as ps5-mvfg) and the system's last answer to them */
+    volatile uint32_t mode_live, rate_asked;
+    volatile int32_t rate_found;
+    volatile uint32_t rate_checked, rate_other, rate_again_calls;
+    volatile int32_t rate_again_rc;
+    /* C  ps5-mvfg's time grid (the setting pace_grid): its period and floor (FPS, 0 = none) as last used, the frames that
+     *    waited for their place and the ticks they waited, the frames that came late but kept their place, and the grids
+     *    started anew for a frame more than half a period late */
+    volatile uint64_t grid_period, grid_wait_ticks;
+    volatile uint32_t grid_floor_fps, grid_waits, grid_late, grid_anchors;
+    /* C  the grid's display frame (ticks; 0 = not measured yet: no grid) as ps5-mvfg's fit_vblank and refresh_track found
+     *    it from the times of the shown flips; the fits taken, the fits not used (off a screen's rate, off the line, or
+     *    too far from the one in use), the flip status times that were not the processor's clock (no fit from them),
+     *    and the grids that started by letting the flips piled up before them go up first */
+    volatile uint64_t grid_vblank;
+    volatile uint32_t grid_fits, grid_fit_refused, grid_fit_breaks, grid_drains;
+    /* C  the upscaler's watch (core/scene.c), at each flip of the game while the stage shows, whatever the generator:
+     *    flips whose calls carried the game's cut byte; flips whose field of view jumped by 1/32 of itself or more
+     *    against the flip before's (and of those, the ones on the game's TAA object, where the game's own test runs);
+     *    frames the trial scope_cut took as cuts. Then snapshots that found their frame of the game already had one
+     *    (snap_take), and of those, the ones refused (the setting snap_once) */
+    volatile uint32_t watch_byte_cuts, watch_fov_jumps, watch_fov_jumps_own, watch_trial_cuts;
+    volatile uint32_t snap_extra, snap_extra_refused;
+    /* C  the last such jump of the field of view: before and after (the bits of floats), when (ms from the first frame
+     *    NG showed) and its event word (common/ng_hitch.h NG_HITCH_EV_*); jump_ms 0 and jump_now 0 = none yet */
+    volatile uint32_t jump_was, jump_now, jump_ms, jump_word;
 };
 
 /* Anti-Lag's state (struct ng_shared al_state) */

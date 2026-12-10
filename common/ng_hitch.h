@@ -8,6 +8,11 @@
  * (0x9c0 .. 0x9e8), before the text
  * layer's block (0xc00), struct ng_ui (0xd00), struct ng_apply (0xe00) and the game patches' words (0xf00 .. 0xf90).
  * It starts zeroed; the core zeroes it again at its first frame.
+ *
+ * After the frames' ring, a smaller one of the upscaler's events (core/scene.c, the same rules: the entry first, then
+ * `events`): frames of the game whose flip found more than one call of the game's upscaler, the game's cut byte, a
+ * jump of the field of view, or the trial cut (the setting scope_cut). The loader writes each as a line of
+ * hitches.txt with its time, so they can be laid over a recording.
  */
 #ifndef NG_HITCH_H
 #define NG_HITCH_H
@@ -37,12 +42,32 @@ struct ng_hitch_entry {
     uint32_t word;
 };
 
+#define NG_HITCH_EVENTS 8u /* the upscaler's events: rare (a scope, a cut), a few in a row at most */
+
+/* an upscaler event's word: the flags below in the low byte, the field of view of the flip before in the rest (the bits
+ * of a float with its low 8 bits rounded off: 15 bits of its fraction, enough to read a jump); 0 = none before */
+#define NG_HITCH_EV_CALLS    3u        /* calls of the upscaler since the flip before, at most 3 */
+#define NG_HITCH_EV_CUTS_SHIFT 2       /* 2 bits: of those, calls with the game's cut byte set, at most 3 */
+#define NG_HITCH_EV_LAST_CUT (1u << 4) /* the last call's cut byte was set */
+#define NG_HITCH_EV_TRIAL    (1u << 5) /* the trial cut (scope_cut) took this frame as a camera cut */
+#define NG_HITCH_EV_OWN_TEST (1u << 6) /* the last call was on the game's TAA object: the game's own field of view test ran */
+#define NG_HITCH_EV_CUT      (1u << 7) /* this frame of the game was taken as a camera cut, by any of the tests */
+#define NG_HITCH_EV_FLAGS    0xffu
+
+struct ng_hitch_event {
+    uint32_t at_ms; /* as in struct ng_hitch_entry */
+    uint32_t fov;   /* the field of view the last call gave, the bits of a float */
+    uint32_t word;
+};
+
 struct ng_hitch {
     volatile uint32_t count;     /* C  entries written so far */
     volatile uint32_t late;      /* C  hitches so far (also those the loader did not read in time) */
     volatile uint32_t worst_us;  /* C  the longest frame so far */
     volatile uint32_t aim_us;    /* C  the frame time the mode aims at now; 0 = not known yet */
     volatile struct ng_hitch_entry e[NG_HITCH_RING];
+    volatile uint32_t events;    /* C  upscaler events written so far */
+    volatile struct ng_hitch_event ev[NG_HITCH_EVENTS];
 };
 
 _Static_assert(NG_LAUNCH_OFFSET + sizeof(struct ng_launch) <= NG_HITCH_OFFSET, "struct ng_launch runs into struct ng_hitch");

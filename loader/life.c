@@ -36,6 +36,12 @@ static struct {
     unsigned recent_n;
     long long burst[NG_NOTE_BURST]; /* when the last NG_NOTE_BURST were shown */
     unsigned burst_n;
+    struct { /* the game before, still listed after its close (ng_life_closing_*) */
+        pid_t pid;
+        long long start, closed_ms;
+        int state, said;
+        char text[200];
+    } closing;
 } L;
 
 static void path(char *out, size_t cap, const char *name)
@@ -518,9 +524,54 @@ int ng_life_hold_status(char *out, size_t cap, const struct ng_life_hold *h)
         n = snprintf(out, cap, "core_early=in %lld ms after the launch for the logo; the stop file came before frame "
                                "generation\n", h->in_ms);
         break;
+    case NG_EARLY_NOT_IN:
+        n = snprintf(out, cap, "core_early=no: the game's flip was linked %lld ms after the launch, but the core did not "
+                               "go in: %s\n", h->in_ms, h->why[0] ? h->why : "no reason given");
+        break;
     default:
         n = snprintf(out, cap, "core_early=no: no core at this start\n");
         break;
     }
     return n > 0 && (size_t)n < cap ? n : 0;
+}
+
+/* --- the game before, still in the system's list --- */
+
+void ng_life_closing_begin(pid_t pid, long long start, long long closed_ms)
+{
+    memset(&L.closing, 0, sizeof L.closing);
+    L.closing.pid = pid, L.closing.start = start, L.closing.closed_ms = closed_ms;
+}
+
+int ng_life_closing_check(long long now_ms, int at_start)
+{
+    if (L.closing.pid <= 0 || !L.os)
+        return 0;
+    const pid_t pid = L.closing.pid;
+    const int was = L.closing.state;
+    const long long now = L.os->proc_start(pid);
+    const long long secs = (now_ms - L.closing.closed_ms) / 1000;
+    if (now < 0 || (L.closing.start >= 0 && now != L.closing.start)) { /* gone at last, or its number another process's */
+        snprintf(L.closing.text, sizeof L.closing.text, "pid %d left the system's process list about %lld s after the game "
+                 "closed", (int)pid, secs);
+        ng_bb("game pid %d has left the process list, about %lld s after the game closed", (int)pid, secs);
+        L.closing.pid = 0, L.closing.state = NG_CLOSING_LEFT;
+        return 1;
+    }
+    snprintf(L.closing.text, sizeof L.closing.text, "pid %d is still closing %lld s after the game closed%s: the system may "
+             "not start the game again until it has gone", (int)pid, secs, at_start ? ", at the next start" : "");
+    L.closing.state = NG_CLOSING_STILL;
+    if (!L.closing.said && (at_start || secs >= 10)) {
+        L.closing.said = 1;
+        ng_bb("game pid %d still in the process list %lld s after the game closed%s", (int)pid, secs,
+              at_start ? ", at the next start" : "");
+        ng_note(NG_NOTE_ALWAYS, "the last game's process is still closing (%lld s after it closed). If the game does not "
+                                "start, wait, or restart the console: this is the system's state, not NG's.", secs);
+    }
+    return was != NG_CLOSING_STILL;
+}
+
+const char *ng_life_closing(void)
+{
+    return L.closing.text;
 }

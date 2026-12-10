@@ -52,3 +52,29 @@ void hitch_note(uint64_t t, uint32_t gen, uint32_t lag, uint32_t hold)
     }
     last_t = t, last_flips = flips, mem_seen = mem, waits_seen = waits, scenes_seen = scenes;
 }
+
+/* an upscaler event (core/scene.c) into its own ring after the frames' ring: when (ms from the first frame NG showed, 0
+ * before it), the field of view the last call gave, the event's word (common/ng_hitch.h NG_HITCH_EV_*). Returns the
+ * time written */
+static uint32_t events_started;
+uint32_t hitch_ms(void)
+{
+    const uint64_t now = ticks(), hz = g->tsc_hz;
+    return show_t0 && hz && now > show_t0 ? (uint32_t)((now - show_t0) * 1000u / hz) : 0;
+}
+
+uint32_t hitch_event(uint32_t fov, uint32_t word)
+{
+    struct ng_hitch *const h = (struct ng_hitch *)((uint8_t *)g + NG_HITCH_OFFSET);
+    const uint32_t at = hitch_ms();
+    if (!events_started) { /* as the frames' ring: numbers a loader left there are not this core's */
+        h->events = 0;
+        events_started = 1;
+    }
+    const uint32_t n = h->events;
+    h->ev[n % NG_HITCH_EVENTS].at_ms = at;
+    h->ev[n % NG_HITCH_EVENTS].fov = fov;
+    h->ev[n % NG_HITCH_EVENTS].word = word;
+    h->events = n + 1; /* after the entry, as in hitch_note */
+    return at;
+}

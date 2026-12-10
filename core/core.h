@@ -268,6 +268,8 @@ void counter_update(uint64_t t);
 /* hitch.c: once per shown frame of the game. t: the frame's time stamp (the text layer's graph has the same);
  * gen: GEN_*; lag: NG frames still on the GPU; hold: vblanks per flip the stage's flip rate set (show_rate: 1 or 2) */
 void hitch_note(uint64_t t, uint32_t gen, uint32_t lag, uint32_t hold);
+uint32_t hitch_event(uint32_t fov, uint32_t word); /* an upscaler event (core/scene.c); returns its time in ms */
+uint32_t hitch_ms(void);                          /* the time the hitch recorder writes now, in ms */
 
 #ifdef NG_DEBUG_BUILD
 /* capture.c */
@@ -296,8 +298,11 @@ int text_older_is_copy(uint32_t index);
 
 /* scene.c: camera cuts and frames without new motion. What the added frames of a frame of the game are */
 enum { SCENE_WARP, SCENE_REAL, SCENE_MIX };
-void scene_count(const struct ng_apply *a, uint64_t new_calls);
+void scene_flip(int showing); /* every flip core/show.c sees, first thing; showing: the stage shows NG's frames */
+void scene_start(void);       /* core/show.c: the stage starts in this flip; it is counted as one that showed */
 uint32_t scene_plan(int fresh);
+int scene_trial_cut(void); /* this frame of the game is a cut by the trial scope_cut alone */
+int snap_take(void);       /* the generators' after_apply: 1 = this call may put its snapshot (one for each frame) */
 
 /* hdr.c */
 void hdr_poll(void);

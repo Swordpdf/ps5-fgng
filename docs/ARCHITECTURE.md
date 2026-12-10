@@ -99,10 +99,17 @@ GPU:
    a time (MOTION, FSR3, LSFG; the mix when none can run). Every ring of per-frame tables has `FRAME_RING` (4)
    places: while that many of NG's frames are still on the GPU, a frame of the game is shown without NG's work
    (`ring_full` in the status), so no place is written while the GPU reads it. `core/layout.h` asserts that the GPU
-   block's regions do not overlap. Pacing holds the game's thread on the flip queue
+   block's regions do not overlap. Pacing first puts each frame of the game on ps5-mvfg's time grid (`pace_grid`, his
+   frame limit): one period of (added frames + 1) display frames after the place of the frame before, never shorter
+   than the frame the game is timed for; a frame up to half a period late keeps its place, a later one starts a new
+   grid (`status.txt` `pace_grid=`). The grid's display frame is ps5-mvfg's `fit_vblank` line, fitted to the times of
+   the flips the system showed (flip status) from the measure at the start on, with his `refresh_known` check and his
+   `refresh_track` every 20 s; until a fit is in the grid waits. Then it holds the game's thread on the flip queue
    (`queue`), at most 4 display frames a frame; a frame whose hold ran out is counted (`pace_full`), and with the trial
    switch `pair_drop` it shows the game's frame alone, ps5-mvfg's queued-pair drop. The timing is ps5-mvfg's EARLY one
-   (the added frames and the game's frame k flip at frame k's own flip); his LATE timing is not ported. In Unlocked (`mode=3`) the stage does not start: the game's own flips pass at flip rate 0, with the
+   (the added frames and the game's frame k flip at frame k's own flip); his LATE timing is not ported. NG's flip rate
+   is set when the stage starts or comes back; with `rate_again` (off until the console shows it is needed) at every
+   frame, as ps5-mvfg does, and `status.txt` `flip_rate_live=` says which rate the shown flips had. In Unlocked (`mode=3`) the stage does not start: the game's own flips pass at flip rate 0, with the
    text layer on them, and the game's rate comes back at `enabled=0` and at the stop. The upscaler's table entry (`core/applystub.c`) gives MOTION and FSR3 the game's motion and depth and
    tells NG when the world is shown.
    Anti-Lag (setting `anti_lag`, off by default as in ps5-mvfg) is ps5-mvfg's pre-input pacer v3 (`core/antilag.c`):
@@ -175,6 +182,24 @@ page-table way, which ignores page protection. Where that call cannot write (fir
 The size entry stuck at the stop: the upscaler's piece stays in the padding for the game's life. A later attach of
 the loader to the same game then usually finds no room for a second piece (the padding has few free stretches that
 large) and stops with NO_ROOM, saying so; frame generation comes back at the next game start.
+
+At the launch stop the loader plans all of NG's pieces in the code padding together (`loader/patch.c`
+ng_patch_plan_pad, `loader/place.c` ng_place_plan): the launch blob, the flip stub, the upscaler's piece and the
+menu's code, in the order they always went first, the largest first when that order does not fit, each level of what
+is kept clear (the built-in patches, this start's XML entries, the PS Patch System's) tried with all of them. Beta1's
+report 1 is why: one at a time, the launch blob took the one stretch the flip stub needed. The planned places of the
+stub and the upscaler's piece are held with `0xcc` until the core goes in, the XML entries are kept off all of them,
+and `status.txt` `padding=` lists what is in the padding, the free stretches and the plan. When nothing fits, the
+launch writes nothing (NO_ROOM: frame generation off, the game as it ships). VI-Patch's hidden settings caves are kept
+clear: those inside NG's usual launch place only where a byte of them is there (`pad_seen`, ps5-mvfg's
+cl_known_present rule), so a clean game's pieces keep their places; and when the pieces fit only over the known
+places, those are kept clear only where they hold a byte. The levels with every known place kept clear come first
+(the PS Patch System's, this start's XML entries, the built-in patches), then the same levels with the known places only
+where they are there, then none: a known place that is empty now may be written later by a tool NG does not see, over a
+live piece of NG's, while an XML entry left out of the marks is refused by NG itself. The fallbacks (the menu's code
+out, then Anti-Lag's blob) are `loader/patch.c` ng_patch_plan_launch. A probe try that ends without the core clears the
+held places again, and the next try takes the planned places while they are held or zero. The largest-first order is
+NG's own: ps5-mvfg places its pieces one at a time.
 
 Not ported: ps5-mvfg's L3+R3 effect fixes (its descriptor and memory re-point), so that effect may show tiles at a
 lower render.

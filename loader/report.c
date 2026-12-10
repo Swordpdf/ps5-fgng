@@ -9,6 +9,7 @@
  *   report.txt     as above, with the caller's lines (console, game profile, preset, hitches, heat)
  *   status.txt     settings.txt  patches.txt  hitches.txt  hitches-prev.txt  debug.txt (debug build)
  *   status-prev.txt  the status of the game before (loader/life.c), its state and why also at the head of report.txt
+ *   blackbox.txt   blackbox-prev.txt  the loader's black box (loader/blackbox.h): each start's steps, the game's close
  *   sensors.txt    the sensor samples of the last minutes, from the loader's memory
  *   timeline.txt   one line a minute of the last game (loader/timeline.c), from the loader's memory
  * No personal data: no account or user name, no user id, no IP address, no console id. ps5-mvfg's bundle has none
@@ -376,7 +377,7 @@ static int sensors_text(char *out, size_t cap, long long now)
 int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
 {
     static const char *const files[] = { "status.txt", "settings.txt", "patches.txt", "hitches.txt", "hitches-prev.txt",
-                                         "debug.txt", "status-prev.txt" };
+                                         "debug.txt", "status-prev.txt", "blackbox.txt", "blackbox-prev.txt" };
     enum { STATUS_PREV = 6 }; /* settings.txt second: settings_lines_only below; status-prev.txt: the game before */
     enum { FILES = sizeof files / sizeof files[0] };
     uint8_t *data[FILES] = { 0 };

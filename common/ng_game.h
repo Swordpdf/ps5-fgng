@@ -103,6 +103,10 @@ struct ng_game {
     uint32_t pad_lo, pad_hi;
     /* places in that padding other known mods use; kept clear even when they are empty now */
     struct ng_range pad_known[8];
+    /* places in that padding other known mods use that are kept clear only while a byte of them is there (ps5-mvfg's
+     * rule for its known pieces, cave_layout.h cl_known_present): those inside the stretch NG's launch blob has always
+     * taken on a clean game, which keeping them clear when empty would move (loader/place.c) */
+    struct ng_range pad_seen[4];
 
     /* unused, writable, zeroed bytes of the game's data for struct ng_shared, and a neighbour that must be
      * zero too (another frame generation's block lives there) */

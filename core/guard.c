@@ -142,6 +142,8 @@ static void after_apply(struct ng_apply *a, uint64_t context)
     const uint32_t set = snap_set;
     if (set > 1 || !context || (context & 7) || (a->seq & 1))
         return;
+    if (!snap_take()) /* one snapshot for each frame of the game (core/scene.c, the setting snap_once) */
+        return;
     struct thread_cb *cb = (struct thread_cb *)(uintptr_t)(context + CONTEXT_CB);
     if (!cb->bottom || cb->bottom > cb->up || cb->up > cb->down) {
         g->snap_refused++;

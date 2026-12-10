@@ -61,6 +61,12 @@ void ng_gametab_prepare(const struct ng_cfg *cfg, const char *settings_path);
  * leaves them their places */
 void ng_gametab_launch(const struct ng_game *game, const struct ng_patch_io *io, uint32_t stub_bytes, uint32_t apply_bytes);
 
+/* The launch stop plans NG's pieces in the code padding together (loader/inject.c, loader/patch.c ng_patch_plan_pad):
+ * the bytes of the rows' code it plans for (0 = no rows at this start: no table, game_menu = 0, another mod's tab), and
+ * then the place it planned (0 = none, why says so). The next ng_gametab_launch takes that place, no search of its own */
+uint32_t ng_gametab_code_bytes(const struct ng_game *game, const struct ng_patch_io *io);
+void ng_gametab_plan(uint32_t code_at, const char *why);
+
 /* the loader was sent again while the game runs: takes the rows over when an earlier run put them in */
 void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io);
 

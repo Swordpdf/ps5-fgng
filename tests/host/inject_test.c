@@ -81,11 +81,15 @@ static uint64_t next_window = 0x200000000ull, next_other = 0x7000000000ull;
 
 static uint64_t flip_log[4]; /* the buffers flipped since the test last set flip_n to 0, in order */
 static int flip_n, refuse_extra;
+static int sim_on; /* the display in time (inject_grid.h): below the display's fakes */
+static void sim_flip(uint64_t c);
 static uint64_t game_flip(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 {
     (void)a, (void)b, (void)d, (void)e, (void)f;
     if (refuse_extra && c >= 2)
         return 0; /* a system that takes one flip per frame only */
+    if (sim_on)
+        sim_flip(c);
     last_index = c;
     if (flip_n < 4)
         flip_log[flip_n] = c;
@@ -143,10 +147,56 @@ static int32_t fake_set_flip_rate(int32_t handle, int32_t rate)
     rate_calls++;
     return 0;
 }
+
+/* The display in time, for the time grid (inject_grid.h): the drawn counter is the clock (drawn_tsc, one tick a
+ * nanosecond), a vblank every sim_v ticks. Each flip goes into the system's queue when it is called; it may go up once
+ * the GPU is done with its frame (sim_g after the call) and the flip before has been up (flip rate + 1) vblanks. The
+ * game's own flips (index 0 and 1) are timed: from the call (the frame's release) to the vblank it went up */
+static uint64_t sim_v, sim_g, sim_vblank, sim_since, sim_shown, sim_shown_at;
+static struct { uint64_t ready, called; int real; } sim_q[64];
+static unsigned sim_head, sim_tail;
+static int sim_timing; /* 1 = the delays below are summed, and the vblanks the display had no flip for counted */
+static uint64_t sim_delay_sum, sim_delay_n, sim_delay_min, sim_delay_max, sim_starved;
+static int sim_clock_us; /* 1 = the flip status gives the time of the last flip in microseconds: not the processor's clock */
+static void sim_run(uint64_t now)
+{
+    while (sim_vblank + sim_v <= now) {
+        sim_vblank += sim_v;
+        sim_since++;
+        const int due = sim_since >= (uint64_t)flip_rate + 1;
+        if (due && sim_timing && (sim_head == sim_tail || sim_q[sim_head % 64].ready > sim_vblank))
+            sim_starved++; /* the flip on screen stays a vblank longer than its rate: the frame is seen twice */
+        if (sim_head != sim_tail && sim_q[sim_head % 64].ready <= sim_vblank && due) {
+            const unsigned h = sim_head++ % 64;
+            sim_shown++, sim_shown_at = sim_vblank, sim_since = 0;
+            if (sim_q[h].real && sim_timing) {
+                const uint64_t d = sim_vblank - sim_q[h].called;
+                sim_delay_sum += d, sim_delay_n++;
+                sim_delay_min = !sim_delay_min || d < sim_delay_min ? d : sim_delay_min;
+                sim_delay_max = d > sim_delay_max ? d : sim_delay_max;
+            }
+        }
+    }
+}
+static void sim_flip(uint64_t c)
+{
+    sim_run(drawn_tsc);
+    if (sim_tail - sim_head < 64) {
+        const unsigned t = sim_tail++ % 64;
+        sim_q[t].ready = drawn_tsc + sim_g, sim_q[t].called = drawn_tsc, sim_q[t].real = c < 2;
+    }
+}
+
 static int32_t fake_wait_vblank(int32_t handle)
 {
     (void)handle;
     vblank_waits++;
+    if (sim_on) { /* to the next vblank */
+        sim_run(drawn_tsc);
+        drawn_tsc = sim_vblank + sim_v;
+        sim_run(drawn_tsc);
+        return 0;
+    }
     for (const uint64_t t0 = rdtsc_now(); vblank_spin && rdtsc_now() - t0 < vblank_spin;)
         ;
     if (queue_now)
@@ -157,6 +207,12 @@ static int32_t fake_flip_status(int32_t handle, uint64_t *status)
 {
     (void)handle;
     memset(status, 0, 16 * 8);
+    if (sim_on) { /* the flips shown, the time the last went up, the flips waiting */
+        sim_run(drawn_tsc);
+        status[0] = sim_shown, status[2] = sim_clock_us ? sim_shown_at / 1000u : sim_shown_at;
+        status[6] = (uint64_t)(sim_tail - sim_head) << 32;
+        return 0;
+    }
     status[0] = game_flips;
     status[6] = (uint64_t)queue_now << 32;
     return 0;
@@ -193,6 +249,10 @@ static int usleep_calls;
 static int32_t fake_usleep(uint32_t us)
 {
     usleep_calls++;
+    if (sim_on) { /* the drawn clock: a nanosecond a tick */
+        drawn_tsc += (uint64_t)us * 1000u;
+        return 0;
+    }
     return usleep(us);
 }
 
@@ -1054,6 +1114,8 @@ static void motion_start(struct session *t, const char *stub, const char *core, 
     EXPECT(t->s->warp_frames >= 8 && t->s->copy == NG_COPY_SHOWING);
 }
 
+#include "inject_grid.h" /* ps5-mvfg's time grid and the flip rate's reading, on a display that runs in time */
+
 /* the review's findings, on the stand-in */
 static void fix_tests(struct session *t, const char *stub, const char *core, struct ng_launch *l)
 {
@@ -1670,6 +1732,7 @@ int main(int argc, char **argv)
 
         scene_tests(&t, argv[1], argv[2], &l);
         fix_tests(&t, argv[1], argv[2], &l);
+        grid_tests(&t, argv[1], argv[2], &l);
         memset(game[0], 0, BLOCK), memset(game[1], 0, BLOCK); /* black again: 8-bit to the buffer test (see above) */
 
         /* The game names its UI layer (core/ui.c, loader/uiscan.c): the render thread's words after the upscaler set user

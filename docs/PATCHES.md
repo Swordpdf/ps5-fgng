@@ -18,9 +18,13 @@ need its XML: the ones NG can carry are built in.
 
 ## The optional patches (VI-Patch)
 
-Each one is off unless a setting or a line turns it on, read at the game's start. The settings `vi_*` are rows of
-the pause menu (FGNG Settings > More Game Patches) and lines of `settings.txt`; `weather=3` is Weather fix Classic
-(Game Patches > Weather):
+Each one is off unless a setting or a line turns it on, read at the game's start, except No Vignette, No Dark Edges
+and No Motion Blur (`vi_no_vignette`, `vi_no_dark_edges`, `vi_no_motion_blur`): those three are on by default, as
+ps5-mvfg's testers ran them through VI-Patch's XML. The vignette and the dark edges are darkening fixed to the screen
+and the blur is motion the game's vectors do not describe: frame generation carries them along with the picture,
+which shows as ghosting along the screen's edges at speed. Each one is still a row and a line (`vi_no_vignette=0`
+turns the vignette back on). The settings `vi_*` are rows of the pause menu (FGNG Settings > More Game Patches) and
+lines of `settings.txt`; `weather=3` is Weather fix Classic (Game Patches > Weather):
 
 ```
 vi_no_camera_shake=1
@@ -56,7 +60,7 @@ patch_vi-no-camera-shake=1
 patch_vi-no-bloom=1
 ```
 
-`patch_<id>=0` or no line is off. While `settings.txt` has no line for the patch's setting and the setting is 0, the
+`patch_<id>=0` or no line is off, unless the patch's setting is on (the three above by default). While `settings.txt` has no line for the patch's setting and the setting is 0, the
 line `patch_<id>=1` decides, and the loader shows it in the setting's row (the first such patch of the setting, in
 the order of the table above). Once the file has a line for the setting, or the setting is not 0, the setting
 decides and `patches.txt` says the older line changes nothing. A line for a patch of NG's table changes nothing

@@ -222,7 +222,7 @@ $(BUILD)/$(1)/host/extras_test.ok: tests/host/extras_test.c $(EXTRAS_C) $(wildca
 	@mkdir -p $$(@D)/extras
 	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/extras_test.c $(EXTRAS_C) $(COMMON_C)
 	$$(@:.ok=) $$(@D)/extras
-	$(PY) -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); n = z.namelist(); assert z.testzip() is None and n == ['report.txt', 'status.txt', 'settings.txt', 'hitches.txt', 'hitches-prev.txt', 'status-prev.txt', 'sensors.txt', 'timeline.txt'], n; print('ok report.zip', len(n), 'files')" $$(@D)/extras/report.zip
+	$(PY) -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); n = z.namelist(); assert z.testzip() is None and n == ['report.txt', 'status.txt', 'settings.txt', 'hitches.txt', 'hitches-prev.txt', 'status-prev.txt', 'blackbox.txt', 'sensors.txt', 'timeline.txt'], n; print('ok report.zip', len(n), 'files')" $$(@D)/extras/report.zip
 	@touch $$@
 endef
 $(foreach f,$(FLAVOURS),$(eval $(call EXTRAS_TEST,$(f))))

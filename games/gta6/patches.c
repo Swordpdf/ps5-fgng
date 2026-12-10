@@ -337,6 +337,91 @@ static const struct ng_patch_keep print[] = {
 static const uint64_t print_sum[] = { 0x67e83ac8ec94c69full, 0x98ae345bbab3a60full, 0x28d428654a87a242ull,
                                       0xa68698685bec133full, 0x8cebdd6ee94c9d7eull };
 
+/* status.txt weather= (loader/patch.c ng_patch_watch), read only: what the weather patches work on, at the places the
+ * patches themselves use on 01.002.001 (the Story fix's cave, weather-story at 0x8f6a400, disassembled): the three
+ * guards that keep a forced weather (the flag, the hold word, the last type set: the Story fix steps aside unless 0,
+ * -1 and below 0), the previous and the next weather type, the season the game's cycle is at (its set list, the set's
+ * index and the step in that set, read as the cave's own lookup at 0x8f6a594 reads them, two pointers into the game's
+ * heap, each bounded), and with the Story fix in, its 8 bytes of state at +0xf00 of the spare data (key, tries, hold,
+ * the last season it saw) */
+#define WX_FLAG    0xd796d50u /* u8 */
+#define WX_HOLD    0xd796d68u /* s32, -1 = no hold */
+#define WX_FORCED  0xd796d4cu /* s32, the last type set; below 0 = the game's own schedule */
+#define WX_PREV    0xd796d10u /* s32 */
+#define WX_NEXT    0xd796d14u /* s32 */
+#define WX_SETS    0xd7970b8u /* u64, the season sets (24 bytes each: +8 the steps, +0x10 u16 their count) */
+#define WX_SET_N   0xd7970c0u /* u16 */
+#define WX_SET     0xd7970c8u /* u32 */
+#define WX_STEP    0xd7970ccu /* u32; a step is 40 bytes, its season the first u32 */
+#define WX_FIX     0xe7c7f00u /* the Story fix's state */
+
+static int wx_rd(const struct ng_patch_env *env, uint64_t at, void *buf, size_t n)
+{
+    return env->rd(env->pid, at, buf, n);
+}
+
+static int watch(const struct ng_patch_set *set, const struct ng_patch_env *env, const uint8_t *result, const char *gate,
+                 char *out, size_t cap)
+{
+    static const char *const ids[] = { NULL, "weather", "weather-story", "vi-weather-fix-classic" };
+    static const char *const said[] = { "not written", "applied", "already in place", "refused" };
+    const int w = NG_SW(env->cfg, weather);
+    const int i = w >= 1 && w <= 3 ? ng_patch_find(set, ids[w]) : -1;
+    const int state = i >= 0 && i < NG_PATCH_MAX && result[i] <= 3 ? result[i] : 0;
+    char setting[96];
+    if (w >= 1 && w <= 3)
+        snprintf(setting, sizeof setting, "setting %d (%s %s)", w, ids[w], said[state]);
+    else
+        snprintf(setting, sizeof setting, "setting %d (as shipped)", w);
+    if (gate)
+        return snprintf(out, cap, "weather=%s; not read (%s)", setting, gate);
+    const uint64_t b = env->base;
+    uint8_t flag = 0;
+    int32_t hold = 0, forced = 0, prev = 0, next = 0;
+    if (wx_rd(env, b + WX_FLAG, &flag, 1) || wx_rd(env, b + WX_HOLD, &hold, 4) || wx_rd(env, b + WX_FORCED, &forced, 4) ||
+        wx_rd(env, b + WX_PREV, &prev, 4) || wx_rd(env, b + WX_NEXT, &next, 4))
+        return snprintf(out, cap, "weather=%s; not read (the game's data could not be read)", setting);
+    int n = snprintf(out, cap, "weather=%s; forced type %d flag %u hold %d (%s); types %d -> %d", setting, (int)forced,
+                     flag, (int)hold, flag || hold != -1 || forced >= 0 ? "a weather is forced: the Story fix steps aside"
+                                                                         : "the game's own schedule", (int)prev, (int)next);
+    /* the season, as the cave's lookup: set < count, sets not 0, step < the set's count, then the step's first word */
+    uint64_t sets = 0, steps = 0;
+    uint32_t set_i = 0, step = 0, season = 0;
+    uint16_t set_n = 0, step_n = 0;
+    const char *season_why = NULL;
+    if (wx_rd(env, b + WX_SET, &set_i, 4) || wx_rd(env, b + WX_SET_N, &set_n, 2) || wx_rd(env, b + WX_SETS, &sets, 8) ||
+        wx_rd(env, b + WX_STEP, &step, 4))
+        season_why = "its words could not be read";
+    else if (set_i >= set_n || !sets)
+        season_why = "no season set";
+    else if (wx_rd(env, sets + 24ull * set_i + 0x10, &step_n, 2) || wx_rd(env, sets + 24ull * set_i + 8, &steps, 8))
+        season_why = "the set could not be read";
+    else if (step >= step_n || !steps)
+        season_why = "no step";
+    else if (wx_rd(env, steps + 40ull * step, &season, 4))
+        season_why = "the step could not be read";
+    if (n > 0 && (size_t)n < cap) {
+        if (season_why)
+            n += snprintf(out + n, cap - (size_t)n, "; season not read (%s)", season_why);
+        else
+            n += snprintf(out + n, cap - (size_t)n, "; season %08x (set %u of %u, step %u of %u)", season, set_i,
+                          (unsigned)set_n, step, (unsigned)step_n);
+    }
+    if (w == 2 && (state == 1 || state == 2) && n > 0 && (size_t)n < cap) {
+        uint8_t fix[8];
+        if (wx_rd(env, b + WX_FIX, fix, sizeof fix))
+            n += snprintf(out + n, cap - (size_t)n, "; Story fix state not read");
+        else {
+            uint32_t last;
+            memcpy(&last, fix + 4, 4);
+            n += snprintf(out + n, cap - (size_t)n, "; Story fix key %02x tries %u hold %u last season %08x%s", fix[0],
+                          fix[1] >> 5, (unsigned)(fix[2] | fix[3] << 8), last,
+                          !fix[0] ? " (no story key found yet, or none on this save: the game's own seasons)" : "");
+        }
+    }
+    return n > 0 && (size_t)n < cap ? n : 0;
+}
+
 const struct ng_patch_set ng_patch_set_gta6 = {
     .title_id = "PPSA38500",
     .version = "01.002.001",
@@ -363,4 +448,6 @@ const struct ng_patch_set ng_patch_set_gta6 = {
     .print = print,
     .print_sum = print_sum,
     .print_count = sizeof print / sizeof print[0],
+    .watch = watch,
+    .alone = "closefix",
 };

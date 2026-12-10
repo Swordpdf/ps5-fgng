@@ -66,6 +66,37 @@ void ng_patch_decide(const struct ng_cfg *cfg, int model, int told_base);
  * PS Patch System's file (it writes the ones switched on in its own settings after NG's launch hook) */
 void ng_patch_mark_pad(const struct ng_game *game, uint8_t *pad, uint32_t bytes);
 
+/* At the launch stop: NG's pieces (loader/place.h struct ng_place_piece, `n` of them) planned together in the padding
+ * `raw` (game->pad_lo .. pad_hi as read). Each mark level of ng_patch_mark_pad (the PS Patch System's entries, this
+ * start's XML entries, the built-in patches, then none) is tried with every piece; at each level first with every
+ * known piece of other mods kept clear, then only with those that are there. Returns the level used (3 = every mark
+ * ... 0 = none), -1 when the pieces do not fit together (every `at` 0; ng_patch_pad_room says what is in the way). Its
+ * padding= line (the used runs, named; the free stretches; NG's places) goes to status.txt and patches.txt */
+struct ng_place_piece;
+int ng_patch_plan_pad(const struct ng_game *game, const uint8_t *raw, struct ng_place_piece *p, unsigned n);
+const char *ng_patch_pad_room(void);
+
+/* The launch's plan: ng_patch_plan_pad with NG_PLACE_PIECES pieces (0 the launch blob, 1 the flip stub, 2 the
+ * upscaler's piece with Anti-Lag's blob, 3 the menu's code), and its fallbacks: with no room for all, the menu's code
+ * is left out (p[3].bytes 0, menu_why says so), then Anti-Lag's blob (p[2].bytes cut to piece_alone). Returns the
+ * level used, the planned places kept clear of the XML lines (ng_patch_keep_pad); -1 = no room even so: nothing is
+ * kept, and the launch writes nothing (ng_patch_pad_room says why) */
+int ng_patch_plan_launch(const struct ng_game *game, const uint8_t *raw, struct ng_place_piece *p, uint32_t piece_alone,
+                         char *menu_why, size_t cap);
+/* the bytes of the places kept by ng_patch_keep_pad (host tests) */
+uint32_t ng_patch_keep_bytes(void);
+
+/* The probe found no room after the launch's plan (its held places were written meanwhile): the used runs of the
+ * padding as it read it (`raw`, unmarked), named as in padding=, for status.txt padding_at_probe=. Returns that text */
+const char *ng_patch_pad_probe(const struct ng_game *game, const uint8_t *raw);
+
+/* The places planned for NG's pieces at this start: no XML line may change them (as the launch blob's). Before
+ * ng_patch_launch; ng_patch_prepare clears them */
+void ng_patch_keep_pad(const struct ng_place_piece *p, unsigned n);
+
+/* bytes of the code padding the XML entries NG applied at this start hold */
+uint32_t ng_patch_pad_xml(const struct ng_game *game);
+
 /* The game must be stopped. direct_bytes: the console's direct memory; budget_places: what NG's launch lowered;
  * stub_at, stub_bytes: NG's launch blob, which no XML line may touch */
 void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, long long direct_bytes, int budget_places,
@@ -78,6 +109,18 @@ int ng_patch_apply_def(const struct ng_patch_io *io, const struct ng_patch_def *
 
 /* the lines for status.txt; returns the length written (< cap), 0 when nothing fits */
 int ng_patch_status(char *out, size_t cap);
+
+/* The game's watch line for status.txt (common/ng_patch.h watch: weather= for GTA VI), read only, through the launch's
+ * reads; nothing when the launch did not run. ended: the game has gone, nothing is read and the last reading stays with
+ * its age. The caller asks about once a minute while the core is in */
+void ng_patch_watch(long long now_ms, int ended, int (*rd)(pid_t pid, uint64_t at, void *buf, size_t n));
+
+/* The game's patch for a start NG otherwise leaves alone (common/ng_patch.h `alone`: the close fix), by
+ * ng_patch_apply_def's rules, the game stopped. Returns 1 applied, 2 already, 3 refused (why) */
+int ng_patch_apply_alone(const struct ng_game *game, const struct ng_patch_io *io, char *why, size_t cap);
+/* The same patch's state, read only: 2 in already (not NG's at this start), 0 the game's own bytes, 3 neither or not
+ * read (why) */
+int ng_patch_state_alone(const struct ng_game *game, const struct ng_patch_io *io, char *why, size_t cap);
 
 /* the console model (NG_MODEL_*) by its direct memory, as the patches' rules see it; also for the presets */
 int ng_patch_model(long long direct_bytes);

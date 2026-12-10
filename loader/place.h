@@ -17,6 +17,27 @@
  * clear of every non-zero byte and of every known piece by NG_PLACE_MARGIN. Returns 0 if there is none. */
 uint32_t ng_place(const struct ng_game *game, const uint8_t *pad, uint32_t bytes);
 
+/* NG's pieces in the padding, planned together at the launch stop (loader/inject.c, loader/patch.c
+ * ng_patch_plan_pad): the launch blob, the flip stub, the upscaler's piece with the controller's blob, the menu's code.
+ * Each is placed as ng_place places it, clear of the others by NG_PLACE_MARGIN. First in the order given (the order the
+ * pieces were placed one at a time before: a game whose padding has room keeps the places it had), then, when one has
+ * no place that way, the largest first. known_all 0: a known piece (game->pad_known) is kept clear only while a byte of
+ * it is in `raw` (ps5-mvfg's rule for its known pieces); 1: always, as ng_place. `pad` holds the padding with the marks
+ * in (loader/patch.c), `raw` as read. Returns 1 when every piece with bytes has its place in `at` (offsets as ng_place's),
+ * 0 when not (then every `at` is 0) */
+#define NG_PLACE_PIECES 4
+struct ng_place_piece {
+    const char *name;
+    uint32_t bytes; /* 0 = not wanted */
+    uint32_t at;
+};
+int ng_place_plan(const struct ng_game *game, const uint8_t *pad, const uint8_t *raw, int known_all,
+                  struct ng_place_piece *p, unsigned n, int *largest_first);
+
+/* The free stretches of `pad` a piece could take (aligned, clear of every taken byte by NG_PLACE_MARGIN, as ng_place
+ * sees them), from the low end: up to `max` of them into at[] and bytes[]. Returns how many there are (also past max) */
+unsigned ng_place_free(const struct ng_game *game, const uint8_t *pad, uint32_t *at, uint32_t *bytes, unsigned max);
+
 /* The early path (loader/inject.c: the core goes in for the intro's logo, frame generation waits for the loader's
  * waits). The place of the upscaler's piece and the controller's blob is found when the core goes in, but their blobs
  * go in only at frame generation's release, 10 to 35 s later, while other tools may write into the game. Meanwhile

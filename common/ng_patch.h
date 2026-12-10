@@ -114,6 +114,16 @@ struct ng_patch_set {
     const struct ng_patch_keep *print;
     const uint64_t *print_sum;
     unsigned print_count;
+
+    /* Read only, for status.txt (loader/patch.c ng_patch_watch): one line "<key>=..." about the game's state the patches
+     * change, through env's reads (pid, base, rd, cfg). result[i]: patch i at this start, 0 not written, 1 applied,
+     * 2 already in place, 3 refused. gate not NULL: nothing is read, the line says why (another version, the game
+     * ended). Returns the length written, 0 when nothing. NULL = no such line */
+    int (*watch)(const struct ng_patch_set *set, const struct ng_patch_env *env, const uint8_t *result, const char *gate,
+                 char *out, size_t cap);
+    /* the patch of the table written also at a start NG otherwise leaves alone, with the switch closefix_left = 1 (the
+     * game's close fix; loader/patch.c ng_patch_apply_alone). NULL = none */
+    const char *alone;
 };
 
 extern const struct ng_patch_set *const ng_patch_sets[];

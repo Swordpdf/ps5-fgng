@@ -566,13 +566,24 @@ static void optional_patches(void)
             EXPECT(!memcmp(mem + d->line[j].at, d->line[j].was, d->line[j].bytes));
     }
 
-    /* the defaults put none of them in: no line, no patch */
+    /* the defaults put in No Vignette, No Dark Edges and No Motion Blur (by their settings) and none of the others: no
+     * line, no patch */
     ng_cfg_defaults(&cfg);
+    stock();
+    launch(&cfg, PRO, 0);
+    for (unsigned i = 0; i < set.opt_count; i++) {
+        const char *id = set.opt[i].id;
+        const int on = !strcmp(id, "vi-no-vignette") || !strcmp(id, "vi-no-dark-edges") || !strcmp(id, "vi-no-motion-blur");
+        EXPECT(ng_patch_result((int)(set.count + i), NULL) == on && holds(id, on));
+    }
+    EXPECT(!status_has("patch_vi-no-bloom") && !status_has("patch_vi-no-camera-shake") && status_has("patch_vi-no-vignette=applied"));
+    cfg.vi_no_vignette = cfg.vi_no_dark_edges = cfg.vi_no_motion_blur = 0;
     stock();
     launch(&cfg, PRO, 0);
     for (unsigned i = 0; i < set.opt_count; i++)
         EXPECT(ng_patch_result((int)(set.count + i), NULL) == 0 && holds(set.opt[i].id, 0));
     EXPECT(!status_has("patch_vi-"));
+    ng_cfg_defaults(&cfg);
 
     /* one line, one patch; No Bloom brings the timecycle line it shares with No lens flare, first */
     stock();
@@ -689,6 +700,24 @@ static void optional_patches(void)
     launch_lines(&cfg, PRO, "");
     EXPECT(result("vi-ultrawide-32-9") == 1 && result("vi-ultrawide-21-9") == 0 && result("vi-dismemberment-100") == 1 &&
            result("vi-dismemberment-25") == 0 && result("vi-no-depth-of-field") == 1);
+    /* the defaults: No Vignette, No Dark Edges and No Motion Blur on, on both consoles, each by its setting; a line 0
+     * keeps that one out, the others stay */
+    for (int m = 0; m < 2; m++) {
+        ng_cfg_defaults(&cfg);
+        stock();
+        launch_lines(&cfg, m ? BASE : PRO, "");
+        EXPECT(result("vi-no-vignette") == 1 && result("vi-no-dark-edges") == 1 && result("vi-no-motion-blur") == 1 &&
+               result("vi-no-bloom") == 0 && result("vi-no-camera-shake") == 0);
+        EXPECT(status_has("patch_vi-no-vignette=applied: setting vi_no_vignette = 1\n") &&
+               status_has("patch_vi-no-dark-edges=applied: setting vi_no_dark_edges = 1\n") &&
+               status_has("patch_vi-no-motion-blur=applied: setting vi_no_motion_blur = 1\n"));
+    }
+    ng_cfg_defaults(&cfg);
+    cfg.vi_no_vignette = 0;
+    stock();
+    launch_lines(&cfg, PRO, "vi_no_vignette=0\npatch_vi-no-vignette=1\n");
+    EXPECT(result("vi-no-vignette") == 0 && result("vi-no-dark-edges") == 1 && result("vi-no-motion-blur") == 1 &&
+           !status_has("patch_vi-no-vignette="));
     /* the setting's line wins over the older patch_<id> line: 0 there keeps the patch out, the line is logged */
     ng_cfg_defaults(&cfg);
     {
@@ -1184,6 +1213,304 @@ static void xml_apply(void)
     set.print = ng_patch_set_gta6.print, set.print_sum = ng_patch_set_gta6.print_sum, set.print_count = ng_patch_set_gta6.print_count;
 }
 
+/* NG's pieces in the code padding planned together at the launch stop (ng_patch_plan_pad). The sizes are those of
+ * beta1's tester builds (loader/inject.c): the launch blob, the flip stub, the upscaler's piece with Anti-Lag's blob
+ * (612 rounded to 640, 144, 80 after the next 64) and the menu's code (719 in 207b5bf, 841 later) */
+/* the version's check on the stand-in (it has not the game's code): one piece of it with its sum */
+static struct ng_patch_keep print_piece[1] = { { 0x700000, 64, "a test piece" } };
+static uint64_t print_sum[1];
+static void test_print(void)
+{
+    for (int i = 0; i < 64; i++)
+        mem[0x700000 + i] = (uint8_t)(i * 7);
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (int i = 0; i < 64; i++)
+        h = (h ^ mem[0x700000 + i]) * 0x100000001b3ull;
+    print_sum[0] = h;
+    set.print = print_piece, set.print_sum = print_sum, set.print_count = 1;
+}
+
+static void real_print(void)
+{
+    set.print = ng_patch_set_gta6.print, set.print_sum = ng_patch_set_gta6.print_sum, set.print_count = ng_patch_set_gta6.print_count;
+}
+
+static int plan_has(const char *text)
+{
+    ng_patch_status(status, sizeof status);
+    return strstr(status, text) != NULL;
+}
+
+static void pad_plan(void)
+{
+    const struct ng_game *g = &ng_game_gta6;
+    static uint8_t pad[0x8f6c000 - 0x8f69300];
+    struct ng_cfg cfg;
+    ng_cfg_defaults(&cfg);
+#define PIECES(menu) \
+    { { "launch blob", 1500, 0 }, { "flip stub", 1912, 0 }, { "upscaler piece", 912, 0 }, { "menu code", (menu), 0 } }
+
+    /* a clean padding: today's order fits at the strictest level, each piece where it went one at a time before */
+    ng_patch_prepare(&cfg, NULL, NULL, logf, NULL);
+    memset(pad, 0, sizeof pad);
+    {
+        struct ng_place_piece p[4] = PIECES(841);
+        EXPECT(ng_patch_plan_pad(g, pad, p, 4) == 3);
+        EXPECT(p[0].at == 0x8f69300 && p[1].at == 0x8f69900 && p[2].at == 0x8f6a640 && p[3].at == 0x8f6ac00);
+        EXPECT(plan_has("padding=in use nothing; free ") && plan_has("NG's pieces planned together: launch blob at "
+                                                                     "0x8f69300 (1500 bytes), flip stub at 0x8f69900"));
+        EXPECT(!plan_has("the largest first"));
+    }
+
+    /* beta1 report 1 (a PS5 Pro on 10.01): foreign code in the low stretch (0x8f692e0..0x8f69fe7: the newer VI-Patch
+     * file's first person, no clothing and character swap places). One at a time, the launch blob took 0x8f6ac00 and the
+     * flip stub found no 1976 bytes: "no free place of 1912 bytes" */
+    static const uint32_t ends[] = { 0x8f69fe7, 0x8f6a1c0 };
+    for (unsigned e = 0; e < 2; e++)
+        for (uint32_t menu = 719; menu <= 841; menu += 122) {
+            memset(pad, 0, sizeof pad);
+            memset(pad, 0x77, ends[e] - g->pad_lo);
+            {
+                uint8_t one[sizeof pad];
+                memcpy(one, pad, sizeof one);
+                ng_patch_mark_pad(g, one, 1500);
+                const uint32_t blob = ng_place(g, one, 1500);
+                memcpy(one, pad, sizeof one);
+                memset(one + (blob - g->pad_lo), 0xcc, 1500);
+                ng_patch_mark_pad(g, one, 1912);
+                EXPECT(blob == 0x8f6ac00 && ng_place(g, one, 1912) == 0); /* the old way: the tester's status */
+            }
+            struct ng_place_piece p[4] = PIECES(menu);
+            const int level = ng_patch_plan_pad(g, pad, p, 4);
+            /* together they fit, in the order they had (the stub after the launch blob in 0x8f6ac00's stretch): over
+             * the places of VI-Patch's settings tab, which are empty here, so the known pieces only where they are */
+            EXPECT(level == 3);
+            EXPECT(p[0].at == 0x8f6ac00 && p[1].at == 0x8f6b200 && p[2].at == 0x8f6a640 && p[3].at == 0x8f6b9c0);
+            for (unsigned a = 0; a < 4; a++) /* no two pieces closer than the margin */
+                for (unsigned b = a + 1; b < 4; b++)
+                    EXPECT(p[a].at + p[a].bytes + NG_PLACE_MARGIN <= p[b].at || p[b].at + p[b].bytes + NG_PLACE_MARGIN <= p[a].at);
+            EXPECT(plan_has("padding=in use 0x8f69300..") && plan_has("not a known piece: another tool's, or a modified game") &&
+                   plan_has("NG's pieces planned together: launch blob at 0x8f6ac00 (1500 bytes), flip stub at 0x8f6b200 "
+                            "(1912 bytes)") &&
+                   plan_has("and of the known VI-Patch places only where they are there"));
+        }
+    /* two holes, the larger one lower: one at a time the launch blob takes the lower and the stub finds no room; the
+     * largest first, both fit */
+    memset(pad, 0x77, sizeof pad);
+    memset(pad + (0x8f69800 - g->pad_lo), 0, 0x800);
+    memset(pad + (0x8f6b000 - g->pad_lo), 0, 0x680);
+    {
+        struct ng_place_piece p[4] = { { "launch blob", 1500, 0 }, { "flip stub", 1912, 0 }, { "upscaler piece", 0, 0 },
+                                       { "menu code", 0, 0 } };
+        EXPECT(ng_patch_plan_pad(g, pad, p, 4) == 3 && p[1].at == 0x8f69840 && p[0].at == 0x8f6b040);
+        EXPECT(plan_has("NG's pieces planned together, the largest first: launch blob at 0x8f6b040"));
+    }
+    /* ... with VI-Patch's settings tab there (a byte in its caves 0x8f6b880..0x8f6b992): no piece goes over them; the
+     * four fit only with the built-in patches' places left to their checks (level 0) */
+    memset(pad, 0, sizeof pad);
+    memset(pad, 0x77, 0x8f69fe7 - g->pad_lo);
+    memset(pad + (0x8f6b8d0 - g->pad_lo), 0x55, 8);
+    {
+        struct ng_place_piece p[4] = PIECES(841);
+        EXPECT(ng_patch_plan_pad(g, pad, p, 4) == 0);
+        for (unsigned a = 0; a < 4; a++)
+            EXPECT(p[a].at && (p[a].at + p[a].bytes <= 0x8f6b880 || p[a].at >= 0x8f6b992));
+        EXPECT(plan_has("a known VI-Patch place") && plan_has("clear of nothing: no room clear of the patches' places"));
+    }
+    /* a padding with room for none of it together (a 2 KiB hole): no plan with the menu, without it, nor with the
+     * upscaler's piece alone (the launch then writes nothing: frame generation off, the game as it ships); the message
+     * names the pieces and the largest free stretch, and padding= what is in the way */
+    memset(pad, 0x77, sizeof pad);
+    memset(pad + (0x8f6b000 - g->pad_lo), 0, 0x800);
+    {
+        struct ng_place_piece p[4] = PIECES(841);
+        EXPECT(ng_patch_plan_pad(g, pad, p, 4) < 0 && p[0].at == 0 && p[1].at == 0);
+        p[3].bytes = 0;
+        EXPECT(ng_patch_plan_pad(g, pad, p, 4) < 0);
+        p[2].bytes = 656; /* the upscaler's piece without Anti-Lag's blob */
+        EXPECT(ng_patch_plan_pad(g, pad, p, 4) < 0);
+        EXPECT(strstr(ng_patch_pad_room(), "no room in the game's code padding for NG's pieces (4068 bytes; largest free "
+                                           "stretch 1952; padding= names what is in it)") != NULL);
+        EXPECT(plan_has("padding=in use 0x8f69300..0x8f6b000 (") && plan_has("NG's pieces do not fit together: launch blob "
+                                                                            "1500, flip stub 1912, upscaler piece 656 bytes"));
+        EXPECT(strlen(ng_patch_pad_room()) + strlen(": the game runs as it ships") < 160);
+    }
+
+    /* the planned places are kept clear of the player's XML entries: one on the flip stub's place is refused, as one on
+     * the launch blob is */
+    {
+        char path[700], big[1024];
+        snprintf(path, sizeof path, "%s/07.xml", ngdir);
+        snprintf(big, sizeof big, "%s%s%s</Patch>\n", head, ENTRY("on the stub", LINE("bytes", "0x0936b240", "90")),
+                 ENTRY("low cave", LINE("bytes", "0x09369400", "c3c3c3c3")));
+        put_file(path, big);
+        cfg.xml_patches = 1;
+        stock();
+        test_print();
+        ng_patch_prepare(&cfg, ngdir, NULL, logf, NULL);
+        const struct ng_place_piece p[4] = { { "launch blob", 1500, 0x8f6ac00 }, { "flip stub", 1912, 0x8f6b200 },
+                                             { "upscaler piece", 912, 0x8f6a640 }, { "menu code", 841, 0x8f6b9c0 } };
+        ng_patch_keep_pad(p, 4);
+        ng_patch_launch(g, &io, PRO, 0, p[0].at, p[0].bytes);
+        const char *w = "";
+        EXPECT(xml_state("on the stub", &w) == 5 && strstr(w, "the place planned for NG's flip stub") && mem[0x8f6b240] == 0);
+        /* NG's own XML writes in the padding are counted: the probe's message names them, not "other mods" */
+        EXPECT(xml_state("low cave", &w) == 3 && mem[0x8f69400] == 0xc3 && ng_patch_pad_xml(g) == 4);
+        unlink(path);
+        cfg.xml_patches = 0;
+        real_print();
+    }
+
+    /* the order of the levels: every known place of other mods kept clear at each mark level before any is kept only
+     * where it is there. A hole at 0x8f6b000 with a player's XML entry at 0x8f6b400: the stub fits clear of the known
+     * places once the XML entry is left to NG's own refusal (level 1), not over VI-Patch's empty tab caves */
+    {
+        char path[700], big[512];
+        snprintf(path, sizeof path, "%s/08.xml", ngdir);
+        snprintf(big, sizeof big, "%s%s</Patch>\n", head, ENTRY("in the hole", LINE("bytes", "0x0936b400", "c3")));
+        put_file(path, big);
+        cfg.xml_patches = 1;
+        ng_patch_prepare(&cfg, ngdir, NULL, logf, NULL);
+        memset(pad, 0x77, sizeof pad);
+        memset(pad + (0x8f6b000 - g->pad_lo), 0, 0x1000);
+        struct ng_place_piece p[4] = { { "launch blob", 0, 0 }, { "flip stub", 1912, 0 }, { "upscaler piece", 0, 0 },
+                                       { "menu code", 0, 0 } };
+        EXPECT(ng_patch_plan_pad(g, pad, p, 4) == 1 && p[1].at == 0x8f6b040);
+        EXPECT(plan_has("; clear of the built-in patches\n"));
+        unlink(path);
+        cfg.xml_patches = 0;
+        ng_patch_prepare(&cfg, NULL, NULL, logf, NULL);
+    }
+
+    /* the launch's plan with its fallbacks (ng_patch_plan_launch): holes for the stub (0x8f69800), the launch blob
+     * (0x8f6a600) and the upscaler's piece (0x8f6b000), none left for the menu's code */
+    {
+        char why[200];
+        const struct ng_place_piece all[4] = PIECES(841);
+        struct ng_place_piece p[4];
+        /* a clean padding: all four, nothing left out */
+        memset(pad, 0, sizeof pad);
+        memcpy(p, all, sizeof p);
+        EXPECT(ng_patch_plan_launch(g, pad, p, 656, why, sizeof why) == 3 && p[3].bytes == 841 && p[2].bytes == 912 &&
+               !why[0] && ng_patch_keep_bytes() == 1500 + 1912 + 912 + 841);
+        /* the menu's code left out, the rest as asked */
+        memset(pad, 0x77, sizeof pad);
+        memset(pad + (0x8f69800 - g->pad_lo), 0, 0x800);
+        memset(pad + (0x8f6a600 - g->pad_lo), 0, 0x800);
+        memset(pad + (0x8f6b000 - g->pad_lo), 0, 0x400);
+        memcpy(p, all, sizeof p);
+        EXPECT(ng_patch_plan_launch(g, pad, p, 656, why, sizeof why) >= 0 && p[3].bytes == 0 && p[2].bytes == 912 &&
+               p[0].at && p[1].at && p[2].at && strstr(why, "no room for its 841 bytes of code") &&
+               ng_patch_keep_bytes() == 1500 + 1912 + 912);
+        /* then Anti-Lag's blob: the upscaler's piece alone */
+        memset(pad + (0x8f6b000 - g->pad_lo), 0x77, 0x400);
+        memset(pad + (0x8f6b000 - g->pad_lo), 0, 0x300);
+        memcpy(p, all, sizeof p);
+        EXPECT(ng_patch_plan_launch(g, pad, p, 656, why, sizeof why) >= 0 && p[3].bytes == 0 && p[2].bytes == 656 &&
+               p[2].at == 0x8f6b040 && ng_patch_keep_bytes() == 1500 + 1912 + 656);
+        /* the padding as the probe finds it later: NG's planned places named as NG's */
+        memcpy(pad + (p[1].at - g->pad_lo), "\xcc\xcc\xcc\xcc", 4);
+        EXPECT(strstr(ng_patch_pad_probe(g, pad), "the place planned for NG's flip stub") != NULL &&
+               plan_has("padding_at_probe=in use "));
+        /* no room even so: -1, nothing kept (the launch writes nothing: frame generation off, the game as it ships) */
+        memset(pad, 0x77, sizeof pad);
+        memset(pad + (0x8f6b000 - g->pad_lo), 0, 0x800);
+        memcpy(p, all, sizeof p);
+        EXPECT(ng_patch_keep_bytes() != 0);
+        EXPECT(ng_patch_plan_launch(g, pad, p, 656, why, sizeof why) == -1 && ng_patch_keep_bytes() == 0 &&
+               p[3].bytes == 0 && p[2].bytes == 656 && !p[0].at && !p[1].at);
+        EXPECT(strstr(ng_patch_pad_room(), "no room in the game's code padding for NG's pieces (4068 bytes") != NULL);
+    }
+#undef PIECES
+}
+
+/* the close fix at a start NG leaves alone (common/ng_patch.h alone): read only, then written by its own check */
+static void alone_patch(void)
+{
+    const struct ng_patch_def *d = def_of(idx("closefix"));
+    char why[160] = "";
+    stock();
+    EXPECT(ng_patch_state_alone(&ng_game_gta6, &io, why, sizeof why) == 0 && holds("closefix", 0));
+    EXPECT(ng_patch_apply_alone(&ng_game_gta6, &io, why, sizeof why) == 1 && holds("closefix", 1));
+    EXPECT(ng_patch_state_alone(&ng_game_gta6, &io, why, sizeof why) == 2);
+    EXPECT(ng_patch_apply_alone(&ng_game_gta6, &io, why, sizeof why) == 2);
+    mem[d->line[0].at] = (uint8_t)(d->line[0].was[0] ^ d->line[0].now[0] ^ 0x5a); /* neither byte */
+    const unsigned w = writes;
+    EXPECT(ng_patch_state_alone(&ng_game_gta6, &io, why, sizeof why) == 3 && strstr(why, "neither the game's byte"));
+    EXPECT(ng_patch_apply_alone(&ng_game_gta6, &io, why, sizeof why) == 3 && writes == w);
+    stock();
+}
+
+/* the watch's own reader (loader/inject.c ng_inject_watch_rd: its own counts, no black box line) */
+static unsigned watch_reads;
+static int watch_rd(pid_t pid, uint64_t at, void *buf, size_t n)
+{
+    watch_reads++;
+    return rd(pid, at, buf, n);
+}
+
+/* the read-only weather line (common/ng_patch.h watch): the game's weather words, the season through two pointers,
+ * the Story fix's state; not read on another version's code, the last reading kept when the game has ended */
+static void weather_watch(void)
+{
+    struct ng_cfg cfg;
+    ng_cfg_defaults(&cfg);
+    cfg.weather = 2;
+    stock();
+    test_print();
+    launch(&cfg, PRO, 0);
+    EXPECT(result("weather-story") == 1);
+    const int32_t minus1 = -1, prev = 12, next = 31;
+    memcpy(mem + 0xd796d68, &minus1, 4);
+    memcpy(mem + 0xd796d4c, &minus1, 4);
+    memcpy(mem + 0xd796d10, &prev, 4);
+    memcpy(mem + 0xd796d14, &next, 4);
+    /* the season: sets at 0x9000000 (in the stand-in's image), set 1 of 3, step 2 of 4 at 0x9100000 */
+    const uint64_t sets = GAME_BASE + 0x9000000, steps = GAME_BASE + 0x9100000;
+    const uint32_t set_i = 1, step = 2, season = 0xd74c17e3;
+    const uint16_t set_n = 3, step_n = 4;
+    memcpy(mem + 0xd7970b8, &sets, 8);
+    memcpy(mem + 0xd7970c0, &set_n, 2);
+    memcpy(mem + 0xd7970c8, &set_i, 4);
+    memcpy(mem + 0xd7970cc, &step, 4);
+    memcpy(mem + 0x9000000 + 24 + 8, &steps, 8);
+    memcpy(mem + 0x9000000 + 24 + 0x10, &step_n, 2);
+    memcpy(mem + 0x9100000 + 80, &season, 4);
+    static const uint8_t fix[8] = { 0xe3, 0x20, 0x00, 0x02, 0xe3, 0x17, 0x4c, 0xd7 };
+    memcpy(mem + 0xe7c7f00, fix, 8);
+    watch_reads = 0;
+    ng_patch_watch(60000, 0, watch_rd); /* the reads through the reader given, the version check's too */
+    EXPECT(watch_reads >= 4);
+    EXPECT(status_has("weather=setting 2 (weather-story applied); forced type -1 flag 0 hold -1 (the game's own schedule); "
+                      "types 12 -> 31; season d74c17e3 (set 1 of 3, step 2 of 4); Story fix key e3 tries 1 hold 512 last "
+                      "season d74c17e3"));
+    /* a weather forced (a mission): said so */
+    const int32_t rain = 4;
+    memcpy(mem + 0xd796d4c, &rain, 4);
+    ng_patch_watch(120000, 0, NULL);
+    EXPECT(status_has("forced type 4 flag 0 hold -1 (a weather is forced: the Story fix steps aside)"));
+    /* the step out of its set's range: no read past it */
+    const uint32_t far = 9;
+    memcpy(mem + 0xd7970cc, &far, 4);
+    ng_patch_watch(130000, 0, NULL);
+    EXPECT(status_has("season not read (no step)"));
+    /* the game ended: the last reading stays, with its age */
+    ng_patch_watch(190000, 1, NULL);
+    EXPECT(status_has("season not read (no step); Story fix key e3 tries 1 hold 512 last season d74c17e3 (read 60 s before "
+                      "the game ended)"));
+    /* another version's code: nothing is read, the line says why */
+    print_sum[0] ^= 1;
+    cfg.weather = 0;
+    launch(&cfg, PRO, 0);
+    ng_patch_watch(1000, 0, NULL);
+    EXPECT(status_has("weather=setting 0 (as shipped); not read (the game's code is not 01.002.001's (a test piece differs))"));
+    real_print();
+    /* a start whose launch did not run: no line */
+    ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
+    ng_patch_watch(1000, 0, NULL);
+    EXPECT(!status_has("weather="));
+}
+
 /* ps5-mvfg's limits: 16 files, 1 MiB each, 64 entries */
 static void xml_limits(void)
 {
@@ -1288,6 +1615,9 @@ int main(int argc, char **argv)
     optional_patches();
     xml_reader();
     xml_apply();
+    pad_plan();
+    weather_watch();
+    alone_patch();
     xml_limits();
     xml_names();
     ng_patch_reset();

@@ -92,7 +92,10 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   `hitches.txt` with what NG was doing then (generator, frames on the GPU, a held queue, a scene change, memory
   taken anew). `status.txt` (`hitches=`) sums them up: count, worst, 1 % low of the last minute, lowest FPS over one
   second. The core's part costs a few divisions per frame and no system call; it shares its frame time stamp with
-  the text layer's graph.
+  the text layer's graph. `hitches.txt` also has an `upscaler` line, with its time, for each frame of the game whose
+  flip found more than one call of the game's upscaler, a camera cut, or a jump of its field of view of 1/8 or more
+  (with the value before and after), within a share of the file of their own (64 KiB); `status.txt`
+  (`upscaler_watch=`, `upscaler_last_jump=`, `snapshots_per_frame=`) counts them.
 - **Report bundle**: the file `/data/ps5-fg-ng/report` (an empty file or folder, removed after) or `report=1` (set
   back to 0) writes `/data/ps5-fg-ng/report.zip`, the one file a tester sends back: a summary (versions, console
   model, game version, settings not at their default, patch files by name and size, the state of this game and of
@@ -219,8 +222,8 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 
 | File | What |
 |---|---|
-| `settings.txt` | the settings, `name=value` per line (`docs/SWITCHES.md`). Written with every line at the first run; edited by you and by the pause-menu rows. Read twice a second while a game runs |
-| `status.txt` | what NG found and does, written every 2 s: versions, game, state, memory, generators, HDR, patches, the pause-menu tab, sensors, `preset=`, `hitches=`, `heat=`, `report=`, each XML entry (`xml_<id>=` with its state, its name and its file), the reads and writes into the game (`game_writes=`, `game_access=`), the loader (`loader=`, `loader_start=`, `next_start=`, `debugger=`, `notifications=`) |
+| `settings.txt` | the settings, `name=value` per line (`docs/SWITCHES.md`). Written at the first run with each line at its default behind a `#` (so a later default reaches it) and a version line; a file of 1.0.0-beta1 (every line active) is brought to that form once (`settings_file=` in `status.txt`); edited by you and by the pause-menu rows. Read twice a second while a game runs |
+| `status.txt` | what NG found and does, written every 2 s: versions, game, state, memory, generators, HDR, patches, the pause-menu tab, sensors, `preset=`, `settings_file=`, `hitches=`, `heat=`, `report=`, each XML entry (`xml_<id>=` with its state, its name and its file), the reads and writes into the game (`game_writes=`, `game_access=`), the loader (`loader=`, `loader_start=`, `next_start=`, `debugger=`, `notifications=`) |
 | `status-prev.txt` | `status.txt` of the game before (a status of no game, or of a start left alone, is not kept) |
 | `patches.txt` | each game patch and XML entry: applied, already in place, or refused and why |
 | `patches/*.xml` | your own XML patches (`xml_patches=1`; one entry on or off: `xml_<id>=` in `settings.txt`). VI-Patch's patches are built in: the settings `vi_*` (rows of the pause menu) or the older `patch_<id>=1` lines in `settings.txt` (`docs/PATCHES.md`) |

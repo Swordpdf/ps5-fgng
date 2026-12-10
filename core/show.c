@@ -183,6 +183,7 @@ void copy_setup(struct ng_shared *s)
     }
     tables_refresh();
     antilag_start();
+    s->rate_found = -1; /* not measured yet (rate_look) */
     s->copy = NG_COPY_NONE;
     s->copy_detail = 0;
 }
@@ -446,6 +447,224 @@ static int gen_emit(struct cb_head *cb, uint32_t gen)
     return gen == GEN_MOTION ? motion_emit(cb) : gen == GEN_FSR3 ? fsr3_emit(cb) : gen == GEN_LSFG ? lsfg_emit(cb) : 0;
 }
 
+/* --- ps5-mvfg's time grid: his frame limit at the flip (m3b3/loop_label_inline.inc flip_hook, period_for) ---
+ * Each frame of the game may go one period after the place the frame before had on the grid: (added + 1) display
+ * frames, each flip held show_hold of them, so with time to spare the game's frame goes out when the flips before it are
+ * about shown, not when the flip queue is full. Never shorter than the frame the game is timed for (his game_vblanks):
+ * 30 FPS while the game's frame step is the one it ships with, no floor once NG lifted it (the game then measures its
+ * own frame time). A frame that comes late keeps its place on the grid while it is less than half a period late (his
+ * build 13: the average stays the mode's while the game has time to spare); a later one starts a new grid. The hold on
+ * the flip queue below stays as it is, behind the grid, so a game the GPU holds back is never held more than before.
+ * The period is the display frame as the fit below measured it, not a rate the screen is known to run at: a grid 0.1 %
+ * slower than the display lets the flip queue run empty every few seconds (a frame shown twice), one 0.1 % faster
+ * fills it back up to the hold's limit */
+static uint64_t grid_last; /* the place on the grid of the last frame of the game; 0 = none: a new grid */
+
+/* ps5-mvfg's refresh_known: a screen refreshes at one of a few rates, and a reading more than 1.5 % from all of them is
+ * not believed. Here the nearest of them in millihertz; 0 = none is near enough */
+static uint64_t refresh_known(uint64_t vblank)
+{
+    static const uint32_t known[] = { 59940, 60000, 119880, 120000, 50000, 100000 };
+    const uint64_t mhz = vblank ? g->tsc_hz * 1000u / vblank : 0;
+    uint64_t best = 0, best_off = 0;
+    for (uint32_t i = 0; i < sizeof known / sizeof known[0]; i++) {
+        const uint64_t off = mhz > known[i] ? mhz - known[i] : known[i] - mhz;
+        if (off * 1000u < known[i] * 15u && (!best || off < best_off))
+            best = known[i], best_off = off;
+    }
+    return best;
+}
+
+/* The display frame for the grid: ps5-mvfg's fit_vblank (a least-squares line through vblank times, each numbered by
+ * its vblank: the gap before it counted in display frames, rounded; a second pass counts again in the first pass's
+ * answer), his refresh_known on the first answer and his refresh_track after it (every 20 s; a reading more than 1 %
+ * from the one in use, or more than 0.2 % from the screen's known rate, is not used; a good one moves it a quarter of
+ * the way). Where he waits for 240 vblanks on a thread of his own, NG has only the game's flip thread, which must not
+ * wait that long: its times are those of the flips the system showed, from the flip status read at the game's frames
+ * (count [0], the time the last flip went up [2]) from the measure at the start on, so the first fit is in when the
+ * stage starts. A flip goes up at a vblank, so these times lie on the display's frames without a wake-up's delay, and
+ * FIT_N of them (two or more display frames apart) fix the frame far closer than his 240 waits: a set with a time more
+ * than 1/32 of a display frame off the line is no display's and is not used, nor is a time that is not the processor's
+ * clock (later than now, or more than a second old). His first pass counts in the shortest gap, one vblank between his
+ * waits; NG's gaps are a flip of the game's or more, so it counts in the display frame measured at the start
+ * (frame_time_measure); a set waits for that. The grid waits for the first fit: until then, and with no fit at all, the
+ * hold on the flip queue alone, as before */
+#define FIT_N 48u
+static uint64_t fit_t[FIT_N + 1];
+static uint32_t fit_n;              /* times in fit_t after fit_t[0]; fit_t[0] 0 = none yet */
+static uint64_t fit_count, fit_next; /* the flip count of the last time taken; when the next fit may start (ticks) */
+static uint64_t grid_vblank;        /* the display frame the fit found; 0 = no fit yet: no grid */
+
+/* the line's slope through fit_t[0..n] in display frames of `unit`, rounded to a tick; *off = the farthest time from it */
+static uint64_t fit_slope(uint32_t n, uint64_t unit, uint64_t *off)
+{
+    __int128 sx = 0, sy = 0, sxx = 0, sxy = 0;
+    uint64_t x = 0;
+    for (uint32_t i = 1; i <= n; i++) {
+        x += (fit_t[i] - fit_t[i - 1] + unit / 2) / unit;
+        const uint64_t y = fit_t[i] - fit_t[0];
+        sx += x, sy += y, sxx += (__int128)x * x, sxy += (__int128)x * y;
+    }
+    const __int128 den = (__int128)n * sxx - sx * sx, num = (__int128)n * sxy - sx * sy;
+    if (den <= 0 || num <= 0 || den > (__int128)INT64_MAX || num > (__int128)INT64_MAX)
+        return 0;
+    const uint64_t slope = ((uint64_t)num + (uint64_t)den / 2) / (uint64_t)den;
+    const int64_t at0 = ((int64_t)sy - (int64_t)slope * (int64_t)sx) / (int64_t)n; /* the line at x = 0 */
+    uint64_t far = 0;
+    x = 0;
+    for (uint32_t i = 1; i <= n; i++) {
+        x += (fit_t[i] - fit_t[i - 1] + unit / 2) / unit;
+        const int64_t d = (int64_t)(fit_t[i] - fit_t[0]) - at0 - (int64_t)(slope * x);
+        const uint64_t a = (uint64_t)(d < 0 ? -d : d);
+        far = a > far ? a : far;
+    }
+    *off = far;
+    return slope;
+}
+
+/* the flip status as read at a frame of the game, just before `now`: one more time for the fit, and a fit when FIT_N are
+ * in and the display frame is measured */
+static void grid_measure(uint64_t now)
+{
+    const uint64_t count = g->flip_status[0], at = g->flip_status[2], unit = grid_vblank ? grid_vblank : g->vblank_ticks;
+    if (g->flip_status_rc != 0 || count == fit_count || now < fit_next)
+        return;
+    fit_count = count;
+    if (at > now || now - at > g->tsc_hz) { /* not a time of the processor's clock */
+        fit_n = 0, fit_t[0] = 0, g->grid_fit_breaks++;
+        return;
+    }
+    if (!fit_t[0]) {
+        fit_t[0] = at;
+        return;
+    }
+    /* no flip of a screen under 2.5 ms (his floor); after a gap of more than 16 display frames (a quarter of a second
+     * before the display is measured: a pause, a hitch) the set starts again */
+    const uint64_t last = fit_t[fit_n], most = unit ? unit * 16 : g->tsc_hz / 4;
+    if (at <= last || at - last < g->tsc_hz / 400 || at - last > most) {
+        fit_n = 0, fit_t[0] = at;
+        return;
+    }
+    if (fit_n == FIT_N) /* full while the display frame is not measured yet: the oldest goes */
+        for (uint32_t i = 0; i < FIT_N; i++)
+            fit_t[i] = fit_t[i + 1];
+    else
+        fit_n++;
+    fit_t[fit_n] = at;
+    if (fit_n < FIT_N || !unit)
+        return;
+    uint64_t off = 0, off2 = 0;
+    const uint64_t p1 = fit_slope(FIT_N, unit, &off), p2 = p1 > unit / 2 ? fit_slope(FIT_N, p1, &off2) : 0;
+    fit_n = 0, fit_t[0] = 0, fit_count = 0;
+    const uint64_t known = refresh_known(p2), mhz = p2 ? g->tsc_hz * 1000u / p2 : 0;
+    if (!p2 || off2 > p2 / 32 || !known) {
+        g->grid_fit_refused++;
+        return;
+    }
+    if (grid_vblank) {
+        const uint64_t cur = grid_vblank, khz = refresh_known(cur);
+        if (p2 > cur + cur / 100 || p2 + cur / 100 < cur || (khz && (mhz * 1000u < khz * 998u || mhz * 1000u > khz * 1002u))) {
+            g->grid_fit_refused++;
+            fit_next = now + g->tsc_hz * 20u;
+            return;
+        }
+        grid_vblank = (cur * 3 + p2) / 4; /* a quarter of the way: steady against one noisy reading */
+    } else {
+        grid_vblank = p2;
+    }
+    g->grid_vblank = grid_vblank;
+    g->grid_fits++;
+    fit_next = now + g->tsc_hz * 20u;
+}
+
+/* the grid's period in ticks for `flips` flips of a frame (its added frames and the game's own) */
+static uint64_t grid_period(uint32_t flips)
+{
+    const uint64_t mhz = g->tsc_hz * 1000u / grid_vblank;
+    /* the frame the game is timed for (his game_fps_read): its frame step as the game ships it is 1/30 s */
+    const uint32_t fps = g->step_at && *(const volatile uint32_t *)(uintptr_t)g->step_at == g->step_stock ? 30u : 0u;
+    /* his game_vblanks: the display frames one frame of the game needs, with a 2 % margin (40 FPS at 119.88 Hz: 3) */
+    const uint64_t need = fps && mhz > 20u * fps ? (mhz / fps - 20u + 999u) / 1000u : 0;
+    uint64_t vblanks = (uint64_t)flips * show_hold;
+    if (need > vblanks)
+        vblanks = need;
+    g->grid_floor_fps = fps;
+    g->grid_period = grid_vblank * vblanks;
+    return g->grid_period;
+}
+
+/* the wait until `due` (his wait: a sleep while more than 1.5 ms is left, less 1 ms, then the processor's pause) */
+static void grid_wait(uint64_t now, uint64_t due)
+{
+    for (uint64_t t = now; t < due; t = ticks()) {
+        const uint64_t left_us = (due - t) * 1000000u / g->tsc_hz;
+        if (left_us > 1500 && g->fn_usleep)
+            ((usleep_fn)g->fn_usleep)((uint32_t)(left_us - 1000));
+        else
+            __asm__ volatile("pause");
+    }
+    g->grid_wait_ticks += ticks() - now;
+}
+
+/* the frame of the game waits for its place on the grid. A grid that starts (the stage's first frame, or the first
+ * after the fit, while the hold on the flip queue alone may have let flips pile up to its limit) begins once the flips
+ * waiting over those the game itself kept waiting before frame generation (queue_base) have gone up: a grid of the
+ * display's own frame keeps the flip queue as long as it was when the grid started, so a pile from before would stay */
+static void grid_hold(uint64_t handle, uint64_t period)
+{
+    const uint64_t now = ticks();
+    if (!grid_last) {
+        const uint32_t waiting = flip_status(handle);
+        grid_last = now;
+        if (waiting > g->queue_base) {
+            grid_last = now + (uint64_t)(waiting - g->queue_base) * show_hold * grid_vblank;
+            grid_wait(now, grid_last);
+            g->grid_drains++;
+        }
+        return;
+    }
+    const uint64_t due = grid_last + period;
+    if (now < due) {
+        grid_wait(now, due);
+        g->grid_waits++;
+        grid_last = due;
+    } else if (now - due < period / 2) {
+        grid_last = due; /* late, but less than half a period: its place stays, the next frame may come sooner */
+        g->grid_late++;
+    } else {
+        grid_last = now;
+        g->grid_anchors++;
+    }
+}
+
+/* The flip rate the shown flips had, from the flip status at each frame's release: the flips shown since the release
+ * before and the time from the last of those then to the last now. No flip goes up sooner after the one before than the
+ * rate lets, and a flip that waited for the GPU or for the game goes up later, so the fewest display frames a flip over
+ * LOOK_FRAMES frames is the rate's (+ 1): one frame whose flips went up back to back is enough. A rate other than NG's is
+ * one the game (or the system) set: rate_again puts NG's back at the next frame. A stage that starts or comes back
+ * starts a new measure, and rate_found is -1 again until it has one */
+#define LOOK_FRAMES 16u
+static uint64_t look_count, look_at, look_min;
+static uint32_t look_n, look_new;
+static void rate_look(void)
+{
+    const uint64_t count = g->flip_status[0], at = g->flip_status[2], v = g->vblank_ticks;
+    if (look_new)
+        g->rate_found = -1, look_new = 0;
+    if (look_count && v && count > look_count && at > look_at) {
+        const uint64_t held = ((at - look_at) / (count - look_count) + v / 2) / v; /* display frames each */
+        look_min = !look_min || held < look_min ? held : look_min;
+        if (++look_n == LOOK_FRAMES) {
+            const int32_t found = look_min < 2 ? 0 : (int32_t)look_min - 1;
+            g->rate_found = found;
+            g->rate_checked++;
+            g->rate_other += found != (int32_t)show_hold - 1;
+            look_n = 0, look_min = 0;
+        }
+    }
+    look_count = g->flip_status_rc == 0 ? count : 0, look_at = at;
+}
+
 void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, uint64_t f, uint32_t now)
 {
     struct cb_head *const cb = (struct cb_head *)(uintptr_t)a;
@@ -456,6 +675,11 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     if (g->cfg_set)
         copy(&cfg, (const void *)&g->cfg, sizeof cfg); /* the loader may have written new settings */
     antilag_status();
+    /* the game's upscaler calls of this frame, the cut byte, the field of view: counted at every flip while the stage
+     * shows, before anything below can leave the flip out, whatever the generator (core/scene.c) */
+    scene_flip(g->copy == NG_COPY_SHOWING && !unlocked);
+    if (g->copy != NG_COPY_SHOWING) /* a stage that starts or comes back starts a new grid and a new measure of the rate */
+        grid_last = 0, look_count = 0, look_n = 0, look_min = 0, look_new = 1;
 
     if (g->copy == NG_COPY_NONE) {
         copy_test_send(cb, words, now);
@@ -493,6 +717,7 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         if (held)
             text_side(cb, (uint32_t)index, ours, now); /* a logo still up stays through the measure */
         frame_time_measure(handle, now, ours);
+        grid_measure(ticks()); /* the times of the game's own flips, for the grid's first fit */
         return;
     }
     if (unlocked) {
@@ -503,6 +728,7 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     if (g->copy == NG_COPY_PAUSED && ours) {
         flip_status(handle); /* the loader's rates come from it */
         hdr_watch();         /* paused for HDR (core/hdr.c): until the game's buffers and NG's registration agree */
+        grid_measure(ticks());
     }
     if (g->copy == NG_COPY_PAUSED && ours && NG_SW(&cfg, enabled) && !g->stop && !hdr_paused() &&
         ((rate_fn)g->fn_set_flip_rate)((int32_t)handle, show_rate(handle)) == 0) {
@@ -510,6 +736,7 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         copy_progress_at = now;
         g->gpu_busy = 1;
         g->copy = NG_COPY_SHOWING;
+        scene_start(); /* this flip's calls: counted as a flip that showed (scene_flip above saw it paused) */
     }
     if (g->copy != NG_COPY_SHOWING) {
         text_side(cb, (uint32_t)index, ours, now); /* the text layer stays on the game's frames (core/text.c) */
@@ -582,6 +809,25 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         g->ring_full++;
         return;
     }
+    /* NG's buffers take turns. With four of them and 120 Hz output, the mode "40 to 120" adds two frames to each
+     * of the game's; anything else adds one. A buffer comes round again after two frames of the game at the
+     * earliest, so it is not written while it is on screen */
+    const uint32_t have = ng_launch_shown_count(launch->display_want, launch->blocks);
+    /* 120 Hz by what was measured (a display frame under 10 ms), not by the answer to NG's request: the output may
+     * have been 120 Hz before */
+    const int fast = g->tsc_hz && g->vblank_ticks && g->vblank_ticks * 100 < g->tsc_hz;
+    const uint32_t added = show_mode == 1 && have >= 4 && fast ? 2 : 1;
+    g->mode_live = show_mode + 1, g->rate_asked = show_hold - 1;
+    if (NG_SW(&cfg, rate_again)) { /* ps5-mvfg: every frame while his loop runs, the game's own rate a frame at most */
+        g->rate_again_rc = ((rate_fn)g->fn_set_flip_rate)((int32_t)handle, (int32_t)show_hold - 1);
+        g->rate_again_calls++;
+    }
+    /* the time grid first (ps5-mvfg's order: his frame limit, then the display's back-pressure); its period from the
+     * frames this stage added to the frame before (the mix adds one where MOTION adds two) */
+    if (NG_SW(&cfg, pace_grid) && g->tsc_hz && grid_vblank)
+        grid_hold(handle, grid_period((g->added_per_frame ? g->added_per_frame : added) + 1));
+    else
+        grid_last = 0;
     const uint32_t queue_limit = g->queue_base + (uint32_t)NG_SW(&cfg, queue);
     uint32_t waiting = flip_status(handle);
     for (uint32_t i = 0; i < PACE_MAX && waiting > queue_limit; i++) {
@@ -593,6 +839,8 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     const uint64_t released = ticks(); /* the game's frame goes on from here: Anti-Lag's last flip */
     if (waiting > g->queue_max)
         g->queue_max = waiting;
+    rate_look();
+    grid_measure(released);
     /* The hold ran out: PACE_MAX display frames, and still more flips wait than `queue` lets (pace_full). ps5-mvfg's
      * queued-pair drop (m3b3/loop_label_inline.inc present_now, on unless his nodrop): a frame that finds more queued
      * behind the screen than the display should still hold shows the game's frame only, once, so the pile goes down
@@ -603,14 +851,6 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     const int pace_full = waiting > queue_limit;
     const int drop = pace_full && NG_SW(&cfg, pair_drop);
     g->pace_full += (uint32_t)pace_full;
-    /* NG's buffers take turns. With four of them and 120 Hz output, the mode "40 to 120" adds two frames to each
-     * of the game's; anything else adds one. A buffer comes round again after two frames of the game at the
-     * earliest, so it is not written while it is on screen */
-    const uint32_t have = ng_launch_shown_count(launch->display_want, launch->blocks);
-    /* 120 Hz by what was measured (a display frame under 10 ms), not by the answer to NG's request: the output may
-     * have been 120 Hz before */
-    const int fast = g->tsc_hz && g->vblank_ticks && g->vblank_ticks * 100 < g->tsc_hz;
-    const uint32_t added = show_mode == 1 && have >= 4 && fast ? 2 : 1;
     uint32_t buffer[2], block[2];
     for (uint32_t j = 0; j < added; j++) {
         buffer[j] = (turn + j) % (have >= 4 ? 4 : 2);

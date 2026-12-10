@@ -239,8 +239,11 @@ uint32_t ng_gametab_code_at(void)
     return S.added ? S.code_at : 0;
 }
 
+static void plan_clear(void);
+
 void ng_gametab_prepare(const struct ng_cfg *cfg, const char *settings_path)
 {
+    plan_clear(); /* an earlier start's plan, not taken: not this start's */
     memset(&S, 0, sizeof S);
     S.prepared = 1;
     S.cfg = *cfg;
@@ -415,11 +418,49 @@ static void begin(const struct ng_patch_io *io)
     S.graphics_used = ~0u;
 }
 
+/* the launch's plan for the code (ng_gametab_plan): taken by the next ng_gametab_launch */
+static struct {
+    int set;
+    uint32_t at;
+    char why[240];
+} code_plan;
+
+static void plan_clear(void)
+{
+    memset(&code_plan, 0, sizeof code_plan);
+}
+
+void ng_gametab_plan(uint32_t code_at, const char *why)
+{
+    code_plan.set = 1, code_plan.at = code_at;
+    snprintf(code_plan.why, sizeof code_plan.why, "%s", why ? why : "");
+}
+
+uint32_t ng_gametab_code_bytes(const struct ng_game *game, const struct ng_patch_io *io)
+{
+    const struct ng_gametab *t = tab_for(game);
+    struct ng_cfg cfg = S.cfg;
+    if (!S.prepared)
+        ng_cfg_defaults(&cfg);
+    if (!t || !NG_SW(&cfg, game_menu) || t->rows > NG_GT_ROWS || t->chunks > NG_GT_CHUNKS || ng_gametab_other_mod(game, io))
+        return 0;
+    return t->code_bytes;
+}
+
 /* where the code goes: first the places NG's own two pieces will take at the probe (the same search on the same
- * padding finds them again then: the code keeps its margin from them), then the code. 0 = no room, why says so */
+ * padding finds them again then: the code keeps its margin from them), then the code. 0 = no room, why says so. With
+ * the launch's plan (ng_gametab_plan) the place planned together with NG's other pieces, no search of its own */
 static uint32_t code_place(const struct ng_game *game, const struct ng_gametab *t, const struct ng_patch_io *io,
                            uint32_t stub_bytes, uint32_t apply_bytes, char *why, size_t cap)
 {
+    if (code_plan.set) {
+        code_plan.set = 0;
+        if (!code_plan.at)
+            snprintf(why, cap, "%s", code_plan.why[0] ? code_plan.why
+                                                      : "no room for its code in the game's code padding beside NG's own "
+                                                        "pieces (status.txt padding=)");
+        return code_plan.at;
+    }
     const uint32_t pad_bytes = game->pad_hi - game->pad_lo;
     uint8_t *pad = pad_bytes ? malloc(pad_bytes) : NULL;
     if (!pad || io->rd(io->pid, io->base + game->pad_lo, pad, pad_bytes) != 0) {
@@ -435,8 +476,8 @@ static uint32_t code_place(const struct ng_game *game, const struct ng_gametab *
             memset(pad + (stub - game->pad_lo), 0xcc, stub_bytes);
         const uint32_t apply = stub && apply_bytes ? ng_place(game, pad, apply_bytes) : stub;
         if (!stub || !apply) {
-            snprintf(why, cap, "the game's code padding has no room for NG's own pieces (other mods use it): the rows are "
-                               "left out so frame generation keeps its place");
+            snprintf(why, cap, "the game's code padding has no room for NG's own pieces (status.txt padding= says what "
+                               "is in it): the rows are left out so frame generation keeps its place");
             free(pad);
             return 0;
         }
@@ -445,8 +486,8 @@ static uint32_t code_place(const struct ng_game *game, const struct ng_gametab *
     at = ng_place(game, pad, t->code_bytes);
     free(pad);
     if (!at)
-        snprintf(why, cap, "no room for its %u bytes of code in the game's code padding beside NG's own pieces (other "
-                           "mods use it)", t->code_bytes);
+        snprintf(why, cap, "no room for its %u bytes of code in the game's code padding beside NG's own pieces "
+                           "(status.txt padding= says what is in it)", t->code_bytes);
     return at;
 }
 
@@ -975,14 +1016,17 @@ static unsigned take_pending(const struct ng_gametab *t)
         return 0;
     for (unsigned r = 0; r < t->rows; r++) {
         now[r] = 0;
-        if (S.pending_set[r] && S.io.rd(S.io.pid, S.io.base + t->row[r].word, &now[r], t->row[r].bytes) != 0)
+        /* at the row's own word: a menu block row (space 1) is not in the game's image */
+        if (S.pending_set[r] && row_live(&t->row[r]) &&
+            S.io.rd(S.io.pid, row_at(&t->row[r]), &now[r], t->row[r].bytes) != 0)
             return 0;
     }
     if (!hook_answers(t))
         return 0;
     for (unsigned r = 0; r < t->rows; r++) {
         const struct ng_gametab_row *row = &t->row[r];
-        if (!S.pending_set[r] || now[r] != S.pending[r] || now[r] < (uint32_t)row->min || now[r] > (uint32_t)row->max)
+        if (!S.pending_set[r] || !row_live(row) || now[r] != S.pending[r] || now[r] < (uint32_t)row->min ||
+            now[r] > (uint32_t)row->max)
             continue;
         S.pending_set[r] = 0;
         const int32_t v = from_row(row, now[r]);

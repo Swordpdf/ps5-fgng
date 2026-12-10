@@ -23,6 +23,7 @@
 #include "../../loader/gametab.h"
 #include "../../loader/patch.h"
 #include "../../loader/place.h"
+#include "../../loader/preset.h"
 
 static int fails;
 #define EXPECT(cond) \
@@ -932,6 +933,27 @@ static void menu_block(void)
     set_word("vi_ultrawide", 1);
     EXPECT(ng_gametab_tick(&cfg) == 0 && ng_gametab_tick(&cfg) == 1 && cfg.vi_ultrawide == 1 &&
            file_has(settings, "vi_ultrawide=1"));
+    /* settings.txt as NG writes it now: the version line, a setting at its default behind a #. A change in the menu is
+     * an active line, and stays one when the row goes back to the default: the player's choice is kept as made */
+    put_file(settings, NG_SETTINGS_MARK_LINE "fov=120\nweather=3\nvi_ultrawide=1\n#vi_no_vignette=1\n");
+    EXPECT(cfg.vi_no_vignette == 1 && word("vi_no_vignette") == 1);
+    set_word("vi_no_vignette", 0);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && ng_gametab_tick(&cfg) == 1 && cfg.vi_no_vignette == 0 &&
+           file_has(settings, "vi_no_vignette=0") && file_has(settings, "#vi_no_vignette=1") && file_has(settings, "fov=120"));
+    set_word("vi_no_vignette", 1);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && ng_gametab_tick(&cfg) == 1 && cfg.vi_no_vignette == 1 &&
+           file_has(settings, "vi_no_vignette=1") && !file_has(settings, "vi_no_vignette=0"));
+    {
+        struct ng_cfg back;
+        ng_cfg_defaults(&back);
+        back.vi_no_vignette = 0;
+        FILE *f = fopen(settings, "r");
+        static char text[4096];
+        const size_t n = f ? fread(text, 1, sizeof text - 1, f) : 0;
+        if (f)
+            fclose(f);
+        EXPECT(ng_cfg_parse(&back, text, (unsigned)n) == 0 && back.vi_no_vignette == 1 && back.fov == 120);
+    }
     cfg.weather = 1;
     EXPECT(ng_gametab_tick(&cfg) == 0 && word("weather") == 1);
     /* the code counts its builds with the block's rows */
@@ -940,6 +962,24 @@ static void menu_block(void)
     EXPECT(ng_gametab_tick(&cfg) == 0);
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "FGNG's page built with them 3 times"));
+    /* a block row changed, the page built again before its second read: the rebuild reads the row's word in the
+     * block, not the image's bytes at the same offset (0xef there, as the dump has at No Motion Blur's), and the change
+     * is taken (before, it was read in the image and lost) */
+    {
+        uint8_t image_was[4];
+        const struct ng_gametab_row *wr = row("weather");
+        memcpy(image_was, mem + wr->word, wr->bytes);
+        memset(mem + wr->word, 0xef, wr->bytes);
+        set_word("weather", 2);
+        EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.weather == 1);
+        built(1);
+        EXPECT(ng_gametab_tick(&cfg) == 1 && cfg.weather == 2 && word("weather") == 2 &&
+               file_has(settings, "weather=2"));
+        EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.weather == 2 && word("weather") == 2);
+        memcpy(mem + wr->word, image_was, wr->bytes);
+        cfg.weather = 1; /* back as the cases below have it */
+        EXPECT(ng_gametab_tick(&cfg) == 0 && word("weather") == 1);
+    }
 
     /* a later run: MENU 0 while the launch block names a block (an earlier run did not publish): left out */
     {

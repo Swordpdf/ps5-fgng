@@ -23,9 +23,16 @@ int ng_preset_sets(const char *name);
 /* the status line of the last ng_preset_apply; returns the length written (< cap) */
 int ng_preset_status(char *out, size_t cap);
 
-/* A settings file for cfg: as ng_cfg_print with a head line. With a preset chosen in cfg, a setting a preset may set
- * is written behind a # when `text` (the file as it was; NULL = none) does not set it itself, so the preset stays in
- * charge; with none every line is active. Returns the length or -1 */
+/* settings.txt's version line: the files NG writes whole begin with it. A file without it was written by 1.0.0-beta1,
+ * whose first-run file had every line active (ng_settings_migrate) */
+#define NG_SETTINGS_MARK "# NG settings file version "
+#define NG_SETTINGS_VERSION 2
+#define NG_SETTINGS_MARK_LINE NG_SETTINGS_MARK "2. A line behind # follows NG's default, also a later one. Keep this line.\n"
+
+/* A settings file for cfg: as ng_cfg_print with a head line and the version line. A setting `text` (the file as it was;
+ * NULL = none) does not set itself is written behind a # when its value is its default, so a later default reaches
+ * it; with a preset chosen in cfg, a setting a preset may set is written behind a # whatever its value when `text`
+ * does not set it, so the preset stays in charge. Returns the length or -1 */
 int ng_preset_print(const struct ng_cfg *cfg, const char *text, unsigned len, char *out, unsigned cap);
 
 /* One setting of the settings file set to `value` on every line that sets it (the parser takes the last), every other
@@ -48,5 +55,17 @@ int ng_settings_once(const char *path, const char *name, struct ng_once *o);
  * edit changed, so a newly chosen preset decides them. Returns the lines not understood, or -1 = no file (cfg then
  * holds the defaults) */
 int ng_settings_load(const char *path, struct ng_cfg *cfg, int model);
+
+/* A settings file without the version line, as 1.0.0-beta1 wrote it at its first run (every setting an active line):
+ * each active line whose setting's last value in the file is beta1's default is put behind a #, so it takes NG's
+ * default now and a later one; a line changed from beta1's default stays as written, and so do the preset's settings
+ * (a line of them was written by the player: beta1 wrote them behind a #), lines NG does not know and damaged lines.
+ * The file is written again once, with the version line. A file with the version line, and no file, are left alone.
+ * Returns the lines put behind a #, or -1 when such a file could not be written (8 KiB or more, or not writable: its
+ * lines stay as written) */
+int ng_settings_migrate(const char *path);
+
+/* the status line of the last ng_settings_migrate (settings_file=); returns the length written (< cap) */
+int ng_settings_file_status(char *out, size_t cap);
 
 #endif

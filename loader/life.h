@@ -132,7 +132,8 @@ int ng_life_status(char *out, size_t cap);
  * fg_hold) for the end of these same waits, counted from the launch's end (loader/main.c) */
 #define NG_LIFE_DRAW_WAIT_MS 10000
 enum { NG_HOLD_DRAW, NG_HOLD_DEBUGGER, NG_HOLD_OVER };
-enum { NG_EARLY_NOT_ASKED, NG_EARLY_OFF, NG_EARLY_NOT_FRESH, NG_EARLY_UNLINKED, NG_EARLY_IN, NG_EARLY_ENDED, NG_EARLY_STOPPED };
+enum { NG_EARLY_NOT_ASKED, NG_EARLY_OFF, NG_EARLY_NOT_FRESH, NG_EARLY_UNLINKED, NG_EARLY_IN, NG_EARLY_ENDED, NG_EARLY_STOPPED,
+       NG_EARLY_NOT_IN };
 struct ng_life_hold {
     long long t0_ms;    /* the launch's end */
     long long until_ms; /* the end of the wait going on */
@@ -141,6 +142,7 @@ struct ng_life_hold {
     int early;          /* NG_EARLY_*: what the core did */
     long long in_ms;    /* after t0: the core's hook went in early (-1 = not) */
     long long free_ms;  /* after t0: frame generation was let come (-1 = not) */
+    char why[160];      /* NG_EARLY_NOT_IN: why the core did not go in (the probe's answer) */
 };
 void ng_life_hold_begin(struct ng_life_hold *h, long long now_ms);
 /* once in a while (the loader's 500 ms): 0 = waiting, 1 = the waits are over, 2 = a debugger payload runs: waiting
@@ -149,6 +151,20 @@ void ng_life_hold_begin(struct ng_life_hold *h, long long now_ms);
 int ng_life_hold_step(struct ng_life_hold *h, long long now_ms, int (*taken)(int port), int debugger_s);
 /* status.txt: the line core_early=. Returns the length written (< cap) */
 int ng_life_hold_status(char *out, size_t cap, const struct ng_life_hold *h);
+
+/* --- the game before, still in the system's list after it closed ---
+ * The loader waits up to 3 s after a game closed for its process to leave the system's list (loader/main.c wait_left).
+ * One still listed then is followed: the system may not start the game again until it has gone, which is its state, not
+ * NG's. status.txt last_game_closing= says so while it lasts, then that it left; one notification a game, at the next
+ * start seen or 10 s after the close */
+enum { NG_CLOSING_NONE, NG_CLOSING_STILL, NG_CLOSING_LEFT };
+/* the process still listed (pid 0: none, the text cleared), when it started, and when the game closed */
+void ng_life_closing_begin(pid_t pid, long long start, long long closed_ms);
+/* once in a while, and at a game start (at_start): 1 when its state changed (to still closing, or to left), so that a
+ * status that shows it is written anew */
+int ng_life_closing_check(long long now_ms, int at_start);
+/* status.txt last_game_closing= ("" = nothing to say) */
+const char *ng_life_closing(void);
 
 /* host tests */
 void ng_life_reset(void);

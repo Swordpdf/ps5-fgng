@@ -7,7 +7,8 @@
  *     (s from the first frame NG showed), the frame's time, and what NG was doing then;
  *   - every frame goes into the last minute's list (the 1 % low) and into its second (the lowest FPS).
  * hitches.txt starts again with each game; the one before is kept as hitches-prev.txt. It stops growing at
- * NG_HITCH_FILE_MAX: later hitches are counted only. Like ps5-mvfg's recorder (m3b3/hitch.inc, by Sword), it changes
+ * NG_HITCH_FILE_MAX: later hitches are counted only. The upscaler's lines (core/scene.c) have their own share on top of
+ * that, NG_HITCH_EV_FILE_MAX, so that neither stops the other. Like ps5-mvfg's recorder (m3b3/hitch.inc, by Sword), it changes
  * nothing in the timing.
  */
 #include <fcntl.h>
@@ -31,16 +32,21 @@ static struct {
     uint32_t n;                 /* frames in the minute list, all time (the list keeps the last NG_HITCH_MINUTE) */
     uint64_t sum_us;            /* the time of all frames taken (the report's timeline, loader/timeline.c) */
     uint32_t span_worst_us;     /* the slowest frame since ng_hitch_totals was last asked */
+    uint32_t ev_seen, ev_lines; /* the upscaler's events (core/scene.c): the core's count taken, lines written */
+    uint64_t ev_missed;         /* ... written again before they were read */
+    uint32_t ev_bytes, ev_full; /* ... their bytes in the file (their own share), the share is full */
+    uint64_t ev_over;           /* ... taken but not written: their share was full */
 } H;
 
-static void put(const char *path, const char *line, size_t len)
+/* returns the bytes written (0: none) */
+static uint32_t put(const char *path, const char *line, size_t len)
 {
     const int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd < 0)
-        return;
-    if (write(fd, line, len) == (ssize_t)len)
-        H.bytes += (uint32_t)len;
+        return 0;
+    const uint32_t done = write(fd, line, len) == (ssize_t)len ? (uint32_t)len : 0;
     close(fd);
+    return done;
 }
 
 void ng_hitch_begin(const char *path, const char *prev_path)
@@ -104,12 +110,62 @@ static void frame(uint32_t at_ms, uint32_t word, const char *path)
         return;
     if (H.bytes + (uint32_t)n + 96 > NG_HITCH_FILE_MAX) {
         static const char full[] = "# the file is full: later hitches are only counted (status.txt)\n";
-        put(path, full, sizeof full - 1);
+        H.bytes += put(path, full, sizeof full - 1);
         H.full = 1;
         return;
     }
-    put(path, line, (size_t)n);
+    H.bytes += put(path, line, (size_t)n);
     H.lines++;
+}
+
+static double fov_value(uint32_t bits)
+{
+    float f;
+    memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
+/* one upscaler event (core/scene.c): a frame of the game whose flip found more than one call of the game's upscaler,
+ * a camera cut, or a jump of its field of view of 1/8 or more. One line, with the time as the hitches have it, within
+ * the share of the file the upscaler lines have (the hitch lines' cap does not stop them, nor they the hitch lines) */
+static void event(uint32_t at_ms, uint32_t fov, uint32_t word, const char *path)
+{
+    if (H.ev_full) {
+        H.ev_over++;
+        return;
+    }
+    char line[640];
+    int n = 0;
+    if (!H.ev_lines) /* the first of this file: what such a line says */
+        n = snprintf(line, sizeof line,
+                     "# upscaler = a frame of the game whose flip found more than one call of the game's upscaler, its cut\n"
+                     "# byte or another camera cut, or its field of view moved by 1/8 or more: calls, of them with the cut\n"
+                     "# byte, the field of view before -> after; own test = on the game's TAA object; cut = taken as a camera cut\n");
+    const uint32_t was = word & ~NG_HITCH_EV_FLAGS, calls = word & NG_HITCH_EV_CALLS;
+    n += snprintf(line + n, sizeof line - (size_t)n, "%10.3f s | upscaler | calls %u%s | cut byte %u%s | field of view ",
+                  at_ms / 1000.0, calls, calls == 3 ? " or more" : "", word >> NG_HITCH_EV_CUTS_SHIFT & 3u,
+                  word & NG_HITCH_EV_LAST_CUT ? " (the last call's set)" : "");
+    if (was)
+        n += snprintf(line + n, sizeof line - (size_t)n, "%.5g -> %.5g", fov_value(was), fov_value(fov));
+    else
+        n += snprintf(line + n, sizeof line - (size_t)n, "%.5g (none before)", fov_value(fov));
+    const double a = fov_value(was), b = fov_value(fov), ma = a < 0 ? -a : a, mb = b < 0 ? -b : b, m = ma > mb ? ma : mb;
+    if (was && m > 0 && a - a == 0 && b - b == 0) /* both finite numbers */
+        n += snprintf(line + n, sizeof line - (size_t)n, " (%+.1f %%)", (b - a) / m * 100.0);
+    n += snprintf(line + n, sizeof line - (size_t)n, "%s%s%s\n", word & NG_HITCH_EV_OWN_TEST ? " | own test" : "",
+                  word & NG_HITCH_EV_TRIAL ? " | trial cut" : "", word & NG_HITCH_EV_CUT ? " | cut" : "");
+    if (n <= 0 || (size_t)n >= sizeof line)
+        return;
+    if (H.ev_bytes + (uint32_t)n + 128 > NG_HITCH_EV_FILE_MAX) {
+        static const char full[] = "# the upscaler lines' share of the file is full: later ones are only counted (status.txt "
+                                   "upscaler_watch=)\n";
+        H.ev_bytes += put(path, full, sizeof full - 1);
+        H.ev_full = 1;
+        H.ev_over++;
+        return;
+    }
+    H.ev_bytes += put(path, line, (size_t)n);
+    H.ev_lines++;
 }
 
 void ng_hitch_take(const struct ng_hitch *h, const char *path, const char *prev_path)
@@ -136,6 +192,23 @@ void ng_hitch_take(const struct ng_hitch *h, const char *path, const char *prev_
         last_ms = at;
     }
     H.late = h->late, H.worst_us = h->worst_us;
+    /* the upscaler's events, after this read's frames; the same rule for the two oldest places */
+    const uint32_t events = h->events;
+    if (events < H.ev_seen) /* a core started again */
+        H.ev_seen = 0;
+    if (events - H.ev_seen > NG_HITCH_EVENTS - 2) {
+        H.ev_missed += events - H.ev_seen - (NG_HITCH_EVENTS - 2);
+        H.ev_seen = events - (NG_HITCH_EVENTS - 2);
+    }
+    for (; H.ev_seen != events; H.ev_seen++) {
+        const volatile struct ng_hitch_event *e = &h->ev[H.ev_seen % NG_HITCH_EVENTS];
+        event(e->at_ms, e->fov, e->word, path);
+    }
+}
+
+void ng_hitch_events(uint32_t *lines, uint64_t *missed, uint64_t *over)
+{
+    *lines = H.ev_lines, *missed = H.ev_missed, *over = H.ev_over;
 }
 
 void ng_hitch_totals(uint64_t *frames, uint64_t *us, uint32_t *late, uint32_t *worst_us)

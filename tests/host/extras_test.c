@@ -168,6 +168,63 @@ static void test_hitches(void)
     EXPECT(file_text("hitches.txt", text, sizeof text) > 0 && count_lines(text, "  ") == 1 && strstr(text, "FSR3"));
     EXPECT(file_text("hitches-prev.txt", text, sizeof text) > 0 && strstr(text, "# the file is full"));
     EXPECT(ng_hitch_status(line, sizeof line) > 0 && strstr(line, "hitches=1 ") && strstr(line, "frames 2,"));
+
+    /* the upscaler's events (core/scene.c): one line each with its time, after a note of what such a line says. A scope
+     * (the field of view down by more than half, no cut byte, the trial cut), two calls in a frame, the game's byte on the TAA object.
+     * Then more than the ring holds: the oldest counted as not read */
+    uint32_t ev_lines = 9;
+    uint64_t ev_missed = 9, ev_over = 9;
+    ng_hitch_events(&ev_lines, &ev_missed, &ev_over);
+    EXPECT(ev_lines == 0 && ev_missed == 0 && ev_over == 0);
+    const float fovs[4] = { 1.0f, 0.375f, 0.5f, 0.0f };
+    uint32_t fb[4];
+    memcpy(fb, fovs, sizeof fb);
+    const uint32_t ev_word[3] = { 1u | NG_HITCH_EV_TRIAL | NG_HITCH_EV_CUT | (fb[0] & ~NG_HITCH_EV_FLAGS),
+                                  2u | (fb[1] & ~NG_HITCH_EV_FLAGS),
+                                  1u | 1u << NG_HITCH_EV_CUTS_SHIFT | NG_HITCH_EV_LAST_CUT | NG_HITCH_EV_OWN_TEST | NG_HITCH_EV_CUT };
+    const uint32_t ev_fov[3] = { fb[1], fb[1], fb[2] };
+    for (uint32_t i = 0; i < 3; i++) {
+        ring.ev[i].at_ms = 905250 + i * 25, ring.ev[i].fov = ev_fov[i], ring.ev[i].word = ev_word[i];
+        ring.events = i + 1;
+    }
+    ng_hitch_take(&ring, hp, pp);
+    EXPECT(file_text("hitches.txt", text, sizeof text) > 0 && count_lines(text, "# upscaler = ") == 1);
+    EXPECT(strstr(text, "   905.250 s | upscaler | calls 1 | cut byte 0 | field of view 1 -> 0.375 (-62.5 %) | trial cut | cut\n"));
+    EXPECT(strstr(text, "   905.275 s | upscaler | calls 2 | cut byte 0 | field of view 0.375 -> 0.375 (+0.0 %)\n"));
+    EXPECT(strstr(text, "   905.300 s | upscaler | calls 1 | cut byte 1 (the last call's set) | field of view 0.5 (none before) | own test | cut\n"));
+    for (uint32_t i = 3; i < 3 + NG_HITCH_EVENTS + 4; i++) {
+        ring.ev[i % NG_HITCH_EVENTS].at_ms = 906000 + i, ring.ev[i % NG_HITCH_EVENTS].fov = fb[0];
+        ring.ev[i % NG_HITCH_EVENTS].word = 3u | (fb[3] & ~NG_HITCH_EV_FLAGS);
+        ring.events = i + 1;
+    }
+    ng_hitch_take(&ring, hp, pp);
+    ng_hitch_events(&ev_lines, &ev_missed, &ev_over);
+    EXPECT(ev_lines == 3 + NG_HITCH_EVENTS - 2 && ev_missed == 6 && ev_over == 0);
+    EXPECT(file_text("hitches.txt", text, sizeof text) > 0 && count_lines(text, "# upscaler = ") == 1 &&
+           strstr(text, "| calls 3 or more | cut byte 0 | field of view 1 (none before)\n"));
+
+    /* the upscaler lines' own share of the file (NG_HITCH_EV_FILE_MAX): past it they are counted, not written, and
+     * the hitch lines go on (the share never fills the file for them) */
+    uint32_t ev_n = ring.events;
+    for (int k = 0; k < 200; k++) { /* six a read, as the loader takes them: none missed */
+        for (int i = 0; i < 6; i++, ev_n++) {
+            ring.ev[ev_n % NG_HITCH_EVENTS].at_ms = 907000 + ev_n, ring.ev[ev_n % NG_HITCH_EVENTS].fov = fb[1];
+            ring.ev[ev_n % NG_HITCH_EVENTS].word = 1u | (fb[0] & ~NG_HITCH_EV_FLAGS);
+            ring.events = ev_n + 1;
+        }
+        ng_hitch_take(&ring, hp, pp);
+    }
+    ng_hitch_events(&ev_lines, &ev_missed, &ev_over);
+    struct stat ev_st;
+    EXPECT(ev_missed == 6 && ev_over > 0 && ev_lines + ev_over == 3 + NG_HITCH_EVENTS - 2 + 1200);
+    EXPECT(stat(hp, &ev_st) == 0 && ev_st.st_size < (off_t)(NG_HITCH_EV_FILE_MAX + 1024) &&
+           ev_st.st_size > (off_t)(NG_HITCH_EV_FILE_MAX - 512));
+    core_frame(at += 100, 100000, NG_HITCH_LATE | 1u << NG_HITCH_GEN_SHIFT);
+    ng_hitch_take(&ring, hp, pp);
+    EXPECT(file_text("hitches.txt", text, sizeof text) > 0 &&
+           count_lines(text, "# the upscaler lines' share of the file is full") == 1 && !strstr(text, "# the file is full") &&
+           strstr(text, " ms | aim  25.0 ms | MOTION\n"));
+    EXPECT(ng_hitch_status(line, sizeof line) > 0 && strstr(line, "hitches=2 ") && strstr(line, "lines in hitches.txt 2\n"));
 }
 
 static int set(struct ng_cfg *cfg, const char *text)
@@ -276,14 +333,24 @@ static void test_presets(void)
             }
         }
 
-    /* the first-run file, no preset chosen: every line active, as without presets (review: no '#sharpen=0') */
+    /* the first-run file, no preset chosen: a line at its default behind a #, so a later default reaches it; a value
+     * not at its default active; the version line after the head */
     static char out[8192];
     ng_cfg_defaults(&cfg);
     EXPECT(cfg.preset == 1); /* the default: AUTO */
-    cfg.preset = 0;
+    cfg.preset = 0, cfg.color = 2;
     int n = ng_preset_print(&cfg, NULL, 0, out, sizeof out);
-    EXPECT(n > 0 && strstr(out, "\nsharpen=0\n") && strstr(out, "\ngenerator=0\n") && strstr(out, "\nmode=0\n") &&
-           strstr(out, "\npreset=0\n") && strstr(out, "\nreport=0\n") && count_lines(out, "#") == 1);
+    EXPECT(n > 0 && strstr(out, "\n#sharpen=0\n") && strstr(out, "\n#generator=0\n") && strstr(out, "\n#mode=0\n") &&
+           strstr(out, "\npreset=0\n") && strstr(out, "\ncolor=2\n") && strstr(out, "\n#report=0\n") &&
+           strstr(out, "\n#vi_no_vignette=1\n") && strstr(out, "\n" NG_SETTINGS_MARK_LINE) &&
+           count_lines(out, "#") == 2 + (int)ng_switch_count - 2);
+    {
+        /* read back: the same settings */
+        struct ng_cfg back;
+        ng_cfg_defaults(&back);
+        EXPECT(ng_cfg_parse(&back, out, (unsigned)n) == 0 && !memcmp(&back, &cfg, sizeof back));
+    }
+    cfg.color = 0;
     /* with a preset chosen: the preset's settings behind a #, so it decides them */
     cfg.preset = 3;
     n = ng_preset_print(&cfg, NULL, 0, out, sizeof out);
@@ -340,7 +407,7 @@ static void test_presets(void)
      * behind a #, color stays as written */
     ng_cfg_defaults(&def);
     def.preset = 0;
-    n = ng_preset_print(&def, NULL, 0, out, sizeof out);
+    n = ng_cfg_print(&def, out, sizeof out); /* every line active, as 1.0.0-beta1's first-run file */
     put_file("settings.txt", out);
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.preset == 0 && cfg.sharpen == 0);
     char *p = strstr(out, "\npreset=0");
@@ -404,6 +471,163 @@ static void test_presets(void)
     (void)def;
 }
 
+/* 1.0.0-beta1's defaults (tester builds 25cb2de and 207b5bf), for its first-run file */
+static const struct {
+    const char *name;
+    int32_t def;
+} beta1[] = {
+    { "enabled", 1 }, { "generator", 0 }, { "lsfg_flow", 0 }, { "lsfg_perf", 1 }, { "mode", 0 }, { "fps_counter", 0 },
+    { "intro", 1 }, { "pause_mark", 0 }, { "sharpen", 0 }, { "color", 0 }, { "scenes", 0 }, { "hud", 0 },
+    { "ui_masks", 1 }, { "upscaler", 0 }, { "graphics", 0 }, { "shadows", 0 }, { "weather", 0 }, { "fov", 0 },
+    { "game_fps", 0 }, { "no_blur", 1 }, { "skip_intro", 1 }, { "xml_patches", 0 }, { "vi_no_bloom", 0 },
+    { "vi_no_lens_flare", 0 }, { "vi_no_camera_shake", 0 }, { "vi_no_vignette", 0 }, { "vi_no_dark_edges", 0 },
+    { "vi_no_dof", 0 }, { "vi_no_motion_blur", 0 }, { "vi_ultrawide", 0 }, { "vi_720p", 0 }, { "vi_uncensored", 0 },
+    { "vi_gore", 0 }, { "vi_dismember", 0 }, { "vi_explosion_dismember", 0 }, { "vi_no_criminal_profile", 0 },
+    { "game_menu", 1 }, { "preset", 1 }, { "report", 0 }, { "auto_launch", 1 }, { "render", 0 }, { "live_taa", 0 },
+    { "live_render", 0 }, { "live_output", 0 }, { "lod_bias", 0 }, { "live_keep", 0 }, { "haze_fix", 0 },
+    { "anti_lag", 0 }, { "queue", 2 }, { "pair_drop", 0 }, { "hdr", 0 }, { "pan_fix", 10 }, { "fsr3_cost", 2 },
+    { "debugger_wait", 25 }, { "limit_back", 0 }, { "guard", 1 }, { "same_place", 0 }, { "fsr3_bits_off", 0 },
+    { "log_level", 1 }, { "debug_view", 0 }, { "capture", 0 }, { "menu_page", 0 }, { "xml_unblock", 0 },
+    { "menu_graphics", 1 }, { "menu_graphics_all", 0 },
+};
+
+static int known(const char *name)
+{
+    for (unsigned i = 0; i < ng_switch_count; i++)
+        if (!strcmp(ng_switch_table[i].name, name))
+            return 1;
+    return 0;
+}
+
+/* beta1's first-run file as its loader wrote it (ng_preset_print with preset AUTO: the preset's settings behind a #,
+ * every other line active at beta1's default), each line of `mine` in place of its setting's line. Returns the
+ * active lines at beta1's default it has */
+static int beta1_file(char *out, size_t cap, const char *const *mine, unsigned mines)
+{
+    static const char *const preset_rows[] = { "mode", "generator", "sharpen", "color", "no_blur", "hud", "ui_masks",
+                                               "scenes", "upscaler", "graphics" };
+    size_t o = (size_t)snprintf(out, cap, "# NG's settings (docs/SWITCHES.md). A line behind # is not set here: the preset "
+                                          "or the default decides it. Take the # away to set it yourself.\n");
+    int at_def = 0;
+    for (unsigned b = 0; b < sizeof beta1 / sizeof beta1[0]; b++) {
+        if (!known(beta1[b].name)) /* the release build wrote no DEBUG switch */
+            continue;
+        const char *own = NULL;
+        for (unsigned k = 0; k < mines; k++)
+            if (!strncmp(mine[k], beta1[b].name, strlen(beta1[b].name)) && mine[k][strlen(beta1[b].name)] == '=')
+                own = mine[k];
+        int hid = 0;
+        for (unsigned r = 0; r < sizeof preset_rows / sizeof preset_rows[0]; r++)
+            hid |= !strcmp(preset_rows[r], beta1[b].name);
+        if (own)
+            o += (size_t)snprintf(out + o, cap - o, "%s\n", own);
+        else
+            o += (size_t)snprintf(out + o, cap - o, "%s%s=%d\n", hid ? "#" : "", beta1[b].name, (int)beta1[b].def);
+        at_def += !own && !hid;
+    }
+    return at_def;
+}
+
+static void test_migrate(void)
+{
+    static char text[8192], out[16384], line[1024];
+    struct ng_cfg cfg, def;
+    ng_cfg_defaults(&def);
+    EXPECT(def.vi_no_vignette == 1 && def.vi_no_dark_edges == 1 && def.vi_no_motion_blur == 1);
+    EXPECT(ng_settings_file_status(line, sizeof line) == 0); /* not looked at yet: no line */
+
+    /* a fresh install: no file, nothing written; the first-run file then has the version line and is left alone */
+    unlink(path("settings.txt"));
+    EXPECT(ng_settings_migrate(path("settings.txt")) == 0 && file_text("settings.txt", out, sizeof out) < 0);
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "settings_file=none at this start"));
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == -1);
+    int n = ng_preset_print(&cfg, NULL, 0, text, sizeof text);
+    EXPECT(n > 0);
+    put_file("settings.txt", text);
+    EXPECT(ng_settings_migrate(path("settings.txt")) == 0 && file_text("settings.txt", out, sizeof out) == n && !strcmp(out, text));
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && !strcmp(line, "settings_file=version 2\n"));
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.vi_no_vignette == 1 &&
+           cfg.vi_no_dark_edges == 1 && cfg.vi_no_motion_blur == 1 && cfg.mode == 1 && cfg.preset == 1);
+
+    /* a file with the version line is left alone, its lines at beta1's defaults too */
+    snprintf(text, sizeof text, "%svi_no_vignette=0\nfov=0\n", NG_SETTINGS_MARK_LINE);
+    put_file("settings.txt", text);
+    EXPECT(ng_settings_migrate(path("settings.txt")) == 0 && file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, text));
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.vi_no_vignette == 0 && cfg.vi_no_dark_edges == 1);
+    /* ... a later NG's too */
+    put_file("settings.txt", "# NG settings file version 3: newer\nvi_no_vignette=0\n");
+    EXPECT(ng_settings_migrate(path("settings.txt")) == 0);
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "settings_file=version 3, of a later NG"));
+
+    /* beta1's first-run file, the player's changes in it: the menu changed fov, No Bloom, No Dark Edges and the Frame
+     * Rates row (a preset's setting: beta1 wrote it behind a #, so its active line is the player's, kept even at the
+     * default) */
+    const char *const mine[] = { "fov=140", "vi_no_bloom=1", "vi_no_dark_edges=1", "mode=0" };
+    const int at_def = beta1_file(text, sizeof text, mine, 4);
+    put_file("settings.txt", text);
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.vi_no_vignette == 0 && cfg.vi_no_motion_blur == 0);
+    EXPECT(ng_settings_migrate(path("settings.txt")) == at_def && at_def > 40);
+    EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strncmp(out, NG_SETTINGS_MARK_LINE, sizeof NG_SETTINGS_MARK_LINE - 1));
+    EXPECT(strstr(out, "\n#vi_no_vignette=0\n") && strstr(out, "\n#vi_no_motion_blur=0\n") && strstr(out, "\n#pan_fix=10\n") &&
+           strstr(out, "\n#preset=1\n") && strstr(out, "\nvi_no_dark_edges=1\n") && strstr(out, "\nfov=140\n") &&
+           strstr(out, "\nvi_no_bloom=1\n") && strstr(out, "\nmode=0\n") && strstr(out, "\n#sharpen=0\n") &&
+           !strstr(out, "##") && count_lines(out, "#") == count_lines(text, "#") + at_def + 1);
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0);
+    EXPECT(cfg.vi_no_vignette == 1 && cfg.vi_no_dark_edges == 1 && cfg.vi_no_motion_blur == 1 && cfg.fov == 140 &&
+           cfg.vi_no_bloom == 1 && cfg.mode == 0 && cfg.preset == 1 && cfg.pan_fix == def.pan_fix && cfg.ui_masks == 1);
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "settings_file=version 2 since this loader's start") &&
+           strstr(line, " line") && strstr(line, "new since beta1: vi_no_vignette=1 vi_no_motion_blur=1;") &&
+           !strstr(line, "vi_no_dark_edges") && line[strlen(line) - 1] == '\n');
+    {
+        char count[32];
+        snprintf(count, sizeof count, "; %d lines at beta1's", at_def);
+        EXPECT(strstr(line, count) != NULL);
+    }
+    /* written once: the next start leaves it as it is, and the status still tells of this run's rewrite */
+    const long len = file_text("settings.txt", out, sizeof out);
+    EXPECT(ng_settings_migrate(path("settings.txt")) == 0 && file_text("settings.txt", text, sizeof text) == len && !strcmp(out, text));
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "since this loader's start"));
+    /* a menu change afterwards is an active line (ng_settings_set as the loader's own writes; the menu's is in
+     * gametab_test), and wins */
+    EXPECT(ng_settings_set(path("settings.txt"), "vi_no_vignette", 0) == 0 && file_text("settings.txt", out, sizeof out) > 0 &&
+           strstr(out, "\n#vi_no_vignette=0\n") && strstr(out, "\nvi_no_vignette=0\n"));
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.vi_no_vignette == 0);
+
+    /* an older file with lines NG does not know, damaged lines, a setting twice, blanks and a comment after a value */
+    put_file("settings.txt", "# mine\n"
+                             "vi_no_vignette=0\nvi_no_vignette=abc\nvi_no_vignette=7\n"
+                             "  vi_no_dark_edges = 0 # mine too\n"
+                             "vi_no_motion_blur=1\nvi_no_motion_blur=0\n"
+                             "vi_no_bloom=0\nvi_no_bloom=1\n"
+                             "something_new=7\ngarbage line\n=5\npatch_vi-no-lens-flare=1\nxml_0123abcd=1\n"
+                             "intro_style=1\nfov=140");
+    EXPECT(ng_settings_migrate(path("settings.txt")) == 4);
+    EXPECT(file_text("settings.txt", out, sizeof out) > 0 &&
+           !strcmp(out, NG_SETTINGS_MARK_LINE "# mine\n"
+                        "#vi_no_vignette=0\nvi_no_vignette=abc\nvi_no_vignette=7\n"
+                        "#  vi_no_dark_edges = 0 # mine too\n"
+                        "#vi_no_motion_blur=1\n#vi_no_motion_blur=0\n"
+                        "vi_no_bloom=0\nvi_no_bloom=1\n"
+                        "something_new=7\ngarbage line\n=5\npatch_vi-no-lens-flare=1\nxml_0123abcd=1\n"
+                        "intro_style=1\nfov=140\n"));
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 5 && cfg.vi_no_vignette == 1 &&
+           cfg.vi_no_dark_edges == 1 && cfg.vi_no_motion_blur == 1 && cfg.vi_no_bloom == 1 && cfg.fov == 140);
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "; 4 lines at beta1's default") &&
+           strstr(line, "vi_no_vignette=1 vi_no_dark_edges=1 vi_no_motion_blur=1;"));
+
+    /* an older file of 8 KiB or more: not written (its last line may be cut by the read); the status says so */
+    {
+        static char big[9000];
+        int k = snprintf(big, sizeof big, "vi_no_vignette=0\n");
+        while (k < 8300)
+            k += snprintf(big + k, sizeof big - (size_t)k, "# a long comment line of the player's own, to make the file big\n");
+        put_file("settings.txt", big);
+        EXPECT(ng_settings_migrate(path("settings.txt")) == -1 && file_text("settings.txt", out, sizeof out) == k);
+        EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "could NOT be brought to version 2: the file is 8 KiB or more"));
+    }
+    unlink(path("settings.txt"));
+}
+
 static int has(const char *buf, size_t n, const char *what)
 {
     return memmem(buf, n, what, strlen(what)) != NULL;
@@ -438,6 +662,8 @@ static void test_report(void)
     put_file("hitches.txt", "# hitches\n");
     put_file("status-prev.txt", "version=ng-test\nstate=stopped\ncode=8\nwhy=the core stopped: reason 3, detail 0\n");
     unlink(path("hitches-prev.txt"));
+    put_file("blackbox.txt", "launch: game process seen, pid 77 (Grand Theft Auto VI)\n");
+    unlink(path("blackbox-prev.txt"));
     put_file("other.txt", "not NG's: never bundled\n");
     FILE *f = fopen(path("debug.txt"), "wb");
     for (int i = 0; f && i < (3 << 20) / 64; i++)
@@ -448,7 +674,7 @@ static void test_report(void)
     put_file("patches/mine.xml", "<xml/>");
     put_file("report.zip", "the last one");
     const struct ng_report_in in = { dir, path("patches"), path("none.xml"), "console: PS5 Pro (direct memory 13654 MiB)\n" };
-    EXPECT(ng_report_write(&in, said, sizeof said) == 0 && strstr(said, "report=report.zip written") && strstr(said, ": 7 files"));
+    EXPECT(ng_report_write(&in, said, sizeof said) == 0 && strstr(said, "report=report.zip written") && strstr(said, ": 8 files"));
     EXPECT(file_text("report-prev.zip", text, sizeof text) == 12);
     FILE *z = fopen(path("report.zip"), "rb");
     static char zip[4 << 20];
@@ -468,7 +694,9 @@ static void test_report(void)
         EXPECT(strstr(rt, "\nversion=ng-test\nbuild=release\nfirmware=11.60\ngame=Grand Theft Auto VI\nstate=running\n"));
         EXPECT(strstr(rt, "console: PS5 Pro") && strstr(rt, "your XML patch files: patches/mine.xml (6 bytes)\n"));
         EXPECT(strstr(rt, "  debug.txt, 2097152, ") && strstr(rt, "(its last 2 MiB only)") && strstr(rt, "sensors.txt (the loader's samples, 600)"));
-        EXPECT(strstr(rt, "not there: patches.txt hitches-prev.txt\n") && strstr(rt, "no IP"));
+        EXPECT(strstr(rt, "not there: patches.txt hitches-prev.txt blackbox-prev.txt\n") && strstr(rt, "no IP"));
+        /* the loader's black box: how the last starts and closes went (a game that could not start again) */
+        EXPECT(strstr(rt, "  blackbox.txt, "));
         /* the game before: its status kept (loader/life.c) is bundled, and its state and why head report.txt */
         EXPECT(strstr(rt, "the game before (status-prev.txt):\nversion=ng-test\nstate=stopped\nwhy=the core stopped: reason 3") &&
                strstr(rt, "  status-prev.txt, "));
@@ -831,6 +1059,7 @@ int main(int argc, char **argv)
     snprintf(dir, sizeof dir, "%s", argv[1]);
     test_hitches();
     test_presets();
+    test_migrate();
     test_report();
     test_timeline();
     test_screen();

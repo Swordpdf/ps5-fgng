@@ -80,6 +80,15 @@ static uint32_t apply_room(void)
     return pad_blob_at() + ng_padstub_bin_len;
 }
 
+/* the launch's plan for the probe's two pieces (ng_inject_launch): their places held in the launch stop; the probe of
+ * the same game takes them while they still hold only NG's held bytes, else it searches as before */
+static struct {
+    pid_t pid;
+    long long start;
+    struct ng_place_hold stub, apply;
+    int pad_room;
+} planned;
+
 static void sleep_ms(unsigned ms)
 {
     usleep(ms * 1000u);
@@ -148,6 +157,17 @@ static int live_rd(pid_t pid, uint64_t at, void *buf, size_t n)
     return ng_access_rd(&live_acc, pid, at, buf, n) == 0 ? 0 : -1;
 }
 
+/* rd for the game's watch line (loader/patch.c ng_patch_watch: weather=): the same rules, its own counts, no black box
+ * line. It follows the game's heap pointers, which may lead nowhere for a moment while a save loads */
+static struct ng_access watch_acc = { .os = &access_os };
+
+int ng_inject_watch_rd(pid_t pid, uint64_t at, void *buf, size_t n)
+{
+    if (pid == gone_pid)
+        return -1;
+    return ng_access_rd(&watch_acc, pid, at, buf, n) == 0 ? 0 : -1;
+}
+
 /* the heat haze's image is written by the system's debugger call only: its access never takes the page-table way
  * (a stop it does not count as held, no write into a running game), which would ignore the page protection that
  * ps5-mvfg checks there (loader/live.c). The fence is asked for each call, as for every write */
@@ -187,7 +207,12 @@ int ng_inject_access_status(char *out, size_t cap)
     const int d = left ? snprintf(out + at, left, "game_access_live=reads %u, read failures %u; the heat haze's writes by the "
                                   "system's call %u pieces, failed %u (the page-table way not used)\n", live_acc.reads,
                                   live_acc.read_fails, sys_acc.writes_system, sys_acc.write_fails) : 0;
-    return (int)at + (d > 0 && (size_t)d < left ? d : 0);
+    const size_t at2 = at + (d > 0 && (size_t)d < left ? (size_t)d : 0), left2 = cap - at2;
+    const int e = left2 && watch_acc.reads ? snprintf(out + at2, left2, "game_access_watch=reads %u, read failures %u (the "
+                                                      "status watch line's, read only: a pointer of the game may lead "
+                                                      "nowhere while a save loads)\n", watch_acc.reads,
+                                                      watch_acc.read_fails) : 0;
+    return (int)at2 + (e > 0 && (size_t)e < left2 ? e : 0);
 }
 
 /* a write never crosses a page border in one piece, and is read back. Into a fenced game (one whose core may run:
@@ -645,6 +670,15 @@ static int all_zero(pid_t pid, uint64_t at, uint32_t bytes)
     return 1;
 }
 
+/* a place the launch planned (struct planned) that the probe may take: it still holds only NG's held bytes, or it is
+ * all zero again (an earlier probe try's end cleared NG's bytes there) */
+static int planned_free(const struct ng_place_hold *h, pid_t pid)
+{
+    if (ng_place_still_held(h, pid, rd))
+        return 1;
+    return h->piece && all_zero(pid, h->at, h->piece) == 1 && (!h->pad || all_zero(pid, h->at + h->pad_from, h->pad) == 1);
+}
+
 #define STOP(code, ...) \
     do { \
         snprintf(r->why, sizeof r->why, __VA_ARGS__); \
@@ -686,6 +720,61 @@ static int32_t step_count(const struct ng_game *game, pid_t pid, uint64_t base, 
     return n < 0 ? -1 : n;
 }
 
+int ng_inject_closefix(const struct ng_launch_result *r, int write, char *why, size_t cap)
+{
+    const pid_t pid = r->pid;
+    const struct ng_game *game = r->game;
+    if (pid <= 0 || !game) {
+        snprintf(why, cap, "no game process");
+        return 3;
+    }
+    /* the game's program mapped (a start left alone is seen as early as the launch's): its base, then its register
+     * import readable, as the launch's look waits for them; up to 15 s */
+    uint64_t base = 0;
+    int mapped = 0;
+    for (unsigned t = 0; t < 15000 && !mapped; t += 10) {
+        if (gone(pid)) {
+            snprintf(why, cap, "the game ended first");
+            return 3;
+        }
+        if (!base && proc_ok(pid))
+            base = (uint64_t)kernel_dynlib_mapbase_addr(pid, 0);
+        else if (!base && proc_refused(pid)) {
+            snprintf(why, cap, "%s", NG_STALE_WHY);
+            return 3;
+        }
+        uint8_t b[6];
+        mapped = base && rd(pid, base + game->register_stub, b, sizeof b) == 0;
+        if (!mapped)
+            sleep_ms(10);
+    }
+    if (!mapped) {
+        snprintf(why, cap, "the game's program could not be read in 15 s");
+        return 3;
+    }
+    const struct ng_patch_io io = { pid, base, rd, wr };
+    if (!write) /* read only: whether the fix is in (another tool's, or a game that ships with it) */
+        return ng_patch_state_alone(game, &io, why, cap);
+    /* ps5-mvfg in this game (a start NG came too late for): its own close fix, nothing of NG's */
+    const char *mod = ng_life_mark(game, pid, base, rd);
+    if (mod && !strncmp(mod, "ps5-mvfg", 8)) {
+        snprintf(why, cap, "%s is in this game: it has its own close fix", mod);
+        return 3;
+    }
+    /* one byte, all or none by the patch's own check (the game's byte or the patch's), with the game held */
+    ng_bb("closefix_left: about to stop pid %d for the game's close fix", (int)pid);
+    const int held = hold(pid, r->pid_start);
+    if (held != 0) {
+        snprintf(why, cap, "%s", held == NG_INJ_GAME_GONE ? "the game ended first" : "the game could not be stopped for it");
+        return 3;
+    }
+    const int rc = ng_patch_apply_alone(game, &io, why, cap);
+    resume(pid);
+    ng_bb("closefix_left: pid %d resumed, the close fix %s", (int)pid,
+          rc == 1 ? "applied" : rc == 2 ? "already in place" : "refused");
+    return rc;
+}
+
 int32_t ng_inject_step_count(struct ng_launch_result *r)
 {
     if (r->step_count < 0 && r->unlock > 0 && r->game && r->base && r->pid > 0 && !gone(r->pid))
@@ -723,6 +812,7 @@ int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*wa
     /* a new game: fenced once its launch block is known to be there; the counts are this game's */
     acc = (struct ng_access){ .os = &access_os, .raw_running = 1 };
     ui_acc = (struct ng_access){ .os = &access_os };
+    watch_acc = (struct ng_access){ .os = &access_os };
     ticks_cut = 0;
     watch_pid = gone_pid = 0, watch_failed = 0;
     last_wr.n = 0, last_wr.ms = 0;
@@ -829,11 +919,26 @@ look:
         free(pad);
         STOP(NG_INJ_INTERNAL, "the game's code padding cannot be read");
     }
-    ng_patch_mark_pad(game, pad, ng_regstub_bin_len); /* clear of the places the game's patches write */
-    const uint32_t place = ng_place(game, pad, ng_regstub_bin_len);
+    /* NG's pieces in the code padding, planned together before any of them is written (loader/patch.c
+     * ng_patch_plan_pad): the launch blob, the flip stub and the upscaler's piece the probe writes later, and the menu's
+     * code. One at a time (before), the launch blob could take the room the flip stub needed (beta1: a padding partly in
+     * use, "no free place of 1912 bytes"). The places of the probe's two are held in the stop below. With no room for
+     * the menu's code the rows stay out, then Anti-Lag's blob; with no room for the other three nothing is written:
+     * frame generation is off for this start and the game runs as it ships */
+    const struct ng_patch_io pio = { pid, base, rd, wr };
+    struct ng_place_piece pc[NG_PLACE_PIECES] = { { "launch blob", ng_regstub_bin_len, 0 },
+                                                  { "flip stub", ng_stub_bin_len, 0 },
+                                                  { "upscaler piece", apply_room(), 0 },
+                                                  { "menu code", ng_gametab_code_bytes(game, &pio), 0 } };
+    const uint32_t menu_asked = pc[3].bytes;
+    char menu_why[200] = "";
+    /* the fallbacks (the menu's code out, then Anti-Lag's blob) and the places kept clear of the XML lines: loader/patch.c */
+    const int planned_level = ng_patch_plan_launch(game, pad, pc, apply_piece_len(), menu_why, sizeof menu_why);
     free(pad);
-    if (!place)
-        STOP(NG_INJ_NO_ROOM, "no free place of %u bytes in the game's code padding", ng_regstub_bin_len);
+    if (planned_level < 0)
+        STOP(NG_INJ_NO_ROOM, "%s: the game runs as it ships", ng_patch_pad_room());
+    const int pad_room = pc[2].bytes == apply_room();
+    const uint32_t place = pc[0].at;
     const uint64_t stub_at = base + place;
 
     /* the game's memory budget: every place must hold the known value, and the game must not have used it yet
@@ -991,6 +1096,21 @@ look:
                      undo_failed ? ", NOT all of them" : "");
         r->budget_places = 0;
     }
+    /* the places planned for the probe's flip stub and upscaler's piece: held with NG_PLACE_HELD bytes (loader/place.h)
+     * before the patches, so that neither a patch nor another tool's search takes them; no XML line may change any
+     * planned place (loader/patch.c keep_hit). The probe takes them while they still are held, else it searches */
+    memset(&planned, 0, sizeof planned);
+    if (ok) {
+        planned.pid = pid, planned.start = r->pid_start, planned.pad_room = pad_room;
+        planned.stub = (struct ng_place_hold){ base + pc[1].at, pc[1].bytes, 0, 0, 0, 0 };
+        planned.apply = (struct ng_place_hold){ base + pc[2].at, pad_room ? pad_blob_at() : apply_piece_len(), pad_blob_at(),
+                                                pad_room ? ng_padstub_bin_len : 0, 0, 0 };
+        ng_bb_nosync("launch: about to hold the places planned for the flip stub at %#llx and the upscaler's piece at "
+                     "%#llx (the menu's code %#x)", (unsigned long long)planned.stub.at,
+                     (unsigned long long)planned.apply.at, pc[3].at);
+        if (ng_place_hold(&planned.stub, pid, wr) != 0 || ng_place_hold(&planned.apply, pid, wr) != 0)
+            ng_bb_nosync("launch: the planned places could not all be held: the probe searches again");
+    }
     /* the game's own patches and the players' XML patches, in the same stop, only with NG's hook in (some are made for
      * NG's mode); each all or none (loader/patch.c) */
     if (ok) {
@@ -1002,6 +1122,8 @@ look:
      * will take (loader/gametab.c) */
     if (ok) {
         ng_bb_nosync("launch: about to write FGNG's rows into the game's Settings menu");
+        if (menu_asked) /* the place planned with the others (after decide(): ng_gametab_prepare clears it) */
+            ng_gametab_plan(pc[3].at, menu_why);
         ng_gametab_launch(game, &(struct ng_patch_io){ pid, base, rd, wr }, ng_stub_bin_len, apply_room());
     }
     ng_bb_nosync("launch: about to resume pid %d (writes %s)", (int)pid, ok ? "all in" : "failed, the slot unchanged");
@@ -1333,21 +1455,34 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         free(pad);
         STOP(NG_INJ_INTERNAL, "the game's code padding cannot be read");
     }
-    /* a place for each blob (the flip stub, the upscaler's): the free stretches are short once patches are in */
+    /* a place for each blob (the flip stub, the upscaler's): the ones the launch planned and held, while they still hold
+     * only NG's held bytes or are zero again (planned_free); else a search, as before the plan (the free stretches are
+     * short once patches are in) */
+    const int plan_ours = planned.pid == pid && planned.start == pid_start && planned.stub.piece;
     ng_patch_mark_pad(game, pad, ng_stub_bin_len);
-    const uint32_t place = ng_place(game, pad, ng_stub_bin_len);
+    uint32_t place = 0;
+    int apply_planned = 0;
+    if (plan_ours && planned_free(&planned.stub, pid))
+        place = (uint32_t)(planned.stub.at - base);
+    else
+        place = ng_place(game, pad, ng_stub_bin_len);
     uint32_t apply_place = 0;
     int pad_room = 1;
     if (place) {
         memset(pad + (place - game->pad_lo), 0xcc, ng_stub_bin_len); /* taken, for the second search */
-        apply_place = ng_place(game, pad, apply_room());
-        if (!apply_place) { /* the upscaler's piece alone: frame generation keeps its place, Anti-Lag goes */
-            apply_place = ng_place(game, pad, apply_piece_len());
-            pad_room = 0;
-            if (apply_place && pad_slot) {
-                pad_slot = 0;
-                snprintf(r->pad_why, sizeof r->pad_why, "no room for its blob in the game's code padding");
+        if (plan_ours && planned_free(&planned.apply, pid)) {
+            apply_place = (uint32_t)(planned.apply.at - base);
+            pad_room = planned.pad_room, apply_planned = 1;
+        } else {
+            apply_place = ng_place(game, pad, apply_room());
+            if (!apply_place) { /* the upscaler's piece alone: frame generation keeps its place, Anti-Lag goes */
+                apply_place = ng_place(game, pad, apply_piece_len());
+                pad_room = 0;
             }
+        }
+        if (apply_place && !pad_room && pad_slot) {
+            pad_slot = 0;
+            snprintf(r->pad_why, sizeof r->pad_why, "no room for its blob in the game's code padding");
         }
     }
     free(pad);
@@ -1355,11 +1490,23 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
      * in the padding for the game's life (loader/live.c): there may be no room for a second piece then */
     uint64_t live_magic = 0;
     const int live_kept = rd(pid, shared_at + NG_LIVE_OFFSET, &live_magic, 8) == 0 && live_magic == NG_LIVE_MAGIC;
-    if (!place || !apply_place)
-        STOP(NG_INJ_NO_ROOM, "no free place of %u bytes in the game's code padding (%s)",
-             place ? apply_piece_len() : ng_stub_bin_len,
+    if (!place || !apply_place) { /* what is in the way: NG's own XML writes are not "other mods" */
+        char in_way[96];
+        const uint32_t xml_bytes = ng_patch_pad_xml(game);
+        /* the padding as it is now, named (padding= is the launch's: the room found then was taken since) */
+        uint8_t *raw = malloc(pad_bytes);
+        if (raw && rd(pid, base + game->pad_lo, raw, pad_bytes) == 0)
+            ng_patch_pad_probe(game, raw);
+        free(raw);
+        if (xml_bytes)
+            snprintf(in_way, sizeof in_way, "your XML patches NG applied at this start hold %u bytes of it", xml_bytes);
+        else
+            snprintf(in_way, sizeof in_way, "status.txt padding_at_probe= says what is in it now");
+        STOP(NG_INJ_NO_ROOM, "no free place of %u bytes in the game's code padding for the %s (%s)",
+             place ? apply_piece_len() : ng_stub_bin_len, place ? "upscaler's piece" : "flip stub",
              live_kept ? "an earlier run's live render piece stays there for the game's life: start the game again"
-                       : "other mods use it");
+                       : in_way);
+    }
     const uint64_t stub_at = base + place, apply_stub_at = base + apply_place, apply_at = shared_at + NG_APPLY_OFFSET;
     const uint64_t pad_stub_at = apply_stub_at + pad_blob_at(), pad_at = shared_at + NG_PAD_OFFSET;
 
@@ -1395,6 +1542,11 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     s.image_bytes = head->image_bytes;
     s.entry_offset = head->entry_offset;
     s.hdr_test = NG_HDR_TEST_NONE; /* no answer of the buffer test yet (0 would read as 8-bit: core/hdr.c) */
+    for (int i = 0; i < 4 && game->unlock[i].at; i++) /* the game's frame step, for the core's time grid (core/show.c) */
+        if (game->unlock_data && game->unlock[i].at == game->unlock_data && game->unlock[i].bytes == 4) {
+            s.step_at = base + game->unlock_data;
+            memcpy(&s.step_stock, game->unlock[i].was, 4);
+        }
     if (strlen(image_path) >= sizeof s.image_path)
         STOP(NG_INJ_INTERNAL, "the core image path is too long");
     strcpy(s.image_path, image_path);
@@ -1470,6 +1622,10 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     }
     if (!s.fn_alloc_direct || !s.fn_map_direct || !s.fn_munmap || !s.fn_release_direct || !s.fn_open || !s.fn_read || !s.fn_close || !s.fn_cb_nop) {
         ng_bb_nosync("probe: a system function was not found: about to resume pid %d, nothing written", (int)pid);
+        if (plan_ours) { /* the launch's held places back to zero, where they hold only NG's bytes (a next try takes them) */
+            ng_place_clear(&planned.stub, pid, rd, wr, 1);
+            ng_place_clear(&planned.apply, pid, rd, wr, 1);
+        }
         resume(pid);
         free(stub);
         ng_bb("probe: resumed pid %d", (int)pid);
@@ -1511,6 +1667,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
      * until then (loader/place.h), so that a tool that writes into the game meanwhile finds it taken */
     struct hooks hk = { game, pid, base, shared_at, apply_at, apply_stub_at, pad_at, pad_stub_at, &live,
                         pad_room ? pad_slot : 0, pad_original, 0, 0, { apply_stub_at, 0, pad_blob_at(), 0, 0, 0 } };
+    if (apply_planned) /* the launch's hold there: the end clears what of it no blob took (loader/place.h) */
+        hk.taken.piece = planned.apply.piece, hk.taken.pad = planned.apply.pad;
     if (ok && !held)
         hooks_in(r, &hk);
     if (ok && held) {

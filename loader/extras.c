@@ -176,6 +176,7 @@ int ng_extras_status(char *out, size_t cap)
         console.model = ng_extras_model();
     int n = add(0, ng_console_status(out, cap, &console), cap);
     n = add(n, ng_preset_status(out + n, cap - (size_t)n), cap);
+    n = add(n, ng_settings_file_status(out + n, cap - (size_t)n), cap);
     n = add(n, ng_hitch_status(out + n, cap - (size_t)n), cap);
     n = add(n, ng_heat_status(out + n, cap - (size_t)n), cap);
     n = add(n, ng_live_status(out + n, cap - (size_t)n), cap);

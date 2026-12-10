@@ -105,6 +105,13 @@ int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*wa
  * read only once the game made the object that holds it). Returns r->step_count */
 int32_t ng_inject_step_count(struct ng_launch_result *r);
 
+/* A start the launch left alone (r->pid, r->game: left by the caller's choice, too late, no room in the code padding):
+ * only the game's close fix (loader/patch.c ng_patch_apply_alone), once its program is mapped, the game held for that
+ * one write. Not in a game that carries ps5-mvfg's marks (it has its own). write 0: read only, nothing held or written
+ * (loader/patch.c ng_patch_state_alone). Returns 1 applied, 2 already in place, 0 not in (the game's own byte: write
+ * 0 only), 3 refused or not read (why) */
+int ng_inject_closefix(const struct ng_launch_result *r, int write, char *why, size_t cap);
+
 /* Put the core into the running game, wait for the probe's 100 runs and the stage after it, take the hook out
  * again. With `tick`: the core stays and shows extra frames; `tick` is called twice a second with the last copy
  * of the shared block in `r` and may change `cfg` (the game gets it); it returns 1 to end.
@@ -143,5 +150,8 @@ void ng_inject_rights(void);
 /* the status file's lines about the reads and writes into the game: the fence's (loader/fence.h, none without a
  * fence) and game_access= (loader/access.h); returns the length written */
 int ng_inject_access_status(char *out, size_t cap);
+/* the reader for the game's watch line (loader/patch.c ng_patch_watch): its own counts (game_access_watch=), no black
+ * box line for a failed read */
+int ng_inject_watch_rd(pid_t pid, uint64_t at, void *buf, size_t n);
 
 #endif
