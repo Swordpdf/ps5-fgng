@@ -152,7 +152,7 @@ BORROWED_LISTS = {
 # The rows that may take a list. The first console build borrows for Generator alone (lists-design.md 4.2 step 8: the
 # Stepper shows FGNG's names, stepping it writes the row's value word, no Stepper on the game's tabs shows a changed
 # text); the other named rows are added here only after that check passed
-BORROW_ROWS = ["generator", "mode", "color", "hud", "ui_masks", "scenes", "hdr", "lsfg_perf", "fps_counter"]
+BORROW_ROWS = ["generator", "mode", "color", "hud", "ui_masks", "scenes", "hdr", "fps_counter"]
 # Lists the generator refuses to borrow: the game's rows show them. On/off (0x471B54F1) and the slider default
 # (0x0D2A5170), which the game gives rows without a list of their own (0x52CA198..); the two lists of the Graphics page,
 # shown by the second tab "FGNG Graphics" (0xA24F3F28, 0x5921450D); the Steppers of the tab with Aim Response Curve

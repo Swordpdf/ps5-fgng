@@ -1295,8 +1295,8 @@ def check_refusals(tool, table, gamedir, game):
 
 
 # made-up game lists (BORROWED_LISTS is filled only from the console's probe): ids and keys no game has
-FAKE3, FAKE4, FAKE5A, FAKE5B = 0x0BADC0D3, 0x0BADC0D4, 0x0BADC0D5, 0x0BADC0D6
-FAKE_LISTS = {FAKE5B: [0xC0DE5B00 + i for i in range(5)], FAKE3: [0xC0DE0300 + i for i in range(3)],
+FAKE3, FAKE4, FAKE5A, FAKE5B, FAKE2 = 0x0BADC0D3, 0x0BADC0D4, 0x0BADC0D5, 0x0BADC0D6, 0x0BADC0D2
+FAKE_LISTS = {FAKE2: [0xC0DE0200 + i for i in range(2)], FAKE5B: [0xC0DE5B00 + i for i in range(5)], FAKE3: [0xC0DE0300 + i for i in range(3)],
               FAKE4: [0xC0DE0400 + i for i in range(4)], FAKE5A: [0xC0DE5A00 + i for i in range(5)]}
 
 
@@ -1318,10 +1318,10 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
            "rows borrow lists only when BORROWED_LISTS holds some (it is filled from the console's probe)")
     # the rows that take a list since the console probe of 2026-12-09 (the owner asked for every named row at once,
     # not Generator alone first: lists-design.md 4.2 step 8 is checked on the console with all nine)
-    expect(game["BORROW_ROWS"] == ["generator", "mode", "color", "hud", "ui_masks", "scenes", "hdr", "lsfg_perf", "fps_counter"],
+    expect(game["BORROW_ROWS"] == ["generator", "mode", "color", "hud", "ui_masks", "scenes", "hdr", "fps_counter"],
            "BORROW_ROWS: the nine named rows of the image that have a free list of their option count")
     first = {r["name"]: r for r in tool["rows_of"](sw, menus, dict(game, BORROWED_LISTS=FAKE_LISTS))}
-    expect([n for n, r in first.items() if r["list"]] == ["mode", "generator"] and first["generator"]["list"] == FAKE3 and
+    expect([n for n, r in first.items() if r["list"]] == ["mode", "generator", "hud"] and first["generator"]["list"] == FAKE2 and first["hud"]["list"] == FAKE3 and
            first["mode"]["list"] == FAKE4, "made-up lists with BORROW_ROWS as shipped: only rows it names, one row a list")
     # every list id the game's own row attributes name is refused (runs/listprobe.py STATIC: 59 with on/off)
     expect(len(set(game["LISTS_TAKEN"])) == len(game["LISTS_TAKEN"]) == 59 and
@@ -1335,7 +1335,7 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     by = {r["name"]: r for r in rows}
     was = {r["name"]: r for r in tool["rows_of"](sw, menus, dict(game, BORROWED_LISTS={}))}
     # each named row takes the lowest list of its exact count that no row before it took, in the page's order
-    want = {"preset": FAKE5A, "mode": FAKE4, "generator": FAKE3, "upscaler": FAKE5B}
+    want = {"preset": FAKE5A, "mode": FAKE4, "generator": FAKE2, "hud": FAKE3, "upscaler": FAKE5B}
     for name, r in by.items():
         lid = want.get(name, 0)
         expect(r["list"] == lid and (r["kind"] == "stepper") == bool(lid), f"made-up lists: {name} on {lid:#x}")
@@ -1347,7 +1347,7 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
                    f"made-up lists: {name}: the description no longer names the options, the rest stays")
         else:
             expect(r == was[name], f"made-up lists: {name} as without lists")
-    expect(by["generator"]["options"] == list(zip(FAKE_LISTS[FAKE3], ["MOTION", "FSR3", "LSFG"])), "made-up lists: generator's names")
+    expect(by["generator"]["options"] == list(zip(FAKE_LISTS[FAKE2], ["MOTION", "FSR3"])), "made-up lists: generator's names")
     expect(by["preset"]["options"] == list(zip(FAKE_LISTS[FAKE5A], ["None", "Auto", "Quality", "Balanced", "Performance"])),
            "made-up lists: preset's names")
     expect(by["fps_counter"]["kind"] == "slider" and by["scenes"]["kind"] == "slider", "made-up lists: one row per list")
@@ -1355,7 +1355,7 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     for name in want:
         i = [k for k, _ in texts].index(f"ng_{name}_desc")
         expect(texts[i + 1:i + 1 + len(by[name]["options"])] == by[name]["options"], f"made-up lists: {name}'s option texts")
-    expect(len(texts) == len(tool["texts_of"](list(was.values()), dict(game, BORROWED_LISTS={}))) + 3 + 4 + 5 + 5,
+    expect(len(texts) == len(tool["texts_of"](list(was.values()), dict(game, BORROWED_LISTS={}))) + 2 + 3 + 4 + 5 + 5,
            "made-up lists: one text per option")
 
     # what the generator refuses
@@ -1419,7 +1419,7 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
                    f"build with made-up lists: {r['name']}: no list")
         expect(mem.u32(rec + R["desc"]) == joaat(f"ng_{r['name']}_desc") and text.get(joaat(f"ng_{r['name']}_desc")) == r["desc"],
                f"build with made-up lists: {r['name']}: its description")
-    expect(consts["list_texts"] == 17 and consts["texts"] == len(m["table"]) == len(m["texts"]) + len(m["gtexts"]),
+    expect(consts["list_texts"] == 19 and consts["texts"] == len(m["table"]) == len(m["texts"]) + len(m["gtexts"]),
            "build with made-up lists: the option texts counted")
 
 
