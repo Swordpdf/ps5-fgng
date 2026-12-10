@@ -1,6 +1,7 @@
 // ng_hud.glsl - the HUD rules' decisions that need no picture: the UI block's flags, the HUD check's answer, the
 // elements' boxes, votes and holds. Plain integer logic, valid as GLSL and as C: the resolve and the HUD check compile
-// this text, and tests/host/hud_test.c runs the same text on the PC (with `typedef uint32_t uint`).
+// this text, and tests/host/hud_test.c runs the same text on the PC (with `typedef uint32_t uint`), as does
+// tests/host/text_test.c (hud_box, against the FPS counter's place).
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The method and its numbers are ps5-mvfg's (Sword and contributors; its mvfg.comp pass 7 and the resolve's HUD rules,

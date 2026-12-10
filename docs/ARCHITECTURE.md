@@ -469,7 +469,7 @@ probes (each channel within 14 of the panel's), 4 of whose colours make the cove
 adds one to word 2 of the target's counts. Then as the pass: inside the cover's box (the VI with 3 texels around it)
 it paints the cover's colour and inside the field's box it draws the mark, both only when all 14 passed. The probes'
 run is its own dispatch, done before the pass starts (the dispatch's flush), so every group of the pass decides from
-the frame as it was, though the pass itself draws over probe texels (the mark, the counter's backing): there is no lag
+the frame as it was, though the pass itself draws over probe texels (the mark, the counter): there is no lag
 and no frame of the CPU's in the decision. The cost: one group of 64 invocations and a dispatch more a target, and the
 pass over both boxes (about 680 x 210 texels at 4K) where nothing else is drawn. With the mark alone in the grid
 (`TEXT_MARK_ALONE`, set by `core/textinfo.c` ti_compose: no counter, banner or intro) and the probes failed, each group
@@ -478,8 +478,8 @@ pass reads the frame and runs the rest of the pass, as without the mark. A texel
 written back (in any frame, with or without the mark). The pass covers one box over everything it draws, so the mark at
 the top left with the intro in the middle or a banner at the top right makes that box much larger (at 4K with the
 intro about 2456 x 1180 texels in place of 1180 x 360, with a banner about the frame's width by 290 rows): this is
-accepted, as both come only in the first seconds of a start and the counter sits at the top left over the mark
-anyway; a dispatch of its own for the mark would cost one more dispatch and flush a target in every frame. Nothing is
+accepted, as both come only in the first seconds of a start and the counter sits at the top left, partly over the
+mark, anyway; a dispatch of its own for the mark would cost one more dispatch and flush a target in every frame. Nothing is
 touched when the VI is not there: every probe must pass, the panel's
 colour at 10 places and the pink at 4. The counter (`fps_counter`) and the intro draw over the mark; the probes read
 the frame before either.

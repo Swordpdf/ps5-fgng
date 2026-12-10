@@ -5,7 +5,9 @@
  *   top left   R n  G n  T n: frames of the game, added frames, shown frames per second (setting fps_counter 1),
  *              then the generator and the sizes, the frame time and NG's delay, CPU, GPU, fan, power (2), then a
  *              bar a frame of the game for the last 120 (3): cyan as usual, amber over 1.25 x, red over 1.75 x the
- *              usual one, lines a display frame apart, the longest and the spikes (over 1.5 x) below
+ *              usual one, lines a display frame apart, the longest and the spikes (over 1.5 x) below. Under the
+ *              game's status bars (its health bar), clear of all of its HUD; text with its shadow and no backing, as
+ *              his rows, the graph on his half-dark backing
  *   top right  the banner: NG's version and frame rates at the start, or why something did not run, in plain words
  *   centre     the intro: NG's logo while the game shows black at its start
  *   top left   on the game's pause menu: NG's mark FGNG in place of the game's VI, where the pass finds the VI
@@ -195,7 +197,7 @@ static void palette(struct text_draft *d, const struct text_view *v)
     tg_palette(d, PAL_BANNER_WARN, fade(RGBA(255, 196, 96, 255), v->banner_alpha));
 }
 
-static void graph(struct text_draft *d, const struct text_view *v, uint32_t col, uint32_t row, uint32_t *right)
+static void graph(struct text_draft *d, const struct text_view *v, uint32_t col, uint32_t row)
 {
     const uint32_t x0 = col * TEXT_CELL_W, y0 = row * TEXT_CELL_H + 4, x1 = x0 + TEXT_BARS * 4,
                    y1 = (row + 5) * TEXT_CELL_H - 4, h = y1 - y0;
@@ -221,17 +223,23 @@ static void graph(struct text_draft *d, const struct text_view *v, uint32_t col,
     }
     x = tg_put(d, x, row + 5, l.s, !s.n ? PAL_LABEL : s.max * 2 > s.usual * 3 ? PAL_RED : PAL_VALUE, 1);
     x = tg_put(d, x + 2, row + 5, "SPIKES ", PAL_LABEL, 1);
-    x = put_num(d, x, row + 5, s.n ? (int32_t)s.spikes : -1, "", s.spikes ? PAL_RED : PAL_VALUE);
-    x = x > (x1 + TEXT_CELL_W - 1) / TEXT_CELL_W ? x : (x1 + TEXT_CELL_W - 1) / TEXT_CELL_W;
-    *right = x > *right ? x : *right;
+    put_num(d, x, row + 5, s.n ? (int32_t)s.spikes : -1, "", s.spikes ? PAL_RED : PAL_VALUE);
 }
 
-/* top left: the rates (level 1), the stats (2), the graph (3) */
+/* the game's status bars (its health bar) at the top left end at y 215 of a 3840 x 2160 picture: ps5-mvfg's BOX_BARS,
+ * 60..540 x 45..215 (mvfg.comp; NG's shaders/common/ng_hud.glsl hud_box 1). The counter starts in the first row below
+ * them; tests/host/text_test.c checks it against every HUD box of the game NG knows, at 1080p, 1440p and 4K, and this
+ * value against hud_box's. With a banner up at the top right (the first seconds of a start, a refusal) or the mark at
+ * the top left, the pass's one rectangle reaches from them down to the counter's last row */
+#define HUD_BARS_Y1 215u
+
+/* top left, under the game's status bars: the rates (level 1), the stats (2), the graph (3) */
 static void rates(struct text_draft *d, const struct text_view *v)
 {
     const uint32_t shift = d->grid.head.shift;
-    const uint32_t col = ((64u << shift) + TEXT_CELL_W - 1) / TEXT_CELL_W, row = (64u << shift) / TEXT_CELL_H;
-    uint32_t x = col, right, last = row;
+    const uint32_t bars = (HUD_BARS_Y1 * d->layout_h + 2159u) / 2160u; /* their bottom in layout texels */
+    const uint32_t col = ((64u << shift) + TEXT_CELL_W - 1) / TEXT_CELL_W, row = (bars + TEXT_CELL_H - 1) / TEXT_CELL_H;
+    uint32_t x = col;
     if (!v->running)
         x = tg_put(d, x, row, "FG OFF  ", PAL_AMBER, 1);
     x = tg_put(d, x, row, "R ", PAL_LABEL, 1);
@@ -240,9 +248,8 @@ static void rates(struct text_draft *d, const struct text_view *v)
         x = tg_put(d, x + 2, row, "G ", PAL_LABEL, 1);
         x = put_num(d, x, row, v->fps[1], "", PAL_VALUE);
         x = tg_put(d, x + 2, row, "T ", PAL_LABEL, 1);
-        x = put_num(d, x, row, v->fps[2], "", PAL_VALUE);
+        put_num(d, x, row, v->fps[2], "", PAL_VALUE);
     }
-    right = x;
     if (v->level >= 2) {
         const struct ng_stats *st = v->stats && v->stats->seq ? v->stats : 0;
         struct line l;
@@ -256,8 +263,7 @@ static void rates(struct text_draft *d, const struct text_view *v)
         l_num(&l, (int32_t)v->shown_w), l_add(&l, "X"), l_num(&l, (int32_t)v->shown_h);
         if (v->hdr)
             l_add(&l, " HDR");
-        x = tg_put(d, x + 2, r, l.s, PAL_VALUE, 1);
-        right = x > right ? x : right;
+        tg_put(d, x + 2, r, l.s, PAL_VALUE, 1);
         /* FRAME 33.3 MS  LAG 50 MS */
         r++;
         struct ti_times_sum s;
@@ -270,36 +276,26 @@ static void rates(struct text_draft *d, const struct text_view *v)
             l_add(&l, "--");
         x = tg_put(d, x, r, l.s, s.n ? PAL_VALUE : PAL_LABEL, 1);
         x = tg_put(d, x + 2, r, "LAG ", PAL_LABEL, 1);
-        x = put_num(d, x, r, v->lag_ms, " MS", PAL_VALUE);
-        right = x > right ? x : right;
+        put_num(d, x, r, v->lag_ms, " MS", PAL_VALUE);
         /* CPU 63°C 41%   GPU 71°C 2230 MHZ   FAN 38%   POWER 212 W (the degree sign is the font's 0x7f) */
         const int32_t cpu_c = st ? st->cpu_c : -1, soc_c = st ? st->soc_c : -1, fan = st ? st->fan_pct : -1;
         const int32_t use = st ? st->cpu_pct : -1, mhz = st ? st->gpu_mhz : -1, watts = st ? st->power_w : -1;
         r++;
         tg_put(d, col, r, "CPU", PAL_LABEL, 1);
         put_num(d, col + 5, r, cpu_c, "\x7f" "C", level_colour(cpu_c, NG_STATS_TEMP_WARM, NG_STATS_TEMP_HOT));
-        x = put_num(d, col + 11, r, use, "%", PAL_VALUE);
-        right = x > right ? x : right;
+        put_num(d, col + 11, r, use, "%", PAL_VALUE);
         r++;
         tg_put(d, col, r, "GPU", PAL_LABEL, 1);
         put_num(d, col + 5, r, soc_c, "\x7f" "C", level_colour(soc_c, NG_STATS_TEMP_WARM, NG_STATS_TEMP_HOT));
-        x = put_num(d, col + 11, r, mhz, " MHZ", PAL_VALUE);
-        right = x > right ? x : right;
+        put_num(d, col + 11, r, mhz, " MHZ", PAL_VALUE);
         r++;
         tg_put(d, col, r, "FAN", PAL_LABEL, 1);
         put_num(d, col + 5, r, fan, "%", level_colour(fan, NG_STATS_FAN_WARM, NG_STATS_FAN_HOT));
         tg_put(d, col + 11, r, "POWER ", PAL_LABEL, 1);
-        x = put_num(d, col + 17, r, watts, " W", PAL_VALUE);
-        right = x > right ? x : right;
-        last = r;
-        if (v->level >= 3 && v->times) {
-            graph(d, v, col, r + 1, &right);
-            last = r + 6;
-        }
+        put_num(d, col + 17, r, watts, " W", PAL_VALUE);
+        if (v->level >= 3 && v->times)
+            graph(d, v, col, r + 1);
     }
-    /* a dark backing, so the text reads over a bright picture */
-    tg_box(d, (int32_t)(col * TEXT_CELL_W) - 16, (int32_t)(row * TEXT_CELL_H) - 8, (int32_t)(right * TEXT_CELL_W) + 16,
-           (int32_t)((last + 1) * TEXT_CELL_H) + 10, RGBA(10, 10, 20, 150), RGBA(10, 10, 20, 110), 14, 0, 0, 0);
 }
 
 /* top right: two lines, right-aligned */

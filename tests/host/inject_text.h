@@ -405,14 +405,15 @@ static void text_stats_session(struct session *t, const char *stub, const char *
     EXPECT(text_in_inputs == 0 && t->s->real_frames > 0);
     if (fails)
         printf("  stats: added %u text read by a resolve %d real %u\n", added, text_in_inputs, t->s->real_frames);
-    /* what it shows: the counter's place (64, 64 on the frame: row 4 at half size), the stats, the graph */
-    EXPECT(!strncmp(text_row(4), "       R ", 9) && strstr(text_row(4), "  G ") && strstr(text_row(4), "  T "));
-    EXPECT(!strncmp(text_row(5), "       MOTION  1920X1080", 24) && strstr(text_row(6), "FRAME ") && strstr(text_row(6), " MS  LAG "));
-    EXPECT(!strcmp(text_row(7), "       CPU  55\x7f" "C  20%") && !strcmp(text_row(8), "       GPU  61\x7f" "C  2230 MHZ"));
-    EXPECT(!strcmp(text_row(9), "       FAN  33%   POWER 180 W") && !strncmp(text_row(15), "       MAX ", 11));
+    /* what it shows: the counter's place (x 70, y 112 on the frame, under the game's status bars: row 7 at half size),
+     * the stats, the graph */
+    EXPECT(!strncmp(text_row(7), "       R ", 9) && strstr(text_row(7), "  G ") && strstr(text_row(7), "  T "));
+    EXPECT(!strncmp(text_row(8), "       MOTION  1920X1080", 24) && strstr(text_row(9), "FRAME ") && strstr(text_row(9), " MS  LAG "));
+    EXPECT(!strcmp(text_row(10), "       CPU  55\x7f" "C  20%") && !strcmp(text_row(11), "       GPU  61\x7f" "C  2230 MHZ"));
+    EXPECT(!strcmp(text_row(12), "       FAN  33%   POWER 180 W") && !strncmp(text_row(18), "       MAX ", 11));
     EXPECT(text_grid && text_grid[22] > 20 && text_grid[22] <= 120 && text_passes > 0 && text_hdr_passes == 0);
     if (fails)
-        for (uint32_t row = 3; row < 17; row++)
+        for (uint32_t row = 6; row < 20; row++)
             printf("  row %u: %s\n", row, text_row(row));
 
     /* paused: the game's frames alone, the GPU busy while a pass is out; then the stop */
@@ -428,9 +429,9 @@ static void text_stats_session(struct session *t, const char *stub, const char *
         paused_ok += text_n == 1 && flip_n == 1 && text_into[0] == text_l.game_buffer[index];
         busy += t->s->gpu_busy == 1;
     }
-    EXPECT(paused_ok == 20 && busy == 20 && strstr(text_row(4), "FG OFF  R "));
+    EXPECT(paused_ok == 20 && busy == 20 && strstr(text_row(7), "FG OFF  R "));
     if (fails)
-        printf("  paused: ok %d busy %d row %s\n", paused_ok, busy, text_row(4));
+        printf("  paused: ok %d busy %d row %s\n", paused_ok, busy, text_row(7));
     /* on again: the first added frames read the copy the paused frames left, not their text */
     t->s->cfg.enabled = 1;
     const uint32_t warps0 = t->s->warp_frames + t->s->mix_frames;

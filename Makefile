@@ -140,12 +140,12 @@ $(BUILD)/host/uiscan_test.ok: tests/host/uiscan_test.c loader/uiscan.c loader/ui
 	@touch $@
 
 # the text layer's grid, upload choice, stats lines, graph, banner and intro clocks (core/textgrid.c, core/textinfo.c)
-# (and the sunset picture as the pass reads it)
+# (and the sunset picture as the pass reads it, the counter's place against the game's HUD boxes)
 $(BUILD)/host/text_test.ok: tests/host/text_test.c core/textgrid.c core/textinfo.c core/text.h common/ng_text.h common/ng_stats.h \
-                            $(BUILD)/text_sunset.bin
+                            $(BUILD)/text_sunset.bin shaders/common/ng_hud.glsl shaders/post/sharpen.comp
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/text_test.c core/textgrid.c core/textinfo.c
-	$(@:.ok=) $(BUILD)/text_sunset.bin
+	$(@:.ok=) $(BUILD)/text_sunset.bin shaders/post/sharpen.comp core/textinfo.c
 	@touch $@
 
 # Anti-Lag's pacer (core/antilag.c) against a fake clock, a fake GPU and a fake game

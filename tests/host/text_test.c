@@ -1,15 +1,23 @@
 /* text_test.c - the text layer's parts that need nothing of the game, on the PC: the grid and its upload choice
  * (core/textgrid.c), the lines of the rates and the stats, the graph, the banner's and the intro's clocks
  * (core/textinfo.c), the intro's sunset look: its place, and the picture (argv[1], tools/gen_sunset.py's) read as
- * shaders/text/text.comp reads it.
+ * shaders/text/text.comp reads it. The counter's place against the game's HUD boxes (shaders/common/ng_hud.glsl's, and
+ * the minimap's and the compass's as shaders/post/sharpen.comp, argv[2], has them) at 1080p, 1440p and 4K, and
+ * core/textinfo.c's (argv[3]) status bars' bottom against hud_box's.
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "../../core/text.h"
 #include "../../common/ng_text.h"
+
+/* the game's HUD boxes as the resolve and the HUD check know them (plain integer logic, valid as C) */
+typedef uint32_t uint;
+#define float(x) ((float)(x))
+#include "../../shaders/common/ng_hud.glsl"
 
 static int fails;
 #define EXPECT(c) \
@@ -155,22 +163,28 @@ static void compose_tests(void)
     view_base(&v);
     v.level = 0;
     EXPECT(ti_compose(&d, &v) == 0 && d.x1 == 0);
-    /* level 1: the rates in the counter's old place (64, 64), on a dark backing */
+    /* level 1: the rates at the top left, x 80, in the first row under the game's status bars (y 224 of 2160: they
+     * end at 215), with no backing: one line of text and its shadow */
     view_base(&v);
     EXPECT(ti_compose(&d, &v) == 1);
-    EXPECT(!strcmp(row_text(2), "    R 30  G 30  T 60") && colour_of(2, "R") == PAL_LABEL && colour_of(2, "30") == PAL_VALUE);
-    EXPECT(d.grid.head.boxes == 1 && !row_has(3, "MOTION"));
+    EXPECT(!strcmp(row_text(7), "    R 30  G 30  T 60") && colour_of(7, "R") == PAL_LABEL && colour_of(7, "30") == PAL_VALUE);
+    EXPECT(d.grid.head.boxes == 0 && d.rows_lo == 7 && d.rows_hi == 8 && !row_has(8, "MOTION"));
+    EXPECT(d.x0 == 80 && d.y0 == 224 && d.x1 == 20 * 20 + TEXT_SHADOW && d.y1 == 256 + TEXT_SHADOW);
     v.fps[0] = v.fps[1] = v.fps[2] = -1;
     ti_compose(&d, &v);
-    EXPECT(!strcmp(row_text(2), "    R --  G --  T --") && colour_of(2, "--") == PAL_LABEL);
+    EXPECT(!strcmp(row_text(7), "    R --  G --  T --") && colour_of(7, "--") == PAL_LABEL);
     v.running = 0, v.fps[0] = 29;
     ti_compose(&d, &v);
-    EXPECT(!strcmp(row_text(2), "    FG OFF  R 29") && colour_of(2, "FG OFF") == PAL_AMBER);
+    EXPECT(!strcmp(row_text(7), "    FG OFF  R 29") && colour_of(7, "FG OFF") == PAL_AMBER);
     /* 1920 x 1080: the same place on screen, twice the layout texels */
     tg_frame(&d, 1920, 1080);
     view_base(&v);
     ti_compose(&d, &v);
-    EXPECT(!strcmp(row_text(4), "       R 30  G 30  T 60"));
+    EXPECT(!strcmp(row_text(7), "       R 30  G 30  T 60") && d.grid.head.boxes == 0);
+    /* 2560 x 1440: the status bars end at 143.3 texels: row 5 */
+    tg_frame(&d, 2560, 1440);
+    ti_compose(&d, &v);
+    EXPECT(!strcmp(row_text(5), "    R 30  G 30  T 60") && d.y0 == 160 && d.grid.head.boxes == 0);
     tg_frame(&d, 3840, 2160);
 
     /* level 2: the stats; unknown readings as "--", warm and hot colours */
@@ -180,17 +194,18 @@ static void compose_tests(void)
     for (int i = 0; i < 40; i++)
         ti_time(&times, 1000000ull + (uint64_t)i * 33333ull, 1000000ull);
     ti_compose(&d, &v);
-    EXPECT(row_has(3, "MOTION  2560X1440 > 3840X2160") && colour_of(3, "MOTION") == PAL_CYAN);
-    EXPECT(row_has(4, "FRAME 33.3 MS  LAG 33 MS"));
-    EXPECT(!strcmp(row_text(5), "    CPU  63\x7f" "C  41%") && colour_of(5, "63") == PAL_VALUE);
-    EXPECT(!strcmp(row_text(6), "    GPU  75\x7f" "C  2230 MHZ") && colour_of(6, "75") == PAL_AMBER);
-    EXPECT(!strcmp(row_text(7), "    FAN  91%   POWER 212 W") && colour_of(7, "91") == PAL_RED);
+    EXPECT(row_has(8, "MOTION  2560X1440 > 3840X2160") && colour_of(8, "MOTION") == PAL_CYAN);
+    EXPECT(row_has(9, "FRAME 33.3 MS  LAG 33 MS"));
+    EXPECT(!strcmp(row_text(10), "    CPU  63\x7f" "C  41%") && colour_of(10, "63") == PAL_VALUE);
+    EXPECT(!strcmp(row_text(11), "    GPU  75\x7f" "C  2230 MHZ") && colour_of(11, "75") == PAL_AMBER);
+    EXPECT(!strcmp(row_text(12), "    FAN  91%   POWER 212 W") && colour_of(12, "91") == PAL_RED);
+    EXPECT(d.grid.head.boxes == 0 && d.rows_lo == 7 && d.rows_hi == 13);
     stats.seq = 0; /* nothing sampled yet */
     v.render_w = 0, v.lag_ms = -1, v.gen = TI_GEN_MIX, v.hdr = 1;
     ti_compose(&d, &v);
-    EXPECT(row_has(3, "MIX  3840X2160 HDR") && colour_of(3, "MIX") == PAL_AMBER && row_has(4, "LAG --"));
-    EXPECT(!strcmp(row_text(5), "    CPU  --    --") && !strcmp(row_text(7), "    FAN  --    POWER --"));
-    EXPECT(!row_has(8, "MAX") && d.grid.head.graph_n == 0);
+    EXPECT(row_has(8, "MIX  3840X2160 HDR") && colour_of(8, "MIX") == PAL_AMBER && row_has(9, "LAG --"));
+    EXPECT(!strcmp(row_text(10), "    CPU  --    --") && !strcmp(row_text(12), "    FAN  --    POWER --"));
+    EXPECT(!row_has(13, "MAX") && d.grid.head.graph_n == 0);
 
     /* level 3: the graph. 33.3 ms as usual, a 60 ms frame red (over 1.75 x), a 45 ms one amber (over 1.25 x) */
     v.level = 3;
@@ -205,8 +220,81 @@ static void compose_tests(void)
     /* 4 display frames of 16.67 ms tall: 33.3 ms is half */
     const uint32_t gh = (h->graph_z >> 16) - (h->graph_a >> 16);
     EXPECT((h->bar[0] & 0xfff) == gh * 3333 / 6668 && h->graph_line[1] == gh / 2);
-    EXPECT(row_has(13, "MAX 60 MS  SPIKES 1") && colour_of(13, "60 MS") == PAL_RED && colour_of(13, "1") == PAL_RED);
+    EXPECT(row_has(18, "MAX 60 MS  SPIKES 1") && colour_of(18, "60 MS") == PAL_RED && colour_of(18, "1") == PAL_RED);
     EXPECT((h->graph_a & 0xffff) == 80 && (h->graph_z & 0xffff) == 80 + TEXT_BARS * 4);
+    EXPECT((h->graph_a >> 16) == 13 * TEXT_CELL_H + 4 && h->boxes == 0); /* the graph's own half-dark backing only */
+}
+
+/* the HUD that is always up, as shaders/post/sharpen.comp leaves it alone (3840 x 2160 places, x1 y1 outside): the
+ * minimap's box (bottom left) and the compass's (top middle). main() checks the shader still says so */
+static const char *const always_hud_text =
+    "(q.x >= 40.0 && q.x < 720.0 && q.y >= 1720.0 && q.y < 2150.0) || (q.x >= 1320.0 && q.x < 2520.0 && q.y >= 30.0 && q.y < 170.0)";
+static const int32_t always_hud[2][4] = { { 40, 1720, 720, 2150 }, { 1320, 30, 2520, 170 } };
+
+/* do the two boxes x0 y0 x1 y1 (x1 y1 outside) share a texel */
+static int meet(const int32_t a[4], const int32_t b[4])
+{
+    return a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+}
+
+/* the box the counter covers on a frame of w x h (the draft's, every cell with its shadow and the graph), as places of a
+ * 3840 x 2160 picture, outward; the HUD box it meets (0..4 ng_hud.glsl's elements, 5 the minimap, 6 the compass) or -1 */
+static int counter_on_hud(uint32_t w, uint32_t h, int32_t at[4])
+{
+    const uint32_t s = d.grid.head.shift;
+    at[0] = (int32_t)(((uint64_t)(d.x0 >> s) * 3840u) / w), at[1] = (int32_t)(((uint64_t)(d.y0 >> s) * 2160u) / h);
+    at[2] = (int32_t)(((uint64_t)((d.x1 + (1u << s) - 1) >> s) * 3840u + w - 1) / w);
+    at[3] = (int32_t)(((uint64_t)((d.y1 + (1u << s) - 1) >> s) * 2160u + h - 1) / h);
+    for (uint e = 0; e < HUD_ELEMENTS; e++) {
+        const int32_t box[4] = { hud_box(e, 0u, false), hud_box(e, 1u, false), hud_box(e, 2u, false), hud_box(e, 3u, false) };
+        if (meet(at, box))
+            return (int)e;
+    }
+    for (int i = 0; i < 2; i++)
+        if (meet(at, always_hud[i]))
+            return 5 + i;
+    return -1;
+}
+
+/* the counter covers none of the game's HUD at any level, on the PS5's outputs; its size there */
+static void hud_tests(void)
+{
+    /* the boxes mean what they say: the counter's place before (its backing 64..436 x 56..106 at 4K) lay on the status
+     * bars, and the status bars are where the counter's row is put under */
+    const int32_t before[4] = { 64, 56, 436, 106 }, bars[4] = { hud_box(1u, 0u, false), hud_box(1u, 1u, false),
+                                                                   hud_box(1u, 2u, false), hud_box(1u, 3u, false) };
+    EXPECT(meet(before, bars) && bars[3] == 215);
+    static const uint32_t out[3][2] = { { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
+    struct text_view v;
+    for (uint32_t o = 0; o < 3; o++)
+        for (uint32_t level = 1; level <= 3; level++)
+            for (uint32_t running = 0; running < 2; running++) {
+                /* the widest lines: three-figure rates, the longest sizes, HDR, every reading known */
+                tg_frame(&d, out[o][0], out[o][1]);
+                view_base(&v);
+                v.level = level, v.running = running, v.hdr = 1;
+                v.fps[0] = v.fps[1] = v.fps[2] = 120, v.lag_ms = 133, v.render_w = 2560, v.render_h = 1440;
+                v.shown_w = out[o][0], v.shown_h = out[o][1];
+                stats = (struct ng_stats){ 7, 100, 100, 100, 100, 2230, 212 };
+                for (int i = 0; i < 120; i++)
+                    ti_time(&times, 1000000ull + (uint64_t)i * 33333ull, 1000000ull);
+                EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 0);
+                int32_t at[4];
+                const int hit = counter_on_hud(out[o][0], out[o][1], at);
+                EXPECT(hit < 0);
+                /* at the top left: in the left fifth, its top under the status bars, the whole above the vehicle popup */
+                EXPECT(at[0] < 3840 / 5 && at[1] >= 215 && at[1] < 300 && at[3] < 1515);
+                if (hit >= 0 || at[0] >= 3840 / 5 || at[1] < 215 || at[1] >= 300 || at[3] >= 1515)
+                    printf("  %ux%u level %u running %u: %d..%d x %d..%d on HUD box %d\n", out[o][0], out[o][1], level,
+                           running, at[0], at[2], at[1], at[3], hit);
+                /* level 1 is one line: R 120  G 120  T 120, 19 cells and the shadow, 35 texels high at 4K (ps5-mvfg's line was 34) */
+                if (level == 1 && running)
+                    EXPECT(d.x1 - d.x0 == 19 * TEXT_CELL_W + TEXT_SHADOW);
+                /* the details as high as before: 6 lines; and the graph 6 more */
+                if (running)
+                    EXPECT(d.y1 - d.y0 == (level == 1 ? 1u : level == 2 ? 6u : 12u) * TEXT_CELL_H + TEXT_SHADOW);
+            }
+    tg_frame(&d, 3840, 2160);
 }
 
 static void banner_intro_tests(void)
@@ -492,7 +580,7 @@ static void mark_tests(void)
     EXPECT(ti_compose(&d, &v) == 0 && h->mark_z == 0);
     /* with the rates and the intro: all of them in one draft */
     v.mark = 1, v.level = 1, v.intro = 1, v.intro_alpha = 255;
-    EXPECT(ti_compose(&d, &v) == 1 && h->mark_z != 0 && h->logo_z != 0 && h->boxes == 1 && row_has(2, "R 30"));
+    EXPECT(ti_compose(&d, &v) == 1 && h->mark_z != 0 && h->logo_z != 0 && h->boxes == 0 && row_has(7, "R 30"));
     EXPECT(h->mark_pal == (PAL_MARK | TEXT_PROBES << 8 | 4u << 16)); /* not alone: the pass reads the frame */
     /* each of the others alone with the mark also takes the flag away: the counter, the banner, the intro */
     v.intro = 0;
@@ -678,12 +766,30 @@ int main(int argc, char **argv)
 {
     grid_tests();
     compose_tests();
+    hud_tests();
     banner_intro_tests();
     mark_tests();
     if (argc > 1)
         picture_tests(argv[1]);
     else
         EXPECT(!"the sunset picture's file (argv[1])");
+    /* the always-up HUD boxes hud_tests checks against: as shaders/post/sharpen.comp (argv[2]) has them */
+    static char text[16384];
+    FILE *f = argc > 2 ? fopen(argv[2], "rb") : NULL;
+    const size_t n = f ? fread(text, 1, sizeof text - 1, f) : 0;
+    if (f)
+        fclose(f);
+    text[n] = 0;
+    EXPECT(strstr(text, always_hud_text) != NULL);
+    /* the status bars' bottom the counter is put under: core/textinfo.c's HUD_BARS_Y1 (argv[3]) is hud_box's */
+    static char info[65536];
+    f = argc > 3 ? fopen(argv[3], "rb") : NULL;
+    const size_t m = f ? fread(info, 1, sizeof info - 1, f) : 0;
+    if (f)
+        fclose(f);
+    info[m] = 0;
+    const char *bars_y1 = strstr(info, "#define HUD_BARS_Y1 ");
+    EXPECT(bars_y1 && strtoul(bars_y1 + 20, NULL, 10) == (unsigned long)hud_box(1u, 3u, false));
     if (fails) {
         printf("text_test: %d failed\n", fails);
         return 1;
