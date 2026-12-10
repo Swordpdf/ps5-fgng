@@ -41,16 +41,19 @@ static inline int ng_text_clear(pid_t pid, uint64_t shared_at, uint32_t shared_b
 }
 
 /* the status file's lines about the text layer, from the core's counters (a copy of the block); what snprintf returns.
- * At most NG_TEXT_STATUS_MAX bytes with the NUL: the longest reason with every counter at 10 digits makes 472 */
+ * At most NG_TEXT_STATUS_MAX bytes with the NUL: the longest reason with every counter at 10 digits makes 495 */
 #define NG_TEXT_STATUS_MAX 520
 static inline int ng_text_status(char *out, size_t cap, const struct ng_text *t)
 {
-    static const char *const end[NG_INTRO_END_COUNT] = {
-        "", "intro=0", "the game's world, before the logo was shown", "the game's own picture, there at NG's first look",
+    static const char *const end[] = {
+        "", "intro=0", "the game's world, before the logo was shown",
+        "the time limit, the game's own pictures never gave way to black",
         "no measurement of the picture", "the game's own picture", "the game's world", "the time limit",
         "the time limit without the upscaler's hook",
-        "the game's 10-bit frames, whose depth NG decides only once frame generation runs"
+        "the game's 10-bit frames, whose depth NG decides only once frame generation runs",
+        "the time limit, with only black and never a picture of the game's"
     };
+    _Static_assert(sizeof end / sizeof *end == NG_INTRO_END_COUNT, "a reason of enum ng_intro_end has no wording");
     if (t->magic != NG_TEXT_MAGIC)
         return snprintf(out, cap, "text=no block (the profile has no room for it, or it was not written)\n");
     /* the intro: not over; over without the logo shown; or shown, and whether the game's picture came under it */
@@ -61,7 +64,7 @@ static inline int ng_text_status(char *out, size_t cap, const struct ng_text *t)
     else if (!t->intro_shown_ms)
         snprintf(intro, sizeof intro, "ended by %s, never shown", why);
     else if (t->intro_black_ms)
-        snprintf(intro, sizeof intro, "ended by %s, shown %u ms, black %u ms after NG could draw", why, t->intro_shown_ms,
+        snprintf(intro, sizeof intro, "ended by %s, shown %u ms, black until %u ms after NG could draw", why, t->intro_shown_ms,
                  t->intro_black_ms);
     else
         snprintf(intro, sizeof intro, "ended by %s, shown %u ms, no picture of the game's under it", why,
@@ -85,9 +88,9 @@ static inline int ng_text_status(char *out, size_t cap, const struct ng_text *t)
     return snprintf(out, cap,
                     "text=frames %u skipped %u intro %u banner %u hold %u stats %u mark %u\n"
                     "text_intro=%s, %s%s\n"
-                    "text_intro_trace=lit of 1000 each 2 s from the first look:%s\n",
+                    "text_intro_trace=lit of 1000 each %u s from the first look:%s\n",
                     t->frames, t->skipped, t->intro, t->banner, t->hold, t->stats.seq, (unsigned)t->mark_frames, intro,
-                    lit, when, trace);
+                    lit, when, NG_INTRO_TRACE_MS / 1000u, trace);
 }
 
 #endif

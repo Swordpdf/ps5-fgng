@@ -454,8 +454,9 @@ on FGNG Settings, change Sharpening; Square must light, and pressing it must sho
 ### The intro
 
 At every start of a release build (the owner's decision: no row, no setting; the debug build's switch `intro`, 1 by
-default, turns it off for tests) NG shows its logo, NG's mark FGNG, large in the middle of the screen while the game
-shows black at its start (the logo movie skipped by `skip_intro`), and fades it in and out (`core/textinfo.c` intro,
+default, turns it off for tests) NG shows its logo, NG's mark FGNG, large in the middle of the screen on the black
+that follows the game's loading screens (the owner's decision of 2026-12-10: after them, not before or over them; so
+also when the game's logo movie is not skipped by `skip_intro`), and fades it in and out (`core/textinfo.c` intro,
 ti_intro_step). It is the same mark that takes the place of the game's VI on its pause menu (see The pause mark):
 outline capitals in the VI's pink, RGB 255 131 185, with sharp corners. The letters are a distance field of 236 x 72
 bytes after the glyphs in the font file (`tools/gen_font.py`, NG's own geometric capitals as polygons, nothing of the
@@ -502,21 +503,27 @@ the two together. (Until 2026-12-09 the core read word 0 as the samples, so "lit
 "lit 229222 of 1000", "413400" and "7491" were 2063, 2067 and 1828 lit of 2072 samples, one 4K frame under the old
 logo. `tests/host/inject_text.h`'s stand-in now counts as the shader does, with a picture of 159 lit and 1 black of
 each 160: "lit 993 of 1000", which the old reading made 159000.) More than 1 in 64 not black is the game's own picture
-(ti_picture). Black at a measurement: the logo fades in. The game's own picture at the first look: NG keeps looking,
-unseen, and the logo still comes when black follows within 3 s of the first look (the game's first frames may hold a
-picture before its black screen), three measurements of black in a row (a short dip to black between two of the
-game's pictures, as between splash cards, is not its black screen); the picture all that time, the world already
-running, or no answer within 1 s: no logo. Shown, it stays until three measurements in a row see the game's picture, but 2 s at least;
-until the world runs (the upscaler in each frame for 1.5 s), at once; or until the time limits of before (120 s, 10 s
-without the upscaler's hook). The world's check needs 1.5 s of the upscaler's calls and the fade takes 0.8 s, so the
-logo can sit over the world for up to about 2.3 s, as the small logo before it did. A dark picture (fewer than 1 in 64
-texels above 0.1) counts as black: a dark loading screen keeps the logo until the world or the time limit. In HDR the
+(ti_picture). Black counts only after the game's own picture was measured at least once: on the console the game shows
+black for about 0.8 s at its start, then its loading screens, and the logo once faded in on that short black and sat
+over the loading screens for its least time. So black before any picture keeps NG looking, unseen; after a picture,
+three measurements of black in a row (a short dip to black between two of the game's pictures, as between splash
+cards, is not the black after them) fade the logo in. While NG looks: the world running ends it; so does 90 s from the
+first look with the game's pictures that never gave way to black (`NG_INTRO_PICTURE_FIRST`), or with only black and
+never a picture (`NG_INTRO_BLACK_ONLY`); or no measurement at all within 1 s (`NG_INTRO_UNMEASURED`): no logo. Shown,
+it stays 5 s at least, then until three measurements in a row see the game's picture or the world runs (the upscaler
+in each frame for 1.5 s); or until the time limits of before (120 s, 10 s without the upscaler's hook). The world's check needs 1.5 s of the upscaler's calls, the fade takes 0.8 s, and the
+world does not cut the 5 s short: so the logo can sit over the world for up to about 5.8 s when the world comes right
+after the logo came in (the logo now comes after the loading screens, so the world may follow it soon), or about
+2.3 s once its 5 s are past. A dark picture (fewer than 1 in 64
+texels above 0.1) counts as black: a dark loading screen after a brighter one brings the logo, and keeps it until the
+world or the time limit. In HDR the
 0.1 applies to the encoded 10-bit value and is not calibrated (the deferred HDR test). A buffer the game shows again
 without drawing it gets the logo again over the one before, at the same place: no change once the logo is fully in;
 while it fades, the logo is mixed in twice there and looks a little brighter for that frame. A refusal keeps its line
 under the logo. `status.txt` `text_intro=` says why it ended (or `not over yet`), how long it was up (or `never
-shown`), how long after NG could draw the game's picture came while the logo was up, and the last measurement and the
-first (NG's first look), each per 1000.
+shown`), how long after NG could draw the game's picture came while the logo was up (the black it came on ended), and
+the last measurement and the first (NG's first look), each per 1000; `text_intro_trace=` a measurement each 4 s of the
+first 48 s from the first look (12 bytes: `struct ng_text` fills its place up to `struct ng_live`).
 
 The font's place holds 32 KiB: the glyphs take 15 KiB and the field 16.6 KiB (416 bytes are left), so a larger field
 needs a new place.

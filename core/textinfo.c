@@ -10,7 +10,7 @@
  *              dark box of the opacity counter_box sets (0: none, as his), the graph on his half-dark backing. None
  *              of it in the game's menus, where the settings card may show (text_view menu)
  *   top right  the banner: NG's version and frame rates at the start, or why something did not run, in plain words
- *   centre     the intro: NG's logo while the game shows black at its start
+ *   centre     the intro: NG's logo on the black that follows the game's loading screens at its start
  *   top left   on the game's pause menu: NG's mark FGNG in place of the game's VI, where the pass finds the VI
  * Nothing here knows the game: core/text.c hands everything in through struct text_view. No libc.
  */
@@ -337,7 +337,7 @@ static void banner(struct text_draft *d, const struct text_view *v)
 
 /* the centre: the logo, NG's mark FGNG alone (owner's decisions 2026-12-09: the word alone, as the outline mark that
  * takes the VI's place on the pause menu; version, state and patches are in status.txt and in the FGNG tab), in place
- * of the game's black screen at its start, about a third of the frame wide. The letters are the font file's field
+ * of the game's black screen after its loading screens, about a third of the frame wide. The letters are the font file's field
  * (tools/gen_font.py), so the outline keeps sharp edges at this size; its stroke grows with the letters, as the VI's
  * would. A refusal still gets its line under it: the player must see that NG is not doing its job.
  * intro_style 1 (v->intro_style): the sunset picture in its place (tools/gen_sunset.py), as high as the outline's box
@@ -526,19 +526,22 @@ uint32_t ti_intro_step(struct ti_intro *s, uint32_t ms, int can_draw, uint32_t c
         return 0;
     }
     if (s->state == TI_INTRO_LOOK) {
-        /* laid out unseen: the first measurement says whether the game still shows black */
+        /* laid out unseen: the measurements say when the game's loading screens give way to black */
         if (world)
             return intro_end(s, NG_INTRO_WORLD_FIRST);
-        /* the game's picture: looked at again until black comes, or for TI_LOOK_PICTURE_MS. After a picture black
-         * counts only TI_LIT_RUNS measurements in a row: a short dip to black between two of the game's own pictures
-         * (splash cards) is not its black screen */
+        /* black counts only after the game's own picture (its loading screens): the black at its start, before any
+         * picture, keeps it looking. After a picture black counts only TI_LIT_RUNS measurements in a row: a short dip
+         * to black between two of the game's own pictures (splash cards) is not the black that follows them. Without
+         * a picture yet, black_run counts every black measurement so far: only a picture sets it back to 0 */
         s->black_run = picture == 0 ? s->black_run + 1 : picture == 1 ? 0 : s->black_run;
         if (picture == 1)
             s->pictures++;
-        if (s->pictures && s->black_run < TI_LIT_RUNS)
-            return ms - s->t0 >= TI_LOOK_PICTURE_MS ? intro_end(s, NG_INTRO_PICTURE_FIRST) : 0;
-        if (picture != 0 && !s->pictures)
+        if (!s->pictures && !s->black_run) /* nothing measured yet */
             return ms - s->t0 >= TI_LOOK_MS ? intro_end(s, NG_INTRO_UNMEASURED) : 0;
+        if (!s->pictures) /* only black so far */
+            return ms - s->t0 >= TI_LOOK_PICTURE_MS ? intro_end(s, NG_INTRO_BLACK_ONLY) : 0;
+        if (s->black_run < TI_LIT_RUNS)
+            return ms - s->t0 >= TI_LOOK_PICTURE_MS ? intro_end(s, NG_INTRO_PICTURE_FIRST) : 0;
         s->state = TI_INTRO_SHOW, s->shown_at = ms, s->lit_run = 0;
     }
     if (s->state == TI_INTRO_SHOW) {

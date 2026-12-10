@@ -319,6 +319,18 @@ static void hud_tests(void)
     tg_frame(&d, 3840, 2160);
 }
 
+/* the intro from its first look at t - 4 to the logo shown at t: the game's own picture (its loading screens) at t - 3,
+ * then black at t - 2, t - 1 and t, the third in a row */
+static void intro_up(struct ti_intro *in, uint32_t t, int hooked)
+{
+    memset(in, 0, sizeof *in);
+    ti_intro_step(in, t - 4, 1, 0, 0, 1, hooked, -1);
+    ti_intro_step(in, t - 3, 1, 0, 0, 1, hooked, 1);
+    for (uint32_t ms = t - 2; ms <= t; ms++)
+        ti_intro_step(in, ms, 1, 0, 0, 1, hooked, 0);
+    EXPECT(in->state == TI_INTRO_SHOW && in->t0 == t - 4 && in->shown_at == t);
+}
+
 static void banner_intro_tests(void)
 {
     struct text_view v;
@@ -397,15 +409,25 @@ static void banner_intro_tests(void)
     EXPECT(ti_seen(0, 2072, &samples, &per_mille) == 1 && samples == 2072 && per_mille == 1000);
     EXPECT(ti_seen(0, 0, &samples, &per_mille) == -1 && samples == 0 && per_mille == 0);
 
-    /* the intro's clock: waits for the first frame it may draw in, looks unseen until a measurement says black, fades
-     * in, shows until the world ran 1.5 s, fades out */
+    /* the intro's clock: waits for the first frame it may draw in, looks unseen while the game shows black at its
+     * start and then its loading screens, shows on the third measurement in a row of the black after them, fades in,
+     * shows until the world ran 1.5 s, fades out */
     struct ti_intro in;
     memset(&in, 0, sizeof in);
     uint32_t ms = 1000, a = 0;
     EXPECT(ti_intro_step(&in, ms, 0, 0, 0, 1, 1, -1) == 0 && in.state == TI_INTRO_WAIT);
     EXPECT(ti_intro_step(&in, ms += 33, 1, 0, 0, 1, 1, -1) == 0 && in.state == TI_INTRO_LOOK);
     EXPECT(ti_intro_step(&in, ms += 33, 1, 0, 0, 1, 1, -1) == 0 && in.state == TI_INTRO_LOOK);
-    EXPECT(ti_intro_step(&in, ms += 33, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_SHOW);
+    for (uint32_t i = 0; i < 36; i++) /* the black at its start, past TI_LOOK_MS: no picture before it, so it does not count */
+        EXPECT(ti_intro_step(&in, ms += 33, 1, 0, 0, 1, 1, i % 3 ? 0 : -1) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(in.black_run == 24 && in.pictures == 0 && ms - in.t0 > TI_LOOK_MS);
+    for (uint32_t i = 0; i < 300; i++) /* its loading screens */
+        EXPECT(ti_intro_step(&in, ms += 33, 1, 0, 0, 1, 1, i % 2 ? 1 : -1) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(in.black_run == 0 && in.pictures == 150);
+    EXPECT(ti_intro_step(&in, ms += 33, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_LOOK); /* the black after them */
+    EXPECT(ti_intro_step(&in, ms += 33, 1, 0, 0, 1, 1, -1) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(ti_intro_step(&in, ms += 33, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(ti_intro_step(&in, ms += 33, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_SHOW); /* the third */
     EXPECT(ti_intro_step(&in, ms + TI_FADE_IN_MS / 2, 1, 0, 0, 1, 1, 0) == 127);
     for (ms += TI_FADE_IN_MS; ms < 30000; ms += 33) /* the game's black screen: no upscaler, black under the logo */
         a = ti_intro_step(&in, ms, 1, 0, 0, 1, 1, (ms / 33) % 4 ? -1 : 0);
@@ -419,25 +441,21 @@ static void banner_intro_tests(void)
         fade_seen += a > 0 && a < 255;
     }
     EXPECT(in.state == TI_INTRO_DONE && a == 0 && fade_seen >= 22 && fade_seen <= 25);
-    EXPECT(in.end == NG_INTRO_WORLD && in.shown_ms > 28000 && in.black_ms == 0);
+    EXPECT(in.end == NG_INTRO_WORLD && in.shown_ms > 18000 && in.black_ms == 0);
     EXPECT(ti_intro_step(&in, ms, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_DONE); /* over for good */
     /* two misses in a row start the world's wait again */
-    memset(&in, 0, sizeof in);
-    ti_intro_step(&in, 0, 1, 0, 0, 1, 1, -1);
-    ti_intro_step(&in, 1, 1, 0, 0, 1, 1, 0);
+    intro_up(&in, 4, 1);
     for (ms = 33; ms < 6000; ms += 33)
         ti_intro_step(&in, ms, 1, (ms / 33) % 30 < 28, 10, 1, 1, -1);
     EXPECT(in.state == TI_INTRO_SHOW);
 
     /* the game's own picture under the logo: three measurements in a row end it, not before TI_INTRO_MIN_MS; a black
      * one between starts the count again, a frame with none new does not */
-    memset(&in, 0, sizeof in);
-    ti_intro_step(&in, 0, 1, 0, 0, 1, 1, -1);
-    ti_intro_step(&in, 33, 1, 0, 0, 1, 1, 0);
+    intro_up(&in, 33, 1);
     const int seq[6] = { 1, 1, 0, 1, -1, 1 };
     for (ms = 66; ms < 66 + 6 * 33; ms += 33)
         a = ti_intro_step(&in, ms, 1, 0, 0, 1, 1, seq[(ms - 66) / 33]);
-    EXPECT(in.state == TI_INTRO_SHOW && in.lit_run == 2 && in.black_ms == 67);
+    EXPECT(in.state == TI_INTRO_SHOW && in.lit_run == 2 && in.black_ms == 66 - 29 + 1); /* from the first look, at 29 */
     for (; ms < 33 + TI_INTRO_MIN_MS; ms += 33)
         a = ti_intro_step(&in, ms, 1, 0, 0, 1, 1, 1);
     EXPECT(in.state == TI_INTRO_SHOW && a == 255); /* the game moved on: the logo stays its least time */
@@ -445,15 +463,13 @@ static void banner_intro_tests(void)
     EXPECT(in.end == NG_INTRO_PICTURE && in.shown_ms == TI_INTRO_MIN_MS);
     EXPECT(ti_intro_step(&in, 33 + TI_INTRO_MIN_MS + TI_FADE_MS, 1, 0, 0, 1, 1, 1) == 0 && in.state == TI_INTRO_DONE);
     /* after a long black screen: the third measurement in a row */
-    memset(&in, 0, sizeof in);
-    ti_intro_step(&in, 0, 1, 0, 0, 1, 1, -1);
-    ti_intro_step(&in, 33, 1, 0, 0, 1, 1, 0);
+    intro_up(&in, 33, 1);
     ti_intro_step(&in, 5000, 1, 0, 0, 1, 1, 1);
     ti_intro_step(&in, 5033, 1, 0, 0, 1, 1, -1);
     EXPECT(ti_intro_step(&in, 5066, 1, 0, 0, 1, 1, 1) == 255 && in.state == TI_INTRO_SHOW);
-    EXPECT(ti_intro_step(&in, 5099, 1, 0, 0, 1, 1, 1) == 255 && in.state == TI_INTRO_FADE && in.black_ms == 5001);
+    EXPECT(ti_intro_step(&in, 5099, 1, 0, 0, 1, 1, 1) == 255 && in.state == TI_INTRO_FADE && in.black_ms == 5000 - 29 + 1);
     /* NG came in after the game's own picture was there: it keeps looking, unseen, for TI_LOOK_PICTURE_MS; the
-     * picture all that time (measurements or none between them): no logo */
+     * picture all that time (measurements or none between them), never giving way to black: no logo */
     memset(&in, 0, sizeof in);
     ti_intro_step(&in, 0, 1, 0, 0, 1, 1, -1);
     EXPECT(ti_intro_step(&in, 33, 1, 0, 0, 1, 1, 1) == 0 && in.state == TI_INTRO_LOOK);
@@ -463,8 +479,8 @@ static void banner_intro_tests(void)
            in.end == NG_INTRO_PICTURE_FIRST);
     EXPECT(in.shown_ms == 0 && ti_intro_step(&in, ms + 33, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_DONE);
     EXPECT(in.black_ms == 0); /* the screen was never black under the logo: no black time */
-    /* a picture at the first look, black after it (the game's first frames before its black screen): the logo shows
-     * at the third measurement of black in a row, a frame with none new between them does not count */
+    /* a picture at the first look (a loading screen), black after it: the logo shows at the third measurement of black
+     * in a row, a frame with none new between them does not count */
     memset(&in, 0, sizeof in);
     ti_intro_step(&in, 0, 1, 0, 0, 1, 1, -1);
     ti_intro_step(&in, 33, 1, 0, 0, 1, 1, 1);
@@ -486,6 +502,27 @@ static void banner_intro_tests(void)
         EXPECT(ti_intro_step(&in, ms, 1, 0, 0, 1, 1, (ms / 33) % 3 ? 1 : 0) == 0 && in.state == TI_INTRO_LOOK);
     EXPECT(ti_intro_step(&in, TI_LOOK_PICTURE_MS, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_DONE &&
            in.end == NG_INTRO_PICTURE_FIRST && in.shown_ms == 0);
+    /* black first, a picture, a single dip to black between two pictures: still looking, unseen; black first does not
+     * make the dip's run longer (the picture set it back) */
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 0, 1, 0, 0, 1, 1, -1);
+    for (ms = 33; ms <= 66; ms += 33)
+        EXPECT(ti_intro_step(&in, ms, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_LOOK && in.black_run == ms / 33);
+    EXPECT(ti_intro_step(&in, 99, 1, 0, 0, 1, 1, 1) == 0 && in.state == TI_INTRO_LOOK && in.black_run == 0);
+    EXPECT(ti_intro_step(&in, 132, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_LOOK && in.black_run == 1);
+    EXPECT(ti_intro_step(&in, 165, 1, 0, 0, 1, 1, -1) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(ti_intro_step(&in, 198, 1, 0, 0, 1, 1, 1) == 0 && in.state == TI_INTRO_LOOK && in.black_run == 0);
+    EXPECT(ti_intro_step(&in, 231, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_LOOK && in.shown_ms == 0);
+    /* black only, never a picture of the game's: it keeps looking past TI_LOOK_MS, unseen, and TI_LOOK_PICTURE_MS
+     * ends it without a logo, saying so (not NG_INTRO_UNMEASURED: black was measured) */
+    memset(&in, 0, sizeof in);
+    ti_intro_step(&in, 0, 1, 0, 0, 1, 1, -1);
+    EXPECT(ti_intro_step(&in, 33, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_LOOK);
+    for (ms = 66; ms < TI_LOOK_PICTURE_MS; ms += 33)
+        EXPECT(ti_intro_step(&in, ms, 1, 0, 0, 1, 1, (ms / 33) % 2 ? 0 : -1) == 0 && in.state == TI_INTRO_LOOK);
+    EXPECT(ti_intro_step(&in, TI_LOOK_PICTURE_MS, 1, 0, 0, 1, 1, -1) == 0 && in.state == TI_INTRO_DONE &&
+           in.end == NG_INTRO_BLACK_ONLY && in.shown_ms == 0 && in.black_ms == 0 && in.pictures == 0);
+    EXPECT(ti_intro_step(&in, TI_LOOK_PICTURE_MS + 33, 1, 0, 0, 1, 1, 0) == 0 && in.state == TI_INTRO_DONE);
     /* no measurement back in TI_LOOK_MS: no logo */
     memset(&in, 0, sizeof in);
     ti_intro_step(&in, 5, 1, 0, 0, 1, 1, -1);
@@ -503,23 +540,17 @@ static void banner_intro_tests(void)
     ti_intro_skip(&in, NG_INTRO_DEPTH);
     EXPECT(in.state == TI_INTRO_LOOK && in.end == NG_INTRO_NOT_YET);
     /* the time limit */
-    memset(&in, 0, sizeof in);
-    ti_intro_step(&in, 5, 1, 0, 0, 1, 1, -1);
-    ti_intro_step(&in, 6, 1, 0, 0, 1, 1, 0);
+    intro_up(&in, 6, 1);
     EXPECT(ti_intro_step(&in, 6 + TI_INTRO_MS - 1, 1, 0, 0, 1, 1, 0) == 255);
     EXPECT(ti_intro_step(&in, 6 + TI_INTRO_MS, 1, 0, 0, 1, 1, 0) == 255 && in.state == TI_INTRO_FADE && in.end == NG_INTRO_TIME);
     EXPECT(ti_intro_step(&in, 6 + TI_INTRO_MS + TI_FADE_MS / 2, 1, 0, 0, 1, 1, 0) == 128);
     /* switched off: never, or ends at once; switched off while fading keeps the reason it faded */
     memset(&in, 0, sizeof in);
     EXPECT(ti_intro_step(&in, 5, 1, 0, 0, 0, 1, -1) == 0 && in.state == TI_INTRO_DONE && in.end == NG_INTRO_OFF);
-    memset(&in, 0, sizeof in);
-    ti_intro_step(&in, 5, 1, 0, 0, 1, 1, -1);
-    ti_intro_step(&in, 6, 1, 0, 0, 1, 1, 0);
+    intro_up(&in, 6, 1);
     EXPECT(ti_intro_step(&in, 40, 1, 0, 0, 0, 1, -1) == 0 && in.state == TI_INTRO_DONE && in.end == NG_INTRO_OFF);
     EXPECT(in.shown_ms == 34); /* switched off while shown: how long it was up */
-    memset(&in, 0, sizeof in);
-    ti_intro_step(&in, 5, 1, 0, 0, 1, 1, -1);
-    ti_intro_step(&in, 6, 1, 0, 0, 1, 1, 0);
+    intro_up(&in, 6, 1);
     ti_intro_step(&in, 6 + TI_INTRO_MS, 1, 0, 0, 1, 1, 0);
     EXPECT(ti_intro_step(&in, 7 + TI_INTRO_MS, 1, 0, 0, 0, 1, -1) == 0 && in.end == NG_INTRO_TIME);
     /* NG came in while the world already runs (the loader sent mid-game): no intro */
@@ -528,9 +559,7 @@ static void banner_intro_tests(void)
            in.end == NG_INTRO_WORLD_FIRST);
     /* review: without the upscaler's hook the world is never seen (no calls): the intro ends after a short time, not
      * after 120 s over the game */
-    memset(&in, 0, sizeof in);
-    ti_intro_step(&in, 5, 1, 0, 0, 1, 0, -1);
-    ti_intro_step(&in, 6, 1, 0, 0, 1, 0, 0);
+    intro_up(&in, 6, 0);
     EXPECT(ti_intro_step(&in, 6 + TI_INTRO_BLIND_MS - 1, 1, 0, 0, 1, 0, 0) == 255 && in.state == TI_INTRO_SHOW);
     EXPECT(ti_intro_step(&in, 6 + TI_INTRO_BLIND_MS, 1, 0, 0, 1, 0, 0) == 255 && in.state == TI_INTRO_FADE);
     EXPECT(ti_intro_step(&in, 6 + TI_INTRO_BLIND_MS + TI_FADE_MS, 1, 0, 0, 1, 0, 0) == 0 && in.state == TI_INTRO_DONE &&

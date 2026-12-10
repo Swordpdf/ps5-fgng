@@ -386,8 +386,8 @@ static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
     const int held = g->copy == NG_COPY_HELD;
     if (held && can_draw && !t->intro_early)
         t->intro_early = 1;
-    if (picture >= 0 && intro.state != TI_INTRO_WAIT && (ms - intro.t0) / 2000u < NG_INTRO_TRACE)
-        t->intro_trace[(ms - intro.t0) / 2000u] = (uint8_t)(t->intro_lit / 4u + 1u);
+    if (picture >= 0 && intro.state != TI_INTRO_WAIT && (ms - intro.t0) / NG_INTRO_TRACE_MS < NG_INTRO_TRACE)
+        t->intro_trace[(ms - intro.t0) / NG_INTRO_TRACE_MS] = (uint8_t)(t->intro_lit / 4u + 1u);
     view.intro_alpha = ti_intro_step(&intro, ms, can_draw, calls, total, NG_SW(&cfg, intro), hooked || held, picture);
     picture = -1;
     view.intro = intro.state == TI_INTRO_LOOK || intro.state == TI_INTRO_SHOW || intro.state == TI_INTRO_FADE;

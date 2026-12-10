@@ -63,8 +63,8 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   own UI layer (`ui_masks`, `hud`), scene changes as REAL, BLEND or MIXED (`scenes`).
 - **Text layer** (`fps_counter`, `counter_box`, `intro_style`): frame rates, stats (generator, the game's render size and its display
   buffers' size, frame time, NG's delay, temperatures, fan, power), a graph of the game's last 120 frame times,
-  banners (NG's version, why a generator did not run) and NG's logo in the middle of the game's black screen at its
-  start (until the game's own picture comes, 2 s at least), as the pink outline or, with `intro_style=1`, as filled
+  banners (NG's version, why a generator did not run) and NG's logo in the middle of the black that follows the game's
+  loading screens at its start (until the game's own picture comes, 5 s at least), as the pink outline or, with `intro_style=1`, as filled
   capitals with a sunset inside them (made at build time by `tools/gen_sunset.py`). The logo and the banners are
   always on in the release build (the owner's decision; no row, no setting); only the debug build has the switch
   `intro` to turn them off for tests. It is drawn after the generator, never into a frame a generator reads. The

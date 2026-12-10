@@ -11,7 +11,7 @@ look of ps5-mvfg's stats overlay, all capitals). Five more signs sit in the unus
 
 Output: 96 glyphs (codes 32..127), each 20 x 32 texels of 2 bits (coverage 0..3), row after row, packed from the
 low bits of little-endian 32-bit words: 40 words a glyph. Then NG's mark, FGNG (core/textinfo.c: the intro's logo in
-the middle of the start's black screen, and the mark in place of the game's VI on its pause menu's front page; the
+the middle of the black after the game's loading screens, and the mark in place of the game's VI on its pause menu's front page; the
 shader's outline): a field of LOGO_W x LOGO_H bytes, row after row, four a word from the low byte. Each byte is the
 distance from the texel's centre to the edge of the letters' strokes, 128 + LOGO_STEP a field texel outside, below 128
 inside, held at 0 and 255; the shader fills what is inside. The letters are filled shapes here (polygons, the round

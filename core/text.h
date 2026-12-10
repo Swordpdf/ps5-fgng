@@ -250,21 +250,23 @@ int ti_compose(struct text_draft *d, const struct text_view *v);
 const char *ti_mode_text(uint32_t mode);
 const char *ti_banner_text(uint32_t banner);
 
-/* the intro: the logo in the middle of the screen while the game shows black at its start (its logo movie skipped).
- * From the first frame the layer may draw in, the logo is laid out unseen (alpha 0) and the pass measures the game's
- * picture under it (ti_picture). Black: the logo fades in over TI_FADE_IN_MS. The game's own picture there: it keeps
- * looking, unseen, and the logo still comes if black follows within TI_LOOK_PICTURE_MS of the first look (the game's
- * first frames may hold a picture before its black screen), TI_LIT_RUNS measurements of black in a row (a dip to black
- * between two pictures is not its black screen); a picture all that time ends it. The world already running
- * (TI_WORLD_CALLS calls of the upscaler seen), or no answer within TI_LOOK_MS: no intro. Shown, it stays until the game's own picture is under it TI_LIT_RUNS
- * measurements in a row, but at least TI_INTRO_MIN_MS; until the world runs (the upscaler in each frame for
- * TI_WORLD_MS), at once; or until TI_INTRO_MS passed. Then it fades out over TI_FADE_MS. Without the upscaler's hook NG
- * cannot see the world: the intro ends after TI_INTRO_BLIND_MS (the banner saying so follows it) */
+/* the intro: the logo in the middle of the screen on the black that follows the game's loading screens (its own logo
+ * movie skipped or not). From the first frame the layer may draw in, the logo is laid out unseen (alpha 0) and the
+ * pass measures the game's picture under it (ti_picture). Black counts only after the game's own picture was measured
+ * at least once: the game's black screen at its start, before any picture, keeps it looking, unseen. After a picture,
+ * TI_LIT_RUNS measurements of black in a row (a dip to black between two pictures is not the black after them): the
+ * logo fades in over TI_FADE_IN_MS. The world running ends it before it is shown (TI_WORLD_CALLS calls of the upscaler
+ * seen before the first look, or the upscaler in each frame for TI_WORLD_MS while it looks); so does TI_LOOK_PICTURE_MS from the first look with pictures that never gave way to black, or with only black
+ * and never a picture; or no measurement at all within TI_LOOK_MS: no intro. Shown, it stays TI_INTRO_MIN_MS at least,
+ * then until the game's own picture is under it TI_LIT_RUNS measurements in a row or the world runs (the upscaler in
+ * each frame for TI_WORLD_MS); or until TI_INTRO_MS passed. Then it fades out over TI_FADE_MS.
+ * Without the upscaler's hook NG cannot see the world: the intro ends after TI_INTRO_BLIND_MS (the banner saying so
+ * follows it) */
 #define TI_INTRO_MS       120000u
 #define TI_INTRO_BLIND_MS 10000u
 #define TI_INTRO_MIN_MS   5000u /* the owner: longer than 2 s; the world does not cut it short either */
 #define TI_LOOK_MS        1000u
-#define TI_LOOK_PICTURE_MS 90000u /* the game shows its black screen seconds after NG first looks (seen on the console: a picture in its buffer at 0.5 s, the black after it) */
+#define TI_LOOK_PICTURE_MS 90000u /* seen on the console: about 0.8 s of black at the game's start, then its loading screens for many seconds, the black after them */
 #define TI_LIT_RUNS       3u
 #define TI_WORLD_MS       1500u
 #define TI_FADE_IN_MS     600u
@@ -273,11 +275,11 @@ const char *ti_banner_text(uint32_t banner);
 struct ti_intro {
     uint32_t state, t0, shown_at, fade_at, from, world_at, miss, lit_run;
     uint32_t pictures; /* measurements of the game's own picture while it looked, before the logo was shown */
-    uint32_t black_run; /* measurements of black in a row while it looked */
+    uint32_t black_run; /* measurements of black in a row while it looked (before any picture: all of them) */
     uint32_t end;      /* enum ng_intro_end (common/ng_text.h) */
     uint32_t shown_ms; /* the logo was up this long before its fade; 0 = never */
     uint32_t black_ms; /* from the first frame the layer could draw to the first measurement of the game's own picture
-                        * while the logo was up (a picture at the first look is none); 0 = none seen */
+                        * while the logo was up: when the black it came on ended; 0 = none seen */
 };
 /* the pass's measurement (core/text.c): of `samples` texels under the logo where it draws nothing (clear of its
  * outline), `lit` were not black. 1 = the game's own picture, 0 = black, -1 = nothing measured */

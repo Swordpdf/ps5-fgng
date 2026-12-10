@@ -358,8 +358,8 @@ static long long screen_wait_from; /* when frame generation could come (the wait
 static struct ng_change change = NG_CHANGE_INIT; /* a Frame Rates change while the game runs (mode_change) */
 static int change_want = -1, change_now; /* the setting and mode_now at the last tick; -1 = no tick at this start */
 
-/* The waits after the launch (loader/life.c): with intro=1 the core goes in early, for the logo over the game's black
- * screen, and frame generation waits for their end (loader/inject.c ng_inject_probe `held`) */
+/* The waits after the launch (loader/life.c): with intro=1 the core goes in early, for the logo (it looks from the
+ * game's first frames for the black after its loading screens), and frame generation waits for their end (loader/inject.c ng_inject_probe `held`) */
 static struct ng_life_hold hold_wait;
 
 static int write_status(const char *state, int code)

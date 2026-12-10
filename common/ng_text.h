@@ -42,13 +42,15 @@ enum ng_text_banner {
 };
 
 /* why the intro ended (core/textinfo.c ti_intro_step; the loader's status line names them, loader/text.h) */
-#define NG_INTRO_TRACE 12u /* 24 s */
+#define NG_INTRO_TRACE 12u /* 48 s: one each NG_INTRO_TRACE_MS */
+#define NG_INTRO_TRACE_MS 4000u
 enum ng_intro_end {
     NG_INTRO_NOT_YET,
     NG_INTRO_OFF,           /* intro=0 */
     NG_INTRO_WORLD_FIRST,   /* the game's world ran before the logo was shown (NG came in late, or during its first
                              * look): no logo */
-    NG_INTRO_PICTURE_FIRST, /* the game's own picture was under the logo at the first look: no logo */
+    NG_INTRO_PICTURE_FIRST, /* the game's own pictures never gave way to black (TI_LIT_RUNS measurements in a row)
+                             * while NG looked: no logo */
     NG_INTRO_UNMEASURED,    /* no measurement of the picture came back: no logo */
     NG_INTRO_PICTURE,       /* shown, then the game's own picture came */
     NG_INTRO_WORLD,         /* shown, then the game's world ran */
@@ -56,6 +58,8 @@ enum ng_intro_end {
     NG_INTRO_BLIND,         /* shown for the short time limit: the upscaler's hook is not in, the world cannot be seen */
     NG_INTRO_DEPTH,         /* frame generation waited (the core went in early) and the game's frames are registered
                              * 10-bit, a depth NG decides only once the stage shows: no logo */
+    NG_INTRO_BLACK_ONLY,    /* only black was measured while NG looked, never the game's own picture before it: no
+                             * logo (the logo comes on the black after the game's loading screens) */
     NG_INTRO_END_COUNT
 };
 
@@ -76,10 +80,12 @@ struct ng_text {
     volatile uint8_t intro_end;       /* C  enum ng_intro_end */
     volatile uint8_t intro_early;     /* C  1 = the text layer could first draw while frame generation waited for the
                                        *    loader (the core went in early for the logo, struct ng_shared fg_hold) */
-    volatile uint8_t intro_trace[NG_INTRO_TRACE]; /* C  1 + a quarter of the measurement in each 2 s from the first look; 0 = none */
+    volatile uint8_t intro_trace[NG_INTRO_TRACE]; /* C  1 + a quarter of the measurement in each 4 s from the first
+                                                   *    look (the game's loading screens take tens of seconds); 0 = none */
     volatile uint32_t intro_shown_ms; /* C  how long the logo was up before it faded; 0 = never */
     volatile uint32_t intro_black_ms; /* C  from the first frame the text layer could draw to the first measurement
-                                       *    of the game's own picture while the logo was up; 0 = none seen */
+                                       *    of the game's own picture while the logo was up: when the black the logo
+                                       *    came on (after the game's loading screens) ended; 0 = none seen */
     volatile uint32_t intro_lit;      /* C  the last measurement under the logo (clear of its outline): texels not
                                        *    black, per 1000 */
     volatile uint16_t intro_first;    /* C  1 + intro_lit of the first measurement (the first look); 0 = none */

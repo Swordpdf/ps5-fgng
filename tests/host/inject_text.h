@@ -8,7 +8,8 @@
  * the intro's sunset look) is NG's block's at 0x1a0000 and holds tools/gen_sunset.py's picture there.
  *
  * Sessions on a 1920 x 1080 display with MOTION:
- *   the intro over the game's black screen (no upscaler, black under the logo), the world (its upscaler each frame):
+ *   the intro over the game's black screen after its loading screens (no upscaler, black under the logo), the world
+ *   (its upscaler each frame):
  *   the intro fades, the version banner follows, then with nothing to show no text pass runs; the game's own picture
  *   under the logo: it stays its least time, then fades; NG that comes in over the game's picture shows none;
  *   the stats and the graph through camera cuts and a menu, one and two added frames: the text goes after the
@@ -71,8 +72,10 @@ static uint64_t t_buffer_at(const uint32_t *e) { return e[0] | (uint64_t)(e[1] &
  * the shader does: the black texels into word 0, the others into word 1 (core/text.h TEXT_SEEN_*; the console's readings of 2026-12-09 prove the shader so: three "lit N of
  * 1000" above 1000, each lit * 1000 / black of 2072 samples). It does not read the frame, so the shader's own
  * measurement (one texel in 8 x 8 clear of the logo's outline, luminance above 0.1) is proven only on the console:
- * status.txt text_intro= lit N of 1000 */
-static int text_game_lit;
+ * status.txt text_intro= lit N of 1000. Before that the stand-in game shows its loading screens: its own picture for
+ * the first text_game_loading passes with the logo laid out, then the screen text_game_lit says (the logo comes only on
+ * black after the game's own picture, core/text.h) */
+static int text_game_lit, text_game_loading;
 static int text_logo_frames; /* passes with the logo laid out */
 /* the stand-in game's VI on its pause menu: 1 = the probes' run finds it (it counts every probe as passed) */
 static int text_game_vi;
@@ -138,7 +141,9 @@ static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
         groups[1] * 8 < sh || groups[0] * 8 >= sw + 8 || groups[1] * 8 >= sh + 8 || groups[2] != 1)
         return -64;
     if (head[221] || head[243]) { /* the logo: 160 samples, black or the picture's 159 lit and 1 black, as the shader counts */
-        n[0] += text_game_lit ? 1 : 160, n[1] += text_game_lit ? 159 : 0;
+        const int lit = text_game_lit || text_game_loading > 0;
+        text_game_loading -= text_game_loading > 0;
+        n[0] += lit ? 1 : 160, n[1] += lit ? 159 : 0;
         text_logo_frames++;
         text_picture_frames += head[243] != 0;
         /* the picture in place of the outline; the sunset (no card parts) in the 8-bit pass only */
@@ -226,7 +231,7 @@ static void text_start(struct session *t, const char *stub, const char *core, st
     t->s->cfg.fps_counter = level, t->s->cfg.intro = 1, t->s->cfg.hdr = hdr;
     t->s->cfg_set = 1;
     flip_rate = 1, rate_calls = queue_now = 0;
-    text_game_lit = 0, text_logo_frames = 0, text_game_vi = 0;
+    text_game_lit = 0, text_game_loading = 3, text_logo_frames = 0, text_game_vi = 0;
     text_probe_runs = text_probe_order_bad = text_mark_frames_drawn = 0;
     text_picture_frames = text_picture_bad = 0;
     t->s->cfg.pause_mark = 0; /* its own session below: elsewhere the passes are those of the text alone */
@@ -282,8 +287,9 @@ static void text_intro_session(struct session *t, const char *stub, const char *
     text_start(t, stub, core, &r, 1, 0, 0);
     tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
     text_in_inputs = 0;
-    /* the game's black screen: no upscaler, black under the logo. Nothing before the tile test; then the intro, over
-     * the mixed frames: a few frames unseen while the pass measures, then shown */
+    /* the game's loading screens, then its black screen: no upscaler, the picture and then black under the logo.
+     * Nothing before the tile test; then the intro, over the mixed frames: a few frames unseen while the pass measures
+     * the loading screens and the black after them, then shown */
     int early = 0, intro_frames = 0, bad = 0, looked = 0;
     for (int i = 0; i < 800; i++) {
         text_n = 0;
@@ -370,12 +376,12 @@ static void text_picture_session(struct session *t, const char *stub, const char
         scene_step(&r, 0, 0, 0, -1);
         seen_shown += tx->intro == TI_INTRO_SHOW || tx->intro == TI_INTRO_FADE;
     }
-    /* it keeps looking (TI_LOOK_PICTURE_MS: the game's black screen may come seconds later), unseen */
+    /* it keeps looking (TI_LOOK_PICTURE_MS: the black after the game's loading screens may come many seconds later), unseen */
     EXPECT(tx->intro == TI_INTRO_LOOK && tx->intro_end == NG_INTRO_NOT_YET && seen_shown == 0 && text_logo_frames > 0);
     ng_text_status(line, sizeof line, tx);
     EXPECT(tx->intro_black_ms == 0 && tx->intro_shown_ms == 0 && /* never black: no black time */
            strstr(line, "text_intro=not over yet, lit 993 of 1000") != NULL &&
-           strstr(line, "text_intro_trace=lit of 1000 each 2 s from the first look: 992") != NULL);
+           strstr(line, "text_intro_trace=lit of 1000 each 4 s from the first look: 992") != NULL);
     if (fails)
         printf("  picture first: intro %u end %u shown %d logo frames %d\n", tx->intro, tx->intro_end, seen_shown,
                text_logo_frames);
@@ -679,11 +685,11 @@ static void text_loader_tests(void)
                                                                        "65534 of 1000); NG could "
                                                                        "draw before frame generation (the core went in early)\n") != NULL);
             cut += e != NG_INTRO_NOT_YET && !way && !strstr(line, ", never shown, lit ");
-            cut += e != NG_INTRO_NOT_YET && way == 2 && !strstr(line, ", shown 4294967295 ms, black 4294967295 ms after ");
+            cut += e != NG_INTRO_NOT_YET && way == 2 && !strstr(line, ", shown 4294967295 ms, black until 4294967295 ms after ");
         }
     most.magic = 0;
     const int none = ng_text_status(line, sizeof line, &most);
-    EXPECT(longest == 472 && longest < NG_TEXT_STATUS_MAX && cut == 0 && none > 0 && none < NG_TEXT_STATUS_MAX);
+    EXPECT(longest == 495 && longest < NG_TEXT_STATUS_MAX && cut == 0 && none > 0 && none < NG_TEXT_STATUS_MAX);
     if (fails)
         printf("  status lines: longest %d (room %d) cut %d\n", longest, NG_TEXT_STATUS_MAX, cut);
 }
