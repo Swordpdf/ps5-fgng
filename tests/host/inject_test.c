@@ -2430,6 +2430,44 @@ int main(int argc, char **argv)
                 EXPECT(t.s->hdr_on == 0 && on_at_eight == 0 && u->on == 1 && ui_checks_hdr == checks_hdr && ui_huds_run > huds0 + 50);
                 EXPECT(ui_check_fmt_bad == 0);
             }
+            /* a known layer with 10-bit buffers: on at once too, with checks that find too little UI; then named again
+             * without the list (as the segments after this one expect) */
+            {
+                char path[] = "/tmp/ng-uimask-ok-XXXXXX";
+                const int fd = mkstemp(path);
+                FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+                EXPECT(f != NULL);
+                if (f) {
+                    for (int i = 0; i < 8; i++)
+                        fprintf(f, "%08x ", u->words[i]);
+                    fprintf(f, "sdr\n");
+                    fclose(f);
+                }
+                t.s->cfg.hdr = 1;
+                for (int i = 0; i < 50; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                ui_check_few = 1;
+                for (int i = 0; i < 10; i++) /* the checks still out (read a few frames later) agree */
+                    ui_game_frame(&ug, i, 1, 1);
+                const uint32_t gen0 = u->gen, agree0 = u->agree;
+                ug.remember = path;
+                u->want++;
+                for (int i = 0; i < 100; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                EXPECT(t.s->hdr_on == 1 && u->gen > gen0 && u->used_gen == u->gen && u->known == 1 && u->on == 1 &&
+                       u->agree == agree0);
+                if (fails)
+                    printf("  ui, known layer 10-bit: hdr %u gen %u (was %u) used %u known %u on %u agree %u (was %u)\n",
+                           t.s->hdr_on, u->gen, gen0, u->used_gen, u->known, u->on, u->agree, agree0);
+                ui_check_few = 0;
+                ug.remember = NULL;
+                unlink(path);
+                t.s->cfg.hdr = 0;
+                u->want++;
+                for (int i = 0; i < 150; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                EXPECT(t.s->hdr_on == 0 && u->known == 0 && u->used_gen == u->gen && u->on == 1);
+            }
             /* words being written (gen marked busy) are not read: the layer in use stays, the passes keep its words
              * (the stand-in GPU refuses a mask pass with other words); then the same gen again: nothing changes */
             {

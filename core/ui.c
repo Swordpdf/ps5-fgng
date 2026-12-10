@@ -476,11 +476,13 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
             }
         }
     }
-    /* a layer confirmed in an earlier session (these exact words, 8-bit buffers: the loader's uimask-ok list) is used at
-     * once and the self-checks go on: DISAGREE_OFF disagreeing in a row turn it off for this session (distrust), and
-     * "too little UI" never does (ps5-mvfg; the owner's Pro 2026-12-10: 3,404 of 3,623 checks said too little with the
-     * HUD mostly hidden, and the masks were on 249 frames of 5,150 while they waited for two agreeing in a row) */
-    if (have && layer_known && !u->on && !ten && !distrust)
+    /* a layer confirmed in an earlier session (these exact words: the loader's uimask-ok list) is used at once and the
+     * self-checks go on: DISAGREE_OFF disagreeing in a row turn it off for this session (distrust), and "too little UI"
+     * never does (ps5-mvfg; the owner's Pro 2026-12-10: 3,404 of 3,623 checks said too little with the HUD mostly hidden,
+     * and the masks were on 249 frames of 5,150 while they waited for two agreeing in a row). With 10-bit buffers too:
+     * the layer is RGBA8 either way and its words the same (ps5-mvfg kept a list per mode; the owner's Pro, HDR, the same
+     * day: the masks on in half the frames, each drop waiting for two agreeing checks again) */
+    if (have && layer_known && !u->on && !distrust)
         u->on = 1;
 
     /* the self-checks of earlier frames: their counts are in NG's memory a few frames later */
