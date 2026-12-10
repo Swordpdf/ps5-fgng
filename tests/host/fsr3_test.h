@@ -17,11 +17,15 @@
  *     buffer test: until the path first settled the game's frames as they are with nothing of NG's (core/hdr.c
  *     hdr_hold), so no flip is FSR3's 'pending' one; then one dissenting answer once the path is 10-bit: the game's
  *     frames as they are while it is pending (hdr_pending), every resolve still 10-bit; with the UI layer's masks
- *   switched at run time (the review, as LSFG's in lsfg_test.h): to generator 0, back to 1, then two added frames
- *     ("40 to 120", the core's run_mode put there by hand while paused) after FSR3 started with one: a state the
- *     loader no longer makes (run_mode is the start's, and a start for 40 to 120 sizes the memory for two added frames
- *     even while the flip check, force_120hz=1, still adds one), kept as a guard for memory sized for one added
- *     frame. One generator holds work memory: the old block goes
+ *   switched at run time (the review, as LSFG's in lsfg_test.h): to generator 0, back to 1, a pause by `enabled` 0
+ *     and back (FSR3 goes on with its memory), then two added frames ("40 to 120") after FSR3 started with one, by a
+ *     Frame Rates change while the game runs (the switch mode_now: struct ng_shared change_*, core/show.c
+ *     change_step), as the loader asks it: in that pause, with the generator set to MOTION, 40 to 120 is not refused
+ *     for FSR3's memory, which is still held but will not run (and back to 30 to 60); then with too little memory free
+ *     for two (refused, NG_CHANGE_MEMORY: nothing changes, FSR3 goes on with one), then with a free stretch that is
+ *     enough only together with FSR3's own block beside it (core/fsr3.c fsr3_room: given back, they are one). A start
+ *     for 40 to 120 sizes the memory for two added frames even while the flip check, force_120hz=1, still adds one;
+ *     this is the one way to memory sized for one with 40 to 120 asked. One generator holds work memory: the old block goes
  *     back only once the render thread's preps (MOTION_DRAIN flips) and the GPU are done with it, none is left at the
  *     stop, every added frame flipped was made in that flip, and FSR3 starts anew with two added frames
  * The frame rates are on (fps_counter 1): the text pass ('t', inject_text.h) runs after the resolve, into each frame
@@ -151,10 +155,21 @@ static const char *fsr3_part(void)
 }
 
 static uint64_t fake_free = ~0ull;
+#define MOTION_DRAIN_TEST 40 /* frames a stage takes to end (the render thread's drain) and come back, at most */
+#define MOTION_RESERVE_TEST 0x4000000ull /* core/core.h MOTION_RESERVE */
+/* fake_touch: the largest free stretch (fake_free) lies right after the work memory NG holds (struct ng_shared
+ * motion_phys, motion_bytes); given back, the two are one stretch (fake_touch_held more) */
+static int fake_touch;
+static uint64_t fake_touch_held;
+static volatile struct ng_shared *fake_avail_s;
 static int32_t fake_avail(int64_t lo, int64_t hi, uint64_t align, int64_t *at, uint64_t *bytes)
 {
     (void)lo, (void)hi, (void)align;
     *at = 0x100000000ll, *bytes = fake_free;
+    if (fake_touch && fake_avail_s && fake_avail_s->motion_base)
+        *at = (int64_t)(fake_avail_s->motion_phys + fake_avail_s->motion_bytes);
+    else if (fake_touch)
+        *bytes = fake_free + fake_touch_held;
     return 0;
 }
 
@@ -485,7 +500,11 @@ static void fsr3_switch_session(struct session *t, const char *stub_path, const 
     fsr3_bad = 0, fsr3_resolves = 0, text_in_inputs = 0;
     uint64_t bases[16], one = 0;
     int nbases = 0, apply_from = -1, on = -1, to_motion = -1, to_fsr3 = -1, stale = 0, two = 0, motion_mid = 0;
-    uint32_t generated_back = 0;
+    uint32_t generated_back = 0, generated_refused = 0, generated_paused = 0;
+    int refused_at = -1, refused_why = -1, refused_run = -1, applied_at = -1;
+    int paused_step = 0, paused_at = -1, resumed_at = -1, other_why = -1, other_run = -1;
+    uint64_t refused_bytes = 0, refused_held = 0, paused_held = 0;
+    fake_avail_s = t->s, fake_touch = 0;
     for (int i = 0; i < 3000 && (apply_from < 0 || i < apply_from + 700); i++) {
         mem_frame = i;
         if (apply_from < 0 && t->s->copy == NG_COPY_SHOWING && t->s->show_flips > 20) {
@@ -513,11 +532,39 @@ static void fsr3_switch_session(struct session *t, const char *stub_path, const 
             t->s->cfg.generator = 0, t->s->cfg_set = 1, to_motion = i;
         if (on >= 0 && i == on + 150)
             t->s->cfg.generator = 1, t->s->cfg_set = 1, to_fsr3 = i, generated_back = t->s->fsr3_generated;
-        if (on >= 0 && i == on + 300)
+        if (on >= 0 && i == on + 220) /* paused by `enabled` 0: FSR3 keeps its memory */
             t->s->cfg.enabled = 0, t->s->cfg_set = 1;
-        if (on >= 0 && i == on + 330)
-            t->s->run_mode = 1, t->s->cfg.enabled = 1, t->s->cfg_set = 1; /* two added frames from here (by hand: a
-                                                                               * state the loader no longer makes, see the top) */
+        if (paused_step == 0 && on >= 0 && i > on + 220 && t->s->copy == NG_COPY_PAUSED) {
+            /* the generator set to MOTION in the pause, 1 MiB free: 40 to 120 asked, not refused for FSR3 */
+            paused_step = 1, paused_at = i, paused_held = t->s->fsr3_bytes;
+            t->s->cfg.generator = 0, t->s->cfg_set = 1, fake_free = 1ull << 20;
+            t->s->change_mode = 1, t->s->change_hz = 0, t->s->change_back_on = 0, t->s->change_seq = 1;
+        }
+        if (paused_step == 1 && t->s->change_done == 1) { /* back to 30 to 60, then FSR3 again and the stage back */
+            paused_step = 2, other_why = t->s->change_why, other_run = t->s->run_mode;
+            t->s->change_mode = 0, t->s->change_seq = 2;
+        }
+        if (paused_step == 2 && t->s->change_done == 2) {
+            paused_step = 3, resumed_at = i, generated_paused = t->s->fsr3_generated;
+            t->s->cfg.generator = 1, t->s->cfg.enabled = 1, t->s->cfg_set = 1, fake_free = ~0ull;
+        }
+        if (on >= 0 && i == on + 300) { /* 40 to 120 asked while the game runs, with 1 MiB free: refused */
+            fake_free = 1ull << 20;
+            t->s->change_mode = 1, t->s->change_hz = 0, t->s->change_back_on = 0, t->s->change_seq = 3;
+        }
+        if (refused_at < 0 && t->s->change_done == 3) {
+            refused_at = i, refused_why = t->s->change_why, refused_bytes = t->s->change_bytes;
+            refused_run = t->s->run_mode, refused_held = t->s->fsr3_bytes, generated_refused = t->s->fsr3_generated;
+        }
+        if (refused_at >= 0 && i == refused_at + 30) {
+            /* asked again with a free stretch right after FSR3's block, too small alone, enough with it: two added
+             * frames from here */
+            fake_touch = 1, fake_touch_held = refused_held;
+            fake_free = refused_bytes + MOTION_RESERVE_TEST - refused_held + (1ull << 20);
+            t->s->change_seq = 4;
+        }
+        if (applied_at < 0 && t->s->change_done == 4)
+            applied_at = i;
         flip_n = 0, text_n = 0, resolve_n = 0;
         const uint32_t resolves = fsr3_resolves;
         const int blends_was = blends;
@@ -556,6 +603,16 @@ static void fsr3_switch_session(struct session *t, const char *stub_path, const 
     EXPECT(on >= 0 && fsr3_back >= to_motion + 12 && motion_back >= to_fsr3 + 12 && nbases >= 4);
     EXPECT(stale == 0 && fsr3_bad == 0 && text_in_inputs == 0 && motion_mid > 50);
     EXPECT(t->s->fsr3_generated > generated_back + 100 && two > 100 && t->s->fsr3_bytes > one && t->s->added_per_frame == 2);
+    /* the refusal: answered within a few frames, nothing changed (the mode, FSR3's memory for one), the memory it would
+     * take for two said, FSR3 on with one added frame until asked again */
+    EXPECT(refused_at >= on + 300 && refused_at < on + 300 + MOTION_DRAIN_TEST && refused_why == NG_CHANGE_MEMORY &&
+           refused_run == 0 && refused_held == one && refused_bytes == t->s->fsr3_bytes && generated_refused > generated_back);
+    EXPECT(applied_at > refused_at + 30 && applied_at < refused_at + 30 + MOTION_DRAIN_TEST &&
+           t->s->change_why == NG_CHANGE_APPLIED && t->s->run_mode == 1 && t->s->change_bytes == 0);
+    /* the pause by `enabled`: FSR3's memory held through it; 40 to 120 with the generator set to MOTION was applied
+     * (FSR3 will not run), back to 30 to 60; FSR3 made frames again after the stage came back, before the refusal */
+    EXPECT(paused_step == 3 && paused_at < on + 220 + MOTION_DRAIN_TEST && paused_held == one && other_why == NG_CHANGE_APPLIED &&
+           other_run == 1 && resumed_at < on + 300 && generated_refused > generated_paused);
     /* the upscaler's watch (core/scene.c) through FSR3, MOTION, FSR3, a pause and a start again: one call at every flip,
      * none counted as more, no cut */
     EXPECT(t->s->apply_steps[2] == 0 && t->s->apply_steps[1] > 500 && t->s->scene_cuts == 0 && t->s->watch_byte_cuts == 0 &&
@@ -577,6 +634,13 @@ static void fsr3_switch_session(struct session *t, const char *stub_path, const 
         printf("  fsr3 switch: on %d blocks %d (back at %d, %d; switches %d, %d) stale %d two %d motion %d generated %u/%u "
                "bytes %llu/%llu leaks %d\n", on, nbases, fsr3_back, motion_back, to_motion, to_fsr3, stale, two, motion_mid,
                t->s->fsr3_generated, generated_back, (unsigned long long)t->s->fsr3_bytes, (unsigned long long)one, leaks);
+    if (fails)
+        printf("  fsr3 change: paused at %d (held %llu; MOTION set: why %d run %d) resumed at %d; refused at %d (why %d, "
+               "%llu bytes, run %d, held %llu), applied at %d (why %d, run %d)\n", paused_at - on,
+               (unsigned long long)paused_held, other_why, other_run, resumed_at - on, refused_at - on, refused_why,
+               (unsigned long long)refused_bytes, refused_run, (unsigned long long)refused_held, applied_at - on,
+               t->s->change_why, t->s->run_mode);
+    fake_touch = 0, fake_free = ~0ull, fake_avail_s = NULL;
     for (uint32_t i = 0; i < blocks + 2; i++)
         munmap(mem[i], bytes);
     t->s->fn_avail_direct = 0;

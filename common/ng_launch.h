@@ -37,7 +37,10 @@ struct ng_launch {
     volatile uint32_t hz_asked;    /* R  1 = the question is being put, 2 = answered: hz_supported (and hz_rc with
                                     *    hz_want 1) hold the system's answers. The question is put whatever hz_want */
     volatile int32_t hz_supported; /* R  the system's answer: above 0 = this screen offers 120 Hz */
-    volatile int32_t hz_rc;        /* R  the answer to the request: 0 = the output is 120 Hz now; -1 = not requested */
+    volatile int32_t hz_rc;        /* R  the answer to the request: 0 = the output is 120 Hz now; -1 = not requested
+                                    * At a Frame Rates change while the game runs (the switch mode_now) the core puts the
+                                    * same question and request later (ng_launch_ask_120hz) and writes these four as the
+                                    * blob does, hz_want 1 (core/show.c change_step): from then on they are that request's */
 
     volatile uint32_t calls;       /* R  register calls of the game seen */
     volatile uint32_t taken;       /* R  1 = the blocks were asked for (once per game) */
@@ -219,6 +222,33 @@ static inline uint64_t ng_display_taken(uint64_t measured, uint64_t tsc_hz, int 
     if (force < 2 || !ng_mode_asks_120hz(run) || ng_display_120hz(measured, tsc_hz) != 0)
         return measured;
     return ng_vblank_119hz(tsc_hz);
+}
+
+/* The system's question "does the screen offer 120 Hz" and, with hz_want 1 and a "yes", its 120 Hz request, on the
+ * display `handle`, answers into the block (hz_asked 1 while it runs, then 2). One sequence for the two callers: the blob
+ * before the game's first registration (core/regstub.c, built freestanding: inlined, no call of its own) and the core at
+ * a Frame Rates change while the game runs (core/show.c change_step). The caller checks that both functions were found */
+typedef int32_t (*ng_output_fn)(int32_t, uint32_t, const void *, const void *, const void *);
+static inline __attribute__((always_inline)) void ng_launch_ask_120hz(struct ng_launch *l, uint64_t handle)
+{
+    l->hz_asked = 1;
+    l->hz_rc = -1;
+    l->hz_supported = ((ng_output_fn)l->fn_output_supported)((int32_t)handle, NG_OUTPUT_120HZ, 0, 0, 0);
+    if (l->hz_supported > 0 && l->hz_want == 1)
+        l->hz_rc = ((ng_output_fn)l->fn_configure_output)((int32_t)handle, NG_OUTPUT_120HZ, 0, 0, 0);
+    l->hz_asked = 2;
+}
+
+/* A Frame Rates change while the game runs to a 120 Hz mode (core/show.c change_step, loader/screen.c
+ * ng_change_answer, both by this one rule), once the core put the system's question again: 1 = the game's frame limit
+ * comes back (the loader puts it back; the start runs as 30 to 60, NG_RUN_LIMIT_BACK), as a start made for that mode
+ * now would leave it: the system's "no" (ng_mode_run) with the switch limit_back (`back_on`, the start's; the launch's
+ * rule, loader/inject.c), or a screen that offers none, for which the next start is made for 30 to 60 (ng_mode_launch;
+ * not with force_120hz=2, which takes no "no" from the last start: loader/screen.c ng_screen_launch_known). 0 = it
+ * stays lifted, or is lifted where the start runs the mode */
+static inline int ng_mode_change_back(int mode, const struct ng_launch *l, int force, int back_on)
+{
+    return ng_mode_asks_120hz(mode) && ng_mode_run(mode, l) == 0 && (back_on || (l->hz_supported <= 0 && force < 2));
 }
 
 /* sceAgcDcbSetFlip's flip mode "at the next vblank" (ps5-mvfg's PS5VK_FLIP_MODE, driver/ps5vk_queue.c; his flip check

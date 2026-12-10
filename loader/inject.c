@@ -791,19 +791,69 @@ int32_t ng_inject_step_count(struct ng_launch_result *r)
  * is data the game reads at each frame and no longer writes itself (the other places of `unlock` stay: they only take
  * its writes out). Written as the game's own writers store it, 1.0f / N (loader/screen.c ng_screen_step_back), and
  * only over NG's own bytes. 1 = back, -1 = not */
-static int step_back(const struct ng_game *game, pid_t pid, uint64_t base, int32_t n)
+static const struct ng_patch *step_place(const struct ng_game *game)
 {
     const struct ng_patch *p = NULL;
     for (int i = 0; i < 4 && game->unlock[i].at && !p; i++)
         p = game->unlock[i].at == game->unlock_data ? &game->unlock[i] : NULL;
+    return p && p->bytes == 4 ? p : NULL;
+}
+
+static int step_back(const struct ng_game *game, pid_t pid, uint64_t base, int32_t n)
+{
+    const struct ng_patch *p = step_place(game);
     uint8_t have[4], put[4];
-    if (!p || p->bytes != 4 || rd(pid, base + p->at, have, 4) != 0)
+    if (!p || rd(pid, base + p->at, have, 4) != 0)
         return -1;
     const int act = ng_screen_step_back(put, have, p->now, n);
     if (act <= 0)
         return act == 0 ? 1 : -1;
     if (wr(pid, base + p->at, put, 4) != 0 || rd(pid, base + p->at, have, 4) != 0 || memcmp(have, put, 4))
         return -1;
+    return 1;
+}
+
+int ng_inject_limit_live(struct ng_launch_result *r, int lift)
+{
+    const struct ng_game *game = r->game;
+    const struct ng_patch *p = game ? step_place(game) : NULL;
+    if (!p || !r->base || r->pid <= 0 || r->unlock < 0 || gone(r->pid))
+        return -1; /* unlock -1: its places were not as expected at the launch, left as they are */
+    if (!lift) {
+        if (!r->unlock || r->limit_back > 0)
+            return 0; /* not lifted, or back already */
+        r->limit_back = step_back(game, r->pid, r->base, ng_inject_step_count(r));
+        return r->limit_back;
+    }
+    if (r->unlock > 0 && r->limit_back <= 0)
+        return 0; /* lifted (a put back that failed left it lifted) */
+    /* the step holds the game's own (the stock one, or 1 / N where limit_back put it back) or NG's already; nothing is
+     * written over another value (loader/screen.c ng_screen_step_lift) */
+    uint8_t have[4];
+    if (rd(r->pid, r->base + p->at, have, 4) != 0)
+        return -1;
+    const int act = ng_screen_step_lift(have, p->now, p->was, ng_inject_step_count(r));
+    if (act < 0 || (act > 0 && (wr(r->pid, r->base + p->at, p->now, 4) != 0 || rd(r->pid, r->base + p->at, have, 4) != 0 ||
+                                memcmp(have, p->now, 4))))
+        return -1;
+    r->unlock = r->unlock ? r->unlock : 2;
+    r->limit_back = 0;
+    return act;
+}
+
+int ng_inject_limit_hold(struct ng_launch_result *r)
+{
+    const struct ng_patch *p = r->game ? step_place(r->game) : NULL;
+    uint8_t have[4];
+    if (r->unlock != 2 || r->limit_back != 0 || !p || !r->base || r->pid <= 0 || gone(r->pid) ||
+        rd(r->pid, r->base + p->at, have, 4) != 0)
+        return 0;
+    const int act = ng_screen_step_lift(have, p->now, p->was, ng_inject_step_count(r));
+    if (act <= 0)
+        return act;
+    if (wr(r->pid, r->base + p->at, p->now, 4) != 0)
+        return -1;
+    r->step_relifts++;
     return 1;
 }
 
@@ -1385,10 +1435,30 @@ static void hooks_in(struct ng_inject_result *r, struct hooks *h)
     }
 }
 
+/* a Frame Rates change while the game runs (ng_inject_change): written by the probe's resident loop. seq 0 = not
+ * written yet */
+static struct { int pending; int32_t mode, back_on; uint32_t hz, seq; struct ng_launch launch; int answered; } change;
+void ng_inject_change(int32_t mode, uint32_t hz, int32_t back_on)
+{
+    change.pending = 1, change.mode = mode, change.hz = hz, change.back_on = back_on, change.seq = 0;
+    change.answered = 0;
+}
+
+int ng_inject_change_answered(struct ng_launch *launch)
+{
+    if (!change.answered)
+        return 0;
+    *launch = change.launch;
+    change.answered = 0;
+    return 1;
+}
+
 static int32_t run_mode, run_force, run_limit_back; /* ng_inject_run_set */
 void ng_inject_run_set(int32_t mode, int force, int32_t limit_back)
 {
     run_mode = mode, run_force = force, run_limit_back = limit_back;
+    change.pending = 0, change.seq = 0, change.answered = 0; /* the values in force: no change waits (a new start, or
+                                                              * the change answered: loader/main.c mode_change) */
 }
 
 int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct ng_cfg *cfg,
@@ -1397,6 +1467,9 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     memset(r, 0, sizeof *r);
     r->told_now = -1;
     const int pad_hook = NG_SW(cfg, pad_hook); /* as the core goes in, also for a hook put in later (held) */
+    /* a probe again within the same start: its core's change_seq and change_done start at 0, so a change written to the
+     * core before (seq) is not that core's. One still waiting is asked of this core (the resident loop below) */
+    change.seq = 0, change.answered = 0;
 
     rights();
 
@@ -1853,6 +1926,10 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             if (r->ui_on)
                 ng_ui_poll(game, pid, shared_at + NG_UI_OFFSET, ui_rd, wr, NG_UI_REMEMBER_PATH, &r->ui);
             rd(pid, shared_at + NG_HITCH_OFFSET, &r->hitch, sizeof r->hitch); /* loader/hitch.c */
+            if (change.seq && s.change_done == change.seq) { /* the core answered: with the launch block as it is now */
+                if (rd(pid, s.launch_at, &change.launch, sizeof change.launch) == 0)
+                    change.pending = 0, change.seq = 0, change.answered = 1;
+            }
             if (tick(r, cfg))
                 break;
             /* tick() took its time (files, sensors): asked again before the writes */
@@ -1866,6 +1943,18 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             /* the settings when they differ from what the game was last given: a write that was refused is asked
              * again on the next tick (loader/undo.h) */
             ng_send_changed(wr, pid, shared_at + offsetof(struct ng_shared, cfg), cfg, &cfg_sent, sizeof cfg_sent);
+            if (change.pending && !change.seq && s.change_seq == s.change_done) {
+                /* the change's fields first, the new sequence number last: the core takes none before it (loader/main.c
+                 * mode_change) */
+                const uint32_t seq = s.change_done + 1;
+                const uint64_t seq_at = shared_at + offsetof(struct ng_shared, change_seq);
+                uint32_t seq_now = 0;
+                if (wr(pid, shared_at + offsetof(struct ng_shared, change_mode), &change.mode, 4) == 0 &&
+                    wr(pid, shared_at + offsetof(struct ng_shared, change_back_on), &change.back_on, 4) == 0 &&
+                    wr(pid, shared_at + offsetof(struct ng_shared, change_hz), &change.hz, 4) == 0 &&
+                    (wr(pid, seq_at, &seq, 4) == 0 || (rd(pid, seq_at, &seq_now, 4) == 0 && seq_now == seq)))
+                    change.seq = seq; /* a write said refused that took all the same: not written twice */
+            }
             if (text) {
                 /* only when they changed (about once a second, with the sensors): most ticks write nothing here */
                 ng_send_changed(wr, pid, text_at + offsetof(struct ng_text, stats), (const void *)&ng_text_block.stats,

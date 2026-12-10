@@ -192,10 +192,25 @@ static void sim_flip(uint64_t c)
     }
 }
 
+/* a 120 Hz request's switch of the display, in time (fake_configure_output, change_run): due once the processor's
+ * counter passed output_switch_at */
+static uint64_t output_tsc_hz, output_switch_at;
+static void output_switch_due(void)
+{
+    if (!output_switch_at || (sim_on ? drawn_tsc : rdtsc_now()) < output_switch_at)
+        return;
+    if (sim_on)
+        sim_v /= 2; /* the display in time (inject_grid.h) */
+    else
+        vblank_spin /= 2;
+    output_switch_at = 0;
+}
+
 static int32_t fake_wait_vblank(int32_t handle)
 {
     (void)handle;
     vblank_waits++;
+    output_switch_due(); /* a 120 Hz request's switch, in time (change_run, inject_grid.h) */
     if (sim_on) { /* to the next vblank */
         sim_run(drawn_tsc);
         drawn_tsc = sim_vblank + sim_v;
@@ -213,6 +228,7 @@ static int32_t fake_flip_status(int32_t handle, uint64_t *status)
     (void)handle;
     memset(status, 0, 16 * 8);
     if (sim_on) { /* the flips shown, the time the last went up, the flips waiting */
+        output_switch_due();
         sim_run(drawn_tsc);
         status[0] = sim_shown, status[2] = sim_clock_us ? sim_shown_at / 1000u : sim_shown_at;
         status[6] = (uint64_t)(sim_tail - sim_head) << 32;
@@ -1162,6 +1178,50 @@ static void motion_start(struct session *t, const char *stub, const char *core, 
     EXPECT(t->s->warp_frames >= 8 && t->s->copy == NG_COPY_SHOWING);
 }
 
+/* the system's output functions for a Frame Rates change while the game runs (core/show.c change_step): the question
+ * answers output_offer; with output_switch the request switches the display to 120 Hz (vblank_spin halved) a second of
+ * the core's clock (output_tsc_hz) after it, as a TV takes its time: the core's re-measure must wait for it */
+static int output_asks, output_requests, output_offer = 1, output_switch;
+static int32_t fake_output_supported(int32_t handle, uint32_t what, const void *a, const void *b, const void *c)
+{
+    (void)handle, (void)a, (void)b, (void)c;
+    output_asks += what == NG_OUTPUT_120HZ;
+    return output_offer;
+}
+static int32_t fake_configure_output(int32_t handle, uint32_t what, const void *a, const void *b, const void *c)
+{
+    (void)handle, (void)a, (void)b, (void)c;
+    output_requests += what == NG_OUTPUT_120HZ;
+    if (output_switch)
+        output_switch_at = (sim_on ? drawn_tsc : rdtsc_now()) + output_tsc_hz;
+    return 0;
+}
+
+/* asks the core for a Frame Rates change as loader/main.c mode_change does, and runs frames until it answered and the
+ * stage shows again (or the core refused). Returns the core's answer (enum ng_change_why), -1 = none. change_early
+ * counts frames where, once the stage was ended for the change, it showed again or a flip rate was set before the core
+ * answered (core/show.c: the stage comes back only with the new mode) */
+static int change_early;
+static int change_run(struct session *t, struct scene_run *r, int32_t mode, uint32_t hz)
+{
+    t->s->change_mode = mode, t->s->change_hz = hz, t->s->change_back_on = 0;
+    const uint32_t seq = t->s->change_done + 1;
+    t->s->change_seq = seq;
+    int paused = 0, rates = 0;
+    for (int i = 0; i < 200000 && t->s->change_done != seq; i++) {
+        scene_step(r, 1, 0, 1.0f, -1);
+        if (paused && t->s->change_done != seq && (t->s->copy == NG_COPY_SHOWING || rate_calls != rates))
+            change_early++;
+        if (!paused && t->s->copy == NG_COPY_PAUSED)
+            paused = 1, rates = rate_calls;
+    }
+    for (int k = 0; k < 40 && t->s->copy != NG_COPY_SHOWING; k++)
+        scene_step(r, 1, 0, 1.0f, -1);
+    for (int k = 0; k < 4; k++)
+        scene_step(r, 1, 0, 1.0f, -1);
+    return t->s->change_done == seq ? t->s->change_why : -1;
+}
+
 /* the stage paused by `enabled` 0 and back: show_rate and the mode chosen again at the resume (core/show.c) */
 static void mode_pause_resume(struct session *t, struct scene_run *r)
 {
@@ -1331,7 +1391,8 @@ static void fix_tests(struct session *t, const char *stub, const char *core, str
      * start's (struct ng_shared run_mode, from the loader); 40 to 120 there, and 30 to 60 at 60 Hz, flip at rate 0 */
     motion_start(t, stub, core, l, &r, 0, 120);
     EXPECT(flip_rate == 1 && t->s->added_per_frame == 1);
-    t->s->cfg.mode = 1; /* the Frame Rates row changed while the game runs: it waits for the next start of the game */
+    t->s->cfg.mode = 1; /* the Frame Rates row changed while the game runs: with mode_now=0 (the default) the loader
+                         * asks nothing, and it waits for the next start of the game */
     for (int i = 0; i < 4; i++)
         scene_step(&r, 1, 0, 1.0f, -1);
     EXPECT(flip_rate == 1 && t->s->added_per_frame == 1);
@@ -1433,6 +1494,104 @@ static void fix_tests(struct session *t, const char *stub, const char *core, str
     for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
         frame(t, core);
 
+    /* 4e. a Frame Rates change while the game runs (the switch mode_now=1: the loader asks, core/show.c change_step
+     * answers at a frame of the game with the stage ended as at a pause), ps5-mvfg's Mode at once. A start made for 30
+     * to 60 on a screen of 60 Hz that offers 120 Hz (the question put, no request): 40 to 120 asks for 120 Hz, the
+     * output switches, the display is measured again and the stage comes back with two added frames at flip rate 0;
+     * back to 30 to 60 with no request and no measure, held 2 vblanks; 60 to 120 on the grant, no request. The display
+     * switches a second after the request (output_switch): the core measures again only after its 2 s, and the stage
+     * stays ended (no flip of its, no flip rate set) until the core answered. Then a display at 120 Hz already: the
+     * request goes, no measure again. force_120hz=2 on a screen that offers none: no request, the display frame taken
+     * anew by the new mode (119.88 Hz). Then a screen of 60 Hz that offers none: 40 to 120 runs as 30 to 60 (the
+     * question's "no", as at a start) */
+    {
+        const struct ng_launch keep = *l;
+        l->fn_output_supported = (uint64_t)(uintptr_t)fake_output_supported;
+        l->fn_configure_output = (uint64_t)(uintptr_t)fake_configure_output;
+        l->hz_want = 0, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = -1;
+        output_asks = output_requests = 0, output_offer = 1, output_switch = 1, change_early = 0;
+        motion_start(t, stub, core, l, &r, 0, 60);
+        output_tsc_hz = t->s->tsc_hz;
+        const uint64_t slow = t->s->vblank_measured;
+        EXPECT(flip_rate == 0 && t->s->added_per_frame == 1 && t->s->mode_live == 1 && slow);
+        int why = change_run(t, &r, 1, 1);
+        EXPECT(why == NG_CHANGE_APPLIED && output_asks == 1 && output_requests == 1 && l->hz_want == 1 &&
+               l->hz_asked == 2 && l->hz_supported == 1 && l->hz_rc == 0 && t->s->run_mode == 1 && change_early == 0 &&
+               t->s->change_did == (NG_CHANGE_DID_ASKED | NG_CHANGE_DID_REQUEST | NG_CHANGE_DID_MEASURED) &&
+               t->s->change_hz_ticks > 0 && t->s->run_limit_back == 0);
+        EXPECT(t->s->vblank_measured * 3 < slow * 2 && ng_display_120hz(t->s->vblank_ticks, t->s->tsc_hz) == 1 &&
+               t->s->copy == NG_COPY_SHOWING && flip_rate == 0 && t->s->added_per_frame == 2 && t->s->mode_live == 2);
+        if (fails)
+            printf("  4e 30 -> 40: why %d asks %d requests %d hz %u/%u/%d/%d run %d measured %llu (was %llu) copy %u rate %d "
+                   "added %u live %u\n", why, output_asks, output_requests, l->hz_want, l->hz_asked, l->hz_supported,
+                   l->hz_rc, t->s->run_mode, (unsigned long long)t->s->vblank_measured, (unsigned long long)slow,
+                   t->s->copy, flip_rate, t->s->added_per_frame, t->s->mode_live);
+        const uint64_t fast = t->s->vblank_measured;
+        why = change_run(t, &r, 0, 0);
+        EXPECT(why == NG_CHANGE_APPLIED && output_asks == 1 && output_requests == 1 && t->s->vblank_measured == fast &&
+               t->s->run_mode == 0 && flip_rate == 1 && t->s->added_per_frame == 1 && t->s->mode_live == 1);
+        why = change_run(t, &r, 2, 0);
+        EXPECT(why == NG_CHANGE_APPLIED && output_asks == 1 && t->s->run_mode == 2 && flip_rate == 0 &&
+               t->s->added_per_frame == 1 && t->s->mode_live == 3 && t->s->change_did == 0 && change_early == 0);
+        if (fails)
+            printf("  4e then: why %d asks %d rate %d added %u live %u run %d early %d\n", why, output_asks, flip_rate,
+                   t->s->added_per_frame, t->s->mode_live, t->s->run_mode, change_early);
+        t->s->stop = 1;
+        for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
+            frame(t, core);
+        EXPECT(t->s->state == NG_ST_STOPPED);
+        /* the display at 120 Hz already (a start made for 30 to 60, no request then): the request goes, the 2 s pass, no
+         * vblank is waited for again */
+        l->hz_want = 0, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = -1;
+        output_asks = output_requests = 0, output_switch = 0;
+        motion_start(t, stub, core, l, &r, 0, 120);
+        const int waits0 = vblank_waits;
+        why = change_run(t, &r, 1, 1);
+        EXPECT(why == NG_CHANGE_APPLIED && output_requests == 1 && vblank_waits == waits0 &&
+               t->s->change_did == (NG_CHANGE_DID_ASKED | NG_CHANGE_DID_REQUEST) && flip_rate == 0 &&
+               t->s->added_per_frame == 2 && t->s->mode_live == 2 && change_early == 0);
+        if (fails)
+            printf("  4e at 120 Hz: why %d requests %d waits %d did %#x rate %d added %u\n", why, output_requests,
+                   (int)(vblank_waits - waits0), t->s->change_did, flip_rate, t->s->added_per_frame);
+        t->s->stop = 1;
+        for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
+            frame(t, core);
+        /* force_120hz=2 on a 60 Hz screen that offers none: the question alone, and the new mode runs (NG_RUN_FORCED)
+         * on 119.88 Hz in the measure's place, as a start made for it (display_take) */
+        l->hz_want = 0, l->hz_asked = 2, l->hz_supported = 0, l->hz_rc = -1;
+        output_asks = output_requests = 0, output_offer = 0, motion_force = 2;
+        motion_start(t, stub, core, l, &r, 0, 60);
+        EXPECT(t->s->vblank_forced == 0 && ng_display_120hz(t->s->vblank_ticks, t->s->tsc_hz) == 0);
+        why = change_run(t, &r, 1, 1);
+        EXPECT(why == NG_CHANGE_APPLIED && output_asks == 1 && output_requests == 0 && t->s->change_did == NG_CHANGE_DID_ASKED &&
+               t->s->vblank_ticks == ng_vblank_119hz(t->s->tsc_hz) && t->s->vblank_forced == 1 && t->s->run_limit_back == 0 &&
+               flip_rate == 0 && t->s->added_per_frame == 2 && t->s->mode_live == 2);
+        if (fails)
+            printf("  4e forced: why %d did %#x vblank %llu forced %u rate %d added %u\n", why, t->s->change_did,
+                   (unsigned long long)t->s->vblank_ticks, t->s->vblank_forced, flip_rate, t->s->added_per_frame);
+        t->s->stop = 1;
+        for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
+            frame(t, core);
+        motion_force = 0;
+        l->hz_want = 0, l->hz_asked = 2, l->hz_supported = 0, l->hz_rc = -1;
+        output_asks = output_requests = 0, output_offer = 0;
+        motion_start(t, stub, core, l, &r, 0, 60);
+        why = change_run(t, &r, 1, 1);
+        EXPECT(why == NG_CHANGE_APPLIED && output_asks == 1 && output_requests == 0 && l->hz_want == 1 &&
+               l->hz_supported == 0 && l->hz_rc == -1 && t->s->run_mode == 1 && flip_rate == 0 &&
+               t->s->added_per_frame == 1 && t->s->mode_live == 1 && t->s->copy == NG_COPY_SHOWING &&
+               t->s->run_limit_back == 1); /* the game's own frame limit, as the next start, made for 30 to 60 */
+        if (fails)
+            printf("  4e no 120 Hz: why %d asks %d requests %d run %d rate %d added %u live %u\n", why, output_asks,
+                   output_requests, t->s->run_mode, flip_rate, t->s->added_per_frame, t->s->mode_live);
+        t->s->stop = 1;
+        for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
+            frame(t, core);
+        output_offer = 1, output_switch = 0;
+        *l = keep;
+        vblank_spin = 3000000;
+    }
+
     /* 4b. Unlocked (mode 3, ps5-mvfg's UNLOCKED: his fps-unlock with no generated frame). No stage: the game's own
      * flips, at flip rate 0 while enabled is 1 (also on a 120 Hz output, where 30 to 60 would hold 1), its own rate
      * at enabled 0 and at the stop; nothing added although MOTION could run; its frames counted for the start's health.
@@ -1471,6 +1630,13 @@ static void fix_tests(struct session *t, const char *stub, const char *core, str
         for (int i = 0; i < 4; i++)
             scene_step(&r, 1, 0, 1.0f, -1);
         EXPECT(flip_rate == 0 && t->s->extra_flips == 0 && t->s->gpu_busy == 1);
+        /* a Frame Rates change asked while the game runs (mode_now=1): refused, Unlocked is the core's for its life
+         * (the loader asks none from Unlocked: loader/screen.c ng_change_next) */
+        t->s->change_mode = 1, t->s->change_hz = 1, t->s->change_seq = t->s->change_done + 1;
+        for (int i = 0; i < 4; i++)
+            scene_step(&r, 1, 0, 1.0f, -1);
+        EXPECT(t->s->change_done == t->s->change_seq && t->s->change_why == NG_CHANGE_NOT_LIVE && t->s->run_mode == 3 &&
+               t->s->extra_flips == 0 && flip_rate == 0);
         t->s->stop = 1;
         for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
             frame(t, core);

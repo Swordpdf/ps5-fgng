@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../../common/ng_inject.h"
 #include "../../common/ng_patch.h"
 #include "../../common/ng_switch.h"
 #include "../../loader/hitch.h"
@@ -1307,6 +1308,246 @@ static void test_step_back(void)
     EXPECT(ng_screen_step_back(put, other, lifted, 30) == -1);
 }
 
+/* A Frame Rates change while the game runs (the switch mode_now; loader/screen.c ng_change_*), in the order loader/main.c
+ * mode_change takes it, with the core's side as core/show.c change_step does it: its 120 Hz request into the launch
+ * block, then the mode by common/ng_launch.h ng_mode_run_at (core/core.h mode_run). Every change between the 4 modes,
+ * from a start made for each, on a 120 Hz screen and on a 60 Hz one; mode_now=0; the refusals */
+static const char *const change_names[] = { "30 to 60", "40 to 120", "60 to 120", "Unlocked" };
+
+/* the launch block of a start made for `mode` on a screen of 120 Hz (hz120 1) or 60 Hz: the question is put at every
+ * start (core/regstub.c), the request only in a mode that asks for 120 Hz */
+static struct ng_launch change_launch(int mode, int hz120)
+{
+    return ng_mode_asks_120hz(mode) ? answered(1, hz120, hz120 ? 0 : -1) : answered(0, hz120, -1);
+}
+
+/* the core's side (core/show.c change_step) of an applied change, into the launch block and its answer in the shared
+ * block: the question (and on a screen that offers 120 Hz the request: granted) where asked, as common/ng_launch.h
+ * ng_launch_ask_120hz puts them, 1 ms in the game's flip; run_limit_back by ng_mode_change_back with a 120 Hz mode; the
+ * run it decides then (core/core.h mode_run) */
+static struct ng_shared change_p;
+static int change_core(struct ng_launch *l, const struct ng_change *c, const struct ng_screen_run *s, int offer,
+                       int32_t *run_limit_back)
+{
+    memset(&change_p, 0, sizeof change_p);
+    change_p.tsc_hz = 3000000000ull, change_p.change_why = NG_CHANGE_APPLIED;
+    if (c->hz) {
+        l->hz_want = 1, l->hz_asked = 2, l->hz_supported = offer, l->hz_rc = offer ? 0 : -1;
+        change_p.change_did = NG_CHANGE_DID_ASKED | (offer ? NG_CHANGE_DID_REQUEST : 0u);
+        change_p.change_hz_ticks = 3000000;
+    }
+    if (ng_mode_asks_120hz(c->asked))
+        *run_limit_back = ng_mode_change_back(c->asked, l, s->force, s->back_on);
+    return ng_mode_run_at(c->asked, l, ng_screen_measured(s), s->force, *run_limit_back <= 0);
+}
+
+/* the core's refusal (core/show.c change_step) in the shared block */
+static const struct ng_shared *change_refused(int why, uint64_t bytes)
+{
+    memset(&change_p, 0, sizeof change_p);
+    change_p.tsc_hz = 3000000000ull, change_p.change_why = why, change_p.change_bytes = bytes;
+    return &change_p;
+}
+
+static void test_change(void)
+{
+    char line[1024], note[256];
+    for (int hz120 = 0; hz120 < 2; hz120++)
+        for (int from = 0; from < 4; from++)
+            for (int to = 0; to < 4; to++) {
+                if (to == from)
+                    continue;
+                struct ng_launch l = change_launch(from, hz120);
+                struct ng_screen_run s = { .mode = from, .known = hz120, .launch = from, .unlock = ng_mode_lifts(from),
+                                           .l = &l, .force = 1 };
+                seen_ms(&s, hz120 ? 8.34 : 16.68, hz120 ? 8.34 : 16.68, hz120 ? 8.34 : 16.68);
+                const int ran = ng_screen_mode(&s);
+                struct ng_change c = NG_CHANGE_INIT;
+                /* mode_now=0: every change waits for the next game start, as before */
+                EXPECT(ng_change_next(&c, to, from, 0) == NG_CHANGE_NEXT_START);
+                EXPECT(ng_change_status(line, sizeof line, &c, &s, to, 0) > 0 && strstr(line, "waits for the next game start (mode_now=0)"));
+                /* mode_now=1: to or from Unlocked waits; the rest is asked of the core */
+                const int next = ng_change_next(&c, to, from, 1);
+                if (to == 3 || from == 3) {
+                    EXPECT(next == NG_CHANGE_NEXT_UNLOCKED);
+                    EXPECT(ng_change_status(line, sizeof line, &c, &s, to, 1) > 0 &&
+                           strstr(line, "to or from Unlocked waits for the next game start"));
+                    continue;
+                }
+                EXPECT(next == NG_CHANGE_NEXT_ASK);
+                ng_change_ask(&c, &s, to);
+                /* 120 Hz asked for where the mode needs it and this start has no grant: never on the way down */
+                const int hz = ng_mode_asks_120hz(to) && !(ng_mode_asks_120hz(from) && hz120);
+                EXPECT(c.asked == to && c.from == from && c.hz == hz && s.mode == from);
+                EXPECT(ng_change_next(&c, to, from, 1) == NG_CHANGE_NEXT_WAIT);
+                EXPECT(ng_change_status(line, sizeof line, &c, &s, to, 1) > 0 && strstr(line, "asked of the core, waiting"));
+                int32_t core_back = s.limit_back;
+                const int core = change_core(&l, &c, &s, hz120, &core_back);
+                EXPECT(ng_change_answer(&c, &s, &change_p, 0) == 1 && c.asked == -1 && s.mode == to);
+                /* the loader decides the run as the core did; a 120 Hz mode on the 60 Hz screen runs as 30 to 60, with
+                 * the game's own frame limit (the screen offers none: the next start is made for 30 to 60) */
+                const int run = ng_screen_mode(&s);
+                const int want_run = !hz120 && ng_mode_asks_120hz(to) ? 0 : to;
+                EXPECT(run == core && run == want_run && s.limit_back == core_back);
+                EXPECT(s.limit_back == (ng_mode_asks_120hz(to) ? !hz120 : 0));
+                /* the frame limit: lifted where the mode runs and lifts it, the game's own for 30 to 60 and where the
+                 * 120 Hz mode runs as 30 to 60 here */
+                const int act = ng_change_limit(&s, run);
+                EXPECT(act == (to != 0 && run == to));
+                c.last_act = act, c.last_act_rc = 1;
+                EXPECT(ng_change_next(&c, to, to, 1) == NG_CHANGE_NEXT_NONE);
+                EXPECT(ng_change_note(note, sizeof note, &c, &s) == 1);
+                char want_note[200];
+                if (run != to)
+                    snprintf(want_note, sizeof want_note, "%s FPS needs a 120 Hz screen, and this one offers none: the game "
+                             "runs at 30 to 60 FPS.", change_names[to]);
+                else
+                    snprintf(want_note, sizeof want_note, "Frame Rates: %s FPS now.", change_names[to]);
+                EXPECT(!strcmp(note, want_note));
+                /* the status says what the core did, not what was asked: on the 60 Hz screen the question alone */
+                char want_status[400];
+                snprintf(want_status, sizeof want_status, "; last applied while the game runs (1 so far): %s to %s, the added "
+                         "frames and the flip rate from the stage's next start, %s, %s; the upscaler and graphics autos stay "
+                         "as made at the game start until the next start\n", change_names[from], change_names[to],
+                         !hz      ? "no 120 Hz request"
+                         : hz120  ? "120 Hz requested (answer 0, 1.0 ms in the game's flip), the display was 120 Hz already, "
+                                    "not measured again"
+                                  : "120 Hz asked: the screen offers none (0), no request (1.0 ms in the game's flip)",
+                         act ? "the game's frame limit lifted" : "the game's frame limit back");
+                EXPECT(ng_change_status(line, sizeof line, &c, &s, to, 1) > 0 && strstr(line, want_status));
+                if (fails) {
+                    printf("  change %d -> %d at %s: ran %d run %d core %d hz %d act %d back %d/%d\n  %s  %s", from, to,
+                           hz120 ? "120 Hz" : "60 Hz", ran, run, core, c.hz, act, s.limit_back, core_back, note, line);
+                    return;
+                }
+            }
+
+    /* a start made for 30 to 60 on a screen known to offer no 120 Hz (40 to 120 set: the last start said no), with the
+     * frame limit not lifted: 60 to 120 asks for 120 Hz again (the screen may be another now), and runs as 30 to 60
+     * with the game's own frame limit, as the next start, made for 30 to 60, would */
+    {
+        struct ng_launch l = answered(2, 0, -1);
+        struct ng_screen_run s = { .mode = 1, .known = 0, .launch = 0, .unlock = 0, .l = &l, .force = 1 };
+        seen_ms(&s, 16.68, 16.68, 16.68);
+        struct ng_change c = NG_CHANGE_INIT;
+        EXPECT(ng_screen_mode(&s) == 0 && ng_change_next(&c, 2, 1, 1) == NG_CHANGE_NEXT_ASK);
+        ng_change_ask(&c, &s, 2);
+        EXPECT(c.hz == 1);
+        int32_t core_back = 0;
+        const int core = change_core(&l, &c, &s, 0, &core_back);
+        EXPECT(ng_change_answer(&c, &s, &change_p, 1) == 1 && s.by_preset == 1);
+        EXPECT(core == 0 && ng_screen_mode(&s) == 0 && core_back == 1 && s.limit_back == 1 && ng_change_limit(&s, 0) == 0);
+        EXPECT(ng_change_note(note, sizeof note, &c, &s) == 1 &&
+               !strcmp(note, "60 to 120 FPS needs a 120 Hz screen, and this one offers none: the game runs at 30 to 60 FPS."));
+        /* force_120hz=2 (a trial): the next start takes no "no" from the last (ng_screen_launch_known), is made for 40 to
+         * 120 and runs it (NG_RUN_FORCED, frame limit lifted); so does the change while the game runs */
+        l = answered(0, 0, -1);
+        s = (struct ng_screen_run){ .mode = 0, .known = 0, .launch = 0, .l = &l, .force = 2 };
+        seen_ms(&s, 16.68, 16.68, 16.68);
+        c = (struct ng_change)NG_CHANGE_INIT;
+        ng_change_ask(&c, &s, 1);
+        core_back = 0;
+        const int forced = change_core(&l, &c, &s, 0, &core_back);
+        EXPECT(ng_change_answer(&c, &s, &change_p, 0) == 1 && forced == 1 && ng_screen_mode(&s) == 1 && core_back == 0 &&
+               ng_change_limit(&s, 1) == 1 && ng_mode_launch(1, ng_screen_launch_known(0, 2)) == 1);
+    }
+    /* the switch limit_back=1, a start made for 40 to 120 whose request the system refused (the screen offers 120 Hz):
+     * the launch put the frame limit back (NG_RUN_LIMIT_BACK). 60 to 120 asks again and, refused again, keeps it back
+     * (the core and the loader decide LIMIT_BACK, s.limit_back stays 1); 30 to 60 keeps the value; with limit_back=0
+     * the same refusal leaves the limit lifted, as that launch does */
+    for (int back_on = 0; back_on < 2; back_on++) {
+        struct ng_launch l = answered(1, 1, (int32_t)0x80000001);
+        struct ng_screen_run s = { .mode = 1, .known = 1, .launch = 1, .unlock = 1, .limit_back = back_on, .l = &l,
+                                   .force = 1, .back_on = back_on };
+        seen_ms(&s, 16.68, 16.68, 16.68);
+        struct ng_change c = NG_CHANGE_INIT;
+        ng_change_ask(&c, &s, 2);
+        EXPECT(c.hz == 1 && s.limit_back == back_on); /* nothing changes before the answer */
+        l.hz_want = 1, l.hz_asked = 2, l.hz_supported = 1, l.hz_rc = (int32_t)0x80000001; /* refused again */
+        const int32_t core_back = ng_mode_change_back(2, &l, s.force, s.back_on);
+        memset(&change_p, 0, sizeof change_p);
+        change_p.change_why = NG_CHANGE_APPLIED, change_p.change_did = NG_CHANGE_DID_ASKED | NG_CHANGE_DID_REQUEST;
+        EXPECT(ng_change_answer(&c, &s, &change_p, 0) == 1 && s.limit_back == back_on && core_back == back_on);
+        int why = -1;
+        const int run = ng_mode_run_why(2, &l, ng_screen_measured(&s), s.force, s.limit_back <= 0, &why);
+        EXPECT(run == 0 && ng_screen_mode(&s) == 0 && why == (back_on ? NG_RUN_LIMIT_BACK : NG_RUN_NO) &&
+               ng_change_limit(&s, 0) == !back_on);
+        ng_change_ask(&c, &s, 0);
+        EXPECT(c.hz == 0);
+        memset(&change_p, 0, sizeof change_p);
+        EXPECT(ng_change_answer(&c, &s, &change_p, 0) == 1 && s.mode == 0 && s.limit_back == back_on &&
+               ng_change_limit(&s, ng_screen_mode(&s)) == 0);
+        if (fails) {
+            printf("  change limit_back=%d: run %d why %d back %d core %d\n", back_on, run, why, s.limit_back, core_back);
+            return;
+        }
+    }
+    /* refused by the core: FSR3 holds the memory for one added frame and the game has none for two. Nothing changes;
+     * not asked again until the setting changes, then again */
+    {
+        struct ng_launch l = change_launch(0, 1);
+        struct ng_screen_run s = { .mode = 0, .known = 1, .launch = 0, .l = &l, .force = 1 };
+        seen_ms(&s, 8.34, 8.34, 8.34);
+        struct ng_change c = NG_CHANGE_INIT;
+        EXPECT(ng_change_next(&c, 1, 0, 1) == NG_CHANGE_NEXT_ASK);
+        ng_change_ask(&c, &s, 1);
+        EXPECT(ng_change_answer(&c, &s, change_refused(NG_CHANGE_MEMORY, 50ull << 20), 0) == 0 && s.mode == 0 &&
+               s.limit_back == 0 && c.asked == -1 && c.applied == 0);
+        EXPECT(ng_change_note(note, sizeof note, &c, &s) == 1 &&
+               !strcmp(note, "40 to 120 FPS: not enough memory free for FSR3's second added frame now, so the game stays "
+                             "at 30 to 60 FPS until Frame Rates is changed again or the next game start."));
+        ng_change_refusal_clear(&c, 1);
+        EXPECT(ng_change_next(&c, 1, 0, 1) == NG_CHANGE_NEXT_REFUSED);
+        EXPECT(ng_change_status(line, sizeof line, &c, &s, 1, 1) > 0 &&
+               !strcmp(line, "mode_change=40 to 120 refused: FSR3 needs 50 MiB for two added frames, not free; 30 to 60 "
+                             "runs until Frame Rates is changed again or the next game start\n"));
+        ng_change_refusal_clear(&c, 2);
+        EXPECT(ng_change_next(&c, 2, 0, 1) == NG_CHANGE_NEXT_ASK);
+        ng_change_refusal_clear(&c, 1);
+        EXPECT(ng_change_next(&c, 1, 0, 1) == NG_CHANGE_NEXT_ASK);
+        /* refused as not live (the core's Unlocked, a guard): said as waiting for the next start */
+        ng_change_ask(&c, &s, 2);
+        EXPECT(ng_change_answer(&c, &s, change_refused(NG_CHANGE_NOT_LIVE, 0), 0) == 0 && s.mode == 0 &&
+               ng_change_note(note, sizeof note, &c, &s) == 1 && !strcmp(note, "60 to 120 FPS takes effect at the next game start."));
+        EXPECT(ng_change_next(&c, 2, 0, 1) == NG_CHANGE_NEXT_REFUSED);
+        /* a request whose display was measured again, and the frame limit lifted already, as status.txt words them */
+        ng_change_refusal_clear(&c, 1);
+        ng_change_ask(&c, &s, 1);
+        memset(&change_p, 0, sizeof change_p);
+        change_p.tsc_hz = 3000000000ull, change_p.change_hz_ticks = 1500000000ull;
+        change_p.change_did = NG_CHANGE_DID_ASKED | NG_CHANGE_DID_REQUEST | NG_CHANGE_DID_MEASURED;
+        l.hz_want = 1, l.hz_rc = 0;
+        EXPECT(ng_change_answer(&c, &s, &change_p, 0) == 1);
+        c.last_act = ng_change_limit(&s, ng_screen_mode(&s)), c.last_act_rc = 0;
+        EXPECT(ng_change_status(line, sizeof line, &c, &s, 1, 1) > 0 &&
+               strstr(line, "30 to 60 to 40 to 120, the added frames and the flip rate from the stage's next start, 120 Hz "
+                            "requested (answer 0, 500.0 ms in the game's flip), the display measured again 2 s later, the "
+                            "game's frame limit lifted already;"));
+        /* nothing set: no change */
+        EXPECT(ng_change_next(&c, 1, 1, 1) == NG_CHANGE_NEXT_NONE &&
+               ng_change_status(line, sizeof line, &c, &s, 1, 1) > 0 &&
+               strstr(line, "mode_change=no change waits: 40 to 120 set, 40 to 120 runs (mode_now=1); last applied") == line);
+    }
+    if (fails)
+        printf("  change: %s  %s\n", note, line);
+}
+
+/* The game's frame limit lifted while the game runs (loader/inject.c ng_inject_limit_live, ng_inject_limit_hold): NG's
+ * step goes in over the stock value or the game's own 1 / N, never over a value NG does not know */
+static void test_step_lift(void)
+{
+    static const uint8_t lifted[4] = { 0x3e, 0xc3, 0xae, 0x39 };  /* NG's tiny step (games/gta6/game.c unlock) */
+    static const uint8_t shipped[4] = { 0x89, 0x88, 0x08, 0x3d }; /* 1/30 as the game ships it */
+    static const uint8_t other[4] = { 1, 2, 3, 4 };
+    const float sixty = 1.0f / 60.0f;
+    uint8_t sixty_bytes[4];
+    memcpy(sixty_bytes, &sixty, 4);
+    EXPECT(ng_screen_step_lift(shipped, lifted, shipped, 30) == 1 && ng_screen_step_lift(shipped, lifted, shipped, -1) == 1);
+    EXPECT(ng_screen_step_lift(sixty_bytes, lifted, shipped, 60) == 1 && ng_screen_step_lift(sixty_bytes, lifted, shipped, 30) == -1);
+    EXPECT(ng_screen_step_lift(lifted, lifted, shipped, 30) == 0);
+    EXPECT(ng_screen_step_lift(other, lifted, shipped, 30) == -1 && ng_screen_step_lift(other, lifted, shipped, -1) == -1);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -1320,8 +1561,10 @@ int main(int argc, char **argv)
     test_report();
     test_timeline();
     test_screen();
+    test_change();
     test_console();
     test_step_back();
+    test_step_lift();
     printf("%s extras_test (%s)\n", fails ? "FAILED" : "ok",
 #ifdef NG_DEBUG_BUILD
            "debug"

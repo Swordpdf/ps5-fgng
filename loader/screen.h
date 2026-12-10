@@ -9,6 +9,8 @@
 
 #include "../common/ng_launch.h"
 
+struct ng_shared; /* common/ng_inject.h */
+
 /* The screen as the last start found it: 1 = 120 Hz offered, 0 = none, NG_SCREEN_UNKNOWN = no file (or not ours) */
 int ng_screen_read(const char *path);
 
@@ -54,6 +56,8 @@ struct ng_screen_run {
                                  * force_120hz=2 or the flip check); 0 = not yet */
     const struct ng_launch *l;  /* this start's launch block (NULL = none) */
     int force;                  /* the switch force_120hz at the start */
+    int back_on;                /* the switch limit_back at the start (a Frame Rates change while the game runs takes
+                                 * the game's frame limit by it: ng_change_answer) */
     int no_measure;             /* 1 = the core's display measure will not come (loader/main.c): a notification that
                                  * waited for it goes as the system's answer says */
     struct ng_screen_seen seen;
@@ -87,6 +91,80 @@ int ng_screen_output(char *out, size_t cap, const struct ng_screen_run *s);
  * known yet: the system said no, and a display that measures 120 Hz would still give the mode (ng_mode_run_waits: ask
  * again once seen.measured is in, or with no_measure set) */
 int ng_screen_note(char *out, size_t cap, const struct ng_screen_run *s);
+
+/* --- A Frame Rates change while the game runs (the switch mode_now=1), as ps5-mvfg's Mode takes effect at once. One
+ * place carries it out, loader/main.c mode_change, in this order: the decision (ng_change_next); the ask to the core
+ * (ng_change_ask: the mode, a 120 Hz request where it is needed), which the core answers at a frame of the game with the
+ * stage ended as at a pause (core/show.c change_step: its memory check, the 120 Hz request, the display measured
+ * again, the mode and the frame limit it decides by); the answer (ng_change_answer); then the game's frame limit as a
+ * start made for the mode now would leave it (ng_change_limit), the screen kept, the notification (ng_change_note) and
+ * status.txt mode_change= (ng_change_status). Unlocked, to or from it, waits for the next start: the core decides it
+ * once for its life (core/show.c show_first_rate). So do the upscaler's and graphics' autos, which are code patches of
+ * the launch */
+struct ng_change {
+    int asked;                  /* the mode asked of the core, -1 = none waits */
+    int from;                   /* the mode that ran the start when asked */
+    int hz;                     /* 1 = 120 Hz output asked for with it */
+    int why;                    /* the core's last answer (enum ng_change_why) */
+    int refused;                /* the setting the core refused, -1 = none: not asked again until the setting changes */
+    int refused_mode;           /* the mode the last refusal was for */
+    uint64_t refused_bytes;     /* NG_CHANGE_MEMORY: the memory FSR3 would take for two added frames */
+    int applied;                /* changes applied so far at this start */
+    int last_from, last_to;     /* the last one applied */
+    uint32_t last_did;          /* what the core did for it (struct ng_shared change_did, NG_CHANGE_DID_*) */
+    int32_t last_offer, last_rc; /* the system's answers then (launch block hz_supported, hz_rc) */
+    double last_hz_ms;          /* the question and request on the game's flip thread, in ms */
+    int last_act, last_act_rc;  /* its frame limit (ng_change_limit) and loader/inject.c ng_inject_limit_live's answer:
+                                 * 1 written, 0 nothing to write, -1 could not */
+    int limit_act, limit_rc;    /* the last write of the frame limit while the game runs, for status.txt
+                                 * frame_limit=: limit_rc 0 = none yet */
+};
+#define NG_CHANGE_INIT { .asked = -1, .from = -1, .refused = -1, .refused_mode = -1 }
+
+enum ng_change_next {
+    NG_CHANGE_NEXT_NONE,     /* the setting is the mode the start runs */
+    NG_CHANGE_NEXT_START,    /* waits for the next game start: mode_now=0 */
+    NG_CHANGE_NEXT_UNLOCKED, /* waits for the next game start: to or from Unlocked */
+    NG_CHANGE_NEXT_REFUSED,  /* the core refused this setting: not asked again until the setting changes */
+    NG_CHANGE_NEXT_ASK,      /* ask the core now */
+    NG_CHANGE_NEXT_WAIT,     /* asked, the core's answer not in yet */
+};
+
+/* What a Frame Rates setting `want` asks while the start runs the mode `running` (struct ng_screen_run mode), with the
+ * switch mode_now `now` */
+int ng_change_next(const struct ng_change *c, int want, int running, int now);
+
+/* The ask (NG_CHANGE_NEXT_ASK): c->asked, c->hz. The core takes s->back_on with it (struct ng_shared change_back_on) */
+void ng_change_ask(struct ng_change *c, const struct ng_screen_run *s, int want);
+
+/* The core's answer (struct ng_shared change_why, change_did, change_bytes, change_hz_ticks), with s->l the launch block
+ * as the core left it. Applied: s->mode is the mode asked (by_preset: the preset set it), and with a 120 Hz mode
+ * s->limit_back by common/ng_launch.h ng_mode_change_back as the core decided; returns 1. Refused: nothing changes,
+ * returns 0 */
+int ng_change_answer(struct ng_change *c, struct ng_screen_run *s, const struct ng_shared *p, int by_preset);
+
+/* The game's frame limit after a change applied (s->mode the mode set, `run` the one the start runs now,
+ * ng_screen_mode), as a start made for that mode now would leave it: 1 = lifted (the mode lifts it and runs, or a 120
+ * Hz mode runs as 30 to 60 with the limit kept lifted: limit_back=0 after a refused request, no answer), 0 = the game's
+ * own (30 to 60; or s->limit_back > 0: the system's "no" with limit_back=1, a screen that offers none) */
+int ng_change_limit(const struct ng_screen_run *s, int run);
+
+/* A refused setting is asked again once the setting changed since */
+void ng_change_refusal_clear(struct ng_change *c, int want);
+
+/* The player's notification for the core's answer. 1 = text in out */
+int ng_change_note(char *out, size_t cap, const struct ng_change *c, const struct ng_screen_run *s);
+
+/* status.txt mode_change=: what a Frame Rates change while the game runs applied and what waits. Returns the length
+ * written (< cap), 0 when it does not fit */
+int ng_change_status(char *out, size_t cap, const struct ng_change *c, const struct ng_screen_run *s, int want, int now);
+
+/* The game's frame limit lifted while the game runs (loader/inject.c ng_inject_limit_live, ng_inject_limit_hold;
+ * ps5-mvfg's live_step): `have` the game's frame step now, `lifted` NG's value, `stock` the game's as it ships, `n` its
+ * frame step count (games/<name> step_count). 0 = NG's already, nothing to write; 1 = write `lifted`: the step holds
+ * the stock value or the game's own 1.0f / n (ng_screen_step_back); -1 = nothing may be written: neither (not a value
+ * NG knows, another tool's) */
+int ng_screen_step_lift(const uint8_t have[4], const uint8_t lifted[4], const uint8_t stock[4], int32_t n);
 
 /* The game's frame limit back (the switch limit_back, loader/inject.c): the 4 bytes of the game's frame step as its own
  * writers store them, the float 1.0f / n (games/<name> step_count), into `put`. `have` is the step in the game now and

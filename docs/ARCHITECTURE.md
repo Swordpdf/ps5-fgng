@@ -94,7 +94,22 @@ GPU:
    make the display 119.88 Hz. 2 takes 119.88 Hz always (a console trial for testers). A frame limit the loader put
    back (`limit_back`) always means 30 to 60. The core takes the start's `mode`, `force_120hz` and the `limit_back` result
    from the loader at the start (`ng_shared` `run_mode`, `run_force`, `run_limit_back`), as `status.txt` does: a Frame
-   Rates or Preset row changed while the game runs waits for the next start, also over a pause of the stage. `status.txt` `output_decision=` says
+   Rates or Preset row changed while the game runs waits for the next start, also over a pause of the stage. With the
+   trial switch `mode_now=1` (off by default) such a change takes effect while the game runs, as ps5-mvfg's Mode does,
+   in one place and one order (`loader/main.c` `mode_change`, decided by `loader/screen.c` `ng_change_*`): the loader
+   asks the core (`ng_shared` `change_*`); the core ends the stage as at a pause and, at a frame of the game, refuses
+   40 to 120 where FSR3 holds memory for one added frame, is the generator set, and the game has none free for two
+   (`fsr3_room`: nothing changes, a notification says so), else asks for 120 Hz output where the mode needs it and the
+   start has no grant (`common/ng_launch.h` `ng_launch_ask_120hz`, the launch blob's own sequence, timed: it runs in
+   the game's flip, where ps5-mvfg's runs on his worker), measures the display again after 2 s where the output was
+   not 120 Hz (up to 4 times until it is a screen's known rate) with the time grid fitted anew, and takes the mode with
+   the frame limit it decides by (`ng_mode_change_back`) (`core/show.c` `change_step`); the stage comes back with it
+   as after a pause. Then the loader sets the game's frame step as a start made for that mode now would leave it
+   (data only, ps5-mvfg's `live_step`: `ng_inject_limit_live`), and where it lifted it at a start whose launch did not,
+   writes it again at each tick if the game put its own back (`ng_inject_limit_hold`, counted in `frame_limit=`). To
+   or from Unlocked waits for the next start (the core decides Unlocked once for its life), and so do the upscaler's
+   and graphics' autos (code patches of the launch). `status.txt` `mode_change=` says what the core did (the request,
+   the measure, how long the request took) and what waits. `status.txt` `output_decision=` says
    which case a start was, `output_status=` what the system's own output status says (`output_read`, off by default). The setting `mode` is never changed. Patches made at the start
    from a setting's value (the render size, `render`) are data like the table's (`struct ng_patch_plan` `made`),
    checked and applied by the same rules. The console's model, the presets and the mode a start is made for are

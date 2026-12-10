@@ -344,5 +344,45 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         l->attribute[4] = attr4;
         scene_fill = -1;
     }
+    /* 9. a Frame Rates change while the game runs (the switch mode_now; core/show.c change_step) on the display in time:
+     * 30 to 60 at 60 Hz on the grid, then 40 to 120 with the 120 Hz request; the display switches a second after it.
+     * The core waits its 2 s, measures 120 Hz, takes the grid anew (no fit of 60 Hz kept: it fits 120 Hz from the flips
+     * again), and the game's own flip rate for the stage's pauses and the stop is the one a start at 120 Hz measures
+     * (rate_restore 2: a frame of the game every 3 display frames, not 1 = every 2 on a 120 Hz output) */
+    {
+        const struct ng_launch keep = *l;
+        l->fn_output_supported = (uint64_t)(uintptr_t)fake_output_supported;
+        l->fn_configure_output = (uint64_t)(uintptr_t)fake_configure_output;
+        l->hz_want = 0, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = -1;
+        output_offer = 1, output_switch = 1, output_tsc_hz = 1000000000ull;
+        grid_start(t, stub, core, l, &r, 0, 1000000000ull / 60, 1, 20000000, 0);
+        for (int i = 0; i < 100; i++)
+            grid_step(&r, 20000000);
+        const uint64_t v60 = 1000000000ull / 60, v120 = 1000000000ull / 120;
+        EXPECT(t->s->grid_fits >= 1 && t->s->grid_vblank + 2 >= v60 && t->s->grid_vblank <= v60 + 2 && t->s->rate_restore == 1);
+        const int32_t restore60 = t->s->rate_restore;
+        t->s->change_mode = 1, t->s->change_hz = 1, t->s->change_back_on = 0;
+        const uint32_t seq = t->s->change_done + 1;
+        t->s->change_seq = seq;
+        uint64_t grid_at_answer = ~0ull;
+        for (int i = 0; i < 2000 && t->s->change_done != seq; i++) {
+            grid_step(&r, 15000000);
+            if (t->s->change_done == seq)
+                grid_at_answer = t->s->grid_vblank;
+        }
+        const uint64_t measured = t->s->vblank_measured;
+        EXPECT(t->s->change_done == seq && t->s->change_why == NG_CHANGE_APPLIED && grid_at_answer == 0 &&
+               measured + 2 >= v120 && measured <= v120 + 2 && t->s->rate_restore == 2);
+        for (int i = 0; i < 300; i++)
+            grid_step(&r, 15000000);
+        EXPECT(t->s->grid_vblank + 2 >= v120 && t->s->grid_vblank <= v120 + 2 && t->s->added_per_frame == 2 && flip_rate == 0 &&
+               t->s->copy == NG_COPY_SHOWING);
+        printf("  grid, Frame Rates changed while the game runs: 30 to 60 at 60 Hz -> 40 to 120, measured again %.3f ms, "
+               "grid %.3f ms, the game's own rate %d -> %d\n", (double)measured / 1e6, (double)t->s->grid_vblank / 1e6,
+               restore60, t->s->rate_restore);
+        grid_stop(t, core);
+        *l = keep;
+        output_switch = 0;
+    }
     l->blocks = blocks, l->display_want = want;
 }

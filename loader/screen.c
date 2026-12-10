@@ -20,12 +20,17 @@
  * its first-install preset takes effect at the next launch.
  * The setting `mode` itself is never changed: the player's choice stays, the status line and a notification say why
  * this start runs another one.
+ * A Frame Rates change while the game runs (the switch mode_now=1; ps5-mvfg's Mode takes effect at once) is decided
+ * here too (ng_change_*), and loader/main.c mode_change carries it out: the core asks for 120 Hz and takes the mode
+ * (core/show.c change_step), then the game's frame limit follows what the start runs now. To or from Unlocked, and the
+ * upscaler's and graphics' autos (code patches of the launch), wait for the next start.
  */
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
+#include "../common/ng_inject.h"
 #include "../common/ng_patch.h"
 #include "preset.h"
 #include "screen.h"
@@ -220,6 +225,145 @@ int ng_screen_note(char *out, size_t cap, const struct ng_screen_run *s)
     return 1;
 }
 
+/* --- a Frame Rates change while the game runs (the switch mode_now) --- */
+
+int ng_change_next(const struct ng_change *c, int want, int running, int now)
+{
+    if (c->asked >= 0)
+        return NG_CHANGE_NEXT_WAIT;
+    if (want == running || want < 0 || want > 3)
+        return NG_CHANGE_NEXT_NONE;
+    if (!now)
+        return NG_CHANGE_NEXT_START;
+    if (want == 3 || running == 3)
+        return NG_CHANGE_NEXT_UNLOCKED;
+    if (want == c->refused)
+        return NG_CHANGE_NEXT_REFUSED;
+    return NG_CHANGE_NEXT_ASK;
+}
+
+void ng_change_ask(struct ng_change *c, const struct ng_screen_run *s, int want)
+{
+    c->asked = want;
+    c->from = s->mode;
+    /* 120 Hz is asked for where the mode needs it and the output is not known to be 120 Hz: never asked at this
+     * start (hz_want 0, or 2 at a start made for 30 to 60), refused, or no answer (common/ng_launch.h) */
+    c->hz = ng_mode_asks_120hz(want) && ng_launch_120hz(s->l) != 1;
+}
+
+int ng_change_answer(struct ng_change *c, struct ng_screen_run *s, const struct ng_shared *p, int by_preset)
+{
+    const int want = c->asked;
+    c->asked = -1;
+    c->why = p->change_why;
+    if (c->why != NG_CHANGE_APPLIED) {
+        c->refused = want, c->refused_mode = want, c->refused_bytes = p->change_bytes;
+        return 0;
+    }
+    c->refused = -1;
+    c->applied++;
+    c->last_from = c->from, c->last_to = want, c->last_did = p->change_did;
+    c->last_offer = s->l ? s->l->hz_supported : 0, c->last_rc = s->l ? s->l->hz_rc : -1;
+    c->last_hz_ms = p->tsc_hz ? (double)p->change_hz_ticks * 1000.0 / (double)p->tsc_hz : 0.0;
+    s->mode = want, s->by_preset = by_preset;
+    if (ng_mode_asks_120hz(want) && s->l) /* as the core decided it (core/show.c change_step) */
+        s->limit_back = ng_mode_change_back(want, s->l, s->force, s->back_on);
+    return 1;
+}
+
+int ng_change_limit(const struct ng_screen_run *s, int run)
+{
+    if (!ng_mode_lifts(s->mode))
+        return 0; /* 30 to 60: the game's own, as at a start made for it */
+    return run == s->mode || s->limit_back <= 0 ? 1 : 0;
+}
+
+void ng_change_refusal_clear(struct ng_change *c, int want)
+{
+    if (c->refused >= 0 && want != c->refused)
+        c->refused = -1; /* the setting changed since: asked again when it comes back */
+}
+
+int ng_change_note(char *out, size_t cap, const struct ng_change *c, const struct ng_screen_run *s)
+{
+    if (c->why == NG_CHANGE_MEMORY)
+        return snprintf(out, cap, "%s FPS: not enough memory free for FSR3's second added frame now, so the game stays at "
+                        "%s FPS until Frame Rates is changed again or the next game start.", mode_name(c->refused_mode),
+                        mode_name(ng_screen_mode(s))) > 0;
+    if (c->why == NG_CHANGE_NOT_LIVE)
+        return snprintf(out, cap, "%s FPS takes effect at the next game start.", mode_name(c->refused_mode)) > 0;
+    if (ng_screen_note(out, cap, s) == 1)
+        return 1;
+    return snprintf(out, cap, "Frame Rates: %s FPS now.", mode_name(ng_screen_mode(s))) > 0;
+}
+
+/* the last change's 120 Hz part, from what the core did (struct ng_shared change_did), not from what was asked */
+static void change_hz_said(char *out, size_t cap, const struct ng_change *c)
+{
+    if (!(c->last_did & NG_CHANGE_DID_ASKED))
+        snprintf(out, cap, "no 120 Hz request");
+    else if (!(c->last_did & NG_CHANGE_DID_REQUEST))
+        snprintf(out, cap, "120 Hz asked: the screen offers none (%#x), no request (%.1f ms in the game's flip)",
+                 (unsigned)c->last_offer, c->last_hz_ms);
+    else
+        snprintf(out, cap, "120 Hz requested (answer %#x, %.1f ms in the game's flip), %s", (unsigned)c->last_rc,
+                 c->last_hz_ms, c->last_did & NG_CHANGE_DID_MEASURED ? "the display measured again 2 s later"
+                                                                     : "the display was 120 Hz already, not measured again");
+}
+
+static const char *limit_said(int act, int rc)
+{
+    if (act == 1)
+        return rc > 0 ? "the game's frame limit lifted" : rc == 0 ? "the game's frame limit lifted already"
+                                                                  : "the game's frame limit could NOT be lifted";
+    return rc > 0 ? "the game's frame limit back" : rc == 0 ? "the game's own frame limit in place already"
+                                                            : "the game's frame limit could NOT be put back";
+}
+
+int ng_change_status(char *out, size_t cap, const struct ng_change *c, const struct ng_screen_run *s, int want, int now)
+{
+    const int running = s->mode, run = ng_screen_mode(s);
+    char last[512] = "", hz[160];
+    if (c->applied) {
+        change_hz_said(hz, sizeof hz, c);
+        snprintf(last, sizeof last, "; last applied while the game runs (%d so far): %s to %s, the added frames and the "
+                 "flip rate from the stage's next start, %s, %s; the upscaler and graphics autos stay as made at the game "
+                 "start until the next start", c->applied, mode_name(c->last_from), mode_name(c->last_to), hz,
+                 limit_said(c->last_act, c->last_act_rc));
+    }
+    char head[200];
+    switch (ng_change_next(c, want, running, now)) {
+    case NG_CHANGE_NEXT_WAIT:
+        snprintf(head, sizeof head, "%s asked of the core, waiting", mode_name(c->asked));
+        break;
+    case NG_CHANGE_NEXT_ASK:
+        snprintf(head, sizeof head, "%s set, %s runs: to be asked of the core", mode_name(want), mode_name(run));
+        break;
+    case NG_CHANGE_NEXT_START:
+        snprintf(head, sizeof head, "%s set, %s runs: waits for the next game start (mode_now=0)", mode_name(want),
+                 mode_name(run));
+        break;
+    case NG_CHANGE_NEXT_UNLOCKED:
+        snprintf(head, sizeof head, "%s set, %s runs: to or from Unlocked waits for the next game start", mode_name(want),
+                 mode_name(run));
+        break;
+    case NG_CHANGE_NEXT_REFUSED:
+        if (c->why == NG_CHANGE_MEMORY)
+            snprintf(head, sizeof head, "%s refused: FSR3 needs %llu MiB for two added frames, not free; %s runs until "
+                     "Frame Rates is changed again or the next game start", mode_name(want),
+                     (unsigned long long)(c->refused_bytes >> 20), mode_name(run));
+        else
+            snprintf(head, sizeof head, "%s refused by the core; %s runs until Frame Rates is changed again or the next "
+                     "game start", mode_name(want), mode_name(run));
+        break;
+    default:
+        snprintf(head, sizeof head, "no change waits: %s set, %s runs (mode_now=%d)", mode_name(want), mode_name(run), now);
+        break;
+    }
+    const int n = snprintf(out, cap, "mode_change=%s%s\n", head, last);
+    return n > 0 && (size_t)n < cap ? n : 0;
+}
+
 /* status.txt output_decision=: the DISAGREE case (the system granted 120 Hz, NG's bare vblank measure says a frame of 10
  * ms or more): what it does to the start, what the measure most likely was, and what force_120hz does about it */
 static void output_disagree(char *buf, size_t cap, const struct ng_screen_run *s)
@@ -373,6 +517,14 @@ int ng_screen_step_back(uint8_t put[4], const uint8_t have[4], const uint8_t lif
     if (!memcmp(have, put, 4))
         return 0;
     return memcmp(have, lifted, 4) ? -1 : 1;
+}
+
+int ng_screen_step_lift(const uint8_t have[4], const uint8_t lifted[4], const uint8_t stock[4], int32_t n)
+{
+    uint8_t own[4];
+    if (!memcmp(have, lifted, 4))
+        return 0;
+    return !memcmp(have, stock, 4) || ng_screen_step_back(own, have, lifted, n) == 0 ? 1 : -1;
 }
 
 /* --- the console's model --- */

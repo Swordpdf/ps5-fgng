@@ -708,6 +708,15 @@ static void measures_restart(void)
     rate_look_drop();
 }
 
+/* the display frame taken anew (flip_check_take, change_step): the grid and the measure of the flip rate start again,
+ * the grid's display frame from its first fit (grid_measure) */
+static void display_anew(void)
+{
+    measures_restart();
+    grid_vblank = 0, g->grid_vblank = 0;
+    fit_n = 0, fit_t[0] = 0, fit_count = 0, fit_next = 0;
+}
+
 /* The flip check's answer (flip_check_look), at a frame of the game before its added frames are counted: NG_FLIP_CHECK_RUNS
  * runs at 12.5 ms a flip or less, and the output is 120 Hz: the core runs on 119.88 Hz from this frame on, as a start
  * whose measure found it (40 to 120 adds two frames). The time grid and the measure of the flip rate were made on the
@@ -718,9 +727,90 @@ static void flip_check_take(void)
         return;
     g->vblank_ticks = ng_vblank_119hz(g->tsc_hz);
     g->flip_check = 2;
-    measures_restart();
-    grid_vblank = 0, g->grid_vblank = 0; /* the grid's display frame from its first fit again (grid_measure) */
-    fit_n = 0, fit_t[0] = 0, fit_count = 0, fit_next = 0;
+    display_anew();
+}
+
+/* A Frame Rates change while the game runs (the switch mode_now: loader/main.c mode_change asks; struct ng_shared
+ * change_*), ps5-mvfg's way: his Mode row takes effect at once (m3b3/menu.inc 2204-2224, the 120 Hz request
+ * and the refresh measured again; m3b3/loop_label_inline.inc poll_live_switches, the added frames). Here at the game's
+ * frames while the stage is ended as at a pause (show: `off`), in this order, so that nothing of the stage before
+ * runs with the mode after:
+ *   1. refused, nothing changed: the two added frames of 40 to 120 where FSR3 holds the memory for one and the game
+ *      has none free for two (fsr3_room): it would give its own back and MOTION would run in its place. MOTION's
+ *      memory and LSFG's do not grow with a second frame (LSFG's flow is halved for it). Unlocked too, as a guard
+ *      only: the loader decides that it waits for the next start and never asks it (loader/screen.c ng_change_next);
+ *      the core decides Unlocked once for its life (show_first_rate)
+ *   2. change_hz: the system's question and 120 Hz request on the game's display (common/ng_launch.h
+ *      ng_launch_ask_120hz, the launch blob's own sequence) into the launch block, timed (change_hz_ticks); where a
+ *      request went, 2 s for the output to change (ps5-mvfg measures 2 s later)
+ *   3. run_mode, and with a 120 Hz mode run_limit_back by the system's answer (common/ng_launch.h
+ *      ng_mode_change_back, the rule the loader takes the game's frame limit by); the display measured again where a
+ *      request went and the measure was not 120 Hz (ps5-mvfg measures again only below 100 Hz), with the grid anew;
+ *      else the display frame and the flip check by the new mode (display_take), kept where the flips showed 120 Hz
+ *      already (flip_check 2)
+ * The stage starts again with the new mode (show_rate) as after a pause. Returns 1 while a change waits.
+ * Two differences from ps5-mvfg, named: (a) he puts the request from his worker thread while his frame generation
+ * goes on; NG has only the game's flip thread, so the question and request run inside the game's flip (a request
+ * that blocks for the TV's re-sync holds the game's render thread that long: change_hz_ticks, status.txt
+ * mode_change=, says how long), and the stage stays ended through the 2 s, no added frames while the output
+ * changes. (b) He measures again with a fit over 240 vblanks, retried up to 4 times against the screens' known rates
+ * (fit_vblank_checked); NG cannot wait that long in the game's flip: the measure of the start (two vblanks,
+ * display_measure) is taken up to CHANGE_MEASURES times until it is a known rate (refresh_known), and the grid's
+ * display frame is fitted again from the flips (grid_measure), as at a start */
+#define CHANGE_MEASURES 4u
+static uint64_t change_asked; /* when the 120 Hz request of the change went (ticks, never 0); 0 = none waits */
+static int change_due(void)
+{
+    return g->change_seq != g->change_done;
+}
+
+static int change_step(uint64_t handle)
+{
+    if (!change_due())
+        return 0;
+    const int32_t m = g->change_mode;
+    if (!change_asked) {
+        uint64_t bytes = 0;
+        const int why = unlocked || m < 0 || m > 2     ? NG_CHANGE_NOT_LIVE
+                        : m == 1 && !fsr3_room(2, &bytes) ? NG_CHANGE_MEMORY
+                                                       : NG_CHANGE_APPLIED;
+        g->change_bytes = why == NG_CHANGE_MEMORY ? bytes : 0;
+        g->change_did = 0, g->change_hz_ticks = 0;
+        if (why != NG_CHANGE_APPLIED) {
+            g->change_why = why;
+            g->change_done = g->change_seq;
+            return 0;
+        }
+        if (g->change_hz && launch->fn_output_supported && launch->fn_configure_output) {
+            launch->hz_want = 1;
+            const uint64_t t0 = ticks();
+            ng_launch_ask_120hz(launch, handle);
+            g->change_hz_ticks = ticks() - t0;
+            g->change_did = NG_CHANGE_DID_ASKED;
+            if (launch->hz_supported > 0) { /* a request went: the output may change */
+                g->change_did |= NG_CHANGE_DID_REQUEST;
+                change_asked = ticks() | 1;
+                return 1;
+            }
+        }
+    } else if (ticks() - change_asked < 2 * g->tsc_hz) {
+        return 1;
+    }
+    g->run_mode = m;
+    if (ng_mode_asks_120hz(m))
+        g->run_limit_back = ng_mode_change_back(m, launch, g->run_force, g->change_back_on > 0);
+    if (change_asked && ng_display_120hz(g->vblank_ticks, g->tsc_hz) != 1) {
+        for (uint32_t i = 0; i < CHANGE_MEASURES && (!i || !refresh_known(g->vblank_measured)); i++)
+            display_measure(handle);
+        display_anew();
+        g->change_did |= NG_CHANGE_DID_MEASURED;
+    } else if (g->flip_check != 2) {
+        display_take();
+    }
+    change_asked = 0;
+    g->change_why = NG_CHANGE_APPLIED;
+    g->change_done = g->change_seq;
+    return 0;
 }
 
 /* The output's own status, read only (the switch output_read, as it was when the core went in: the loader looks the
@@ -809,16 +899,20 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         return;
     }
     if (unlocked) {
+        if (ours)
+            change_step(handle); /* a guard: refused, Unlocked is the core's for its life (the loader asks none) */
         unlocked_flip(handle, ours);
         text_side(cb, (uint32_t)index, ours, now); /* the text layer on the game's frames, as while paused */
         return;
     }
+    int changing = 0;
     if (g->copy == NG_COPY_PAUSED && ours) {
         flip_status(handle); /* the loader's rates come from it */
         hdr_watch();         /* paused for HDR (core/hdr.c): until the game's buffers and NG's registration agree */
         grid_measure(ticks());
+        changing = !g->stop && change_step(handle); /* a Frame Rates change while the game runs */
     }
-    if (g->copy == NG_COPY_PAUSED && ours && NG_SW(&cfg, enabled) && !g->stop && !hdr_paused() &&
+    if (g->copy == NG_COPY_PAUSED && ours && NG_SW(&cfg, enabled) && !g->stop && !hdr_paused() && !changing &&
         ((rate_fn)g->fn_set_flip_rate)((int32_t)handle, show_rate(handle)) == 0) {
         rate_set = 1;
         copy_progress_at = now;
@@ -853,7 +947,8 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         show_end(handle, NG_COPY_STALLED);
         return;
     }
-    const int off = g->stay && (!NG_SW(&cfg, enabled) || hdr_paused()); /* hdr_paused: core/hdr.c, his pause */
+    /* hdr_paused: core/hdr.c, his pause; change_due: a Frame Rates change while the game runs (change_step) */
+    const int off = g->stay && (!NG_SW(&cfg, enabled) || hdr_paused() || change_due());
     lost |= g->stay && skipped_run >= LOST_FLIPS && launch->expand_calls == launch_seen && (!display_ok || !launch->expanded);
     if (g->stop || refused || off || lost || (!g->stay && sent >= SHOW_FLIPS)) {
         if (sent != finished)

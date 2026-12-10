@@ -242,7 +242,8 @@ int show_unlocked(void);
  * switch force_120hz=2 keeps the mode as set, unless the loader put the game's frame limit back. The mode set,
  * force_120hz and limit_back are the start's (struct ng_shared run_mode, run_force, run_limit_back, from the loader), as
  * loader/screen.c ng_screen_mode decides with them: a Frame Rates row or settings.txt changed since waits for the next
- * start, also over a pause of the stage. The setting stays as set; the banner NG_BANNER_NO_120HZ says why (core/text.c) */
+ * start, also over a pause of the stage, unless the switch mode_now=1 brings it while the game runs (show.c
+ * change_step writes run_mode then). The setting stays as set; the banner NG_BANNER_NO_120HZ says why (core/text.c) */
 static inline int32_t mode_run(void)
 {
     return ng_mode_run_at(g->run_mode, launch,
@@ -266,6 +267,8 @@ void copy_test_send(struct cb_head *cb, uint32_t words, uint32_t now);
 void copy_test_check(struct cb_head *cb, uint32_t words, uint32_t done, uint32_t now);
 void tile_test_check(uint32_t words, uint32_t done, uint32_t now);
 void frame_time_measure(uint64_t handle, uint32_t now, int ours);
+void display_measure(uint64_t handle); /* the display measured (vblank_measured), display_take, rate_restore */
+void display_take(void); /* the display frame the core runs on and the flip check, by the measure and mode_run */
 
 /* counter.c */
 void counter_update(uint64_t t);
@@ -347,6 +350,7 @@ int fsr3_emit(struct cb_head *cb);
 int fsr3_fallback(void);
 int fsr3_holds(void);
 int fsr3_fits(uint32_t count);
+int fsr3_room(uint32_t count, uint64_t *bytes); /* a Frame Rates change while the game runs: may FSR3 make `count` */
 void fsr3_drop(void);
 void fsr3_unchosen(void);
 

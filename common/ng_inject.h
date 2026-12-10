@@ -296,7 +296,10 @@ struct ng_shared {
      *    force_120hz and the launch's struct ng_launch_result limit_back (> 0: the game's frame limit put back), as the
      *    loader took them at the start: the core decides its mode by these (core/core.h mode_run; Unlocked, core/show.c
      *    show_first_rate; the banner, core/text.c), not by a settings.txt or a menu row changed since: the mode takes
-     *    effect when the game starts (switches/switches.def), its copy in `cfg` is not read by the core. C  the flip check (force_120hz=1, core/show.c flip_check_look): 0 = none, 1 =
+     *    effect when the game starts (switches/switches.def), its copy in `cfg` is not read by the core. With the switch
+     *    mode_now=1 a Frame Rates change while the game runs comes through change_* below: then the core writes
+     *    run_mode and run_limit_back itself, together, at a frame of the game (core/show.c change_step; loader/main.c
+     *    mode_change). C  the flip check (force_120hz=1, core/show.c flip_check_look): 0 = none, 1 =
      *    timing the flips, 2 = 120 Hz confirmed by them (vblank_ticks then 119.88 Hz); runs of two flips or more timed,
      *    those at 12.5 ms a flip or less, the game's flip mode at its last flip (sceAgcDcbSetFlip's, ps5-mvfg's
      *    g_game_flip_mode; runs are timed only at NG_FLIP_MODE_VSYNC; 0 = none seen) and the shortest time a flip of a
@@ -307,7 +310,36 @@ struct ng_shared {
     /* C  core/hdr.c hdr_hold (ps5-mvfg's copy mode): frames of the game shown as they are, nothing of NG's, while a
      *    10-bit registration waited for the buffer test's first settled answer; holds that ran out at their limit */
     volatile uint32_t hdr_held, hdr_held_out;
+    /* A Frame Rates change while the game runs (the switch mode_now; loader/main.c mode_change, core/show.c
+     * change_step). L  the mode to run from now on (0 to 2: Unlocked is never asked), change_back_on the switch
+     *    limit_back at the start (the core decides run_limit_back by it with a 120 Hz mode: common/ng_launch.h
+     *    ng_mode_change_back), and change_hz 1 = ask for 120 Hz output first; all written before a new change_seq,
+     *    each its own write, and nothing of them again until the core answered. C  change_done = the change_seq
+     *    answered, at a frame of the game while the stage is ended as at a pause; change_why = enum ng_change_why;
+     *    change_did = what the core did for it (NG_CHANGE_DID_*); change_bytes = with NG_CHANGE_MEMORY the memory FSR3
+     *    would take for two added frames; change_hz_ticks = the processor's ticks the system's 120 Hz question and
+     *    request took on the game's flip thread (0 = none put) */
+    volatile int32_t change_mode, change_back_on;
+    volatile uint32_t change_hz, change_seq, change_done;
+    volatile int32_t change_why;
+    volatile uint32_t change_did;
+    volatile uint64_t change_bytes;
+    volatile uint64_t change_hz_ticks;
 };
+
+/* The core's answer to a Frame Rates change while the game runs (struct ng_shared change_why) */
+enum ng_change_why {
+    NG_CHANGE_APPLIED,  /* the core runs the new mode (run_mode, run_limit_back) from the stage's next start */
+    NG_CHANGE_MEMORY,   /* refused: FSR3's work memory holds one added frame, and the game has none free for its memory
+                         * for two (core/fsr3.c fsr3_room). Nothing changed */
+    NG_CHANGE_NOT_LIVE, /* refused: Unlocked, or not a mode (core/show.c change_step). Nothing changed. A guard only:
+                         * the loader never asks such a change (loader/screen.c ng_change_next decides it) */
+};
+
+/* What the core did for a change it applied (struct ng_shared change_did), bits */
+#define NG_CHANGE_DID_ASKED    1u /* the system's 120 Hz question put (launch block hz_*) */
+#define NG_CHANGE_DID_REQUEST  2u /* its 120 Hz request sent (the screen offers 120 Hz): then 2 s for the output */
+#define NG_CHANGE_DID_MEASURED 4u /* the display measured again after the request (it was not 120 Hz before) */
 
 /* The flip rate frame generation runs at now (display frames a flip, less one), for status.txt mode_live= (loader/main.c):
  * the rate the shown flips were found to have (core/show.c rate_look) once it is measured, else the one NG asked.

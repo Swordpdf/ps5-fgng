@@ -286,15 +286,18 @@ static int shaders_fit(void)
     return 0;
 }
 
-/* where every image and buffer lies, from `base`, for `gens` added frames; returns the bytes */
-static uint64_t layout(uint64_t base, uint32_t gens)
+/* where every image and buffer lies, from `base`, for `gens` added frames; returns the bytes. place 0: the bytes only,
+ * nothing of the layout in use changes (work_take's count, fsr3_room while FSR3 runs) */
+static uint64_t layout(uint64_t base, uint32_t gens, int place)
 {
     uint64_t at = 0;
+    struct ng_image scratch;
 #define PLACE(img, fmt, w, h) \
     do { \
-        ng_image_linear(&(img), (fmt), (w), (h)); \
-        (img).address = base + at; \
-        at = (at + (img).bytes + WORK_ALIGN - 1) & ~(uint64_t)(WORK_ALIGN - 1); \
+        struct ng_image *const p_ = place ? &(img) : &scratch; \
+        ng_image_linear(p_, (fmt), (w), (h)); \
+        p_->address = base + at; \
+        at = (at + p_->bytes + WORK_ALIGN - 1) & ~(uint64_t)(WORK_ALIGN - 1); \
     } while (0)
     for (uint32_t l = 0, w = LW, h = LH; l < OF_LEVELS; l++, w = (w + 1) / 2, h = (h + 1) / 2) {
         PLACE(luma[0][l], NG_FMT_R8, w, h);
@@ -306,7 +309,7 @@ static uint64_t layout(uint64_t base, uint32_t gens)
     for (uint32_t g = 0; g < 2; g++) {
         if (g < gens)
             PLACE(of_ab[g], NG_FMT_RG16F, (LW + 7) / 8, (LH + 7) / 8);
-        else
+        else if (place)
             of_ab[g] = of_ab[0]; /* bound, never written with one added frame */
     }
     for (uint32_t s = 0; s < SLOTS; s++)
@@ -315,22 +318,26 @@ static uint64_t layout(uint64_t base, uint32_t gens)
         for (uint32_t l = 1, w = MW, h = MH; l < MV_LEVELS; l++, w = (w + 1) / 2, h = (h + 1) / 2) {
             if (g < gens)
                 PLACE(lvl[g][l], NG_FMT_RGBA16F, w, h);
-            else
+            else if (place)
                 lvl[g][l] = lvl[0][l];
         }
 #undef PLACE
-    keys_at = at, keys_bytes = (uint64_t)MW * MH * 4 * gens;
-    of_keys_at = keys_at + keys_bytes, of_keys_bytes = (uint64_t)((LW + 7) / 8) * ((LH + 7) / 8) * 4 * gens;
-    scd_at = (of_keys_at + of_keys_bytes + 0xff) & ~(uint64_t)0xff;
-    tags_at = scd_at + 0x100;
-    masks_at = tags_at + TAGS_BYTES;
-    return (masks_at + MASKS_BYTES + GPU_ALIGN - 1) & ~(uint64_t)(GPU_ALIGN - 1);
+    const uint64_t k_bytes = (uint64_t)MW * MH * 4 * gens, of_bytes = (uint64_t)((LW + 7) / 8) * ((LH + 7) / 8) * 4 * gens;
+    const uint64_t scd = (at + k_bytes + of_bytes + 0xff) & ~(uint64_t)0xff;
+    if (place) {
+        keys_at = at, keys_bytes = k_bytes;
+        of_keys_at = keys_at + keys_bytes, of_keys_bytes = of_bytes;
+        scd_at = scd;
+        tags_at = scd_at + 0x100;
+        masks_at = tags_at + TAGS_BYTES;
+    }
+    return (scd + 0x100 + TAGS_BYTES + MASKS_BYTES + GPU_ALIGN - 1) & ~(uint64_t)(GPU_ALIGN - 1);
 }
 
 /* the memory, counted first: 0 = taken, else the reason it was not */
 static int work_take(uint32_t gens)
 {
-    const uint64_t bytes = layout(0, gens);
+    const uint64_t bytes = layout(0, gens, 0);
     uint64_t free_bytes = 0;
     int64_t free_at = 0, phys = 0;
     g->fsr3_bytes = bytes;
@@ -350,7 +357,7 @@ static int work_take(uint32_t gens)
         return -3;
     }
     work = at, work_bytes = bytes, work_phys = phys;
-    layout((uint64_t)(uintptr_t)at, gens);
+    layout((uint64_t)(uintptr_t)at, gens, 1);
     gens_max = gens;
     g->motion_phys = (uint64_t)phys, g->motion_bytes = bytes;
     g->motion_base = (uint64_t)(uintptr_t)at; /* last: from here on the stub gives it back at the stop */
@@ -602,6 +609,31 @@ int fsr3_holds(void)
 int fsr3_fits(uint32_t count)
 {
     return !work || count <= gens_max;
+}
+
+/* A Frame Rates change while the game runs (core/show.c change_step), before anything changes: 1 = FSR3 can make
+ * `count` added frames from the stage's next start. With memory for fewer it would give it back and take the larger at
+ * its next frame (fsr3_fits, start), where the game's own may have taken the room: then MOTION would run in its place.
+ * So the room is counted first, as work_take counts it: the largest free stretch, with FSR3's own memory beside it
+ * where the two lie together (given back, they are one stretch), against the memory for `count` and MOTION's reserve.
+ * *bytes: that memory (0 = none more needed). Not counted where FSR3 holds no memory, or will not run: the setting
+ * `generator` is no longer FSR3 (its memory is still held while the stage is paused, show.c gen_pick gives it back at
+ * the next start). Without the system's count (fn_avail_direct) the change is not refused here */
+int fsr3_room(uint32_t count, uint64_t *bytes_out)
+{
+    *bytes_out = 0;
+    if (!work || count <= gens_max || generator_setting() != 1)
+        return 1;
+    const uint64_t bytes = layout(0, count, 0);
+    *bytes_out = bytes;
+    uint64_t free_bytes = 0;
+    int64_t free_at = 0;
+    if (!g->fn_avail_direct ||
+        ((avail_fn)g->fn_avail_direct)(0, (int64_t)g->direct_end, GPU_ALIGN, &free_at, &free_bytes) != 0)
+        return 1;
+    if (free_at == work_phys + (int64_t)work_bytes || free_at + (int64_t)free_bytes == work_phys)
+        free_bytes += work_bytes;
+    return free_bytes >= bytes + MOTION_RESERVE;
 }
 
 /* core/show.c: the render thread's preps were stopped (motion_end) and nothing of FSR3 is in flight. Its memory goes

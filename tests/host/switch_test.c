@@ -100,11 +100,11 @@ int main(void)
     EXPECT(cfg.intro == 1 && cfg.pause_image == 2 && cfg.pause_image_style == 0 && cfg.pad_hook == 1);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 80); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
+    EXPECT(ng_switch_count == 81); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
                                     * pause_image_step, pause_image_scale, pad_hook,
                                     * lsfg_flow, lsfg_perf, pan_fix, same_place, hold_fix, hud_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
                                     * debugger_wait, menu_graphics, menu_graphics_all, limit_back, force_120hz, output_read, closefix_left, pace_grid,
-                                    * rate_again, scope_cut, snap_once,
+                                    * rate_again, scope_cut, snap_once, mode_now,
                                     * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep,
                                     * haze_fix and the 14 vi_* of VI-Patch's patches */
     /* the debug build sets them for tests: intro 0 (no logo, no banners), pause_image 0 to 2, pause_image_style 0 or 1,
@@ -134,11 +134,11 @@ int main(void)
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 65); /* with hud, ui_masks, intro_style, pause_mark, lsfg_flow,
+    EXPECT(ng_switch_count == 66); /* with hud, ui_masks, intro_style, pause_mark, lsfg_flow,
                                     * lsfg_perf, pan_fix, same_place, hold_fix, hud_fix,
                                     * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, force_120hz, output_read,
                                     * closefix_left, pace_grid,
-                                    * rate_again, scope_cut, snap_once, render,
+                                    * rate_again, scope_cut, snap_once, mode_now, render,
                                     * pair_drop, live_taa,
                                     * live_render, live_output, lod_bias, live_keep, haze_fix and the 14 vi_* */
     /* the live render's settings: settings.txt only, all off by default (ps5-mvfg's Upscaling page starts OFF) */
@@ -204,6 +204,11 @@ int main(void)
     EXPECT(NG_DEF_limit_back == 0 && ng_cfg_set(&cfg, "limit_back", 10, "1", 1) == 0 && NG_SW(&cfg, limit_back) == 1 &&
            ng_cfg_set(&cfg, "limit_back", 10, "2", 1) == -3);
     cfg.limit_back = 0;
+    /* mode_now: a Frame Rates change while the game runs at once, a trial set in settings.txt, off by default (every
+     * change waits for the next game start, as before) */
+    EXPECT(NG_DEF_mode_now == 0 && cfg.mode_now == 0 && ng_cfg_set(&cfg, "mode_now", 8, "1", 1) == 0 &&
+           NG_SW(&cfg, mode_now) == 1 && ng_cfg_set(&cfg, "mode_now", 8, "2", 1) == -3 && NG_SW(&cfg, mode_now) == 1);
+    cfg.mode_now = 0;
     /* pair_drop: ps5-mvfg's queued-pair drop, a trial set in settings.txt in every build, off by default (NG's reading of
      * the flip queue is taken at another moment than his: core/show.c) */
     EXPECT(NG_DEF_pair_drop == 0 && ng_cfg_set(&cfg, "pair_drop", 9, "1", 1) == 0 && NG_SW(&cfg, pair_drop) == 1 &&

@@ -20,7 +20,6 @@ typedef int32_t (*alloc_fn)(int64_t, int64_t, uint64_t, uint64_t, int32_t, int64
 typedef int32_t (*map_fn)(void **, uint64_t, int32_t, int32_t, int64_t, uint64_t);
 typedef int32_t (*unmap_fn)(void *, uint64_t);
 typedef int32_t (*release_fn)(int64_t, uint64_t);
-typedef int32_t (*output_fn)(int32_t, uint32_t, const void *, const void *, const void *);
 
 #define BLOCK_ALIGN 0x20000u
 #define BLOCK_TYPE  12   /* CPU-cached and GPU-usable; what is known to be granted at this moment */
@@ -112,14 +111,8 @@ uint64_t ng_regstub(uint64_t handle, uint64_t set_index, uint64_t start_index, u
     /* 120 Hz, once, before the game's first registration (where the PS Patch System's "120 Hz forced" asks too). The
      * question is put at every start, so the loader knows the screen for the next one (loader/screen.c; ps5-mvfg asks
      * it at every bring-up too); the request only when the loader wants 120 Hz (hz_want 1) */
-    if (!l->hz_asked && l->fn_output_supported && l->fn_configure_output) {
-        l->hz_asked = 1;
-        l->hz_rc = -1;
-        l->hz_supported = ((output_fn)l->fn_output_supported)((int32_t)handle, NG_OUTPUT_120HZ, 0, 0, 0);
-        if (l->hz_supported > 0 && l->hz_want == 1)
-            l->hz_rc = ((output_fn)l->fn_configure_output)((int32_t)handle, NG_OUTPUT_120HZ, 0, 0, 0);
-        l->hz_asked = 2;
-    }
+    if (!l->hz_asked && l->fn_output_supported && l->fn_configure_output)
+        ng_launch_ask_120hz(l, handle); /* common/ng_launch.h */
 
     const uint32_t ours = ng_launch_shown_count(l->display_want, l->blocks);
     const int same = l->expand_calls == 0 || (handle == l->handle && set_index == l->set_index &&

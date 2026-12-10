@@ -73,7 +73,10 @@ struct ng_launch_result {
     uint64_t stub_at;
     int budget_places;          /* places where the game's memory budget was lowered (0 = none: no memory taken) */
     unsigned waited_ms;         /* from the game's process being there to the hook being in */
-    int unlock;                 /* the game's frame limit: 0 = not asked, 1 = lifted, -1 = its places are not as expected */
+    int unlock;                 /* the game's frame limit: 0 = not asked, 1 = lifted, -1 = its places are not as expected,
+                                 * 2 = its frame step alone lifted while the game runs (ng_inject_limit_live) */
+    unsigned step_relifts;      /* with unlock 2: the game put its own frame step back, NG's written again
+                                 * (ng_inject_limit_hold) */
     int limit_back;             /* lifted, and the screen gave no 120 Hz: 1 = the game's own limit is back (the profile's
                                  * unlock_data), -1 = it could not be put back, 0 = not tried (no such start, or the
                                  * switch limit_back is 0) */
@@ -125,8 +128,34 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
 /* This start's setting mode (the one the start was made for), its switch force_120hz and its launch's struct
  * ng_launch_result limit_back, as the loader took them at the start (loader/main.c): every probe of the start gives them
  * to the core (struct ng_shared run_mode, run_force, run_limit_back), which decides its mode by them as loader/screen.c
- * ng_screen_mode does, not by a settings.txt or a menu row changed since (the settings the probe sends each tick) */
+ * ng_screen_mode does, not by a settings.txt or a menu row changed since (the settings the probe sends each tick).
+ * Also after a Frame Rates change the core applied while the game runs (loader/main.c mode_change), for a later probe of
+ * the start. No change waits after it (ng_inject_change) */
 void ng_inject_run_set(int32_t mode, int force, int32_t limit_back);
+
+/* A Frame Rates change while the game runs (the switch mode_now; loader/main.c mode_change): the probe's resident loop
+ * writes it into the shared block (struct ng_shared change_*) once the core answered any change before; a probe again
+ * within the start asks it of its own core. The mode, 1 = ask for 120 Hz output first, the switch limit_back at the
+ * start (the core decides its run_limit_back by it: common/ng_launch.h ng_mode_change_back) */
+void ng_inject_change(int32_t mode, uint32_t hz, int32_t back_on);
+
+/* 1 once the core answered the change (struct ng_shared change_done, change_why in the next copy the tick gets), with
+ * `launch` the launch block as read then (the core's 120 Hz request writes hz_*); 0 = not yet */
+int ng_inject_change_answered(struct ng_launch *launch);
+
+/* The game's frame limit while the game runs (ps5-mvfg's live_step, m3b3/loop_label_inline.inc: of the limit's places
+ * only the frame step matters while frame generation runs, and it is data): lift 1 = NG's step (the profile's
+ * unlock_data `now`) over the game's own (its stock one, or 1 / N where limit_back put it back), r->unlock 2 when the
+ * launch had not lifted it, r->limit_back 0; lift 0 = the game's own back where NG lifted it (step_back, 1 / N: r->limit_back).
+ * Nothing is written over a value NG does not know (loader/screen.c ng_screen_step_lift), and nothing with the game
+ * held. 1 = written, 0 = it is so already, -1 = not (r->unlock -1 at the launch: left as it is) */
+int ng_inject_limit_live(struct ng_launch_result *r, int lift);
+
+/* Each tick while the frame step is lifted live at a start whose launch did not lift it (r->unlock 2, r->limit_back 0):
+ * there the game's own stores to the step are not taken out (the launch writes those code places only), so where the
+ * game put its own value back NG's goes in again and r->step_relifts counts it, as ps5-mvfg's live_step writes at each
+ * poll (he never saw the game do it). 1 = written again, 0 = nothing to do, -1 = a value NG does not know: left */
+int ng_inject_limit_hold(struct ng_launch_result *r);
 
 /* 1 = the game `pid`'s flip import is linked to the system (the PLT links at the first call: before it the slot points
  * into the game, and the probe would refuse it as a hook). Read only */
