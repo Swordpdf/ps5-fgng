@@ -1040,14 +1040,13 @@ static int text_card_laid(void)
            !text_grid_has("KEY") && !text_grid_has("SETTINGS");
 }
 
-/* the settings card (web_qr): only while the game's Settings menu is open, never over the game. The loader tells the
- * core whether that menu is open (struct ng_webqr menu, by the game's row pool); where it cannot, the core takes a game
- * that draws no world (it stops calling its upscaler, core/scene.c) for its menu. In the world nothing is laid out and
- * the block's count stands; TEXT_QR_IDLE frames without a call put the card up, as pictures (the code, its text in a
- * real typeface); the first frame of the world again takes it away. With the menu known: the card all the time it is
- * open, world or not (the owner's Pro: the game draws its world behind its Settings menu at times), and never while it
- * is closed. 10-bit frames: the text card in the grid. The loader ends web_qr when the menu was left
- * (loader/web.h ng_web_qr_watch; tests/host/web_test.c) */
+/* the settings card (web_qr): in the game's menus, never over the game. The loader tells the core whether the Settings
+ * menu is open (struct ng_webqr menu, by the game's row pool): the card all the time it is open, world or not (the
+ * owner's Pro: the game draws its world behind its Settings menu at times). Else the core takes a game that draws no
+ * world (it stops calling its upscaler, core/scene.c) for a menu: the pause menu, the map, a loading screen. In the
+ * world nothing is laid out and the block's count stands; TEXT_QR_IDLE frames without a call put the card up, as
+ * pictures (the code, its text in a real typeface); the first frame of the world again takes it away. 10-bit frames:
+ * the text card in the grid. web_qr stays 1 in the game (loader/web.h ng_web_qr_watch; tests/host/web_test.c) */
 static void text_qr_session(struct session *t, const char *stub, const char *core)
 {
     struct scene_run r;
@@ -1156,17 +1155,26 @@ static void text_qr_session(struct session *t, const char *stub, const char *cor
     scene_step(&r, 1, 0, 1.0f, -1);
     EXPECT(text_n && text_card_laid());
     laid = q->frames;
-    /* the menu closed: nothing, at once, also in frames without a call (a loading screen) */
+    /* the Settings menu closed: nothing in the world, at once; frames without a call (the pause menu, the map, a
+     * loading screen) put it up again, as with the menu not known */
     q->menu = NG_WEBQR_MENU_CLOSED;
     passes = 0;
+    int closed_cards = 0;
     for (int i = 0; i < 60; i++) {
         text_n = 0;
         scene_step(&r, i < 10, 0, i < 10 ? 1.0f : 0.0f, -1);
-        passes += text_n;
+        if (i < 10)
+            passes += text_n;
+        else
+            closed_cards += text_n && text_card_laid();
     }
-    EXPECT(passes == 0 && q->frames == laid);
+    EXPECT(passes == 0 && closed_cards == 50 - ((int)TEXT_QR_IDLE - 1) && q->frames == laid + (uint32_t)closed_cards);
+    for (int i = 0; i < 10; i++) /* and the world again: gone */
+        scene_step(&r, 1, 0, 1.0f, -1);
+    EXPECT(q->frames == laid + (uint32_t)closed_cards);
     if (fails)
-        printf("  qr, the menu known: open in the world %d, closed %d passes\n", world, passes);
+        printf("  qr, the menu known: open in the world %d, closed: world passes %d, no world %d cards\n", world, passes,
+               closed_cards);
     /* not known again: the core's own test, as before (the game drew no world in the last 50 frames: at once) */
     q->menu = NG_WEBQR_MENU_UNKNOWN;
     again = 0;

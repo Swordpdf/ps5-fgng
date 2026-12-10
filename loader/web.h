@@ -55,26 +55,19 @@ void ng_web_qr(struct ng_webqr *out);
 int ng_web_status(char *out, size_t cap);
 
 /* --- the setting web_qr's own end (loader/main.c web_tick) ---
- * The core lays the card out only while the game's Settings menu is open (core/text.c qr_step), as long as web_qr is
- * 1. The loader puts web_qr back to 0 by itself when the menu was left: NG_WEB_QR_LEFT_MS after the game's Settings
- * menu closed (common/ng_webqr.h menu, by the game's row pool), once it was seen open since web_qr came on; where that
- * is not known, NG_WEB_QR_LEFT_MS after the core's count of the frames it laid the card out on last moved. At once
- * when there is no address to show. Nothing else ends it: the owner turns it off in the menu, or leaves the menu (until
- * 2026-12-10 also a scan and 90 s did, and the menu's row still said On over a card that was gone) */
-#define NG_WEB_QR_LEFT_MS 2000
-enum ng_web_qr_end { NG_WEB_QR_KEEP, NG_WEB_QR_LEFT, NG_WEB_QR_NO_ADDR, NG_WEB_QR_ENDS };
+ * web_qr stays as the player set it, in the game too: the core shows the card only in the game's menus (its Settings
+ * menu by the row pool, else no world drawn: core/text.c qr_step) and hides it in the world, so the row says On until
+ * the player turns it Off (the owner, 2026-12-10; until then the loader put it back to 0 2 s after the menus were
+ * left). The one end: no address to show (no network, web 0), at once */
+enum ng_web_qr_end { NG_WEB_QR_KEEP, NG_WEB_QR_NO_ADDR, NG_WEB_QR_ENDS };
 struct ng_web_qr_watch {
-    long long since;     /* when web_qr was seen on (ms, never 0); 0 = off, or put back to 0 since */
-    long long laid_at;   /* when the core's count last moved since then (ms, never 0); 0 = not since then */
-    long long closed_at; /* when the menu was first seen closed after it was open (ms, never 0); 0 = open or not seen */
-    uint32_t laid;       /* the core's count then */
-    int open_seen;       /* the menu was seen open since web_qr came on */
+    long long since;               /* when web_qr was seen on (ms, never 0); 0 = off, or put back to 0 since */
     unsigned ends[NG_WEB_QR_ENDS]; /* how often it was put back to 0 in this game, by reason (status.txt) */
 };
-/* One tick. on: the setting web_qr now; now: ms; frames: the core's count; menu: NG_WEBQR_MENU_*; addr: 1 = the block
- * has an address. NG_WEB_QR_KEEP while web_qr may stay as it is (always while it is 0), else why it goes back to 0 now:
- * the caller writes the 0 into settings.txt and, once it is there, calls ng_web_qr_ended */
-enum ng_web_qr_end ng_web_qr_watch(struct ng_web_qr_watch *w, int on, long long now, uint32_t frames, unsigned menu, int addr);
+/* One tick. on: the setting web_qr now; now: ms; addr: 1 = the block has an address. NG_WEB_QR_KEEP while web_qr may
+ * stay as it is (always while it is 0), else why it goes back to 0 now: the caller writes the 0 into settings.txt and,
+ * once it is there, calls ng_web_qr_ended */
+enum ng_web_qr_end ng_web_qr_watch(struct ng_web_qr_watch *w, int on, long long now, int addr);
 void ng_web_qr_ended(struct ng_web_qr_watch *w, enum ng_web_qr_end why);
 
 /* The game's Settings menu as the loader keeps it in the game's block (common/ng_webqr.h menu and menu_beat), one

@@ -316,7 +316,9 @@ static uint32_t qr_step(uint32_t k, int idle)
         qr_beat = beat, qr_beat_at = now ? now : 1;
     if (m == NG_WEBQR_MENU_OPEN && (!qr_beat_at || now - qr_beat_at > g->tsc_hz / 1000u * NG_WEBQR_BEAT_MS))
         m = NG_WEBQR_MENU_UNKNOWN;
-    const int menu = m == NG_WEBQR_MENU_OPEN || (m != NG_WEBQR_MENU_CLOSED && idle);
+    /* the Settings menu the loader finds open, world or not; else a game that draws no world: the pause menu, the
+     * map, a loading screen (also with the Settings menu closed: the owner, 2026-12-10, the card in every menu) */
+    const int menu = m == NG_WEBQR_MENU_OPEN || idle;
     if (!k || !menu || !NG_SW(&cfg, web_qr) || q->magic != NG_WEBQR_MAGIC || !q->seq || intro.state != TI_INTRO_DONE)
         return 0;
     /* the seq read before the block's text and again after its modules: the loader writes the seq after them
@@ -396,8 +398,8 @@ static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
     /* the sunset look: 8-bit frames only (its colours are not made for the 10-bit pass's encoding), else the outline */
     view.intro_style = NG_SW(&cfg, intro_style) == 1 && k == 1 && picture_ok && !qr_wrote;
     /* the game draws no world: no call of its upscaler for TEXT_QR_IDLE frames in a row (a menu, a pause, a loading
-     * screen). Only where the loader cannot tell whether the game's Settings menu is open (qr_step). Without the
-     * upscaler's hook the world cannot be seen: then only a menu the loader finds open shows the card */
+     * screen): the card's menu beside the Settings menu the loader finds open (qr_step). Without the upscaler's hook
+     * the world cannot be seen: then only a menu the loader finds open shows the card */
     qr_idle = calls ? 0 : qr_idle + (qr_idle < TEXT_QR_IDLE);
     view.qr = qr_step(k, hooked && qr_idle >= TEXT_QR_IDLE);
     others = view.level || view.intro || view.banner || view.qr;

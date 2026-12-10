@@ -318,17 +318,15 @@ two parts with the same 256 colours (`core/textgrid.c tq_card`). The text is in 
 Sans, drawn at build time into `assets/card_glyphs.bin` (`tools/gen_card.py`, 18 KiB, carried in the core; its
 licence beside it), laid out at 4K, one picture texel a texel there (a 1080p frame averages two by two, 1440p scales
 them). 10-bit frames have no picture pass: the text card, the three lines in the grid's capitals, without the code.
-The card is for the game's Settings menu, where its row is, and never lies over the game: the loader reads the
-game's row pool 25 times a second while `web_qr` is 1 (`loader/gametab.c ng_gametab_menu_open`: the Settings screen
-takes its rows from it and gives them back when it closes) and writes open or closed into the block's `menu`; the
-core lays the card out while it says open, world or not (the game draws its world behind its Settings menu at
-times), and never while it says closed. Where the pool cannot be read the core takes a game that draws no world for
-its menu: `TEXT_QR_IDLE` (6) frames in a row without a call of its upscaler (`core/scene.c` reads the same calls);
-the first frame with a call takes the card away, and without the upscaler's hook it shows whenever `web_qr` asks.
-The loader puts `web_qr` back to 0 2 s after the menu closed (once it was seen open since `web_qr` came on: a 1 set
-from the page waits for the menu), or, where the menu is not known, 2 s after the core's count of the frames it laid
-the card out on last moved; at once when there is no address to show (`loader/web.c ng_web_qr_watch`; status.txt
-`web_qr_panel=`).
+The card is for the game's menus and never lies over the game. The loader reads the game's row pool 25 times a
+second while `web_qr` is 1 (`loader/gametab.c ng_gametab_menu_open`: the Settings screen takes its rows from it and
+gives them back when it closes) and writes open or closed into the block's `menu`; the core lays the card out while
+it says open, world or not (the game draws its world behind its Settings menu at times). Any other menu is a game
+that draws no world: `TEXT_QR_IDLE` (6) frames in a row without a call of its upscaler (`core/scene.c` reads the same
+calls), the pause menu, the map, a loading screen; the first frame with a call takes the card away, and without the
+upscaler's hook only the Settings menu shows it. `web_qr` stays 1 in the game until the player turns it off (the
+owner, 2026-12-10); the loader puts it back to 0 only when there is no address to show (`loader/web.c
+ng_web_qr_watch`; status.txt `web_qr_panel=`).
 
 ### The pause-menu tab
 

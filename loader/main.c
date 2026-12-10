@@ -229,9 +229,7 @@ static void web_tick(struct ng_cfg *cfg)
     if (on && !qr_watch.since && !ng_webqr_block.magic)
         ng_note(NG_NOTE_ALWAYS, NG_SW(cfg, web) ? "no QR code: the settings page has no address yet (is the console on a network?)."
                                                 : "no QR code: the web settings page is off (the setting web is 0).");
-    /* frames: the core's count, read back by loader/inject.c each tick; menu: the game's Settings menu, by its row pool */
-    const enum ng_web_qr_end why = ng_web_qr_watch(&qr_watch, on, web_now(), ng_webqr_block.frames, ng_webqr_block.menu,
-                                                   ng_webqr_block.magic != 0);
+    const enum ng_web_qr_end why = ng_web_qr_watch(&qr_watch, on, web_now(), ng_webqr_block.magic != 0);
     if (why == NG_WEB_QR_KEEP)
         return;
     cfg->web_qr = 0;
@@ -612,17 +610,17 @@ static int write_status(const char *state, int code)
     }
     if (n > 0 && (size_t)n < sizeof text - 320) /* the settings page (loader/web.c): neither its address nor its code */
         n += ng_web_status(text + n, sizeof text - (size_t)n);
-    if (n > 0 && (size_t)n < sizeof text - 320) /* the settings card: shown only while the game's Settings menu is open */
+    if (n > 0 && (size_t)n < sizeof text - 320) /* the settings card: shown only in the game's menus */
         n += snprintf(text + n, sizeof text - (size_t)n,
-                      "web_qr_panel=laid out on %u frames in this game (only while the game's Settings menu is open; the "
-                      "menu %s); web_qr put back to 0 by the loader %u times after the menu was left, %u without an "
+                      "web_qr_panel=laid out on %u frames in this game (only in the game's menus: its Settings menu or "
+                      "no world drawn; the Settings menu %s); web_qr put back to 0 by the loader %u times, without an "
                       "address\n",
                       ng_webqr_block.frames,
                       !qr_watch.since                               ? "not looked at: web_qr is 0"
                       : ng_webqr_block.menu == NG_WEBQR_MENU_OPEN   ? "open at the last look"
                       : ng_webqr_block.menu == NG_WEBQR_MENU_CLOSED ? "closed at the last look"
                                                                     : "not known: no world drawn counts as the menu",
-                      qr_watch.ends[NG_WEB_QR_LEFT], qr_watch.ends[NG_WEB_QR_NO_ADDR]);
+                      qr_watch.ends[NG_WEB_QR_NO_ADDR]);
     if (n < 0 || (size_t)n >= sizeof text)
         return -1;
     return write_file(NG_STATUS, text, (size_t)n);

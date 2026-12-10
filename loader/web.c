@@ -755,33 +755,15 @@ void ng_web_qr(struct ng_webqr *out)
     memcpy((void *)out, &b, offsetof(struct ng_webqr, frames)); /* frames is the core's */
 }
 
-enum ng_web_qr_end ng_web_qr_watch(struct ng_web_qr_watch *w, int on, long long now, uint32_t frames, unsigned menu, int addr)
+enum ng_web_qr_end ng_web_qr_watch(struct ng_web_qr_watch *w, int on, long long now, int addr)
 {
     if (!on) {
         w->since = 0;
         return NG_WEB_QR_KEEP;
     }
-    if (!w->since) { /* it came on: the count as it is now is the one to move, the menu not seen open yet */
+    if (!w->since)
         w->since = now ? now : 1;
-        w->laid = frames, w->laid_at = 0;
-        w->open_seen = 0, w->closed_at = 0;
-    }
-    if (frames != w->laid)
-        w->laid = frames, w->laid_at = now ? now : 1;
-    if (!addr)
-        return NG_WEB_QR_NO_ADDR;
-    if (menu == NG_WEBQR_MENU_OPEN) {
-        w->open_seen = 1, w->closed_at = 0;
-        return NG_WEB_QR_KEEP;
-    }
-    if (menu == NG_WEBQR_MENU_CLOSED) { /* web_qr set while the menu was closed (the page, settings.txt) waits for it */
-        if (!w->open_seen)
-            return NG_WEB_QR_KEEP;
-        if (!w->closed_at)
-            w->closed_at = now ? now : 1;
-        return now - w->closed_at > NG_WEB_QR_LEFT_MS ? NG_WEB_QR_LEFT : NG_WEB_QR_KEEP;
-    }
-    return w->laid_at && now - w->laid_at > NG_WEB_QR_LEFT_MS ? NG_WEB_QR_LEFT : NG_WEB_QR_KEEP;
+    return addr ? NG_WEB_QR_KEEP : NG_WEB_QR_NO_ADDR;
 }
 
 int ng_web_menu_look(struct ng_web_menu *m, int on, int open)

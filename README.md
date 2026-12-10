@@ -141,10 +141,10 @@ of these passes its PC tests (`make all`); none of them has been seen working on
 - **Settings page for a phone or a PC** (`web`, on by default; `loader/web.c`): the loader serves every setting of
   this build as one web page at `http://<the console's address>:8111/` (`web_port`), for a browser on the same
   network. A change there is a line of `settings.txt`, as a row of the game's menu makes it, and shows in the menu's
-  row. **Phone Settings (QR Code)** in the FGNG tab (`web_qr`) shows a small card in the bottom right corner while the
-  game's Settings menu is open (never over the game): "Settings on your phone", the page's address as a QR code, and
-  the address and the page's key under it. The row goes back to Off 2 s after the Settings menu was left. On 10-bit
-  (HDR) frames only the text shows. Reading the settings needs no key; changing them, `status.txt` and
+  row. **Phone Settings (QR Code)** in the FGNG tab (`web_qr`) shows a small card in the bottom right corner in the
+  game's menus (its Settings menu, the pause menu, the map; never over the game): "Settings on your phone", the page's
+  address as a QR code, and the address and the page's key under it. The row stays On, in the game too, until it is
+  turned Off. On 10-bit (HDR) frames only the text shows. Reading the settings needs no key; changing them, `status.txt` and
   `report.zip` (the page has a download for the tester's report) need the page's 6-digit key, which the QR code's
   address carries (`web-key.txt`; remove the file for a new key). The address with the key is also in `web.txt`.
   The page takes no memory from the game and runs no thread: the loader serves it from its own waits. Run on a Pro
