@@ -100,13 +100,13 @@ int main(void)
     EXPECT(cfg.intro == 1 && cfg.pause_image == 2 && cfg.pause_image_style == 0 && cfg.pad_hook == 1);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 81); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
+    EXPECT(ng_switch_count == 84); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
                                     * pause_image_step, pause_image_scale, pad_hook,
                                     * lsfg_flow, lsfg_perf, pan_fix, same_place, hold_fix, hud_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
                                     * debugger_wait, menu_graphics, menu_graphics_all, limit_back, force_120hz, output_read, closefix_left, pace_grid,
                                     * rate_again, scope_cut, snap_once, mode_now,
                                     * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep,
-                                    * haze_fix and the 14 vi_* of VI-Patch's patches */
+                                    * haze_fix, web, web_port, web_qr and the 14 vi_* of VI-Patch's patches */
     /* the debug build sets them for tests: intro 0 (no logo, no banners), pause_image 0 to 2, pause_image_style 0 or 1,
      * pad_hook 0 (the slot left alone) */
     EXPECT(ng_cfg_set(&cfg, "intro", 5, "0", 1) == 0 && NG_SW(&cfg, intro) == 0 && ng_cfg_set(&cfg, "intro", 5, "2", 1) == -3);
@@ -134,13 +134,13 @@ int main(void)
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 66); /* with hud, ui_masks, intro_style, pause_mark, lsfg_flow,
+    EXPECT(ng_switch_count == 69); /* with hud, ui_masks, intro_style, pause_mark, lsfg_flow,
                                     * lsfg_perf, pan_fix, same_place, hold_fix, hud_fix,
                                     * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, force_120hz, output_read,
                                     * closefix_left, pace_grid,
                                     * rate_again, scope_cut, snap_once, mode_now, render,
                                     * pair_drop, live_taa,
-                                    * live_render, live_output, lod_bias, live_keep, haze_fix and the 14 vi_* */
+                                    * live_render, live_output, lod_bias, live_keep, haze_fix, web, web_port, web_qr and the 14 vi_* */
     /* the live render's settings: settings.txt only, all off by default (ps5-mvfg's Upscaling page starts OFF) */
     EXPECT(NG_DEF_live_taa == 0 && NG_DEF_live_render == 0 && NG_DEF_live_output == 0 && NG_DEF_lod_bias == 0 &&
            NG_DEF_live_keep == 0 && NG_DEF_haze_fix == 0 && ng_cfg_set(&cfg, "live_render", 11, "3", 1) == -3);

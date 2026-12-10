@@ -1,0 +1,41 @@
+/* ng_webqr.h - the settings page's address for the screen (the setting web_qr): what the loader tells the core.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * The loader serves NG's settings as a web page (loader/web.c). To open it from the couch, the player sets web_qr
+ * (the row "Phone Settings (QR Code)" of the FGNG tab): the text layer then shows the page's address as a QR code,
+ * large, with the address and the page's code as text under it (core/textinfo.c ti_compose, core/text.c). The QR
+ * code is made in the loader (common/ng_qr.c); the core only gets its modules, here.
+ * The block lives in the game's spare data, NG_WEBQR_OFFSET from struct ng_shared: in the room kept for that struct,
+ * at its end (struct ng_shared ends before it; an assert in loader/inject.c says so), before struct
+ * ng_launch. The loader writes it when the core has gone in and again when the address changes, and clears its place
+ * with its other blocks.
+ *
+ *   L   written by the loader
+ *   C   written by the core
+ */
+#ifndef NG_WEBQR_H
+#define NG_WEBQR_H
+
+#include <stdint.h>
+
+#include "ng_launch.h"
+#include "ng_qr.h"
+
+#define NG_WEBQR_MAGIC  0x315251424557474eull /* "NGWEBQR1" */
+#define NG_WEBQR_OFFSET 0x740u               /* from struct ng_shared */
+
+struct ng_webqr {
+    uint64_t magic;        /* L  NG_WEBQR_MAGIC; 0 = no block: the core shows nothing for web_qr */
+    uint32_t seq;          /* L  a new number with each new code, never 0: the core loads the code anew */
+    uint8_t side;          /* L  the code's modules a side (common/ng_qr.h): 21, 25, 29 or 33; 0 = no code, only text */
+    uint8_t unused[3];
+    char addr[24];         /* L  the page's address without "http://", for example 192.168.1.20:8111, ends in 0 */
+    char code[8];          /* L  the page's code, 6 digits, ends in 0 */
+    uint8_t bits[NG_QR_BITS + 3]; /* L  the modules as ng_qr_encode gives them; the 3 bytes after them are 0 */
+    volatile uint32_t frames;     /* C  frames the panel was laid out in, held at 0xffffffff */
+};
+
+_Static_assert(sizeof(struct ng_webqr) == 192, "struct ng_webqr is 192 bytes: its place is the last of the room before struct ng_launch");
+_Static_assert(NG_WEBQR_OFFSET + sizeof(struct ng_webqr) <= NG_LAUNCH_OFFSET, "struct ng_webqr runs into struct ng_launch");
+
+#endif

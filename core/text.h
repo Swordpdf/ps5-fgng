@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 
+#include "../common/ng_qr.h"
 #include "../common/ng_stats.h"
 
 #define TEXT_COLS       192u
@@ -32,6 +33,17 @@
 #define TEXT_PICTURE_W     564u
 #define TEXT_PICTURE_H     180u
 #define TEXT_PICTURE_BYTES (16u + 1024u + TEXT_PICTURE_W * TEXT_PICTURE_H)
+/* the settings page's QR code (the setting web_qr, common/ng_webqr.h): a picture as the sunset's, in the sunset's
+ * place once the intro is over (the 8-bit pass's binding 5 reads either), made by tq_picture from the code's
+ * modules: TEXT_QR_QUIET light modules around the code (the standard's quiet zone), TEXT_QR_SCALE texels a module (the
+ * pass reads the picture bilinear: a module's edge is soft over one texel, a quarter of a module) */
+#define TEXT_QR_QUIET   4u
+#define TEXT_QR_SCALE   4u
+#define TEXT_QR_MAX     ((NG_QR_MAX_SIDE + 2u * TEXT_QR_QUIET) * TEXT_QR_SCALE) /* texels a side */
+#define TEXT_QR_LIGHT   2u      /* the picture's colours: 0 and 1 draw nothing (the intro measures the frame there) */
+#define TEXT_QR_DARK    3u
+#define TEXT_QR_FRAMES  32u     /* frames without a picture laid out before the picture's place gets other bytes */
+_Static_assert(16u + 1024u + TEXT_QR_MAX * TEXT_QR_MAX <= TEXT_PICTURE_BYTES, "a QR code's picture fits the sunset's place");
 #define TEXT_MIN_W      1920u   /* frames narrower get no text */
 
 /* the probes for the game's VI (core/textinfo.c ti_mark, shaders/text/text.comp mark_probe): each reads one texel, a
@@ -85,9 +97,9 @@ struct text_grid {
     uint16_t cells[TEXT_COLS * TEXT_ROWS]; /* code | shadow 0x80 | palette << 8 */
 };
 
-/* the palette */
+/* the palette. PAL_QR: opaque, for the QR code's picture (its alpha is the picture's fade) */
 enum { PAL_NONE, PAL_VALUE, PAL_LABEL, PAL_CYAN, PAL_AMBER, PAL_RED, PAL_PINK, PAL_GREEN, PAL_LINE,
-       PAL_LOGO, PAL_MARK, PAL_SPARE, PAL_INTRO_WARN, PAL_BANNER_TITLE, PAL_BANNER_TEXT, PAL_BANNER_WARN };
+       PAL_LOGO, PAL_MARK, PAL_QR, PAL_INTRO_WARN, PAL_BANNER_TITLE, PAL_BANNER_TEXT, PAL_BANNER_WARN };
 
 /* this frame's grid, filled on the CPU */
 struct text_draft {
@@ -114,6 +126,11 @@ void tg_logo(struct text_draft *d, uint32_t x0, uint32_t y0, uint32_t x1, uint32
 /* the intro's logo as the sunset picture (binding 5) over the box x0 y0 to x1 y1, faded by the alpha of palette index
  * `colour` */
 void tg_picture(struct text_draft *d, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t colour);
+/* A QR code's picture for binding 5, from its modules (common/ng_qr.h ng_qr_encode: `side` a side): the head, the
+ * colours (light, dark, both opaque) and an index a texel, written word by word from the first, each word once (out
+ * may be the GPU's memory). Returns the bytes written, a multiple of 4, or 0 when side is no code's or cap is too
+ * small */
+uint32_t tq_picture(const uint8_t *bits, uint32_t side, volatile uint32_t *out, uint32_t cap);
 /* the mark in place of the game's VI: the cover's box and the field's box (layout texels, x0 y0 x1 y1), its colour (a
  * palette index), the probes (count of them, the first `cover` of TEXT_PROBE_COVER kind counted as such by the caller) */
 void tg_mark(struct text_draft *d, const uint32_t box[4], const uint32_t field[4], uint32_t colour, const uint32_t *probe,
@@ -174,6 +191,10 @@ struct text_view {
     uint32_t patches_on, patches_refused, xml_on, xml_refused;
     uint32_t refusal;         /* the first refusal now (enum ng_text_banner), for the intro's last line; 0 = none */
     uint32_t mark;            /* 1 = look for the game's VI and put NG's mark in its place (pause_mark; 8-bit frames) */
+    uint32_t qr;              /* the settings page's address (web_qr): 0 = none; 1 = its panel with the address and the
+                               * page's code as text; 2 = also the QR code (the picture's place holds it, 8-bit frames) */
+    const char *qr_addr;      /* for example 192.168.1.20:8111; with qr */
+    const char *qr_code;      /* the page's 6 digits; with qr */
 };
 /* the draft for this frame; 0 = nothing to draw */
 int ti_compose(struct text_draft *d, const struct text_view *v);

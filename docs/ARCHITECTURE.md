@@ -166,7 +166,7 @@ GPU:
    (`loader/main.c` run_once; which starts: `loader/life.c` ng_life_report_due); one asked for stays `report-prev.zip`.
    After a start where frame generation did not start, or ended while the game runs (`loader/main.c` wait_closed),
    the pause-menu rows stay in step with `settings.txt` both ways until the game closes, twice a second, and a row
-   changed there applies at the next start (the rows only, `loader/gametab.c` ng_gametab_rows_tick; not in a start NG
+   changed there applies at the next start (the settings page's own, `web` and `web_port`, at once; the rows only, `loader/gametab.c` ng_gametab_rows_tick; not in a start NG
    left alone).
 5. **Between games** (`loader/life.c`, ps5-mvfg's auto-launcher and locks): one loader at a time (lock and process name;
    a newer send replaces an older one while no game runs). At each start, before anything is written: `auto_launch=0`
@@ -182,7 +182,8 @@ GPU:
 
 | Offset | Block | Writers |
 |---|---|---|
-| 0x000 .. 0x800 | `struct ng_shared` (`common/ng_inject.h`): settings, state, counters, sensors | loader and core |
+| 0x000 .. 0x740 | `struct ng_shared` (`common/ng_inject.h`): settings, state, counters, sensors | loader and core |
+| 0x740 .. 0x800 | `struct ng_webqr` (`common/ng_webqr.h`): the settings page's address, its code and its QR code's modules, for the screen | loader; the core counts its frames |
 | 0x800 .. 0x9a8 | `struct ng_launch` (`common/ng_launch.h`): memory and display buffers from the launch, NG's menu block | launch blob, read by the core and the loader |
 | 0x9c0 .. 0x9e8 | `struct ng_pad` (`common/ng_pad.h`): the controller read's blob, for Anti-Lag | loader, blob, core |
 | 0xa00 .. 0xb90 | `struct ng_hitch` (`common/ng_hitch.h`): the hitch ring, 48 entries | core; the loader reads it |
@@ -267,6 +268,39 @@ TUNE (tuning; rows too), DEBUG (debug build only; constants in the release build
 (`common/ng_switch.h`), the shader block, `docs/SWITCHES.md` and the menu rows (`tools/gen_gametab.py`). The loader
 reads `settings.txt` over the defaults, then a `preset` sets what the file does not set itself. The core copies the
 settings from `struct ng_shared` at each frame. Settings marked "at the next start" are read at the launch only.
+
+### The settings page
+
+`loader/web.c` serves NG's settings to a browser on the console's network: one page (`web/index.html`, with this
+build's settings table put into it by `tools/gen_webui.py`, gzip, about 15 KiB of the loader) and a few answers:
+
+| Request | Answer |
+|---|---|
+| `GET /` | the page |
+| `GET /logo.bin` | NG's start-screen mark as the text pass gets it (`tools/gen_sunset.py`): the page draws it as its logo and its icon. The loader finds it inside the core's image, so it is carried once |
+| `GET /api/state[?k=<code>]` | every setting of this build as JSON, each with "the preset sets it", the game's state, and whether the code is right |
+| `POST /api/set?k=<code>&name=<setting>&value=<number>` | one setting, checked against the table, then `ng_settings_set`: the call a row of the game's menu makes. Answers as `/api/state` |
+| `GET /status.txt?k=<code>`, `GET /report.zip?k=<code>` | the files as they are |
+
+Nothing else of the console can be read or written through it: paths are these fixed names, a setting is a name of
+the table with a number in its range. A change needs the page's code (6 digits, `web-key.txt`): a web page of
+somebody else's that the player's browser has open cannot know it. After 5 wrong codes in a row no code is taken for a
+minute. The address and the code are in `web.txt`, never in `status.txt` (which goes into a tester's report).
+
+It takes no thread and no memory while it runs: one listening socket and up to 4 clients with fixed buffers (about
+26 KiB of the loader's own data), none of them blocking, served from the loader's long waits in place of each sleep
+(`ng_inject_idle`): the wait for a game, the loop while the core stays, the waits between games. Not in the stops of
+the game's start, nor while the core is handed over. The game's memory is not touched by it at all.
+
+**The QR code** (`web_qr`, the row "Phone Settings (QR Code)"): the loader makes the code of
+`http://<address>:<port>/?k=<code>` (`common/ng_qr.c`: versions 1 to 4, level L, byte mode; read back in the build by
+the test's own reader and by OpenCV's) and writes its modules, the address and the code into `struct ng_webqr` in the
+game's spare data. The core draws it with what the text layer has: a box, three lines of text, and the code as a
+picture in the place of the intro's sunset picture (`core/text.c qr_step`: only once the intro is over and no frame
+in flight reads the place; from then on this core's intro is the outline), read bilinear by the same pass, no new
+shader. The panel stands in the lower right of the frame, where the FGNG tab has nothing (`core/textinfo.c
+qr_panel`). 10-bit frames have no picture pass: the panel shows the address and the code as text. The loader puts
+`web_qr` back to 0 once a browser came with the code, after 90 s, or at once when there is no address to show.
 
 ### The pause-menu tab
 

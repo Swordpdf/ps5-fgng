@@ -970,7 +970,7 @@ static void menu_block(void)
     pool(80, 0, 0x90, 0x1ffff);
     EXPECT(ng_gametab_poll() == NG_GT_POLL_SETTINGS && menu_word() == 0);
     ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, "game_menu_block=waiting: asked for at the launch") && strstr(status, "0 of its 20 rows on") &&
+    EXPECT(strstr(status, "game_menu_block=waiting: asked for at the launch") && strstr(status, "0 of its 22 rows on") &&
            strstr(status, "game_menu=added: 19 rows in its own tab \"FGNG Settings\"") &&
            strstr(status, "not shown: see game_menu_block="));
     base_rows_work(&cfg);
@@ -1150,7 +1150,7 @@ static void menu_block(void)
     EXPECT(menu_word() == 0);
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "game_menu_block=refused: the block at 0x900000000 could not be written at +0 (or did not read "
-                          "back): MENU stays 0; 0 of its 20 rows on: FGNG Settings shows its first 19 rows"));
+                          "back): MENU stays 0; 0 of its 22 rows on: FGNG Settings shows its first 19 rows"));
     /* the image's Stepper rows stay on; the block's are not on the page, and the line says so */
     EXPECT(strstr(status, "game_menu_lists=12 rows show the game's Stepper with FGNG's names: ") &&
            strstr(status, "render 0x3726cccf, fps_counter 0x946b57e2; 6 more in NG's menu block, not on (game_menu_block= says why)\n") &&

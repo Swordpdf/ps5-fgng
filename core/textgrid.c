@@ -116,6 +116,34 @@ void tg_picture(struct text_draft *d, uint32_t x0, uint32_t y0, uint32_t x1, uin
     grow(d, x0, y0, x1, y1);
 }
 
+uint32_t tq_picture(const uint8_t *bits, uint32_t side, volatile uint32_t *out, uint32_t cap)
+{
+    if (side < 21u || side > NG_QR_MAX_SIDE || (side - 21u) % 4u)
+        return 0;
+    const uint32_t n = (side + 2u * TEXT_QR_QUIET) * TEXT_QR_SCALE; /* a multiple of 4: each line ends on a word */
+    const uint32_t bytes = 16u + 1024u + n * n;
+    if (bytes > cap)
+        return 0;
+    uint32_t at = 0;
+    out[at++] = TEXT_PICTURE_MAGIC;
+    out[at++] = n | n << 16;
+    out[at++] = TEXT_QR_DARK + 1u; /* colours in use */
+    out[at++] = 0;
+    for (uint32_t c = 0; c < 256u; c++) /* RGBA8, red in the low byte, multiplied by alpha: white and black, opaque */
+        out[at++] = c == TEXT_QR_LIGHT ? 0xffffffffu : c == TEXT_QR_DARK ? 0xff000000u : 0u;
+    for (uint32_t y = 0; y < n; y++) {
+        const uint32_t my = y / TEXT_QR_SCALE;
+        for (uint32_t x = 0; x < n; x += 4u) { /* four texels of one module */
+            const uint32_t mx = x / TEXT_QR_SCALE;
+            const int inside = mx >= TEXT_QR_QUIET && mx < side + TEXT_QR_QUIET && my >= TEXT_QR_QUIET && my < side + TEXT_QR_QUIET;
+            const uint32_t i = inside && ng_qr_dark(bits, side, mx - TEXT_QR_QUIET, my - TEXT_QR_QUIET) ? TEXT_QR_DARK : TEXT_QR_LIGHT;
+            out[at++] = i * 0x01010101u;
+        }
+    }
+    return bytes;
+}
+_Static_assert(TEXT_QR_SCALE == 4u, "tq_picture writes a module's four texels of a line as one word");
+
 void tg_mark(struct text_draft *d, const uint32_t box[4], const uint32_t field[4], uint32_t colour, const uint32_t *probe,
              uint32_t count, uint32_t cover)
 {

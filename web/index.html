@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#160830">
+<title>FGNG Settings</title>
+<style>
+/* The colours are the sunset mark's own (tools/gen_sunset.py SKY and SEA): deep violet, magenta, hot pink, coral,
+   orange, gold; the line round its letters; the in-game mark's pink. */
+:root {
+  --night: #0c0518; --violet: #220a48; --plum: #68147a; --pink: #d62680; --coral: #ff6252; --orange: #ffa046;
+  --gold: #ffd66e; --sun: #fff3d6; --mark: #ff83b9; --ink: #f4ecff; --dim: #b9a8d6; --card: rgba(34, 10, 72, .62);
+  --line: rgba(255, 131, 185, .28); --sunset: linear-gradient(90deg, #d62680, #ff6252 45%, #ffa046 75%, #ffd66e);
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html { background: var(--night); }
+body {
+  margin: 0; min-height: 100vh; color: var(--ink); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: linear-gradient(180deg, #220a48 0, #3a1060 22rem, #160830 46rem, #0c0518 70rem) no-repeat #0c0518;
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+header { text-align: center; padding: 1.6rem 1rem .4rem; }
+#logo { width: min(100%, 26rem); height: auto; aspect-ratio: 564 / 180; display: block; margin: 0 auto; }
+#word { display: none; font: 900 4rem/1 system-ui, sans-serif; letter-spacing: .04em; background: var(--sunset);
+  -webkit-background-clip: text; background-clip: text; color: transparent; }
+.sub { margin: .5rem 0 0; color: var(--dim); font-size: .82rem; letter-spacing: .22em; text-transform: uppercase; }
+#bar { position: sticky; top: 0; z-index: 5; display: flex; gap: .5rem; align-items: center; justify-content: center; flex-wrap: wrap;
+  padding: .55rem 1rem; background: rgba(12, 5, 24, .86); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); font-size: .86rem; }
+.pill { padding: .16rem .7rem; border-radius: 99px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+.pill b { color: var(--ink); font-weight: 600; }
+.pill.ok { border-color: rgba(255, 214, 110, .55); color: var(--gold); }
+.pill.bad { border-color: var(--coral); color: var(--coral); }
+main { max-width: 46rem; margin: 0 auto; padding: 1rem 1rem 4rem; }
+section { margin: 1.4rem 0 0; }
+h2 { margin: 0 0 .55rem .2rem; font-size: .8rem; letter-spacing: .2em; text-transform: uppercase; color: var(--mark); display: flex; align-items: center; gap: .7rem; }
+h2::after { content: ""; flex: 1; height: 2px; border-radius: 2px; background: var(--sunset); opacity: .55; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+.row { padding: .85rem 1rem; border-top: 1px solid rgba(255, 131, 185, .13); }
+.row:first-child { border-top: 0; }
+.top { display: flex; align-items: center; gap: .8rem; min-height: 2.2rem; }
+.name { flex: 1; font-weight: 600; }
+.name small { display: block; font: 400 .72rem/1.2 ui-monospace, Consolas, monospace; color: rgba(185, 168, 214, .7); }
+.tag { font-size: .66rem; letter-spacing: .08em; text-transform: uppercase; padding: .1rem .45rem; border-radius: 6px; margin-left: .4rem;
+  border: 1px solid rgba(255, 160, 70, .5); color: var(--orange); vertical-align: middle; font-weight: 600; white-space: nowrap; }
+.tag.p { border-color: rgba(185, 168, 214, .45); color: var(--dim); }
+.desc { margin: .3rem 0 0; color: var(--dim); font-size: .86rem; }
+.desc.long { display: none; }
+.row.open .desc.long { display: block; }
+.more { background: none; border: 0; color: var(--mark); font: inherit; font-size: .8rem; padding: .2rem 0 0; cursor: pointer; }
+/* a toggle */
+.sw { position: relative; flex: none; width: 3.3rem; height: 1.9rem; border-radius: 99px; border: 1px solid var(--line); background: rgba(12, 5, 24, .7); cursor: pointer; padding: 0; }
+.sw::after { content: ""; position: absolute; top: .19rem; left: .2rem; width: 1.4rem; height: 1.4rem; border-radius: 50%; background: var(--dim); transition: left .15s, background .15s; }
+.sw[aria-checked="true"] { background: var(--sunset); border-color: transparent; }
+.sw[aria-checked="true"]::after { left: 1.62rem; background: var(--sun); }
+/* named values */
+.opts { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .6rem; }
+.opts button { font: inherit; font-size: .88rem; color: var(--ink); background: rgba(12, 5, 24, .55); border: 1px solid var(--line); border-radius: 10px; padding: .45rem .8rem; cursor: pointer; min-height: 2.4rem; }
+.opts button[aria-pressed="true"] { background: var(--sunset); border-color: transparent; color: #230a2e; font-weight: 700; }
+/* a number */
+.num { display: flex; align-items: center; gap: .6rem; margin-top: .6rem; }
+.num input[type=range] { flex: 1; accent-color: var(--coral); height: 2rem; min-width: 0; }
+.num input[type=number] { width: 5.6rem; font: inherit; color: var(--ink); background: rgba(12, 5, 24, .6); border: 1px solid var(--line); border-radius: 10px; padding: .4rem .5rem; text-align: right; }
+.num button { font: inherit; font-weight: 700; width: 2.4rem; height: 2.4rem; border-radius: 10px; border: 1px solid var(--line); background: rgba(12, 5, 24, .55); color: var(--ink); cursor: pointer; }
+button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.row.busy { opacity: .6; }
+details > summary { list-style: none; cursor: pointer; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary h2::before { content: "+"; color: var(--gold); font-weight: 700; }
+details[open] > summary h2::before { content: "\2212"; }
+#gate { margin: 1rem 0 0; padding: 1rem; border-radius: 16px; border: 1px solid var(--coral); background: rgba(255, 98, 82, .1); display: none; }
+#gate p { margin: 0 0 .7rem; }
+#gate form { display: flex; gap: .5rem; }
+#gate input { flex: 1; min-width: 0; font: 600 1.3rem/1 ui-monospace, Consolas, monospace; letter-spacing: .3em; text-align: center; color: var(--ink); background: rgba(12, 5, 24, .7); border: 1px solid var(--line); border-radius: 10px; padding: .6rem; }
+#gate button, .act { font: inherit; font-weight: 700; color: #230a2e; background: var(--sunset); border: 0; border-radius: 10px; padding: .6rem 1.1rem; cursor: pointer; }
+.acts { display: flex; flex-wrap: wrap; gap: .6rem; padding: .9rem 1rem; }
+.act.ghost { background: none; color: var(--ink); border: 1px solid var(--line); font-weight: 600; text-decoration: none; }
+#toast { position: fixed; left: 50%; bottom: 1.2rem; transform: translateX(-50%); max-width: calc(100% - 2rem); padding: .6rem 1rem; border-radius: 12px;
+  background: #160830; border: 1px solid var(--line); color: var(--ink); font-size: .9rem; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 9; }
+#toast.on { opacity: 1; }
+#toast.bad { border-color: var(--coral); color: var(--coral); }
+footer { text-align: center; color: rgba(185, 168, 214, .6); font-size: .76rem; padding: 0 1rem 2rem; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <canvas id="logo" width="564" height="180" role="img" aria-label="FGNG"></canvas>
+  <div id="word" aria-hidden="true">FGNG</div>
+  <p class="sub">FrameGen NextGeneration &middot; Settings</p>
+</header>
+<div id="bar">
+  <span class="pill" id="p-ver">&hellip;</span>
+  <span class="pill" id="p-game">&hellip;</span>
+  <span class="pill" id="p-fps" hidden></span>
+  <span class="pill" id="p-auth">&hellip;</span>
+</div>
+<main>
+  <div id="gate">
+    <p id="gate-text">To change settings, enter the 6-digit code. It is shown on the TV under the QR code (FGNG Settings &rarr; Phone Settings), and in web.txt in NG's folder on the console.</p>
+    <form id="gate-form"><input id="gate-code" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" placeholder="000000" aria-label="The page's code"><button>Unlock</button></form>
+  </div>
+  <div id="list"></div>
+  <section>
+    <h2>Console files</h2>
+    <div class="card">
+      <div class="acts">
+        <a class="act ghost" id="a-status" href="#" target="_blank" rel="noopener">Open status.txt</a>
+        <a class="act ghost" id="a-report" href="#">Download report.zip</a>
+      </div>
+      <p class="desc" style="padding: 0 1rem .9rem; margin: 0">The report is what a tester sends back with a problem (no personal data). Make a new one with Tools &rarr; Write Report first.</p>
+    </div>
+  </section>
+</main>
+<footer id="foot"></footer>
+<div id="toast" role="status" aria-live="polite"></div>
+<script>
+"use strict";
+/* the settings table of this build (switches/switches.def), put in by tools/gen_webui.py */
+const T = /*NG_SCHEMA*/{"sections":[],"rows":{},"switches":[]}/*NG_SCHEMA_END*/;
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+let key = "", auth = 0, values = {}, rows = {}, busy = 0, lost = 0;
+
+/* the code: from the address the QR code gave (then out of the address bar), else the one this browser kept */
+try {
+  const k = new URLSearchParams(location.search).get("k") || "";
+  if (/^[0-9]{6}$/.test(k)) { key = k; localStorage.setItem("ngk", k); history.replaceState(null, "", location.pathname); }
+  else key = localStorage.getItem("ngk") || "";
+} catch (e) { /* no storage: the code holds for this visit */ }
+
+function toast(text, bad) {
+  const t = $("toast");
+  t.textContent = text; t.className = bad ? "on bad" : "on";
+  clearTimeout(toast.t); toast.t = setTimeout(() => { t.className = ""; }, bad ? 5000 : 1800);
+}
+
+/* --- NG's mark: the picture the game's start screen shows (index bytes into 256 colours), drawn here --- */
+async function logo() {
+  try {
+    const r = await fetch("logo.bin");
+    if (!r.ok) throw 0;
+    const b = await r.arrayBuffer(), w32 = new Uint32Array(b, 0, 260), px = new Uint8Array(b, 1040);
+    const w = w32[1] & 0xffff, h = w32[1] >>> 16;
+    if (w32[0] !== 0x3150474e || !w || !h || px.length < w * h) throw 0;
+    const c = $("logo"); c.width = w; c.height = h;
+    const g = c.getContext("2d"), im = g.createImageData(w, h), d = im.data;
+    for (let i = 0; i < w * h; i++) {
+      const v = w32[4 + px[i]], a = v >>> 24; /* red in the low byte, multiplied by alpha */
+      if (!a) continue;
+      d[i * 4] = Math.min(255, (v & 255) * 255 / a); d[i * 4 + 1] = Math.min(255, (v >>> 8 & 255) * 255 / a);
+      d[i * 4 + 2] = Math.min(255, (v >>> 16 & 255) * 255 / a); d[i * 4 + 3] = a;
+    }
+    g.putImageData(im, 0, 0);
+    /* the tab's icon: the mark's first letter, found as the columns up to its first empty one */
+    let x0 = -1, x1 = -1;
+    for (let x = 0; x < w && x1 < 0; x++) {
+      let ink = 0;
+      for (let y = 0; y < h && !ink; y++) ink = d[(y * w + x) * 4 + 3] > 40;
+      if (ink && x0 < 0) x0 = x; else if (!ink && x0 >= 0) x1 = x;
+    }
+    if (x0 >= 0 && x1 > x0) {
+      const s = document.createElement("canvas"), n = 96, lw = x1 - x0, k = Math.min((n - 12) / lw, (n - 12) / h);
+      s.width = s.height = n;
+      const q = s.getContext("2d");
+      q.fillStyle = "#160830"; q.beginPath();
+      if (q.roundRect) q.roundRect(0, 0, n, n, 20); else q.rect(0, 0, n, n);
+      q.fill();
+      q.drawImage(c, x0, 0, lw, h, (n - lw * k) / 2, (n - h * k) / 2, lw * k, h * k);
+      const l = document.createElement("link"); l.rel = "icon"; l.href = s.toDataURL("image/png"); document.head.appendChild(l);
+    }
+  } catch (e) { $("logo").style.display = "none"; $("word").style.display = "block"; }
+}
+
+/* --- the rows --- */
+function control(s, row) {
+  const m = T.rows[s.name], opts = m && m.options;
+  const top = el("div", "top"), name = el("div", "name", m ? m.label : s.name);
+  if (m) name.appendChild(el("small", "", s.name));
+  if (m && m.start) { const t = el("span", "tag", "next start"); t.title = "Takes effect at the game's next start"; name.insertBefore(t, name.querySelector("small")); }
+  const pre = el("span", "tag p", "preset"); pre.title = "Set by the preset. Change it here and your value wins."; pre.hidden = true;
+  name.insertBefore(pre, name.querySelector("small"));
+  top.appendChild(name); row.appendChild(top);
+  const short = m && m.text ? m.text : "";
+  if (short) row.appendChild(el("p", "desc", short));
+  if (s.text && s.text !== short) {
+    row.appendChild(el("p", "desc long", s.text));
+    const b = el("button", "more", "Details"); b.type = "button";
+    b.onclick = () => { b.textContent = row.classList.toggle("open") ? "Less" : "Details"; };
+    row.appendChild(b);
+  }
+  const set = (v) => change(s, v, row);
+  let show;
+  if (opts) {
+    const box = el("div", "opts"); box.setAttribute("role", "group"); box.setAttribute("aria-label", m.label);
+    const bs = opts.map(([v, label]) => { const b = el("button", "", label); b.type = "button"; b.onclick = () => set(v); box.appendChild(b); return [v, b]; });
+    row.insertBefore(box, row.children[1] || null);
+    show = (v) => bs.forEach(([o, b]) => b.setAttribute("aria-pressed", o === v ? "true" : "false"));
+  } else if (s.min === 0 && s.max === 1) {
+    const b = el("button", "sw"); b.type = "button"; b.setAttribute("role", "switch"); b.setAttribute("aria-label", m ? m.label : s.name);
+    b.onclick = () => set(b.getAttribute("aria-checked") === "true" ? 0 : 1);
+    top.appendChild(b);
+    show = (v) => b.setAttribute("aria-checked", v ? "true" : "false");
+  } else {
+    const box = el("div", "num"), n = el("input"); n.type = "number"; n.min = s.min; n.max = s.max; n.step = 1; n.setAttribute("aria-label", m ? m.label : s.name);
+    const span = s.max - s.min;
+    let r = null;
+    if (span <= 1000) { r = el("input"); r.type = "range"; r.min = s.min; r.max = s.max; r.step = 1; r.setAttribute("aria-label", (m ? m.label : s.name) + " slider");
+      r.oninput = () => { n.value = r.value; }; r.onchange = () => set(+r.value); box.appendChild(r); }
+    else { const dn = el("button", "", "−"), up = el("button", "", "+"); dn.type = up.type = "button";
+      dn.onclick = () => set(Math.max(s.min, +n.value - 1)); up.onclick = () => set(Math.min(s.max, +n.value + 1)); box.appendChild(dn); box.appendChild(up); }
+    n.onchange = () => { const v = Math.round(+n.value); if (Number.isFinite(v) && v >= s.min && v <= s.max) set(v); else { toast(s.min + " to " + s.max, 1); show(values[s.name]); } };
+    box.appendChild(n); row.insertBefore(box, row.children[1] || null);
+    show = (v) => { if (document.activeElement !== n) n.value = v; if (r && document.activeElement !== r) r.value = v; };
+  }
+  rows[s.name] = { show, pre, row };
+}
+
+function build() {
+  const list = $("list"), by = {};
+  T.switches.forEach((s) => { by[s.name] = s; });
+  const used = new Set();
+  T.sections.forEach((sec) => {
+    const box = el("section"), card = el("div", "card");
+    box.appendChild(el("h2", "", sec.title));
+    sec.rows.forEach((n) => { if (!by[n]) return; const row = el("div", "row"); control(by[n], row); card.appendChild(row); used.add(n); });
+    box.appendChild(card); list.appendChild(box);
+  });
+  const rest = T.switches.filter((s) => !used.has(s.name));
+  if (rest.length) {
+    const d = el("details"), sum = el("summary"), card = el("div", "card");
+    sum.appendChild(el("h2", "", "Advanced (" + rest.length + " without a row in the game's menu)"));
+    d.appendChild(sum);
+    rest.forEach((s) => { const row = el("div", "row"); control(s, row); card.appendChild(row); });
+    d.appendChild(card);
+    const box = el("section"); box.appendChild(d); list.appendChild(box);
+  }
+}
+
+/* --- the console --- */
+const GAME = { "running": "Frame gen running", "paused": "Frame gen paused", "unlocked": "Unlocked", "waiting-for-game": "Waiting for the game",
+  "starting": "Starting", "stopped": "Stopped", "left-alone": "Game left alone" };
+const GATE = $("gate-text").textContent;
+function take(j) {
+  lost = 0;
+  auth = j.auth; values = {};
+  $("p-ver").innerHTML = ""; $("p-ver").append("FGNG ", el("b", "", j.version), j.build === "debug" ? " debug" : "");
+  $("p-game").textContent = GAME[j.game] || j.game || "?"; $("p-game").className = "pill" + (j.game === "running" ? " ok" : "");
+  const f = j.fps || [0, 0], fp = $("p-fps");
+  fp.hidden = !(j.game === "running" && f[1] > 0);
+  if (!fp.hidden) { fp.innerHTML = ""; fp.append(el("b", "", f[0].toFixed(0)), " → ", el("b", "", f[1].toFixed(0)), " fps"); }
+  const a = $("p-auth");
+  a.textContent = auth === 1 ? "Unlocked" : auth < 0 ? "Locked for a minute" : "Read only"; a.className = "pill" + (auth === 1 ? " ok" : " bad");
+  if (auth === 0 && key) { key = ""; try { localStorage.removeItem("ngk"); } catch (e) {} } /* a code that is not right is not sent again */
+  $("gate").style.display = auth === 1 ? "none" : "block";
+  $("gate-form").hidden = auth < 0;
+  $("gate-text").textContent = auth < 0 ? "Too many wrong codes. Wait a minute, then try again." : GATE;
+  $("a-status").href = auth === 1 ? "status.txt?k=" + key : "#"; $("a-report").href = auth === 1 ? "report.zip?k=" + key : "#";
+  for (const n in j.s) {
+    values[n] = j.s[n][0];
+    const r = rows[n];
+    if (r && !r.row.classList.contains("busy")) { r.show(j.s[n][0]); r.pre.hidden = !j.s[n][1]; }
+  }
+}
+async function ask(url, post) {
+  const r = await fetch(url, { method: post ? "POST" : "GET", cache: "no-store" });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || ("error " + r.status));
+  return j;
+}
+async function refresh() {
+  if (busy || document.hidden) return;
+  try { take(await ask("api/state" + (key ? "?k=" + key : ""))); }
+  catch (e) { if (++lost === 2) { $("p-game").textContent = "No answer from the console"; $("p-game").className = "pill bad"; } }
+}
+async function change(s, v, row) {
+  if (auth !== 1) { toast("Enter the code first", 1); $("gate-code").focus(); rows[s.name].show(values[s.name]); return; }
+  if (s.name === "web" && !v && !confirm("Turn this page off? It comes back with web=1 in settings.txt, or from the game's FGNG Settings.")) { rows[s.name].show(values[s.name]); return; }
+  busy++; row.classList.add("busy"); rows[s.name].show(v);
+  try {
+    const j = await ask("api/set?k=" + key + "&name=" + s.name + "&value=" + v, 1);
+    row.classList.remove("busy"); take(j);
+    const m = T.rows[s.name];
+    toast(m && m.start ? "Saved. It takes effect at the game's next start." : "Saved");
+    if (s.name === "web_port") setTimeout(() => { location.href = location.protocol + "//" + location.hostname + ":" + v + "/?k=" + key; }, 1500);
+  } catch (e) { row.classList.remove("busy"); rows[s.name].show(values[s.name]); toast(String(e.message || e), 1); }
+  busy--;
+}
+$("gate-form").onsubmit = (e) => {
+  e.preventDefault();
+  const k = $("gate-code").value.trim();
+  if (!/^[0-9]{6}$/.test(k)) { toast("The code has 6 digits", 1); return; }
+  key = k; try { localStorage.setItem("ngk", k); } catch (x) {}
+  refresh().then(() => { if (auth === 1) { toast("Unlocked"); $("gate-code").value = ""; } else if (auth === 0) toast("That code is not right", 1); });
+};
+for (const id of ["a-status", "a-report"]) $(id).addEventListener("click", (e) => { if (auth !== 1) { e.preventDefault(); toast("Enter the code first", 1); } });
+$("foot").textContent = T.switches.length + " settings · changes go to settings.txt on the console, as a row of the game's FGNG Settings does";
+build(); logo(); refresh();
+setInterval(refresh, 2000);
+document.addEventListener("visibilitychange", refresh);
+</script>
+</body>
+</html>
