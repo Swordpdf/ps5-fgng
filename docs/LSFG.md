@@ -74,6 +74,9 @@ plain line, for example:
 lsfg=no lsfg.ngp in /data/ps5-fg-ng (docs/LSFG.md says how to make it): MOTION runs, as with generator 0
 ```
 
+The start's notification names MOTION here, as the banner does, and adds: "LSFG needs lsfg.ngp in /data/ps5-fg-ng
+at the game's start: MOTION runs in its place (Generator row: pick FSR3, or step it and back to MOTION)."
+
 ## Settings
 
 | Setting | Values | What it does |

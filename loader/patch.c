@@ -68,6 +68,9 @@ static struct {
     struct ng_cfg given; /* settings.txt parsed over a struct of UNSET: which settings it sets itself */
     char log[32768];
     size_t log_n;
+    /* what ng_patch_prepare read, for ng_patch_inputs_changed: its paths ("" none) and their stamp */
+    char in_dir[256], in_psp[256], in_settings[256];
+    uint64_t in_stamp;
 } P;
 
 /* buffers too large for the stack */
@@ -386,11 +389,56 @@ void ng_patch_alias_file(struct ng_cfg *cfg, const char *path)
         ng_patch_alias(cfg, text, (unsigned)n);
 }
 
+#define FNV64_START 0xcbf29ce484222325ull /* FNV-1a 64 */
+static uint64_t fnv64(uint64_t h, const void *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ ((const uint8_t *)p)[i]) * 0x100000001b3ull;
+    return h;
+}
+
+/* a file by its path, size and time of change; 0 = not there */
+static uint64_t file_stamp(const char *path)
+{
+    struct stat st;
+    if (!path[0] || stat(path, &st) != 0)
+        return 0;
+    const int64_t at[4] = { (int64_t)st.st_size, (int64_t)st.st_mtim.tv_sec, (int64_t)st.st_mtim.tv_nsec, (int64_t)st.st_ino };
+    return fnv64(fnv64(FNV64_START, path, strlen(path)), at, sizeof at);
+}
+
+/* everything ng_patch_prepare reads: settings.txt, the PS Patch System's file and every XML file of the folder (its
+ * names in any order the folder lists them: a sum) */
+static uint64_t inputs_stamp(void)
+{
+    uint64_t sum = file_stamp(P.in_settings) * 3u + file_stamp(P.in_psp);
+    DIR *d = P.in_dir[0] ? opendir(P.in_dir) : NULL;
+    if (d) {
+        struct dirent *de;
+        char path[sizeof P.in_dir + 260];
+        while ((de = readdir(d)) != NULL)
+            if (ng_patch_xml_name(de->d_name, strlen(de->d_name)) &&
+                snprintf(path, sizeof path, "%s/%s", P.in_dir, de->d_name) < (int)sizeof path)
+                sum += file_stamp(path) | 1u;
+        closedir(d);
+    }
+    return sum;
+}
+
+int ng_patch_inputs_changed(void)
+{
+    return P.prepared && inputs_stamp() != P.in_stamp;
+}
+
 void ng_patch_prepare(const struct ng_cfg *cfg, const char *xml_dir, const char *psp_file, const char *log_path,
                       const char *settings_path)
 {
     ng_patch_reset();
     P.prepared = 1;
+    snprintf(P.in_dir, sizeof P.in_dir, "%s", xml_dir ? xml_dir : "");
+    snprintf(P.in_psp, sizeof P.in_psp, "%s", psp_file ? psp_file : "");
+    snprintf(P.in_settings, sizeof P.in_settings, "%s", settings_path ? settings_path : "");
+    P.in_stamp = inputs_stamp(); /* before the reads: a change while they run is a change */
     P.cfg = *cfg;
     memset(&P.given, 0x80, sizeof P.given);
     snprintf(P.log_path, sizeof P.log_path, "%s", log_path ? log_path : "");
@@ -414,7 +462,12 @@ void ng_patch_prepare(const struct ng_cfg *cfg, const char *xml_dir, const char 
         struct dirent *de;
         while ((de = readdir(d)) != NULL) {
             const size_t l = strlen(de->d_name);
-            if (l > 4 && l < sizeof names[0] && !strcasecmp(de->d_name + l - 4, ".xml") && de->d_name[0] != '.')
+            if (!ng_patch_xml_name(de->d_name, l))
+                continue;
+            if (l >= sizeof names[0]) /* ps5-mvfg's limit: such a name is not read, and the log says so */
+                say("xml: patches/%.40s... not read: its name has %zu characters, %zu at most\n", de->d_name, l,
+                    sizeof names[0] - 1);
+            else
                 over += ng_patch_keep_name(names, &n, de->d_name);
         }
         closedir(d);
@@ -954,14 +1007,6 @@ static void apply_one(const struct ng_patch_io *io, int i)
 
 /* --- the players' entries --- */
 
-static uint64_t fnv64(const uint8_t *p, size_t n)
-{
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (size_t i = 0; i < n; i++)
-        h = (h ^ p[i]) * 0x100000001b3ull;
-    return h;
-}
-
 /* NG's own places and the game's keep list: what an XML line may not change. NULL = none hit */
 static const char *keep_hit(const struct ng_game *g, uint32_t off, uint32_t n, uint32_t stub_at, uint32_t stub_bytes)
 {
@@ -1042,7 +1087,7 @@ static void version_gate(const struct ng_patch_set *set, const struct ng_patch_i
         const uint32_t n = set->print[r].bytes;
         if (n > sizeof cur || io->rd(io->pid, io->base + set->print[r].at, cur, n) != 0)
             snprintf(gate, cap, "the game's code at %#x cannot be read", set->print[r].at);
-        else if (fnv64(cur, n) != set->print_sum[r])
+        else if (fnv64(FNV64_START, cur, n) != set->print_sum[r])
             snprintf(gate, cap, "the game's code is not %s's (%s differs)", set->version, set->print[r].what);
     }
 }
@@ -1370,6 +1415,52 @@ int ng_patch_status(char *out, size_t cap)
     }
 #undef ADD
     return (int)n;
+}
+
+int ng_patch_xml_note(char *out, size_t cap)
+{
+    if (!cap)
+        return 0;
+    out[0] = 0;
+    if (!P.ran)
+        return 0;
+    const int level = NG_SW(&P.cfg, xml_patches);
+    int files = 0, folder = 0, play = 0, in = 0, first = -1;
+    for (int f = 0; f < P.files; f++) /* the files for this game XML Patches reads */
+        files += !P.file[f].psp || level >= 2;
+    for (int k = 0; k < P.ents; k++) {
+        const struct entry *u = &P.ent[k];
+        const int psp = P.file[u->file].psp;
+        folder += !psp;
+        /* in play: what xml_patches (or its own line) asked for; one not usable counts where its file is asked for */
+        if (u->state == X_OFF || (u->state == X_NA && (level == 0 || (psp && level < 2))))
+            continue;
+        play++;
+        if (u->state == X_APPLIED || u->state == X_ALREADY)
+            in++;
+        else if (first < 0)
+            first = k;
+    }
+    int n;
+    if (level == 0)
+        n = folder ? snprintf(out, cap, "XML Patches is None: the %d patch%s in %s %s not applied.", folder,
+                              folder == 1 ? "" : "es", P.in_dir, folder == 1 ? "was" : "were")
+                   : 0;
+    else if (!play && !files)
+        n = level >= 2 ? snprintf(out, cap, "XML Patches is on, but neither %s nor the PS Patch System's file holds a "
+                                            "patch for this game.", P.in_dir)
+                       : snprintf(out, cap, "XML Patches is on, but %s holds no .xml file for this game.", P.in_dir);
+    else if (!play)
+        n = 0; /* every entry off by its own line */
+    else {
+        n = snprintf(out, cap, "XML Patches: %d of %d applied.", in, play);
+        if (first >= 0 && n > 0 && (size_t)n < cap) {
+            const struct entry *u = &P.ent[first];
+            n += snprintf(out + n, cap - (size_t)n, " \"%.32s\" not: %.60s.", u->e.name,
+                          u->why[0] ? u->why : u->state == X_WANT ? "the game's start was not reached" : "refused");
+        }
+    }
+    return n < 0 ? 0 : (size_t)n < cap ? n : (int)cap - 1;
 }
 
 int ng_patch_result(int index, const char **why)

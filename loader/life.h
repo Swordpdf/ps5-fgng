@@ -118,8 +118,13 @@ int ng_life_tab_follows(int launch_code, int added);
 /* while the core stays: the frames NG showed so far (show_flips), and the game's frames that passed the core
  * (game_flips). At NG_HEALTHY_FLIPS the marker goes; the first good start of this loader's life is notified. With frame
  * generation switched off (enabled = 0) NG shows no frame of its own, so the game's frames count: ps5-mvfg's launcher
- * judges such a session by real frames (ps5fg_auto.c: run_flips with gens0), not as a start that went wrong */
-void ng_life_shown(unsigned long long show_flips, unsigned long long game_flips, const struct ng_cfg *cfg);
+ * judges such a session by real frames (ps5fg_auto.c: run_flips with gens0), not as a start that went wrong.
+ * The notification names `cfg`'s generator: the loader gives the one the start runs (loader/lsfg.c ng_lsfg_generator).
+ * `also`: sentences added to it ("" or NULL: none) */
+void ng_life_shown(unsigned long long show_flips, unsigned long long game_flips, const struct ng_cfg *cfg,
+                   const char *also);
+/* 1 = ng_life_shown with these counts sends the notification now: the loader makes its `also` only then */
+int ng_life_note_due(unsigned long long show_flips, unsigned long long game_flips, const struct ng_cfg *cfg);
 /* 1 = a start that went wrong (the next one is left alone): the core went in and failed (core_failed), or was stopped
  * not cleanly, or the game ended before NG_HEALTHY_FLIPS shown frames (and before ng_life_shown found it good); or,
  * without the core, the game ended (game_ended) in a start where NG's launch writes went in (launch_wrote) */

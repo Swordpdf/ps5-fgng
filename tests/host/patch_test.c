@@ -851,6 +851,19 @@ static int xml_state(const char *name, const char **w)
     return -1;
 }
 
+/* an entry's id as status.txt lists it (xml_<id>=...; "name" in ...); 0 = not listed */
+static uint32_t xml_id(const char *name)
+{
+    char line[80];
+    snprintf(line, sizeof line, "\"%s\" in", name);
+    ng_patch_status(status, sizeof status);
+    const char *at = strstr(status, line);
+    while (at && at > status && at[-1] != '\n')
+        at--;
+    uint32_t id = 0;
+    return at && sscanf(at, "xml_%8x=", &id) == 1 ? id : 0;
+}
+
 static void xml_reader(void)
 {
     /* the reader alone */
@@ -1013,6 +1026,128 @@ static void xml_apply(void)
     ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
     ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
     EXPECT(xml_state("good", &w) == 1 && mem[0x100000] == 0);
+
+    /* the start's notification about the players' patches (ng_patch_xml_note), one text for each case. And the
+     * loader's wait reads them again when they change (ng_patch_inputs_changed), as ps5-mvfg reads them at the launch */
+    {
+        char note[300], empty[700], sett[700], extra[800], text[4096];
+        EXPECT(ng_patch_xml_note(note, sizeof note) > 0 && strstr(note, "XML Patches is None: the ") && strstr(note, ngdir) &&
+               strstr(note, " patches in ") && strstr(note, " were not applied."));
+        cfg.xml_patches = 1;
+        stock();
+        for (int i = 0; i < 64; i++)
+            mem[0x700000 + i] = (uint8_t)(i * 7);
+        ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+        EXPECT(ng_patch_xml_note(note, sizeof note) == 0 && note[0] == 0); /* not applied yet: nothing to tell */
+        ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+        int applied = -1, already = -1;
+        ng_patch_status(status, sizeof status);
+        const char *px = strstr(status, "patch_xml=");
+        EXPECT(px && sscanf(px, "patch_xml=%d applied, %d already", &applied, &already) == 2 && applied > 0);
+        snprintf(text, sizeof text, "XML Patches: %d of ", applied + already);
+        EXPECT(ng_patch_xml_note(note, sizeof note) > 0 && strstr(note, text) == note && strstr(note, " applied. \"") &&
+               strstr(note, "\" not: ") && note[strlen(note) - 1] == '.');
+        if (fails)
+            printf("  xml note: %s\n", note);
+        /* a folder with no file for the game: at level 1 the PS Patch System's file does not count */
+        snprintf(empty, sizeof empty, "%s/ng-empty", dir);
+        mkdir(empty, 0777);
+        snprintf(extra, sizeof extra, "%s/readme.txt", empty);
+        put_file(extra, "not a patch");
+        stock();
+        ng_patch_prepare(&cfg, empty, psp, logf, NULL);
+        ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+        snprintf(text, sizeof text, "XML Patches is on, but %s holds no .xml file for this game.", empty);
+        EXPECT(ng_patch_xml_note(note, sizeof note) > 0 && !strcmp(note, text));
+        cfg.xml_patches = 2; /* its entry is asked for now */
+        stock();
+        for (int i = 0; i < 64; i++)
+            mem[0x700000 + i] = (uint8_t)(i * 7);
+        ng_patch_prepare(&cfg, empty, psp, logf, NULL);
+        ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+        EXPECT(ng_patch_xml_note(note, sizeof note) > 0 && !strcmp(note, "XML Patches: 1 of 1 applied."));
+        cfg.xml_patches = 0; /* None and nothing in the folder: nothing to tell */
+        stock();
+        ng_patch_prepare(&cfg, empty, psp, logf, NULL);
+        ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+        EXPECT(ng_patch_xml_note(note, sizeof note) == 0 && note[0] == 0);
+        /* level 2, and nothing for the game in the folder nor in the PS Patch System's file (here: none) */
+        cfg.xml_patches = 2;
+        stock();
+        snprintf(extra, sizeof extra, "%s/ng-no-psp.xml", dir);
+        ng_patch_prepare(&cfg, empty, extra, logf, NULL);
+        ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+        snprintf(text, sizeof text, "XML Patches is on, but neither %s nor the PS Patch System's file holds a patch for "
+                                    "this game.", empty);
+        EXPECT(ng_patch_xml_note(note, sizeof note) > 0 && !strcmp(note, text));
+
+        /* the inputs: a file added, changed, taken away; settings.txt changed; another kind of file is no change */
+        snprintf(sett, sizeof sett, "%s/ng-empty-settings.txt", dir);
+        put_file(sett, "xml_patches=1\n");
+        cfg.xml_patches = 1;
+        ng_patch_prepare(&cfg, empty, psp, logf, sett);
+        EXPECT(ng_patch_inputs_changed() == 0);
+        snprintf(extra, sizeof extra, "%s/other.txt", empty);
+        put_file(extra, "x");
+        EXPECT(ng_patch_inputs_changed() == 0);
+        snprintf(extra, sizeof extra, "%s/Late.XML", empty);
+        put_file(extra, "<Patch><TitleID><ID>PPSA38500</ID></TitleID>" ENTRY("late", LINE("bytes", "0x100000", "11")) "</Patch>");
+        EXPECT(ng_patch_inputs_changed() == 1);
+        ng_patch_prepare(&cfg, empty, psp, logf, sett);
+        EXPECT(ng_patch_inputs_changed() == 0 && xml_state("late", &w) == 2);
+        put_file(extra, "<Patch><TitleID><ID>PPSA38500</ID></TitleID>" ENTRY("later", LINE("bytes", "0x100000", "1122")) "</Patch>");
+        EXPECT(ng_patch_inputs_changed() == 1);
+        ng_patch_prepare(&cfg, empty, psp, logf, sett);
+        EXPECT(ng_patch_inputs_changed() == 0 && xml_state("later", &w) == 2 && xml_state("late", &w) == -1);
+        /* one patch at None: "was"; the folder's one entry off by its own line: nothing to tell */
+        cfg.xml_patches = 0;
+        stock();
+        ng_patch_prepare(&cfg, empty, psp, logf, NULL);
+        ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+        snprintf(text, sizeof text, "XML Patches is None: the 1 patch in %s was not applied.", empty);
+        EXPECT(ng_patch_xml_note(note, sizeof note) > 0 && !strcmp(note, text));
+        const uint32_t id_later = xml_id("later");
+        EXPECT(id_later != 0);
+        snprintf(text, sizeof text, "xml_patches=1\nxml_%08x=0\n", id_later);
+        put_file(sett, text);
+        cfg.xml_patches = 1;
+        stock();
+        ng_patch_prepare(&cfg, empty, psp, logf, sett);
+        ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+        EXPECT(xml_state("later", &w) == 1 && ng_patch_xml_note(note, sizeof note) == 0 && note[0] == 0);
+        put_file(sett, "xml_patches=0\n");
+        EXPECT(ng_patch_inputs_changed() == 1);
+        ng_patch_prepare(&cfg, empty, psp, logf, sett);
+        unlink(extra);
+        EXPECT(ng_patch_inputs_changed() == 1);
+        ng_patch_prepare(&cfg, empty, psp, logf, sett);
+        EXPECT(ng_patch_inputs_changed() == 0 && xml_state("later", &w) == -1);
+
+        /* a name of 64 characters or more (ps5-mvfg's limit) is not read, and patches.txt says so */
+        char name[120];
+        memset(name, 'n', 100);
+        snprintf(name + 100, sizeof name - 100, ".xml");
+        snprintf(extra, sizeof extra, "%s/%s", empty, name);
+        put_file(extra, "<Patch><TitleID><ID>PPSA38500</ID></TitleID>" ENTRY("long", LINE("bytes", "0x100000", "11")) "</Patch>");
+        ng_patch_prepare(&cfg, empty, psp, logf, sett);
+        FILE *lf = fopen(logf, "r");
+        const size_t got = lf ? fread(text, 1, sizeof text - 1, lf) : 0;
+        if (lf)
+            fclose(lf);
+        text[got] = 0;
+        EXPECT(xml_state("long", &w) == -1 && strstr(text, "not read: its name has 104 characters, 63 at most\n"));
+        unlink(extra);
+        snprintf(extra, sizeof extra, "%s/other.txt", empty);
+        unlink(extra);
+        snprintf(extra, sizeof extra, "%s/readme.txt", empty);
+        unlink(extra);
+        rmdir(empty);
+        unlink(sett);
+        cfg.xml_patches = 0; /* back to the start before this block, which the next one reads */
+        stock();
+        ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+        ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    }
 
     /* one entry on or off (ps5-mvfg's xml-<id>): settings.txt's xml_<id> lines, whatever xml_patches 1 or 2 says;
      * status.txt lists every entry with its id. xml_patches 0 stays none */

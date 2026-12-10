@@ -15,8 +15,8 @@
  *
  * His render rows: 1440p (as the game started), 1080p (1/2 of the 3840-wide display), 720p (1/3), only when the game
  * started at 1440p or 1080p, never above the size it started with. His output rows: 1440p, or the display's size (post
- * chain 1.0: 4K on a 4K TV, 1080p on a 1080p TV) only when the game started at its own 2/3 and 2/3; at the display's
- * size the render is 1/2 of it at most.
+ * chain 1.0: 3840 x 2160, the game's display buffers; the console scales them to the TV) only when the game started at
+ * its own 2/3 and 2/3; at the display's size the render is 1/2 of it at most.
  *
  * The texture LOD bias (lod_bias) is the upscaler's blob's (core/applystub.c): this file only says it is wanted.
  *

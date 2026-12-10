@@ -88,7 +88,7 @@ int ng_lsfg_status(char *out, size_t room, const struct ng_shared *p)
     /* the LSFG Guard (core/guard.c) */
     static const char *const guard[] = { "off", "waiting for the game's motion", "on", "memory refused",
                                          "render size outgrew its memory" };
-    const int absent = p->lsfg_file == NGP_MISSING || p->lsfg_file == NGP_NOT_ASKED; /* core/lsfg.c lsfg_absent */
+    const int absent = ngp_absent(p->lsfg_file); /* core/lsfg.c lsfg_absent */
     /* generator 0 or 1, and not 2 since the game started: nothing of LSFG ran, no line */
     if (p->lsfg_file == NGP_NOT_ASKED && p->cfg.generator != 2 && p->lsfg_state <= 1) {
         if (room)
@@ -109,4 +109,18 @@ int ng_lsfg_status(char *out, size_t room, const struct ng_shared *p)
                     p->lsfg_words, p->guard_state,
                     p->guard_state < sizeof guard / sizeof guard[0] ? guard[p->guard_state] : "?", p->guard_frames,
                     (unsigned long long)p->guard_bytes);
+}
+
+int ng_lsfg_generator(const struct ng_shared *p, const struct ng_cfg *cfg)
+{
+    const int generator = NG_SW(cfg, generator);
+    return generator == 2 && ngp_absent(p->lsfg_file) ? 0 : generator;
+}
+
+const char *ng_lsfg_note(const struct ng_shared *p, const struct ng_cfg *cfg)
+{
+    return NG_SW(cfg, enabled) && NG_SW(cfg, mode) != 3 && NG_SW(cfg, generator) == 2 && !ng_lsfg_generator(p, cfg)
+               ? "LSFG needs lsfg.ngp in /data/ps5-fg-ng at the game's start: MOTION runs in its place (Generator row: "
+                 "pick FSR3, or step it and back to MOTION)."
+               : "";
 }

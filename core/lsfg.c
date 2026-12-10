@@ -26,7 +26,7 @@
  * game's flip thread and takes no memory for the file. Only another shader set (lsfg_perf) reads the file again. A switch to another generator, another count of added frames than it started with, or another shown size:
  * core/show.c gives it back once nothing of it is in flight (lsfg_fits, lsfg_drop), and asked again LSFG starts anew.
  * The file missing, damaged, not fitting NG's GPU block, or the memory refused: MOTION runs and lsfg_why says why.
- * No file at all (lsfg_absent): generator 2 is generator 0, and only the loader's status line says so.
+ * No file at all (lsfg_absent): generator 2 is generator 0; the loader's status line and its start notification say so.
  * GPU block 0x1c0000 .. 0x1fffff: fence, constants, a ring of the per-frame tables (mipmaps and generate: they hold
  * the game's buffers), then the code and every other table, written once.
  */
@@ -451,11 +451,11 @@ void lsfg_failed(void)
     read_close();
 }
 
-/* LSFG without its file (none, or the loader did not look: generator was not 2 when the game started): the setting
- * generator 2 then is generator 0 exactly (core/show.c, core/text.c); only the loader's status line says why */
+/* LSFG without its file (common/ng_lsfg_file.h ngp_absent): the setting generator 2 then is generator 0 exactly
+ * (core/show.c, core/text.c); the loader's status line and its start notification say why */
 int lsfg_absent(void)
 {
-    return g->lsfg_file == NGP_MISSING || g->lsfg_file == NGP_NOT_ASKED;
+    return ngp_absent(g->lsfg_file);
 }
 
 /* the setting is not 2 (now): LSFG is off unless it still holds memory (core/show.c gives that back first). A refusal

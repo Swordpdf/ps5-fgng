@@ -240,8 +240,20 @@ static void web_tick(struct ng_cfg *cfg)
         ng_web_qr_ended(&qr_watch, why);
 }
 
-/* While the loader waits for the game to be started: the status, once, and 1 when the stop file or a newer loader
- * ends the wait */
+static struct ng_screen_run screen; /* this start's frame rates: the mode set, the screen, the mode it runs */
+static int screen_launch_known;     /* the screen as the launch takes it (ng_screen_launch_known: force_120hz) */
+
+/* the players' XML files and the patches' settings read for the start (loader/patch.c), with the mode the start is
+ * made for: before the wait for the game, and again in it when they changed (waiting); the launch applies them */
+static void prepare_patches(const struct ng_cfg *cfg)
+{
+    struct ng_cfg made = *cfg;
+    made.mode = ng_mode_launch(screen.mode, screen_launch_known);
+    ng_patch_prepare(&made, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, NG_PATCH_LOG, NG_SETTINGS);
+}
+
+/* While the loader waits for the game to be started: the status, once, the players' patches read again when they
+ * changed, and 1 when the stop file or a newer loader ends the wait */
 static int waiting(void)
 {
     /* written anew when the game before is seen still closing, and again when it has left (loader/life.c) */
@@ -263,6 +275,12 @@ static int waiting(void)
     waiting_shown = 1;
     web_game = "waiting-for-game";
     ng_extras_tick(NULL, NULL, NULL); /* a report asked for (loader/extras.c) */
+    if (ng_patch_inputs_changed()) { /* an XML file or settings.txt changed while the loader waits: read them again */
+        struct ng_cfg now;
+        load_settings(&now);
+        prepare_patches(&now);
+        ng_bb_nosync("patches: an XML file or settings.txt changed while the loader waited: read again");
+    }
     if (ng_life_replaced()) {
         ng_bb("a newer loader took the lock while this one waited for a game: about to end");
         replaced = 1;
@@ -336,8 +354,6 @@ static int watch_lines(char *out, size_t cap, const volatile struct ng_shared *p
 
 static char text[32768]; /* status.txt: with 64 XML entries listed one a line (loader/patch.c) */
 static struct ng_sensors sensors = { -1, -1, -1, -1, -1, -1 };
-static struct ng_screen_run screen; /* this start's frame rates: the mode set, the screen, the mode it runs */
-static int screen_launch_known;     /* the screen as the launch takes it (ng_screen_launch_known: force_120hz) */
 static int screen_measure_done, screen_note_due, screen_keep_due; /* the display measure seen; a notification and the
                                                                    * screen's "no" wait for it (screen_wait_end) */
 static long long screen_wait_from; /* when frame generation could come (the waits over); 0 = not yet */
@@ -762,7 +778,15 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
     }
     struct ng_cfg shown = *cfg; /* the notification names the frame rates this start runs */
     shown.mode = ng_screen_mode(&screen);
-    ng_life_shown(p->show_flips, p->flips, &shown); /* a good start: the skip marker goes (loader/life.c) */
+    char also[400] = ""; /* made only when it goes: why LSFG does not run (loader/lsfg.c), the players' XML patches */
+    if (ng_life_note_due(p->show_flips, p->flips, &shown)) {
+        char xml[300];
+        ng_patch_xml_note(xml, sizeof xml);
+        const char *const lsfg = ng_lsfg_note(p, &shown);
+        snprintf(also, sizeof also, "%s%s%s", lsfg, lsfg[0] && xml[0] ? " " : "", xml);
+    }
+    shown.generator = ng_lsfg_generator(p, &shown); /* ... and the generator it runs: LSFG without its file is MOTION */
+    ng_life_shown(p->show_flips, p->flips, &shown, also); /* a good start: the skip marker goes (loader/life.c) */
     if (calls++ % 4 == 0) { /* every 2 s */
         if (flips0 && dt > 0.5) {
             game_fps = (double)(p->flips - flips0) / dt;
@@ -960,12 +984,10 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
      * so decided() does not take it again; one value for the whole start, the core's included (ng_inject_run_set) */
     screen.force = NG_SW(&boot.cfg, force_120hz), screen.back_on = NG_SW(&boot.cfg, limit_back);
     screen_launch_known = ng_screen_launch_known(screen.known, screen.force); /* force_120hz=2: a "no" kept does not count */
-    struct ng_cfg made = boot.cfg;
-    made.mode = ng_mode_launch(screen.mode, screen_launch_known);
-    ng_patch_prepare(&made, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, NG_PATCH_LOG, NG_SETTINGS); /* applied by the launch */
+    prepare_patches(&boot.cfg); /* applied by the launch */
     ng_gametab_prepare(&boot.cfg, NG_SETTINGS);
     ng_bb("waiting for a game start (mode %d as known before the game, made for %d: 120 Hz screen %d at the last start)",
-          screen.mode, (int)made.mode, screen.known);
+          screen.mode, ng_mode_launch(screen.mode, screen_launch_known), screen.known);
     launch_code = ng_inject_launch(&lr, NG_LAUNCH_WAIT_S, waiting, starting, decided, screen_launch_known,
                                    NG_SW(&boot.cfg, limit_back));
     if (lr.mode_launch < 0) /* no launch stop (NG's launch block from an earlier loader): the mode as known before */

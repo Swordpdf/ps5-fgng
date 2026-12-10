@@ -195,7 +195,7 @@ static void compose_tests(void)
     for (int i = 0; i < 40; i++)
         ti_time(&times, 1000000ull + (uint64_t)i * 33333ull, 1000000ull);
     ti_compose(&d, &v);
-    EXPECT(row_has(8, "MOTION  2560X1440 > 3840X2160") && colour_of(8, "MOTION") == PAL_CYAN);
+    EXPECT(row_has(8, "MOTION  RENDER 2560X1440  BUFFER 3840X2160") && colour_of(8, "MOTION") == PAL_CYAN);
     EXPECT(row_has(9, "FRAME 33.3 MS  LAG 33 MS"));
     EXPECT(!strcmp(row_text(10), "    CPU  63\x7f" "C  41%") && colour_of(10, "63") == PAL_VALUE);
     EXPECT(!strcmp(row_text(11), "    GPU  75\x7f" "C  2230 MHZ") && colour_of(11, "75") == PAL_AMBER);
@@ -204,7 +204,7 @@ static void compose_tests(void)
     stats.seq = 0; /* nothing sampled yet */
     v.render_w = 0, v.lag_ms = -1, v.gen = TI_GEN_MIX, v.hdr = 1;
     ti_compose(&d, &v);
-    EXPECT(row_has(8, "MIX  3840X2160 HDR") && colour_of(8, "MIX") == PAL_AMBER && row_has(9, "LAG --"));
+    EXPECT(row_has(8, "MIX  BUFFER 3840X2160 HDR") && colour_of(8, "MIX") == PAL_AMBER && row_has(9, "LAG --"));
     EXPECT(!strcmp(row_text(10), "    CPU  --    --") && !strcmp(row_text(12), "    FAN  --    POWER --"));
     EXPECT(!row_has(13, "MAX") && d.grid.head.graph_n == 0);
 

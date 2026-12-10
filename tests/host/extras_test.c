@@ -792,6 +792,9 @@ static void test_report(void)
     snprintf(psp, sizeof psp, "%s/none.xml", dir);
     const struct ng_report_in many = { dir, xml_dir, psp, in.head, NG_REPORT_ASKED, NULL };
     put_file("patches/.hidden.xml", "<xml/>");
+    char long_name[120]; /* a name of 74 characters: never read (loader/patch.c), and said so, not counted as "more" */
+    snprintf(long_name, sizeof long_name, "patches/%070d.xml", 0);
+    put_file(long_name, "<xml/>");
     for (int i = 16; i >= 0; i--) {
         snprintf(name, sizeof name, "patches/p%02d.xml", i);
         put_file(name, "<xml/>");
@@ -806,6 +809,8 @@ static void test_report(void)
     EXPECT(list_end && memmem(list, (size_t)(list_end - list), " patches/mine.xml (6 bytes), patches/p00.xml", 44) &&
            memmem(list, (size_t)(list_end - list), "patches/p14.xml (6 bytes) (2 more in patches/ not read", 54) &&
            !memmem(list, (size_t)(list_end - list), "p15", 3) && !memmem(list, (size_t)(list_end - list), "hidden", 6));
+    EXPECT(list_end && memmem(list, (size_t)(list_end - list), "by name) (1 in patches/ not read: a name of 64 characters or more)", 66));
+    unlink(path(long_name));
     unlink(path("patches/.hidden.xml"));
     for (int i = 0; i <= 16; i++) {
         snprintf(name, sizeof name, "patches/p%02d.xml", i);

@@ -253,14 +253,17 @@ static void rates(struct text_draft *d, const struct text_view *v)
     if (v->level >= 2) {
         const struct ng_stats *st = v->stats && v->stats->seq ? v->stats : 0;
         struct line l;
-        /* MOTION  2560X1440 > 3840X2160 */
+        /* MOTION  RENDER 2560X1440  BUFFER 3840X2160: the game's render size (the colour input of its upscaler) and
+         * the size of the display buffers it draws its frames into, NG's frames' size (the console scales them to the
+         * TV: 3840 x 2160 also at a 1440p video output) */
         uint32_t r = row + 1;
         x = tg_put(d, col, r, gen_name(v->gen), v->gen == TI_GEN_MIX || v->gen == TI_GEN_OFF ? PAL_AMBER : PAL_CYAN, 1);
         l_start(&l);
         if (v->render_w) {
-            l_num(&l, (int32_t)v->render_w), l_add(&l, "X"), l_num(&l, (int32_t)v->render_h), l_add(&l, " > ");
+            l_add(&l, "RENDER "), l_num(&l, (int32_t)v->render_w), l_add(&l, "X"), l_num(&l, (int32_t)v->render_h);
+            l_add(&l, "  ");
         }
-        l_num(&l, (int32_t)v->shown_w), l_add(&l, "X"), l_num(&l, (int32_t)v->shown_h);
+        l_add(&l, "BUFFER "), l_num(&l, (int32_t)v->shown_w), l_add(&l, "X"), l_num(&l, (int32_t)v->shown_h);
         if (v->hdr)
             l_add(&l, " HDR");
         tg_put(d, x + 2, r, l.s, PAL_VALUE, 1);

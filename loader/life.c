@@ -393,10 +393,22 @@ int ng_life_tab_follows(int launch_code, int added)
     return added && launch_code != NG_INJ_LEFT;
 }
 
-void ng_life_shown(unsigned long long show_flips, unsigned long long game_flips, const struct ng_cfg *cfg)
+/* the start found good with these counts, and not found so before (life.h ng_life_shown) */
+static int healthy_reached(unsigned long long show_flips, unsigned long long game_flips, const struct ng_cfg *cfg)
 {
     const int off = !NG_SW(cfg, enabled); /* generation switched off: the game's frames count (life.h) */
-    if ((off ? game_flips : show_flips) < NG_HEALTHY_FLIPS || L.healthy_now)
+    return (off ? game_flips : show_flips) >= NG_HEALTHY_FLIPS && !L.healthy_now;
+}
+
+int ng_life_note_due(unsigned long long show_flips, unsigned long long game_flips, const struct ng_cfg *cfg)
+{
+    return healthy_reached(show_flips, game_flips, cfg) && !L.good_said;
+}
+
+void ng_life_shown(unsigned long long show_flips, unsigned long long game_flips, const struct ng_cfg *cfg,
+                   const char *also)
+{
+    if (!healthy_reached(show_flips, game_flips, cfg))
         return;
     char marker[200];
     path(marker, sizeof marker, NG_LIFE_UNHEALTHY);
@@ -407,12 +419,14 @@ void ng_life_shown(unsigned long long show_flips, unsigned long long game_flips,
     static const char *const gen[] = { "MOTION", "FSR3", "LSFG" };
     static const char *const mode[] = { "30 to 60", "40 to 120", "60 to 120" };
     const int g = NG_SW(cfg, generator), m = NG_SW(cfg, mode);
-    if (off)
-        ng_note(NG_NOTE_INFO, "NG is in the game; frame generation is switched off (enabled=0).");
+    const char *const sp = also && also[0] ? " " : "", *const more = also ? also : "";
+    if (!NG_SW(cfg, enabled))
+        ng_note(NG_NOTE_INFO, "NG is in the game; frame generation is switched off (enabled=0).%s%s", sp, more);
     else if (m == 3) /* Unlocked: no added frames (core/show.c unlocked_flip) */
-        ng_note(NG_NOTE_INFO, "the game's frame rate is unlocked (no added frames).");
+        ng_note(NG_NOTE_INFO, "the game's frame rate is unlocked (no added frames).%s%s", sp, more);
     else
-        ng_note(NG_NOTE_INFO, "frame generation is on (%s, %s FPS).", g >= 0 && g < 3 ? gen[g] : "?", m >= 0 && m < 3 ? mode[m] : "?");
+        ng_note(NG_NOTE_INFO, "frame generation is on (%s, %s FPS).%s%s", g >= 0 && g < 3 ? gen[g] : "?",
+                m >= 0 && m < 3 ? mode[m] : "?", sp, more);
 }
 
 int ng_life_unhealthy(int core_in, int core_failed, unsigned long long show_flips, int stop_asked, int stopped_clean,

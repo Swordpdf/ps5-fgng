@@ -385,22 +385,50 @@ static void test_starts(void)
     EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO && why[0] == 0 && exists(at(NG_LIFE_UNHEALTHY)));
     /* the launch puts the marker on the disk in its stop: once, and the marker stays as it was */
     EXPECT(ng_life_sync() == 1 && ng_life_sync() == 0 && exists(at(NG_LIFE_UNHEALTHY)));
-    ng_life_shown(NG_HEALTHY_FLIPS - 1, 99999, &cfg);
+    ng_life_shown(NG_HEALTHY_FLIPS - 1, 99999, &cfg, "");
     EXPECT(exists(at(NG_LIFE_UNHEALTHY)) && nsent == 0);
-    ng_life_shown(NG_HEALTHY_FLIPS, NG_HEALTHY_FLIPS, &cfg);
+    ng_life_shown(NG_HEALTHY_FLIPS, NG_HEALTHY_FLIPS, &cfg, "");
     EXPECT(!exists(at(NG_LIFE_UNHEALTHY)) && nsent == 1 && strstr(sent[0], "frame generation is on (MOTION, 30 to 60 FPS)"));
     ng_life_end(ng_life_unhealthy(1, 0, NG_HEALTHY_FLIPS + 5, 0, 0, 0, 0), "x");
     EXPECT(!exists(at(NG_LIFE_UNHEALTHY)));
     clock_s += 1000;
     EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO);
-    ng_life_shown(NG_HEALTHY_FLIPS * 2, NG_HEALTHY_FLIPS * 2, &cfg);
+    EXPECT(!ng_life_note_due(NG_HEALTHY_FLIPS * 2, NG_HEALTHY_FLIPS * 2, &cfg)); /* once a life: nothing to make */
+    ng_life_shown(NG_HEALTHY_FLIPS * 2, NG_HEALTHY_FLIPS * 2, &cfg, "");
     EXPECT(nsent == 1); /* once a life */
+    /* the notification names the generator it is given (the loader gives the one the start runs: loader/lsfg.c
+     * ng_lsfg_generator) and ends with `also`; it is due once, at NG_HEALTHY_FLIPS, and the loader makes `also` only
+     * then (ng_life_note_due) */
+    static const struct {
+        int32_t generator;
+        const char *also, *want;
+    } gens[] = {
+        { 0, "LSFG needs lsfg.ngp.", "frame generation is on (MOTION, 30 to 60 FPS). LSFG needs lsfg.ngp." },
+        { 1, NULL, "frame generation is on (FSR3, 30 to 60 FPS)." },
+        { 2, "", "frame generation is on (LSFG, 30 to 60 FPS)." },
+    };
+    for (unsigned i = 0; i < sizeof gens / sizeof gens[0]; i++) {
+        fresh();
+        cfg.generator = gens[i].generator;
+        EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO);
+        EXPECT(!ng_life_note_due(NG_HEALTHY_FLIPS - 1, NG_HEALTHY_FLIPS * 10, &cfg) &&
+               ng_life_note_due(NG_HEALTHY_FLIPS, NG_HEALTHY_FLIPS, &cfg));
+        ng_life_shown(NG_HEALTHY_FLIPS, NG_HEALTHY_FLIPS, &cfg, gens[i].also);
+        const size_t sl = nsent ? strlen(sent[0]) : 0, wl = strlen(gens[i].want); /* it ends with it */
+        const int ok = nsent == 1 && sl >= wl && !strcmp(sent[0] + sl - wl, gens[i].want) &&
+                       !ng_life_note_due(NG_HEALTHY_FLIPS + 1, NG_HEALTHY_FLIPS + 1, &cfg);
+        EXPECT(ok);
+        if (!ok)
+            printf("  generator %d: \"%s\"\n", gens[i].generator, nsent ? sent[0] : "(none)");
+    }
+    cfg.generator = 0;
     /* Unlocked (mode 3): the game's frames NG passed make the start good; the note names no frame generation */
     fresh();
     cfg.mode = 3;
     EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO);
-    ng_life_shown(NG_HEALTHY_FLIPS, NG_HEALTHY_FLIPS, &cfg);
-    EXPECT(!exists(at(NG_LIFE_UNHEALTHY)) && nsent == 1 && strstr(sent[0], "frame rate is unlocked (no added frames)") &&
+    ng_life_shown(NG_HEALTHY_FLIPS, NG_HEALTHY_FLIPS, &cfg, "XML Patches: 1 of 2 applied.");
+    EXPECT(!exists(at(NG_LIFE_UNHEALTHY)) && nsent == 1 &&
+           strstr(sent[0], "frame rate is unlocked (no added frames). XML Patches: 1 of 2 applied.") &&
            !strstr(sent[0], "frame generation is on"));
     cfg.mode = 0;
     /* frame generation switched off (enabled = 0) for the whole session: NG shows nothing of its own, so the game's
@@ -408,13 +436,14 @@ static void test_starts(void)
      * went wrong. With it on, the game's frames alone do not make a start good (int3-verify) */
     fresh();
     EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO);
-    ng_life_shown(5, NG_HEALTHY_FLIPS * 10, &cfg);
+    ng_life_shown(5, NG_HEALTHY_FLIPS * 10, &cfg, "");
     EXPECT(exists(at(NG_LIFE_UNHEALTHY)) && nsent == 0);
     cfg.enabled = 0;
-    ng_life_shown(5, NG_HEALTHY_FLIPS - 1, &cfg);
+    ng_life_shown(5, NG_HEALTHY_FLIPS - 1, &cfg, "");
     EXPECT(exists(at(NG_LIFE_UNHEALTHY)) && nsent == 0);
-    ng_life_shown(5, NG_HEALTHY_FLIPS, &cfg);
-    EXPECT(!exists(at(NG_LIFE_UNHEALTHY)) && nsent == 1 && strstr(sent[0], "frame generation is switched off"));
+    ng_life_shown(5, NG_HEALTHY_FLIPS, &cfg, "XML Patches: 1 of 1 applied.");
+    EXPECT(!exists(at(NG_LIFE_UNHEALTHY)) && nsent == 1 &&
+           strstr(sent[0], "frame generation is switched off (enabled=0). XML Patches: 1 of 1 applied."));
     EXPECT(ng_life_unhealthy(1, 0, 5, 0, 0, 0, 0) == 0 && ng_life_unhealthy(1, 1, 5, 0, 0, 0, 0) == 1);
     ng_life_end(ng_life_unhealthy(1, 0, 5, 0, 0, 0, 0), "x");
     EXPECT(!exists(at(NG_LIFE_UNHEALTHY)));

@@ -15,6 +15,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <strings.h>
 #include <sys/types.h>
 
 #include "../common/ng_game.h"
@@ -134,8 +135,22 @@ int ng_patch_apply_alone(const struct ng_game *game, const struct ng_patch_io *i
  * read (why) */
 int ng_patch_state_alone(const struct ng_game *game, const struct ng_patch_io *io, char *why, size_t cap);
 
+/* 1 = what ng_patch_prepare read changed since: settings.txt, the PS Patch System's file, the folder's XML files (one
+ * added, taken away or changed). The loader prepares again in its wait for the game (loader/main.c waiting), so the
+ * start takes the files and settings as they are when the game starts, as ps5-mvfg reads them at the launch. Never
+ * once the game is there: ng_patch_prepare clears the launch's plan */
+int ng_patch_inputs_changed(void);
+
 /* the console model (NG_MODEL_*) by its direct memory, as the patches' rules see it; also for the presets */
 int ng_patch_model(long long direct_bytes);
+
+/* a player's XML file by its name (`l` its length): *.xml in any letter case, not hidden. The one rule for the files
+ * ng_patch_prepare reads and for the report's list of them (loader/report.c); a name of NG_PATCH_NAME characters or
+ * more is never read */
+static inline int ng_patch_xml_name(const char *name, size_t l)
+{
+    return l > 4 && !strcasecmp(name + l - 4, ".xml") && name[0] != '.';
+}
 
 /* The players' file names: `names` keeps the first NG_PATCH_FILES of all names offered, in name order (`n` of
  * them), whatever order they come in. Returns 1 when a name is left out (this one, or the last kept one) */
@@ -144,6 +159,12 @@ int ng_patch_keep_name(char (*names)[NG_PATCH_NAME], int *n, const char *name);
 
 /* host tests: back to the state before ng_patch_prepare (frees the files) */
 void ng_patch_reset(void);
+
+/* The start's notification about the players' XML patches (loader/main.c, after "frame generation is on"), one place
+ * for its text; "" when there is nothing to tell: before the launch applied, none in the folder with XML Patches None,
+ * every entry off by its own line. Else: XML Patches None with patches in the folder; XML Patches on with no file for
+ * this game; or how many of the entries asked for went in, and the first that did not with why. Returns the length */
+int ng_patch_xml_note(char *out, size_t cap);
 
 /* host tests: a patch's result. 0 none, 1 applied, 2 already, 3 refused; why may be NULL */
 int ng_patch_result(int index, const char **why);

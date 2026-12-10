@@ -32,7 +32,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -312,15 +311,15 @@ static void list_xml(const struct ng_report_in *in)
     /* the files loader/patch.c reads, by its rule (ng_patch_prepare, ng_patch_keep_name): the first NG_PATCH_FILES
      * names in name order of every .xml name that does not begin with a dot, whatever order the folder lists them in */
     static char names[NG_PATCH_FILES][NG_PATCH_NAME];
-    int nn = 0, over = 0;
+    int nn = 0, over = 0, longs = 0;
     DIR *d = in->xml_dir ? opendir(in->xml_dir) : NULL;
     if (d) {
         for (struct dirent *e; (e = readdir(d)) != NULL;) {
             const size_t l = strlen(e->d_name);
-            if (l <= 4 || strcasecmp(e->d_name + l - 4, ".xml") || e->d_name[0] == '.')
+            if (!ng_patch_xml_name(e->d_name, l))
                 continue;
             if (l >= sizeof names[0]) { /* never read */
-                over++;
+                longs++;
                 continue;
             }
             int last = 0; /* full: the name that sorts last goes, when this one sorts before it */
@@ -345,7 +344,9 @@ static void list_xml(const struct ng_report_in *in)
     if (over)
         add("%s (%d more in patches/ not read: the loader reads the first %d by name)", n ? "" : " none", over,
             NG_PATCH_FILES);
-    add("%s\n", n || over ? "" : " none");
+    if (longs)
+        add("%s (%d in patches/ not read: a name of %d characters or more)", n || over ? "" : " none", longs, NG_PATCH_NAME);
+    add("%s\n", n || over || longs ? "" : " none");
 }
 
 /* the lines of status.txt that say what ran: they head report.txt */

@@ -61,13 +61,13 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   not run on 10-bit frames (MOTION runs then).
 - **Picture**: sharpening and colour presets (`sharpen`, `color`, `core/post.c`), the game's UI kept exactly by its
   own UI layer (`ui_masks`, `hud`), scene changes as REAL, BLEND or MIXED (`scenes`).
-- **Text layer** (`fps_counter`, `intro_style`): frame rates, stats (generator, sizes, frame time, NG's delay,
-  temperatures, fan, power), a graph of the game's last 120 frame times, banners (NG's version, why a generator did
-  not run) and NG's logo in the middle of the game's black screen at its start (until the game's own picture comes,
-  2 s at least), as the pink outline or, with `intro_style=1`, as filled capitals with a sunset inside them (made at
-  build time by `tools/gen_sunset.py`). The logo and the banners are always on in the release build (the owner's
-  decision; no row, no setting); only the debug build has the switch `intro` to turn them off for tests. It is drawn
-  after the generator, never into a frame a generator reads.
+- **Text layer** (`fps_counter`, `intro_style`): frame rates, stats (generator, the game's render size and its display
+  buffers' size, frame time, NG's delay, temperatures, fan, power), a graph of the game's last 120 frame times,
+  banners (NG's version, why a generator did not run) and NG's logo in the middle of the game's black screen at its
+  start (until the game's own picture comes, 2 s at least), as the pink outline or, with `intro_style=1`, as filled
+  capitals with a sunset inside them (made at build time by `tools/gen_sunset.py`). The logo and the banners are
+  always on in the release build (the owner's decision; no row, no setting); only the debug build has the switch
+  `intro` to turn them off for tests. It is drawn after the generator, never into a frame a generator reads.
 - **Pause menu logo**, always on in the release build (the owner's decision, as for the start's logo; no row, no
   setting): NG's mark FGNG in the place of the game's VI on the pause menu's front page, from the first opening, twice
   the VI's size, as the pink outline. The game's own texture and quad are changed at their source (its texture lookup
@@ -81,7 +81,10 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   counter (`game_fps`), motion blur off (`no_blur`), skip intro (`skip_intro`), the close game fix, and on a base PS5
   the GPU memory cut. Each one is applied only where the game's bytes are as it ships them; `patches.txt` says what
   was applied or refused and why. Players' XML patches (`xml_patches`): every entry in `/data/ps5-fg-ng/patches/*.xml`,
-  and with 2 also the PS Patch System's `PPSA38500.xml`; an entry that would touch a place NG sets itself is refused.
+  and with 2 also every entry of the PS Patch System's `PPSA38500.xml` (not only the ones picked there); an entry
+  that would touch a place NG sets itself is refused. The files and settings are read again while the loader waits
+  for the game, so a file put there before the game starts counts. The start's notification says how many entries
+  went in and why the first that did not (or that XML Patches is None with patches in the folder, or on with none).
   Each entry can be turned on or off on its own (ps5-mvfg's per-entry choice): `xml_<id>=1` or `xml_<id>=0` in
   `settings.txt`, the id from `status.txt`, which lists every entry with its id, file and state. An entry with no
   line of its own follows `xml_patches`; `xml_patches=0` applies none. The folder is for your own patches:

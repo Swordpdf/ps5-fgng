@@ -67,6 +67,13 @@ enum ngp_why {
     NGP_CHANGED,        /* the core read other bytes than the loader checked */
 };
 
+/* no file at all (none, or the loader did not look: generator was not 2 when the game started): generator 2 is then
+ * generator 0 exactly (core/lsfg.c lsfg_absent); the loader's status line and its start notification say why */
+static inline int ngp_absent(uint32_t why)
+{
+    return why == NGP_MISSING || why == NGP_NOT_ASKED;
+}
+
 #ifdef NGP_FNV64_COUNTED /* tests/host/lsfg_unit_test.c: the bytes hashed, over all calls */
 extern unsigned long long ngp_hashed;
 #define NGP_FNV64_COUNT(n) (ngp_hashed += (n))

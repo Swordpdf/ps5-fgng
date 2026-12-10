@@ -217,11 +217,12 @@ changes (`core/motion.c`).
 `lod_bias=1` is the AUTO texture detail: the apply blob writes the sampler mode 1 before the game's apply while the
 render is narrower than the output, and puts the game's own mode back after. Every game address is in the profile's
 `live` places, each checked against the game's code (`proof`) before anything is written. At each game start, without
-`live_keep`, the three size settings go back to 0 in `settings.txt`. All of it is off by default, and nothing turns it
-on but a tester's lines in `settings.txt`: ps5-mvfg's base PS5 PERFORMANCE preset (the TAA from 1080p, kept) and his
-Pro started on the game's TAA (`live_taa=1` at 720p) are left out until a console run proves the reset path.
-`live_output=1` is post-chain scale 1.0, the display's size (3840 x 2160 on a 4K TV, 1920 x 1080 on a 1080p TV),
-with the GPU memory budget lowered as ps5-mvfg lowers it; try it last.
+`live_keep`, the three size settings go back to 0 in `settings.txt`. All of it is off by default, has no row and no
+preset sets it: only a tester's lines in `settings.txt` (or the settings web page) turn it on. ps5-mvfg's base PS5
+PERFORMANCE preset (the TAA from 1080p, kept) and his Pro started on the game's TAA (`live_taa=1` at 720p) are left
+out until a console run proves the reset path. `live_output=1` is post-chain scale 1.0, the display's size (3840 x
+2160, the size of the game's display buffers; the console scales them to the TV), with the GPU memory budget lowered
+as ps5-mvfg lowers it; try it last.
 
 The heat haze fix (ps5-mvfg #194, `haze_fix`, off by default): once after each change of the haze's distortion input,
 and only after a reset that went through NG's size blob, the loader clears that image with the game held. It differs

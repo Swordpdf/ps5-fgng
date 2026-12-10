@@ -671,6 +671,14 @@ static void lt_script_mode(struct session *t, int i, int on, int *index)
         t->s->run_mode = 1, t->s->cfg.enabled = 1, t->s->cfg_set = 1; /* by hand: a state the loader no longer makes (the top) */
 }
 
+/* the session's settings as the loader reads them (struct ng_shared cfg is the loader's volatile copy) */
+static const struct ng_cfg *lt_cfg(struct session *t)
+{
+    static struct ng_cfg c;
+    memcpy(&c, (const void *)&t->s->cfg, sizeof c);
+    return &c;
+}
+
 static void lsfg_tests(struct session *t, const char *stub_path, const char *core_path)
 {
     struct lt_result r;
@@ -718,6 +726,8 @@ static void lsfg_tests(struct session *t, const char *stub_path, const char *cor
     const uint32_t mix0 = t->s->mix_frames, warp0 = t->s->warp_frames, real0 = t->s->real_frames, flips0 = t->s->show_flips;
     const uint64_t motion0 = t->s->motion_bytes;
     EXPECT(r0.file == NGP_NOT_ASKED && r0.state == 0 && r0.warps > 100 && ng_lsfg_status(line, sizeof line, t->s) == 0);
+    /* generator 0: the start's notification names MOTION and adds nothing */
+    EXPECT(ng_lsfg_generator(t->s, lt_cfg(t)) == 0 && !ng_lsfg_note(t->s, lt_cfg(t))[0]);
     lsfg_run(t, stub_path, core_path, &two, &r);
     EXPECT(r.file == NGP_MISSING && r.state == 0 && r.why == 0 && r.lsfg_flips == 0 && r.warps == r0.warps);
     EXPECT(r.shape == r0.shape && r.banners == r0.banners && r.motion_runs == r0.motion_runs && r.stale == 0);
@@ -726,6 +736,18 @@ static void lsfg_tests(struct session *t, const char *stub_path, const char *cor
     EXPECT(ng_lsfg_status(line, sizeof line, t->s) > 0 &&
            !strcmp(line, "lsfg=no lsfg.ngp in /data/ps5-fg-ng (docs/LSFG.md says how to make it): MOTION runs, as with "
                          "generator 0\n"));
+    /* the start's notification names MOTION, the generator this start runs (ng_lsfg_generator), and adds why, with
+     * the row; not with frame generation off or Unlocked (no added frames) */
+    {
+        struct ng_cfg c = *lt_cfg(t);
+        EXPECT(c.generator == 2 && c.enabled && c.mode != 3 && ng_lsfg_generator(t->s, &c) == 0);
+        EXPECT(!strcmp(ng_lsfg_note(t->s, &c), "LSFG needs lsfg.ngp in /data/ps5-fg-ng at the game's start: MOTION runs "
+                                               "in its place (Generator row: pick FSR3, or step it and back to MOTION)."));
+        c.mode = 3;
+        EXPECT(!ng_lsfg_note(t->s, &c)[0]);
+        c.mode = 0, c.enabled = 0;
+        EXPECT(!ng_lsfg_note(t->s, &c)[0]);
+    }
     if (fails)
         printf("  lsfg absent: shape %d banners %#x/%#x warps %d/%d mix %u/%u\n", r.shape == r0.shape, r.banners, r0.banners,
                r.warps, r0.warps, t->s->mix_frames, mix0);
@@ -734,6 +756,8 @@ static void lsfg_tests(struct session *t, const char *stub_path, const char *cor
     lsfg_session(t, stub_path, core_path, lt_ngp, 1, 1920, 1080, 4, 0, 1, ~0ull, &r);
     EXPECT(r.file == NGP_DAMAGED && r.state == 5 && r.why == 1 && r.lsfg_flips == 0 && r.warps > 100);
     EXPECT(r.banners >> NG_BANNER_LSFG & 1); /* on screen: LSFG cannot run, MOTION is used */
+    /* a file that is there but refused: the banner says it, not the note; the setting is named, as before */
+    EXPECT(ng_lsfg_generator(t->s, lt_cfg(t)) == 2 && !ng_lsfg_note(t->s, lt_cfg(t))[0]);
     lsfg_session(t, stub_path, core_path, lt_ngp_perf, 0, 1920, 1080, 4, 0, 0, ~0ull, &r);
     EXPECT(r.file == NGP_NO_SET && r.state == 5 && r.lsfg_flips == 0 && r.warps > 100);
     lsfg_session(t, stub_path, core_path, lt_ngp, 2, 1920, 1080, 4, 0, 1, ~0ull, &r);
