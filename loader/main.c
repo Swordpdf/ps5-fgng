@@ -49,7 +49,7 @@ uint64_t sceKernelGetTscFrequency(void);
 #define NG_STOP     NG_DIR "/stop"
 #define NG_SCREEN   NG_DIR "/state/screen.txt" /* what the screen offered at the last start (loader/screen.c) */
 #define NG_MVFG_DIR "/data/ps5-fg" /* ps5-mvfg's folder: its lock files are read (loader/life.c), nothing else */
-#define NG_VERSION  "1.0.0-beta1"
+#define NG_VERSION  "1.0.0-beta2"
 #define NG_LAUNCH_WAIT_S 600u
 
 #ifdef NG_DEBUG_BUILD
