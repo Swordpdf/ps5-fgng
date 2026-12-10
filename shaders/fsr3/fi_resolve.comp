@@ -480,6 +480,18 @@ vec4 dbg_px(vec4 raw, int b)
     return encode_px(mix(p.rgb, dbg_col(b), 0.5), p.a);
 }
 
+/* the setting ui_masks 2 (bit 13): the nearer real frame's UI pixels magenta, also in the two paths that take the
+ * nearer frame as it is and end early (the minimap's hold, a still pixel). Their UI pixels are right as they are (the
+ * exact masks take the nearer frame's pixels too), but without this the view showed only the minimap's moving parts
+ * in magenta (the owner's Pro, 2026-12-10, SDR and HDR alike) */
+vec4 tint_ui(vec4 raw, uint nearSeq, ivec2 o)
+{
+    if ((pc.flags & 8192u) == 0u || !masks_for(pc.seq) || !masks_for(pc.seq - 1u) || !uim(nearSeq, o))
+        return raw;
+    vec4 px = decode_px(raw);
+    return encode_px(mix(px.rgb, is_10bit() ? vec3(166.0, 0.0, 166.0) : vec3(255.0, 0.0, 255.0), 0.6), px.a);
+}
+
 void main()
 {
     ivec2 o = ivec2(gl_GlobalInvocationID.xy);
@@ -547,7 +559,7 @@ void main()
      * speed, 2026-12-06) */
     if (map_up && on_minimap(c, 0.0))
     {
-        vec4 hold = t < 0.5 ? texelFetch(frameA, o, 0) : texelFetch(frameB, o, 0);
+        vec4 hold = tint_ui(t < 0.5 ? texelFetch(frameA, o, 0) : texelFetch(frameB, o, 0), t < 0.5 ? pc.seq - 1u : pc.seq, o);
         imageStore(outImg, o, dbg_on() ? dbg_px(hold, 1) : hold);
         return;
     }
@@ -637,7 +649,7 @@ void main()
     // Only early-out when motion itself is genuinely near-zero or non-finite.
     if (any(isnan(mGame)) || any(isinf(mGame)) || m2 > mv_cap2() || (m2 < 0.06 && du < 5.0))
     {
-        vec4 still = t < 0.5 ? rawA0 : rawB0;
+        vec4 still = tint_ui(t < 0.5 ? rawA0 : rawB0, t < 0.5 ? pc.seq - 1u : pc.seq, o);
         imageStore(outImg, o, dbg_on() ? dbg_px(still, 0) : still);
         return;
     }

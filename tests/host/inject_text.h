@@ -85,7 +85,7 @@ static const uint32_t *text_pic; /* the picture's place in NG's block, as the la
 static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups, const uint32_t *threads)
 {
     const struct { uint32_t ubo[4], dst[8], grid[4], font[4], seen[4], pic[4]; } *t = (void *)(uintptr_t)(0x200000000ull | user[2]);
-    const int hdr = (code & 0x1fffff) == 0xb3000;
+    const int hdr = (code & 0x1fffff) == 0xb6200;
     const uint64_t ubo = t_buffer_at(t->ubo), grid = t_buffer_at(t->grid), font = t_buffer_at(t->font), to = t_image_at(t->dst);
     const uint64_t seen = t_buffer_at(t->seen);
     /* the frame block sits in the ring at 0xb4100 + n * 0x800 of the 64 KiB-aligned GPU block; the probes' at + 0x40 */
@@ -95,16 +95,17 @@ static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
     const int probes = in_ring == 0x40;
     const uint64_t place = ubo - in_ring;
     const uint64_t base = place - 0xb4100 - ((place & 0xffff) - 0x4100);
-    if (code != base + (hdr ? 0xb3000 : 0xb0000) || font != base + 0xb8000 || (grid != base + 0xc0000 && grid != base + 0xc8000))
+    if (code != base + (hdr ? 0xb6200 : 0xb0000) || font != base + 0xb8000 || (grid != base + 0xc0000 && grid != base + 0xc8000))
         return -61;
     if (seen < place + 0x80 || seen >= place + 0x80 + 3 * 16 || (seen - place) % 16 || t->seen[2] != 16)
         return -65; /* the counts under the logo: this target's own, between the frame block and the tables */
     if ((t->dst[3] & 0x01f00000) != 0x01b00000 || format_of(t->dst) != (hdr ? 50u : 56u) || !to || t->dst[4])
         return -62; /* the display's tiled layout, the frame's format */
-    if (!hdr) { /* the picture: binding 5 of the 8-bit pass, its place in NG's block, tools/gen_sunset.py's head there */
+    { /* the picture: binding 5 of both passes, its place in NG's block, tools/gen_sunset.py's head there (or the card's) */
         const uint32_t *const pic = (const uint32_t *)(uintptr_t)(base + 0x1a0000);
         text_picture_bad += t_buffer_at(t->pic) != base + 0x1a0000 || t->pic[2] != TEXT_PICTURE_BYTES ||
-                            pic[0] != TEXT_PICTURE_MAGIC || pic[1] != (TEXT_PICTURE_W | TEXT_PICTURE_H << 16);
+                            pic[0] != TEXT_PICTURE_MAGIC ||
+                            (pic[1] != (TEXT_PICTURE_W | TEXT_PICTURE_H << 16) && (pic[1] & 0xffff) != pic[1] >> 16);
         text_pic = pic;
     }
     const int32_t *block = (const int32_t *)(uintptr_t)ubo;
@@ -140,7 +141,8 @@ static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
         n[0] += text_game_lit ? 1 : 160, n[1] += text_game_lit ? 159 : 0;
         text_logo_frames++;
         text_picture_frames += head[243] != 0;
-        text_picture_bad += head[243] && (hdr || head[221]); /* the picture in the 8-bit pass only, in place of the outline */
+        /* the picture in place of the outline; the sunset (no card parts) in the 8-bit pass only */
+        text_picture_bad += head[243] && (head[221] || (hdr && !head[246]));
     }
     text_mark(to, w, ox, oy);
     if (text_n < 4)
@@ -1046,7 +1048,7 @@ static int text_card_laid(void)
  * world (it stops calling its upscaler, core/scene.c) for a menu: the pause menu, the map, a loading screen. In the
  * world nothing is laid out and the block's count stands; TEXT_QR_IDLE frames without a call put the card up, as
  * pictures (the code, its text in a real typeface); the first frame of the world again takes it away. 10-bit frames:
- * the text card in the grid. web_qr stays as set (no end of its own): the card again in each menu. The counter
+ * the same card. web_qr stays as set (no end of its own): the card again in each menu. The counter
  * (fps_counter) is not drawn wherever the card may show, by the card's own decision (core/text.c in_menu), also with
  * web_qr 0 */
 static void text_qr_session(struct session *t, const char *stub, const char *core)
@@ -1256,7 +1258,9 @@ static void text_qr_session(struct session *t, const char *stub, const char *cor
     t->s->cfg.fps_counter = 0;
     text_stop(t, core);
 
-    /* 10-bit frames: no picture pass. The text card, in the grid's capitals, while the menu is open */
+    /* 10-bit frames: the card as in 8-bit ones, the code and its text as pictures (the owner, 2026-12-10: the QR code
+     * showed in SDR only), drawn by the 10-bit pass; the first time after TEXT_QR_FRAMES frames without a picture (the
+     * intro is off here, so its place was never quiet before) */
     text_launch(0x8100000022000000ull);
     text_start(t, stub, core, &r, 1, 0, 1);
     struct ng_webqr *const q10 = (struct ng_webqr *)((uint8_t *)t->s + NG_WEBQR_OFFSET); /* this start's block */
@@ -1273,14 +1277,16 @@ static void text_qr_session(struct session *t, const char *stub, const char *cor
         text_n = 0;
         q10->menu_beat++;
         scene_step(&r, 1, 0, 1.0f, -1);
-        text_card += text_n && text_grid_has("SETTINGS ON YOUR PHONE") && text_grid_has("192.168.1.100:8111") &&
-                     text_grid_has("KEY 482913");
-        pictures += text_n && text_grid && (text_grid[243] || text_grid[246] || text_grid[250]);
+        text_card += text_n && text_grid_has("SETTINGS ON YOUR PHONE");
+        pictures += text_n && text_card_laid();
     }
-    EXPECT(t->s->hdr_on == 1 && text_hdr_passes > hdr0 + 50 && text_card >= 90 && pictures == 0);
+    uint32_t title10 = 0, lines10 = 0;
+    const int placed10 = text_card_placed(21, &title10, &lines10);
+    EXPECT(t->s->hdr_on == 1 && text_hdr_passes > hdr0 + 50 && text_card == 0 && pictures >= 60 && placed10 &&
+           title10 > 2000 && lines10 > 2000 && text_picture_bad == 0);
     if (fails)
-        printf("  qr, 10-bit: on %u passes %d text card %d pictures %d\n", t->s->hdr_on, text_hdr_passes - hdr0, text_card,
-               pictures);
+        printf("  qr, 10-bit: on %u passes %d text card %d pictures %d placed %d title %u lines %u bad %d\n", t->s->hdr_on,
+               text_hdr_passes - hdr0, text_card, pictures, placed10, title10, lines10, text_picture_bad);
     text_stop(t, core);
 }
 

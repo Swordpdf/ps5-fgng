@@ -56,6 +56,7 @@ static uint32_t ui_hud_flags_or, resolve_ui_flags_or;
 static int hud_fix_now;
 static uint32_t ui_layer_words[8]; /* the UI layer the stand-in game names */
 static int ui_check_bad;           /* 1: the stand-in GPU's self-check answers "the layer and the frame disagree" */
+static int ui_check_few;           /* 1: it answers "too little UI to judge" (no point in B's opaque mask) */
 /* with 10-bit buffers: self-checks asked with UI_HDR (core/ui.c), and checks whose frame was not read in the format of
  * their buffers; MOTION's 10-bit resolves with the exact masks on (their UI block), and where their buffer was */
 static int ui_checks_hdr, ui_check_fmt_bad, resolve_hdr_exact;
@@ -416,7 +417,7 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                 w = body + count;
                 continue;
             }
-            if ((code & 0x1fffff) == 0xb0000 || (code & 0x1fffff) == 0xb3000) { /* the text layer (inject_text.h) */
+            if ((code & 0x1fffff) == 0xb0000 || (code & 0x1fffff) == 0xb6200) { /* the text layer (inject_text.h) */
                 const int rc = text_gpu(code, user, groups, threads);
                 if (rc < 0)
                     return rc;
@@ -604,9 +605,9 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                         /* agreeing: the brightness rises and falls together (r = 1), and with 8-bit buffers every point
                          * marked. 10-bit ones carry no mark (none counted). Disagreeing: no point marked, and no
                          * correlation (r = 0) */
-                        const float sums[5] = { 350, 350, 52500, 52500, ui_check_bad ? 30625 : 52500 };
-                        res[1 + i] = 4u << 16 | (ui_check_bad || hdr ? 0u : 4u);
-                        memcpy(&res[33 + i * 5], sums, sizeof sums);
+                        const float sums[5] = { 350, 350, 52500, 52500, ui_check_bad ? 30625 : 52500 }, none[5] = { 0 };
+                        res[1 + i] = ui_check_few ? 0u : 4u << 16 | (ui_check_bad || hdr ? 0u : 4u);
+                        memcpy(&res[33 + i * 5], ui_check_few ? none : sums, sizeof sums);
                     }
                     res[0] = block[1];
                     ui_checks_run++;
@@ -914,6 +915,7 @@ struct ui_game {
     const struct ng_game *game;
     uint64_t ui_at;
     struct ng_ui seen;
+    const char *remember; /* the loader's list of layers confirmed in earlier sessions (0: none) */
 };
 static void ui_game_frame(struct ui_game *ug, int i, int call, int poll)
 {
@@ -932,7 +934,7 @@ static void ui_game_frame(struct ui_game *ug, int i, int call, int poll)
         ug->apply->busy--;
     }
     if (poll && i % 25 == 0)
-        ng_ui_poll(ug->game, getpid(), ug->ui_at, self_rd, self_wr, NULL, &ug->seen);
+        ng_ui_poll(ug->game, getpid(), ug->ui_at, self_rd, self_wr, ug->remember, &ug->seen);
     stay_frame(ug->t, i);
 }
 
@@ -2137,7 +2139,7 @@ int main(int argc, char **argv)
                 struct ng_ui *u = (struct ng_ui *)(uintptr_t)ui_at;
                 EXPECT(ng_ui_begin(game, getpid(), ui_at, self_wr) == 1);
                 apply = (struct ng_apply *)((uint8_t *)t.s + NG_APPLY_OFFSET);
-                struct ui_game ug = { &t, apply, context, render_words, table, game, ui_at, { 0 } };
+                struct ui_game ug = { &t, apply, context, render_words, table, game, ui_at, { 0 }, NULL };
                 ui_masks_run = ui_checks_run = ui_huds_run = ui_motions_run = 0;
                 motion_words[0] = 0x11110000u;
                 uint64_t motion_at = 0;
@@ -2237,7 +2239,7 @@ int main(int argc, char **argv)
             if (t.s->motion_bytes != plain_motion_bytes)
                 printf("  ui: MOTION's memory %#llx, without a layer %#llx\n", (unsigned long long)t.s->motion_bytes,
                        (unsigned long long)plain_motion_bytes);
-            struct ui_game ug = { &t, apply, context, render_words, table, game, ui_at, { 0 } };
+            struct ui_game ug = { &t, apply, context, render_words, table, game, ui_at, { 0 }, NULL };
             /* flips without a call of the game's upscaler (a menu: a remake of its images is not seen there): no pass
              * reads the layer in them, and after two in a row it is dropped. Once the game calls again it is named,
              * proven readable and checked again before it is read */
@@ -2296,6 +2298,57 @@ int main(int argc, char **argv)
                 if (fails)
                     printf("  ui, unsure: frames %d want %u (was %u) used %u on %u masks %d\n", n, u->want, want0, u->used_gen,
                            u->on, ui_masks_run - masks0);
+            }
+            /* A layer confirmed in an earlier session (the loader's uimask-ok list, these exact words): the masks on at
+             * once and kept on while the checks find too little UI to judge (a HUD mostly hidden: the owner's Pro
+             * 2026-12-10, 3,404 of 3,623 checks); off after DISAGREE_OFF disagreeing checks, and then not on again from
+             * the list in this session, only by agreeing checks. A layer not on the list waits for them as before */
+            {
+                char path[] = "/tmp/ng-uimask-ok-XXXXXX";
+                const int fd = mkstemp(path);
+                if (fd >= 0)
+                    close(fd);
+                uint32_t res[5][6]; /* gen, used, known, on, agree, few: not on the list, on it, disagreeing, again, agreeing */
+                ui_check_few = 1;
+                for (int step = 0; step < 5; step++) {
+                    if (step == 1) { /* the list: another layer, then the words the loader named (as it writes them) */
+                        FILE *f = fd >= 0 ? fopen(path, "w") : NULL;
+                        EXPECT(f != NULL);
+                        if (f) {
+                            fprintf(f, "00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 sdr\n");
+                            for (int i = 0; i < 8; i++)
+                                fprintf(f, "%08x ", u->words[i]);
+                            fprintf(f, "sdr\n");
+                            fclose(f);
+                        }
+                        ug.remember = path;
+                    }
+                    if (step == 2)
+                        ui_check_few = 0, ui_check_bad = 1;
+                    if (step == 3)
+                        ui_check_bad = 0, ui_check_few = 1;
+                    if (step == 4)
+                        ui_check_few = 0;
+                    if (step != 2 && step != 4)
+                        u->want++; /* the core drops the layer and asks for it again (as core/ui.c forget does) */
+                    for (int i = 0; i < 100; i++)
+                        ui_game_frame(&ug, i, 1, 1);
+                    const uint32_t r[6] = { u->gen, u->used_gen, u->known, u->on, u->agree, u->few };
+                    memcpy(res[step], r, sizeof r);
+                }
+                ui_check_bad = ui_check_few = 0;
+                ug.remember = NULL;
+                unlink(path);
+                EXPECT(res[0][1] == res[0][0] && res[0][2] == 0 && res[0][3] == 0); /* named, not known: off */
+                EXPECT(res[1][1] == res[1][0] && res[1][0] > res[0][0] && res[1][2] == 1 && res[1][3] == 1 &&
+                       res[1][4] == res[0][4] && res[1][5] > res[0][5]); /* known: on with no agreeing check */
+                EXPECT(res[2][3] == 0);                                    /* disagreeing: off */
+                EXPECT(res[3][1] == res[3][0] && res[3][0] > res[2][0] && res[3][2] == 1 && res[3][3] == 0); /* not again */
+                EXPECT(res[4][3] == 1 && res[4][4] > res[3][4]);           /* agreeing checks: on */
+                if (fails)
+                    for (int step = 0; step < 5; step++)
+                        printf("  ui, remembered layer step %d: gen %u used %u known %u on %u agree %u few %u\n", step,
+                               res[step][0], res[step][1], res[step][2], res[step][3], res[step][4], res[step][5]);
             }
             /* ui_masks 0 (a user setting: so in the release build too): the layer is dropped at once and no pass reads
              * it, nor the self-check, nor UI motion; the HUD check goes on. Back to 1: only words the loader names again
@@ -2376,6 +2429,44 @@ int main(int argc, char **argv)
                     ui_game_frame(&ug, i, 1, 1);
                 EXPECT(t.s->hdr_on == 0 && on_at_eight == 0 && u->on == 1 && ui_checks_hdr == checks_hdr && ui_huds_run > huds0 + 50);
                 EXPECT(ui_check_fmt_bad == 0);
+            }
+            /* a known layer with 10-bit buffers: on at once too, with checks that find too little UI; then named again
+             * without the list (as the segments after this one expect) */
+            {
+                char path[] = "/tmp/ng-uimask-ok-XXXXXX";
+                const int fd = mkstemp(path);
+                FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+                EXPECT(f != NULL);
+                if (f) {
+                    for (int i = 0; i < 8; i++)
+                        fprintf(f, "%08x ", u->words[i]);
+                    fprintf(f, "sdr\n");
+                    fclose(f);
+                }
+                t.s->cfg.hdr = 1;
+                for (int i = 0; i < 50; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                ui_check_few = 1;
+                for (int i = 0; i < 10; i++) /* the checks still out (read a few frames later) agree */
+                    ui_game_frame(&ug, i, 1, 1);
+                const uint32_t gen0 = u->gen, agree0 = u->agree;
+                ug.remember = path;
+                u->want++;
+                for (int i = 0; i < 100; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                EXPECT(t.s->hdr_on == 1 && u->gen > gen0 && u->used_gen == u->gen && u->known == 1 && u->on == 1 &&
+                       u->agree == agree0);
+                if (fails)
+                    printf("  ui, known layer 10-bit: hdr %u gen %u (was %u) used %u known %u on %u agree %u (was %u)\n",
+                           t.s->hdr_on, u->gen, gen0, u->used_gen, u->known, u->on, u->agree, agree0);
+                ui_check_few = 0;
+                ug.remember = NULL;
+                unlink(path);
+                t.s->cfg.hdr = 0;
+                u->want++;
+                for (int i = 0; i < 150; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                EXPECT(t.s->hdr_on == 0 && u->known == 0 && u->used_gen == u->gen && u->on == 1);
             }
             /* words being written (gen marked busy) are not read: the layer in use stays, the passes keep its words
              * (the stand-in GPU refuses a mask pass with other words); then the same gen again: nothing changes */

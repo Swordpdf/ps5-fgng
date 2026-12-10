@@ -108,6 +108,9 @@ static int set_up;                   /* ui_start ran: the state and the zeros ar
 static uint8_t *buf;                 /* its own memory (ui_take), 0 = none */
 static uint32_t layer[8], seen_gen;  /* the layer's words in use */
 static int have;
+static int layer_known;              /* the words in use were confirmed in an earlier session (the loader's list) */
+static int distrust;                 /* such a layer disagreed in this session: it waits for an agreeing check again
+                                      * (ps5-mvfg's g_fg_uim_distrust) */
 static uint32_t mask_of[3];          /* the game frame whose masks each slot holds (0 = none) */
 static uint32_t check_of[4];         /* the game frame whose self-check each result slot holds (0 = none) */
 static uint32_t agree_run, disagree_run, fail_run;
@@ -326,7 +329,7 @@ void ui_note(const uint32_t *up, const uint32_t *down)
 
 static void drop(struct ng_ui *u)
 {
-    have = 0;
+    have = 0, layer_known = 0;
     u->used_gen = 0;
     u->on = 0;
     mask_of[0] = mask_of[1] = mask_of[2] = 0;
@@ -403,13 +406,13 @@ static void check_read(struct ng_ui *u, const uint32_t *res, int hdr)
         disagree_run = 0, fail_run = 0;
         u->confirmed++;
         if (++agree_run >= AGREE_ON)
-            u->on = 1;
+            u->on = 1, distrust = 0;
         return;
     } else {
         u->disagree++;
         agree_run = 0;
         if (++disagree_run >= DISAGREE_OFF && u->on)
-            u->on = 0; /* on again only after AGREE_ON agreeing checks in a row */
+            u->on = 0, distrust = 1; /* on again only after AGREE_ON agreeing checks in a row */
     }
     if (++fail_run >= LOOK_AGAIN) {
         fail_run = 0;
@@ -456,7 +459,7 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
         uint32_t w[8];
         for (uint32_t i = 0; i < 8; i++)
             w[i] = u->words[i];
-        const uint32_t from_want = u->gen_want;
+        const uint32_t from_want = u->gen_want, known = u->known;
         __asm__ volatile("" ::: "memory");
         if (u->gen == gen) { /* not torn: the loader marks gen busy before it writes the words */
             seen_gen = gen;
@@ -467,14 +470,20 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
                 u->no_room++;
             else if (named) {
                 copy(layer, w, sizeof layer);
-                have = 1;
+                have = 1, layer_known = known == 1;
                 u->used_gen = gen;
-                /* the resolves use the masks only once the self-check agreed in this session, also for a layer
-                 * confirmed in an earlier one (`known`: shown in the status only) */
-                u->on = 0;
+                u->on = 0; /* until the check agrees in this session, or the next lines */
             }
         }
     }
+    /* a layer confirmed in an earlier session (these exact words: the loader's uimask-ok list) is used at once and the
+     * self-checks go on: DISAGREE_OFF disagreeing in a row turn it off for this session (distrust), and "too little UI"
+     * never does (ps5-mvfg; the owner's Pro 2026-12-10: 3,404 of 3,623 checks said too little with the HUD mostly hidden,
+     * and the masks were on 249 frames of 5,150 while they waited for two agreeing in a row). With 10-bit buffers too:
+     * the layer is RGBA8 either way and its words the same (ps5-mvfg kept a list per mode; the owner's Pro, HDR, the same
+     * day: the masks on in half the frames, each drop waiting for two agreeing checks again) */
+    if (have && layer_known && !u->on && !distrust)
+        u->on = 1;
 
     /* the self-checks of earlier frames: their counts are in NG's memory a few frames later */
     for (uint32_t r = 0; r < 4; r++) {
@@ -557,10 +566,8 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
             u->exact_drops++;
         exact_before = exact_now;
     }
-#ifdef NG_DEBUG_BUILD
-    if (NG_SW(&cfg, ui_masks) == 2)
+    if (NG_SW(&cfg, ui_masks) == 2) /* the masks made visible, in every build (ps5-mvfg's uimaskdebug) */
         flags |= UI_TINT;
-#endif
 }
 
 /* this added frame's block (place = MOTION's ring place, j = which added frame) */

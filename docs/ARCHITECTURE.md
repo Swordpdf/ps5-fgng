@@ -317,7 +317,7 @@ on this core's intro is the outline), read bilinear by the same pass: the code a
 two parts with the same 256 colours (`core/textgrid.c tq_card`). The text is in a real typeface: the glyphs of Ubuntu
 Sans, drawn at build time into `assets/card_glyphs.bin` (`tools/gen_card.py`, 18 KiB, carried in the core; its
 licence beside it), laid out at 4K, one picture texel a texel there (a 1080p frame averages two by two, 1440p scales
-them). 10-bit frames have no picture pass: the text card, the three lines in the grid's capitals, without the code.
+them). 10-bit frames show the same card (their pass reads the picture too, at the UI's paper white).
 The card is for the game's menus and never lies over the game. The loader reads the game's row pool 25 times a
 second while `web_qr` or `fps_counter` is on (`loader/gametab.c ng_gametab_menu_open`: the Settings screen takes its
 rows from it and gives them back when it closes) and writes open or closed into the block's `menu`; the core lays the

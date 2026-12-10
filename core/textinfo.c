@@ -371,7 +371,7 @@ static void intro(struct text_draft *d, const struct text_view *v)
  * code, and under it the address itself (the console's IP and port) and the page's key, for a browser without a
  * camera. Laid out in the texels of a 4K frame (CARD_*) and scaled to the frame's height (card_px). v->qr 2: the title
  * and the two lines are pictures in a real typeface (core/textgrid.c tq_card), in NG's picture place with the code;
- * v->qr 1 (10-bit frames, which have no picture pass, or a card that could not be made): the text card, the three
+ * v->qr 1 (a card that could not be made; 10-bit frames show v->qr 2 too since 2026-12-10): the text card, the three
  * lines in the grid's capitals without the code */
 enum {
     CARD_W = 464, CARD_H = 590,          /* the card */

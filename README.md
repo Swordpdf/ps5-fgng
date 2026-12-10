@@ -148,7 +148,7 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   row. **Phone Settings (QR Code)** in the FGNG tab (`web_qr`) shows a small card in the bottom right corner in the
   game's menus (its Settings menu, the pause menu, the map; never over the game): "Settings on your phone", the page's
   address as a QR code, and the address and the page's key under it. On by default; the row stays as set, in the game
-  too (Off: no card). On 10-bit (HDR) frames only the text shows. Reading the settings needs no key; changing them,
+  too (Off: no card). In HDR too. Reading the settings needs no key; changing them,
   `status.txt` and `report.zip` (the page has a download for the tester's report) need the page's 6-digit key, which
   the QR code's address carries (`web-key.txt`; remove the file for a new key). The address with the key is also in
   `web.txt`.
