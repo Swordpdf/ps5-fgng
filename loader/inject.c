@@ -38,6 +38,7 @@
 #include "life.h"
 #include "live.h"
 #include "lsfg.h"
+#include "web.h"
 #include "patch.h"
 #include "screen.h"
 #include "uiscan.h"
@@ -237,6 +238,23 @@ static int wr(pid_t pid, uint64_t at, const void *buf, size_t n)
     last_wr.at = at, last_wr.n = n, last_wr.ms = ng_bb_ms();
     last_wr.ok = ng_access_wr(&acc, rd, pid, at, buf, n) == 0;
     return last_wr.ok ? 0 : -1;
+}
+
+/* The settings card's word for the game's Settings menu (common/ng_webqr.h menu and menu_beat), 25 times a second in
+ * the resident loop: the game's row pool read while web_qr is 1 (loader/gametab.c ng_gametab_menu_open), kept by
+ * ng_web_menu_look (loader/web.c) and written into the game, both bytes in one write, when it says so; a write that
+ * was refused is tried again at the next look */
+static void webqr_menu(pid_t pid, uint64_t shared_at, int on, struct ng_web_menu *m, int *pending, struct ng_webqr *sent)
+{
+    const int open = on ? ng_gametab_menu_open() : -1;
+    if (!ng_web_menu_look(m, on, open) && !*pending)
+        return;
+    ng_webqr_block.menu = m->menu, ng_webqr_block.menu_beat = m->beat;
+    const uint8_t both[2] = { m->menu, m->beat };
+    _Static_assert(offsetof(struct ng_webqr, menu_beat) == offsetof(struct ng_webqr, menu) + 1, "menu and menu_beat in one write");
+    *pending = wr(pid, shared_at + NG_WEBQR_OFFSET + offsetof(struct ng_webqr, menu), both, 2) != 0;
+    if (!*pending)
+        sent->menu = m->menu, sent->menu_beat = m->beat; /* ng_send_changed then finds the block as the game has it */
 }
 
 /* one black box line for the game found gone: what said so, and the last write before */
@@ -1850,6 +1868,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
      * tick writes this loader's, a block of zeros too */
     struct ng_webqr webqr_sent;
     memset(&webqr_sent, 0xff, sizeof webqr_sent);
+    struct ng_web_menu webqr_look = { NG_WEBQR_MENU_UNKNOWN, ng_webqr_block.menu_beat, 0, 0 }; /* this game's */
+    int webqr_pending = 0;
     for (int i = 0; i < 7500; i++) { /* 150 s in all */
         if (resident)
             idle_ms(20); /* the core stays: the loader's own time (the settings page) */
@@ -1969,7 +1989,10 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             i = 0;
             if (!resident)
                 ng_bb("probe: the core runs and stays (resident)");
-            if (++resident % 25)
+            ++resident;
+            if (resident % 2 == 0) /* the settings card goes with the game's Settings menu (core/text.c qr_step) */
+                webqr_menu(pid, shared_at, NG_SW(cfg, web_qr) != 0, &webqr_look, &webqr_pending, &webqr_sent);
+            if (resident % 25)
                 continue;
             r->shared = s;
             if (r->apply_hooked)
@@ -2001,6 +2024,9 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 r->shared = s;
                 return NG_INJ_GAME_GONE;
             }
+            /* the game's Settings menu looked at with the settings tick() read, before they go in: a web_qr that came
+             * on finds this game's menu in the block, not the "not known" of while it was 0 */
+            webqr_menu(pid, shared_at, NG_SW(cfg, web_qr) != 0, &webqr_look, &webqr_pending, &webqr_sent);
             /* the settings when they differ from what the game was last given: a write that was refused is asked
              * again on the next tick (loader/undo.h) */
             ng_send_changed(wr, pid, shared_at + offsetof(struct ng_shared, cfg), cfg, &cfg_sent, sizeof cfg_sent);
@@ -2016,8 +2042,17 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                     (wr(pid, seq_at, &seq, 4) == 0 || (rd(pid, seq_at, &seq_now, 4) == 0 && seq_now == seq)))
                     change.seq = seq; /* a write said refused that took all the same: not written twice */
             }
-            /* the settings page's address for the screen, when it changed; its last word is the core's */
-            ng_send_changed(wr, pid, shared_at + NG_WEBQR_OFFSET, &ng_webqr_block, &webqr_sent, offsetof(struct ng_webqr, frames));
+            /* the settings page's address for the screen, when it changed: its text and modules first, then the head
+             * with the new seq, only once they went in, so that a core that sees the new seq finds them (core/text.c
+             * qr_step). Its last word is the core's */
+            {
+                const size_t tail = offsetof(struct ng_webqr, addr), end = offsetof(struct ng_webqr, frames);
+                const uint8_t *const now = (const uint8_t *)&ng_webqr_block;
+                uint8_t *const sent = (uint8_t *)&webqr_sent;
+                if (!memcmp(now + tail, sent + tail, end - tail) ||
+                    ng_send_changed(wr, pid, shared_at + NG_WEBQR_OFFSET + tail, now + tail, sent + tail, end - tail))
+                    ng_send_changed(wr, pid, shared_at + NG_WEBQR_OFFSET, now, sent, tail);
+            }
             if (text) {
                 /* only when they changed (about once a second, with the sensors): most ticks write nothing here */
                 ng_send_changed(wr, pid, text_at + offsetof(struct ng_text, stats), (const void *)&ng_text_block.stats,
@@ -2052,6 +2087,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             uint32_t hold = 0;
             if (rd(pid, text_at + offsetof(struct ng_text, hold), &hold, sizeof hold) == 0 && hold) {
                 kept++;
+                if (kept % 2 == 0) /* the core still draws: the settings card still goes with the Settings menu */
+                    webqr_menu(pid, shared_at, NG_SW(cfg, web_qr) != 0, &webqr_look, &webqr_pending, &webqr_sent);
                 continue;
             }
         }

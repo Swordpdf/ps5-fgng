@@ -230,6 +230,8 @@ void ng_gametab_reset(void)
     memset(&S, 0, sizeof S);
 }
 
+static void pool_look(const struct ng_gametab *t);
+
 int ng_gametab_added(void)
 {
     return S.added;
@@ -241,6 +243,15 @@ uint32_t ng_gametab_code_at(void)
 }
 
 static void plan_clear(void);
+
+int ng_gametab_menu_open(void)
+{
+    const struct ng_gametab *t = S.tab; /* the game's table, also with game_menu 0: the pool is the game's own */
+    if (!t || !S.io.rd)
+        return -1;
+    pool_look(t);
+    return S.pool_state != 2 ? -1 : S.pool_used != 0;
+}
 
 void ng_gametab_prepare(const struct ng_cfg *cfg, const char *settings_path)
 {
@@ -772,6 +783,7 @@ void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io)
     begin(io);
     image_begin("the game was already running when the loader came: the hook is written only at a game start");
     const struct ng_gametab *t = tab_for(game);
+    S.tab = t; /* as at a launch: the game's own row pool is read (ng_gametab_menu_open) also when no code is taken over */
     /* nothing is written into a running game: only rows an earlier run of the loader put in are taken over */
     snprintf(S.why, sizeof S.why, "the game was already running when the loader came");
     const struct ng_gametab_chunk *text = t ? hook(t, 1) : NULL, *tab = t ? hook(t, 0) : NULL;
@@ -907,7 +919,6 @@ static int push_rows(const struct ng_gametab *t, const struct ng_cfg *cfg)
     return differed;
 }
 
-static void pool_look(const struct ng_gametab *t);
 
 /* the blob took the block: its address checked, all zero, its content written and read back; MENU stays 0 */
 static void menu_fill(const struct ng_gametab *t)

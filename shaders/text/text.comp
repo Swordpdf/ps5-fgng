@@ -21,8 +21,10 @@
 //       no mark), 225 226 the field's box as 220 221, 227 palette index | probes << 8 | cover probes << 16 | 1 << 24 when
 //       the grid holds nothing else (core/text.h TEXT_MARK_ALONE); 228.. the probes, frame texels: x | y << 13 |
 //       kind << 26 | reach << 28 (core/text.h TEXT_PROBE_*)
-//   242 the intro's logo as the sunset picture (intro_style 1): x0 | y0 << 16, 243 x1 | y1 << 16 (layout texels; 243
-//       = 0: none), 244 the palette index whose alpha fades it
+//   242 the intro's logo as the sunset picture (intro_style 1), or the settings card's QR code: x0 | y0 << 16, 243
+//       x1 | y1 << 16 (layout texels; 243 = 0: none), 244 the palette index whose alpha fades it
+//   245 the settings card's text, two parts of 4 words: x0 | y0 << 16, x1 | y1 << 16 (layout texels; the second = 0:
+//       none), byte offset of its index bytes in binding 5 | palette index of its fade << 24, width | height << 16
 //   256 cells, 192 x 68, 16 bits each: code 0..6, shadow 7, palette index 8..11
 // The font (binding 3) holds the glyphs, then NG's mark FGNG: a distance field of LOGO_W x LOGO_H bytes
 // (tools/gen_font.py) to the edges of the letters' strokes, scaled over a box with sharp edges at any size. The pass
@@ -34,7 +36,10 @@
 // The sunset picture (8-bit only, binding 5: tools/gen_sunset.py, core/text.h TEXT_PICTURE_*): 256 colours, already
 // multiplied by their alpha, and an index a texel, read bilinear over its box and laid over the frame with the fade of
 // word 244's palette alpha. Its measurement of the frame is the logo's, only where the picture's nearest texel has index
-// 0 (nothing of the picture within 3 texels): the pass never counts what it draws itself.
+// 0 (nothing of the picture within 3 texels): the pass never counts what it draws itself. Once the intro is over the
+// settings card (core/text.c qr_step) takes that place: the QR code as the picture, and its text as two parts, index
+// bytes further on in binding 5 with the same 256 colours (core/textgrid.c tq_card), each read as the picture over its
+// own box (no measurement).
 // The mark (8-bit only): core/text.c runs this pass twice into each frame. First as the probes, one group (its frame
 // block's phase is 1): each of the first invocations reads its probe's texel (a pink probe the most pink of a few down
 // a column) and counts it into word 2 of binding 4 when it looks as the VI's (pink, or the panel's colour), a cover
@@ -74,6 +79,8 @@ const uint LOGO_AT = 220u;
 const uint MARK_AT = 223u;
 const uint PROBES_AT = 228u;
 const uint PICTURE_AT = 242u;
+const uint PARTS_AT = 245u;   // the settings card's text (core/text.h struct text_part_words)
+const uint PARTS = 2u;
 const uint PIC_SIZE = 1u;     // the picture's words: width | height << 16
 const uint PIC_COLOURS = 4u;  //   256 colours
 const uint PIC_INDEX = 260u;  //   an index a texel, a byte each
@@ -205,23 +212,26 @@ void mark_probe()
 #endif
 
 #if !NG_HDR
-uint pic_index(ivec2 q, int w)
+// the index of texel q of a picture w texels wide whose index bytes start at word base
+uint pic_index(uint base, ivec2 q, int w)
 {
     uint i = uint(q.y * w + q.x);
-    return (pic.p[PIC_INDEX + i / 4u] >> ((i & 3u) * 8u)) & 255u;
+    return (pic.p[base + i / 4u] >> ((i & 3u) * 8u)) & 255u;
 }
 
 // the picture at q (its texels, bilinear): colour multiplied by alpha, and alpha; clear = its nearest texel is index 0
-vec4 picture(vec2 q, ivec2 n, out bool clear)
+vec4 picture(uint base, vec2 q, ivec2 n, out bool clear)
 {
     ivec2 near = clamp(ivec2(q), ivec2(0), n - 1);
-    clear = pic_index(near, n.x) == 0u;
+    clear = pic_index(base, near, n.x) == 0u;
     q = clamp(q - 0.5, vec2(0.0), vec2(n - 1));
     ivec2 i = ivec2(q);
     ivec2 j = min(i + 1, n - 1);
     vec2 f = q - vec2(i);
-    vec4 a = rgba(pic.p[PIC_COLOURS + pic_index(i, n.x)]), b = rgba(pic.p[PIC_COLOURS + pic_index(ivec2(j.x, i.y), n.x)]);
-    vec4 c = rgba(pic.p[PIC_COLOURS + pic_index(ivec2(i.x, j.y), n.x)]), d = rgba(pic.p[PIC_COLOURS + pic_index(j, n.x)]);
+    vec4 a = rgba(pic.p[PIC_COLOURS + pic_index(base, i, n.x)]);
+    vec4 b = rgba(pic.p[PIC_COLOURS + pic_index(base, ivec2(j.x, i.y), n.x)]);
+    vec4 c = rgba(pic.p[PIC_COLOURS + pic_index(base, ivec2(i.x, j.y), n.x)]);
+    vec4 d = rgba(pic.p[PIC_COLOURS + pic_index(base, j, n.x)]);
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 #endif
@@ -342,10 +352,25 @@ void main()
         ivec2 n = ivec2(int(size & 0xffffu), int(size >> 16));
         vec2 q = ((vec2(p) + 0.5) * float(1 << shift) - vec2(pa)) / vec2(pz - pa) * vec2(n);
         bool clear;
-        vec4 c = picture(q, n, clear);
+        vec4 c = picture(PIC_INDEX, q, n, clear);
         if (((p.x | p.y) & 7) == 0 && clear)
             atomicAdd(seen.n[dot(frame.rgb, vec3(0.2126, 0.7152, 0.0722)) > LIT ? 1 : 0], 1u);
         float fade = pal(text.w[PICTURE_AT + 2u]).a;
+        col = col * (1.0 - c.a * fade) + c.rgb * fade;
+        drawn = max(drawn, c.a * fade);
+    }
+    // the settings card's text: pictures as the one above, each over its own box, with no measurement
+    for (uint k = 0u; k < PARTS; k++) {
+        uint o = PARTS_AT + k * 4u;
+        ivec2 ka = at(text.w[o]), kz = at(text.w[o + 1u]);
+        if (kz.x <= ka.x || any(lessThan(lp, ka)) || any(greaterThanEqual(lp, kz)))
+            continue;
+        uint where = text.w[o + 2u], size = text.w[o + 3u];
+        ivec2 n = ivec2(int(size & 0xffffu), int(size >> 16));
+        vec2 q = ((vec2(p) + 0.5) * float(1 << shift) - vec2(ka)) / vec2(kz - ka) * vec2(n);
+        bool clear;
+        vec4 c = picture((where & 0xffffffu) / 4u, q, n, clear);
+        float fade = pal(where >> 24).a;
         col = col * (1.0 - c.a * fade) + c.rgb * fade;
         drawn = max(drawn, c.a * fade);
     }

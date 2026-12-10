@@ -515,7 +515,16 @@ static void menu_live(void)
     blob_takes(0, MB_AT);
     pool(80, 0, 0x90, 0x1ffff);
     ng_gametab_poll();
+    /* the settings card's word for the Settings menu (loader/inject.c webqr_menu): its rows in use = open */
+    EXPECT(ng_gametab_menu_open() == 0);
+    pool(80, 56, 0x90, 0x1ffff);
+    EXPECT(ng_gametab_menu_open() == 1);
+    pool(80, 56, 0x80, 0x1ffff); /* not the game's pool as NG knows it: not known */
+    EXPECT(ng_gametab_menu_open() == -1);
+    pool(80, 56, 0x90, 0x12345);
+    EXPECT(ng_gametab_menu_open() == -1);
     no_pool();
+    EXPECT(ng_gametab_menu_open() == -1);
     EXPECT(menu_word() == MB_AT);
 }
 
@@ -1964,12 +1973,17 @@ static void pause_image(void)
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "pause_image=not in: line 3 could not be written: all of it put back"));
     fail_left = 0;
-    /* game_menu = 0: no code, so no hook */
+    /* game_menu = 0: no code, so no hook; the game's own row pool is still read for the settings card */
     fresh_game();
     cfg.game_menu = 0;
     ng_gametab_prepare(&cfg, settings);
     ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
     cfg.game_menu = 1;
+    pool(80, 56, 0x90, 0x1ffff);
+    EXPECT(!ng_gametab_added() && ng_gametab_menu_open() == 1);
+    pool(80, 0, 0x90, 0x1ffff);
+    EXPECT(ng_gametab_menu_open() == 0);
+    no_pool();
     ng_gametab_status(status, sizeof status);
     EXPECT(image_site_game() && strstr(status, "pause_image=not in: its piece is in FGNG's code, which is not in the game"));
 

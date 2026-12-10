@@ -183,7 +183,7 @@ GPU:
 | Offset | Block | Writers |
 |---|---|---|
 | 0x000 .. 0x740 | `struct ng_shared` (`common/ng_inject.h`): settings, state, counters, sensors | loader and core |
-| 0x740 .. 0x800 | `struct ng_webqr` (`common/ng_webqr.h`): the settings page's address, its code and its QR code's modules, for the screen | loader; the core counts its frames |
+| 0x740 .. 0x800 | `struct ng_webqr` (`common/ng_webqr.h`): the settings page's address, its key, its QR code's modules and whether the game's Settings menu is open, for the screen | loader; the core counts its frames |
 | 0x800 .. 0x9a8 | `struct ng_launch` (`common/ng_launch.h`): memory and display buffers from the launch, NG's menu block | launch blob, read by the core and the loader |
 | 0x9c0 .. 0x9e8 | `struct ng_pad` (`common/ng_pad.h`): the controller read's blob, for Anti-Lag | loader, blob, core |
 | 0xa00 .. 0xb90 | `struct ng_hitch` (`common/ng_hitch.h`): the hitch ring, 48 entries | core; the loader reads it |
@@ -292,22 +292,29 @@ It takes no thread and no memory while it runs: one listening socket and up to 4
 (`ng_inject_idle`): the wait for a game, the loop while the core stays, the waits between games. Not in the stops of
 the game's start, nor while the core is handed over. The game's memory is not touched by it at all.
 
-**The QR code** (`web_qr`, the row "Phone Settings (QR Code)"): the loader makes the code of
-`http://<address>:<port>/?k=<code>` (`common/ng_qr.c`: versions 1 to 4, level L, byte mode; read back in the build by
-the test's own reader and by OpenCV's) and writes its modules, the address and the code into `struct ng_webqr` in the
-game's spare data. The core draws it with what the text layer has: a box, three lines of text, and the code as a
-picture in the place of the intro's sunset picture (`core/text.c qr_step`: only once the intro is over and no frame
-in flight reads the place; from then on this core's intro is the outline), read bilinear by the same pass, no new
-shader. The panel is a small card in the bottom right corner, above the game's button hints: "SETTINGS ON YOUR
-PHONE", the code (18 % of the frame's height), the address (IP and port) and the page's key (`core/textinfo.c
-qr_panel`). 10-bit frames have no picture pass: the panel shows the three lines alone. The panel is for
-the game's menu, where its row is, and never lies over the game: the core lays it out only after `TEXT_QR_IDLE` (6)
-frames of the game in a row without a call of its upscaler (the game stops calling it in its menus, on a pause and
-on a loading screen; `core/scene.c` reads the same calls), and the first frame with a call takes it away. Without
-the upscaler's hook the world cannot be seen: then the panel shows whenever `web_qr` asks for it. The core counts
-the frames it laid the panel out on (the block's last word); the loader reads that count each tick and puts
-`web_qr` back to 0 once a browser came with the code, 2 s after the count last moved (the menu was left), after
-90 s, or at once when there is no address to show (`loader/web.c ng_web_qr_watch`; status.txt `web_qr_panel=`).
+**The settings card** (`web_qr`, the row "Phone Settings (QR Code)"): the loader makes the QR code of
+`http://<address>:<port>/?k=<key>` (`common/ng_qr.c`: versions 1 to 4, level L, byte mode; read back in the build by
+the test's own reader and by OpenCV's) and writes its modules, the address and the key into `struct ng_webqr` in the
+game's spare data. The core draws a small dark card in the bottom right corner, above the game's button hints, with
+no line around it: "Settings on your phone", the code (18 % of the frame's height), the address (IP and port) and the
+page's key (`core/textinfo.c qr_card`). The code and the card's text are pictures in the place of the intro's
+sunset picture (`core/text.c qr_step`: only once the intro is over and no frame in flight reads the place; from then
+on this core's intro is the outline), read bilinear by the same pass: the code as the sunset's picture, the text as
+two parts with the same 256 colours (`core/textgrid.c tq_card`). The text is in a real typeface: the glyphs of Ubuntu
+Sans, drawn at build time into `assets/card_glyphs.bin` (`tools/gen_card.py`, 18 KiB, carried in the core; its
+licence beside it), laid out at 4K, one picture texel a texel there (a 1080p frame averages two by two, 1440p scales
+them). 10-bit frames have no picture pass: the text card, the three lines in the grid's capitals, without the code.
+The card is for the game's Settings menu, where its row is, and never lies over the game: the loader reads the
+game's row pool 25 times a second while `web_qr` is 1 (`loader/gametab.c ng_gametab_menu_open`: the Settings screen
+takes its rows from it and gives them back when it closes) and writes open or closed into the block's `menu`; the
+core lays the card out while it says open, world or not (the game draws its world behind its Settings menu at
+times), and never while it says closed. Where the pool cannot be read the core takes a game that draws no world for
+its menu: `TEXT_QR_IDLE` (6) frames in a row without a call of its upscaler (`core/scene.c` reads the same calls);
+the first frame with a call takes the card away, and without the upscaler's hook it shows whenever `web_qr` asks.
+The loader puts `web_qr` back to 0 2 s after the menu closed (once it was seen open since `web_qr` came on: a 1 set
+from the page waits for the menu), or, where the menu is not known, 2 s after the core's count of the frames it laid
+the card out on last moved; at once when there is no address to show (`loader/web.c ng_web_qr_watch`; status.txt
+`web_qr_panel=`).
 
 ### The pause-menu tab
 

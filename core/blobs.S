@@ -324,4 +324,15 @@ ng_text_picture:
     .globl ng_text_picture_end
     .hidden ng_text_picture_end
 ng_text_picture_end:
+
+    /* the settings card's glyphs: assets/card_glyphs.bin (tools/gen_card.py), core/text.h TEXT_CARD_* */
+    .section .rodata.ng_text_card, "a"
+    .balign 16
+    .globl ng_text_card
+    .hidden ng_text_card
+ng_text_card:
+    .incbin NG_TEXT_CARD
+    .globl ng_text_card_end
+    .hidden ng_text_card_end
+ng_text_card_end:
     .section .note.GNU-stack, "", @progbits

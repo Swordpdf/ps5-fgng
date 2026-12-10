@@ -72,9 +72,10 @@
 #define POST_RING_STEP   0x400u
 /* the text layer's places (core/text.c), 0xb0000 to 0xcffff: its shader's two variants' code, its barrier's fence and
  * end marker, a ring of frames (each a frame block, a table for each frame drawn into and one for the copy of the
- * game's frame), the font, two grids */
+ * game's frame), the font, two grids. The 8-bit variant has 12 KiB (more than 8 since it draws the settings card's
+ * text, 2026-12-10), the 10-bit one 4 KiB: core/text.c ready() checks both */
 #define OFF_TEXT_CODE     0xb0000u /* shaders/text/text */
-#define OFF_TEXT_CODE_HDR 0xb2000u /* shaders/text/text_hdr */
+#define OFF_TEXT_CODE_HDR 0xb3000u /* shaders/text/text_hdr */
 #define OFF_TEXT          0xb4000u /* the fence; the end marker at + 0x40 */
 #define OFF_TEXT_RING     0xb4100u
 #define TEXT_RING_STEP    0x800u

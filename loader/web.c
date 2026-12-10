@@ -747,31 +747,58 @@ void ng_web_qr(struct ng_webqr *out)
         snprintf(b.addr, sizeof b.addr, "%s", W.addr);
         snprintf(b.code, sizeof b.code, "%s", W.key);
     }
+    b.menu = out->menu; /* the menu's word is loader/inject.c's, kept with each new address */
     memcpy((void *)out, &b, offsetof(struct ng_webqr, frames)); /* frames is the core's */
 }
 
-enum ng_web_qr_end ng_web_qr_watch(struct ng_web_qr_watch *w, int on, long long now, uint32_t frames, unsigned opens, int addr)
+enum ng_web_qr_end ng_web_qr_watch(struct ng_web_qr_watch *w, int on, long long now, uint32_t frames, unsigned menu, int addr)
 {
     if (!on) {
         w->since = 0;
         return NG_WEB_QR_KEEP;
     }
-    if (!w->since) { /* it came on: the count as it is now is the one to move */
+    if (!w->since) { /* it came on: the count as it is now is the one to move, the menu not seen open yet */
         w->since = now ? now : 1;
-        w->opens = opens;
         w->laid = frames, w->laid_at = 0;
+        w->open_seen = 0, w->closed_at = 0;
     }
     if (frames != w->laid)
         w->laid = frames, w->laid_at = now ? now : 1;
     if (!addr)
         return NG_WEB_QR_NO_ADDR;
-    if (opens != w->opens)
-        return NG_WEB_QR_SCANNED;
-    if (w->laid_at && now - w->laid_at > NG_WEB_QR_LEFT_MS)
-        return NG_WEB_QR_LEFT;
-    if (now - w->since > NG_WEB_QR_MS)
-        return NG_WEB_QR_TIME;
-    return NG_WEB_QR_KEEP;
+    if (menu == NG_WEBQR_MENU_OPEN) {
+        w->open_seen = 1, w->closed_at = 0;
+        return NG_WEB_QR_KEEP;
+    }
+    if (menu == NG_WEBQR_MENU_CLOSED) { /* web_qr set while the menu was closed (the page, settings.txt) waits for it */
+        if (!w->open_seen)
+            return NG_WEB_QR_KEEP;
+        if (!w->closed_at)
+            w->closed_at = now ? now : 1;
+        return now - w->closed_at > NG_WEB_QR_LEFT_MS ? NG_WEB_QR_LEFT : NG_WEB_QR_KEEP;
+    }
+    return w->laid_at && now - w->laid_at > NG_WEB_QR_LEFT_MS ? NG_WEB_QR_LEFT : NG_WEB_QR_KEEP;
+}
+
+int ng_web_menu_look(struct ng_web_menu *m, int on, int open)
+{
+    uint8_t v;
+    if (!on) {
+        m->fails = 0;
+        v = NG_WEBQR_MENU_UNKNOWN; /* a later 1 never finds an old "open" there */
+    } else if (open < 0) {
+        if (++m->fails < NG_WEB_MENU_FAILS)
+            return 0; /* the last answer stands; an open one stops beating, so the core lets it go by itself */
+        v = NG_WEBQR_MENU_UNKNOWN;
+    } else {
+        m->fails = 0;
+        v = open ? NG_WEBQR_MENU_OPEN : NG_WEBQR_MENU_CLOSED;
+    }
+    if (v != m->menu || (v == NG_WEBQR_MENU_OPEN && ++m->looks >= NG_WEB_MENU_BEAT_LOOKS)) {
+        m->menu = v, m->beat++, m->looks = 0;
+        return 1;
+    }
+    return 0;
 }
 
 void ng_web_qr_ended(struct ng_web_qr_watch *w, enum ng_web_qr_end why)
@@ -787,7 +814,7 @@ int ng_web_status(char *out, size_t cap)
         return snprintf(out, cap, "web=off (the setting web is 0)\n");
     if (W.listen_fd < 0)
         return snprintf(out, cap, "web=port %d could not be taken (errno %d): asked again every %d s\n", W.port, W.bind_errno, RETRY_MS / 1000);
-    return snprintf(out, cap, "web=the settings page listens on port %d (its address and code: web.txt, or the QR code of web_qr)%s: "
+    return snprintf(out, cap, "web=the settings page listens on port %d (its address and key: web.txt, or the QR code of web_qr)%s: "
                               "%u pages, %u with the code, %u requests, %u settings set, %u wrong codes or bad requests\n",
                     W.port, W.addr[0] ? "" : ", the console's address is not known yet", W.pages, W.opens, W.requests, W.sets, W.refused);
 }

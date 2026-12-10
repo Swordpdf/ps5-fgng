@@ -43,11 +43,32 @@
 #define TEXT_QR_LIGHT   2u      /* the picture's colours: 0 and 1 draw nothing (the intro measures the frame there) */
 #define TEXT_QR_DARK    3u
 #define TEXT_QR_FRAMES  32u     /* frames without a picture laid out before the picture's place gets other bytes */
-/* The panel shows only while the game draws no world: its upscaler was not called for this many frames of the game in a
- * row (a menu, a pause, a loading screen; core/scene.c calls two such frames stale, more here so that no single late
- * frame of the world puts the panel over the game). The first frame with a call takes it away */
+/* Where the loader cannot tell whether the game's Settings menu is open (common/ng_webqr.h menu), the card shows only
+ * while the game draws no world: its upscaler was not called for this many frames of the game in a row (a menu, a
+ * pause, a loading screen; core/scene.c calls two such frames stale, more here so that no single late frame of the
+ * world puts the card over the game). The first frame with a call takes it away */
 #define TEXT_QR_IDLE    6u
 _Static_assert(16u + 1024u + TEXT_QR_MAX * TEXT_QR_MAX <= TEXT_PICTURE_BYTES, "a QR code's picture fits the sunset's place");
+/* The card's text (core/textinfo.c qr_card): two pictures in the same place after the QR code's largest, each an index a
+ * texel into the code's palette (tq_card): the title, and the address over the page's key. Their texels are drawn one
+ * to one in layout texels (a pixel of a 4K frame; a 1080p frame averages two by two), from the glyphs of a real
+ * typeface (assets/card_glyphs.bin, tools/gen_card.py: Ubuntu Sans, mixed case, antialiased), carried in the core */
+#define TEXT_CARD_MAGIC    0x3143474Eu /* "NGC1": the glyph file's head (tools/gen_card.py) */
+#define TEXT_CARD_TITLE    0x100u      /* its two strings; the other items are characters */
+#define TEXT_CARD_KEY      0x101u
+#define TEXT_CARD_W        416u        /* both pictures' width: a multiple of 4 (a word a write) */
+#define TEXT_CARD_TITLE_H  48u
+#define TEXT_CARD_LINES_H  96u
+#define TEXT_CARD_AT       (16u + 1024u + TEXT_QR_MAX * TEXT_QR_MAX) /* the title's texels in the place, bytes */
+#define TEXT_CARD_LINES_AT (TEXT_CARD_AT + TEXT_CARD_W * TEXT_CARD_TITLE_H)
+#define TEXT_CARD_END      (TEXT_CARD_LINES_AT + TEXT_CARD_W * TEXT_CARD_LINES_H)
+#define TEXT_CARD_LEVELS   32u         /* coverage steps of a colour in the palette */
+#define TEXT_CARD_PAL      (TEXT_QR_DARK + 1u) /* the first: colour c, coverage step s (1..32) at this + c * 32 + s - 1 */
+enum { TEXT_CARD_INK_TITLE, TEXT_CARD_INK_ADDR, TEXT_CARD_INK_LABEL, TEXT_CARD_INK_KEY, TEXT_CARD_INKS };
+_Static_assert(TEXT_CARD_AT % 4u == 0 && TEXT_CARD_LINES_AT % 4u == 0 && TEXT_CARD_W % 4u == 0 && TEXT_CARD_END <= TEXT_PICTURE_BYTES &&
+                   TEXT_CARD_PAL + TEXT_CARD_INKS * TEXT_CARD_LEVELS <= 256u,
+               "the card's pictures and colours fit the picture's place");
+#define TEXT_PARTS 2u /* pictures beside the picture (shaders/text/text.comp PARTS_AT): the card's text */
 #define TEXT_MIN_W      1920u   /* frames narrower get no text */
 
 /* the probes for the game's VI (core/textinfo.c ti_mark, shaders/text/text.comp mark_probe): each reads one texel, a
@@ -71,6 +92,12 @@ enum {
 struct text_box_words {
     uint32_t a, z, c0, c1, radius, border, border_w, unused;
 };
+/* a picture beside the picture (the card's text): its box (layout texels, x1 y1 outside; z 0 = none), where its texels
+ * start in binding 5 (bytes, a multiple of 4) | the palette index whose alpha fades it << 24, and its width | height << 16
+ * in texels (drawn over the box, bilinear; one to one when the box is that size) */
+struct text_part_words {
+    uint32_t a, z, at, size;
+};
 struct text_head {
     uint32_t origin, size, shift, boxes; /* frame texels; shift 1: a frame texel is two layout texels */
     uint32_t palette[16];
@@ -90,12 +117,14 @@ struct text_head {
     /* the intro's logo as the sunset picture (intro_style 1), in place of logo_a .. logo_pal: layout texels, x1 y1
      * outside; pic_z 0 = none. pic_pal: the palette index whose alpha fades it */
     uint32_t pic_a, pic_z, pic_pal;
-    uint32_t unused2[33 - 5 - TEXT_PROBES - 3];
+    struct text_part_words part[TEXT_PARTS];
+    uint32_t unused2[33 - 5 - TEXT_PROBES - 3 - 4 * TEXT_PARTS];
 };
 _Static_assert(sizeof(struct text_head) == 1024, "the cells start at word 256 (shaders/text/text.comp)");
 _Static_assert(__builtin_offsetof(struct text_head, logo_a) == 220 * 4 && __builtin_offsetof(struct text_head, mark_a) == 223 * 4 &&
-                   __builtin_offsetof(struct text_head, probe) == 228 * 4 && __builtin_offsetof(struct text_head, pic_a) == 242 * 4,
-               "the words shaders/text/text.comp reads: LOGO_AT, MARK_AT, PROBES_AT, PICTURE_AT");
+                   __builtin_offsetof(struct text_head, probe) == 228 * 4 && __builtin_offsetof(struct text_head, pic_a) == 242 * 4 &&
+                   __builtin_offsetof(struct text_head, part) == 245 * 4,
+               "the words shaders/text/text.comp reads: LOGO_AT, MARK_AT, PROBES_AT, PICTURE_AT, PARTS_AT");
 struct text_grid {
     struct text_head head;
     uint16_t cells[TEXT_COLS * TEXT_ROWS]; /* code | shadow 0x80 | palette << 8 */
@@ -135,6 +164,17 @@ void tg_picture(struct text_draft *d, uint32_t x0, uint32_t y0, uint32_t x1, uin
  * may be the GPU's memory). Returns the bytes written, a multiple of 4, or 0 when side is no code's or cap is too
  * small */
 uint32_t tq_picture(const uint8_t *bits, uint32_t side, volatile uint32_t *out, uint32_t cap);
+/* a picture beside the picture (binding 5's texels from byte `at`, width w, height h) over the box x0 y0 to x1 y1,
+ * faded by the alpha of palette index `colour`; `slot` < TEXT_PARTS */
+void tg_part(struct text_draft *d, uint32_t slot, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t at, uint32_t w,
+             uint32_t h, uint32_t colour);
+/* the glyph file (tools/gen_card.py) is one the card can use: its head and every item in it. 1 = yes */
+int tq_card_ok(const uint8_t *glyphs, uint32_t bytes);
+/* the card's two pictures into the place of tq_picture's (out its first word): the title at TEXT_CARD_AT, the address
+ * (for example 192.168.1.20:8111) over "Key" and the page's key at TEXT_CARD_LINES_AT, each line centred, in the
+ * colours of tq_picture's palette; written word by word, each word once. Returns TEXT_CARD_END, or 0 when cap is too
+ * small, the file not one tq_card_ok takes, a line too wide or a character without a glyph (nothing is written then) */
+uint32_t tq_card(const uint8_t *glyphs, uint32_t bytes, const char *addr, const char *key, volatile uint32_t *out, uint32_t cap);
 /* the mark in place of the game's VI: the cover's box and the field's box (layout texels, x0 y0 x1 y1), its colour (a
  * palette index), the probes (count of them, the first `cover` of TEXT_PROBE_COVER kind counted as such by the caller) */
 void tg_mark(struct text_draft *d, const uint32_t box[4], const uint32_t field[4], uint32_t colour, const uint32_t *probe,
@@ -195,10 +235,11 @@ struct text_view {
     uint32_t patches_on, patches_refused, xml_on, xml_refused;
     uint32_t refusal;         /* the first refusal now (enum ng_text_banner), for the intro's last line; 0 = none */
     uint32_t mark;            /* 1 = look for the game's VI and put NG's mark in its place (pause_mark; 8-bit frames) */
-    uint32_t qr;              /* the settings page's address (web_qr): 0 = none; 1 = its panel with the address and the
-                               * page's code as text; 2 = also the QR code (the picture's place holds it, 8-bit frames) */
+    uint32_t qr;              /* the settings card (web_qr): 0 = none; 1 = the text card, the address and the page's
+                               * key in the grid's capitals; 2 = the card as pictures, the QR code and its text in a
+                               * real typeface (NG's picture place holds them: core/textgrid.c tq_card, 8-bit frames) */
     const char *qr_addr;      /* for example 192.168.1.20:8111; with qr */
-    const char *qr_code;      /* the page's 6 digits; with qr */
+    const char *qr_code;      /* the page's key, 6 digits; with qr */
 };
 /* the draft for this frame; 0 = nothing to draw */
 int ti_compose(struct text_draft *d, const struct text_view *v);

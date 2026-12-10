@@ -350,51 +350,76 @@ static void intro(struct text_draft *d, const struct text_view *v)
     tg_put(d, col, row, t, PAL_INTRO_WARN, 1);
 }
 
-/* The settings page's address (the setting web_qr; core/text.c qr_step lays it out only while the game's menu is open):
- * a small panel in the bottom right corner, above the game's button hints (the last 6 % of the frame) and below a
- * row's description in the FGNG tab (the right half's top, down to about 36 % for its longest texts). Its title, the
- * QR code (18 % of the frame's height: a module near 4 mm on a 65 inch screen, a phone reads it from the couch), and
- * under it the page's address (the console's IP and port) and its key for a browser without a camera. v->qr 1: the
- * three lines alone (10-bit frames have no picture pass; or the code is not in the picture's place yet). Text stands
- * on the grid's cells, so the panel's rows are whole cells, and so is the picture's top; its box is an even layout
- * texel (as the intro's). The panel: the deep violet of the sunset mark's sky (tools/gen_sunset.py SKY), the mark's
- * pink as its thin line and title */
-static void qr_panel(struct text_draft *d, const struct text_view *v)
+/* The settings card (the setting web_qr; core/text.c qr_step lays it out only while the game's Settings menu is open):
+ * small, in the bottom right corner, above the game's button hints (the last 6 % of the frame) and below a row's
+ * description in the FGNG tab (the right half's top, down to about 36 % for its longest texts). A dark rounded card
+ * with no line around it (the owner's call, 2026-12-10): the title "Settings on your phone", the page's address as a QR
+ * code, and under it the address itself (the console's IP and port) and the page's key, for a browser without a
+ * camera. Laid out in the texels of a 4K frame (CARD_*) and scaled to the frame's height (card_px). v->qr 2: the title
+ * and the two lines are pictures in a real typeface (core/textgrid.c tq_card), in NG's picture place with the code;
+ * v->qr 1 (10-bit frames, which have no picture pass, or a card that could not be made): the text card, the three
+ * lines in the grid's capitals without the code */
+enum {
+    CARD_W = 464, CARD_H = 590,          /* the card */
+    CARD_RIGHT = 140, CARD_FOOT = 240,   /* from the frame's right edge and its foot: as the earlier panel's corner */
+    CARD_PAD = 24, CARD_TOP = 20, CARD_GAP = 12, CARD_RADIUS = 20,
+    CARD_QR = 384,                       /* the code: 18 % of the frame's height */
+    CARD_QR_AT = CARD_TOP + TEXT_CARD_TITLE_H + CARD_GAP,
+    CARD_LINES_AT = CARD_QR_AT + CARD_QR + CARD_GAP
+};
+_Static_assert(CARD_PAD * 2 + TEXT_CARD_W == CARD_W && CARD_QR <= TEXT_CARD_W, "the card's parts fit its width");
+_Static_assert(CARD_LINES_AT + TEXT_CARD_LINES_H < CARD_H, "the card's parts fit its height");
+#define CARD_BACK0 RGBA(26, 26, 38, 232) /* the card, top to foot: near the game's pause panel (24, 24, 36) */
+#define CARD_BACK1 RGBA(14, 14, 22, 232)
+
+/* v texels of a 4K frame in this frame's layout texels: scaled by its height, and even, so that on a 1080p frame (two
+ * layout texels a texel) each part starts and ends on a texel's edge */
+static uint32_t card_px(const struct text_draft *d, uint32_t v)
+{
+    return (uint32_t)(((uint64_t)v * d->layout_h + 2160u) / 4320u) * 2u;
+}
+
+static void qr_card(struct text_draft *d)
+{
+    const uint32_t w = card_px(d, CARD_W), h = card_px(d, CARD_H), right = card_px(d, CARD_RIGHT), foot = card_px(d, CARD_FOOT);
+    if (d->layout_w < w + right || d->layout_h < h + foot)
+        return;
+    const uint32_t x1 = (d->layout_w - right) & ~1u, y1 = (d->layout_h - foot) & ~1u, x0 = x1 - w, y0 = y1 - h;
+    tg_box(d, (int32_t)x0, (int32_t)y0, (int32_t)x1, (int32_t)y1, CARD_BACK0, CARD_BACK1, card_px(d, CARD_RADIUS), 0, 0, 0);
+    const uint32_t tx0 = x0 + card_px(d, CARD_PAD), tx1 = x0 + card_px(d, CARD_PAD + TEXT_CARD_W);
+    tg_part(d, 0, tx0, y0 + card_px(d, CARD_TOP), tx1, y0 + card_px(d, CARD_TOP + TEXT_CARD_TITLE_H), TEXT_CARD_AT,
+            TEXT_CARD_W, TEXT_CARD_TITLE_H, PAL_QR);
+    const uint32_t side = card_px(d, CARD_QR), qx = x0 + card_px(d, (CARD_W - CARD_QR) / 2), qy = y0 + card_px(d, CARD_QR_AT);
+    tg_picture(d, qx, qy, qx + side, qy + side, PAL_QR);
+    tg_part(d, 1, tx0, y0 + card_px(d, CARD_LINES_AT), tx1, y0 + card_px(d, CARD_LINES_AT + TEXT_CARD_LINES_H),
+            TEXT_CARD_LINES_AT, TEXT_CARD_W, TEXT_CARD_LINES_H, PAL_QR);
+}
+
+static void qr_text_card(struct text_draft *d, const struct text_view *v)
 {
     static const char title[] = "SETTINGS ON YOUR PHONE";
     const uint32_t cols = d->layout_w / TEXT_CELL_W, rows = d->layout_h / TEXT_CELL_H;
-    const uint32_t qrows = v->qr == 2 ? rows * 18u / 100u : 0;  /* the code's rows: 12 at 4K and 1080p, 8 at 1440p */
-    const uint32_t side = qrows >= 6u ? qrows * TEXT_CELL_H : 0; /* 384 layout texels, 256 at 1440p */
     struct line a, b;
     l_start(&a);
-    l_add(&a, v->qr_addr && v->qr_addr[0] ? v->qr_addr : "SEE STATUS.TXT");
+    l_add(&a, v->qr_addr && v->qr_addr[0] ? v->qr_addr : "?");
     l_start(&b);
-    l_add(&b, "KEY ");
     l_add(&b, v->qr_code && v->qr_code[0] ? v->qr_code : "?");
-    /* the inner width in cells: the longest line, or the code; even, so the middle is a cell's edge */
+    /* the inner width in cells: the longest line; even, so the middle is a cell's edge */
     uint32_t wide = sizeof title - 1u;
     wide = a.n > wide ? a.n : wide;
-    wide = (side + TEXT_CELL_W - 1u) / TEXT_CELL_W > wide ? (side + TEXT_CELL_W - 1u) / TEXT_CELL_W : wide;
     wide = (wide + 1u) & ~1u;
-    const uint32_t lines = 3u + (side ? side / TEXT_CELL_H + 1u : 0u); /* the title, [the code, a free row], address, key */
-    const uint32_t margin = cols * 4u / 100u;                         /* from the right edge, as the game's hints */
-    const uint32_t row1 = rows * 9u / 10u;                            /* the panel's last row ends here */
-    if (cols < wide + 4u + margin || row1 < lines + 2u)
+    const uint32_t margin = cols * 4u / 100u; /* from the right edge, as the game's hints */
+    const uint32_t row1 = rows * 9u / 10u;    /* the card's last row ends here */
+    if (cols < wide + 4u + margin || row1 < 5u)
         return;
-    const uint32_t col1 = cols - margin, col0 = col1 - wide - 4u, row0 = row1 - lines - 2u; /* two free cells, a free row */
-    tg_box(d, (int32_t)(col0 * TEXT_CELL_W), (int32_t)(row0 * TEXT_CELL_H), (int32_t)(col1 * TEXT_CELL_W), (int32_t)(row1 * TEXT_CELL_H),
-           RGBA(34, 10, 72, 230), RGBA(14, 6, 30, 230), 18, 0, RGBA(MARK_R, MARK_G, MARK_B, 255), 2);
+    const uint32_t col1 = cols - margin, col0 = col1 - wide - 4u, row0 = row1 - 5u; /* a free row above and below */
+    tg_box(d, (int32_t)(col0 * TEXT_CELL_W), (int32_t)(row0 * TEXT_CELL_H), (int32_t)(col1 * TEXT_CELL_W),
+           (int32_t)(row1 * TEXT_CELL_H), CARD_BACK0, CARD_BACK1, 18, 0, 0, 0);
     const uint32_t mid = (col0 + col1) / 2u;
-    uint32_t row = row0 + 1u;
-    tg_put(d, mid - (sizeof title - 1u) / 2u, row, title, PAL_MARK, 0);
-    row++;
-    if (side) {
-        const uint32_t x0 = (mid * TEXT_CELL_W - side / 2u) & ~1u, y0 = row * TEXT_CELL_H;
-        tg_picture(d, x0, y0, x0 + side, y0 + side, PAL_QR);
-        row += side / TEXT_CELL_H + 1u;
-    }
-    tg_put(d, mid - a.n / 2u, row, a.s, PAL_AMBER, 0);
-    tg_put(d, mid - b.n / 2u, row + 1u, b.s, PAL_VALUE, 0);
+    tg_put(d, mid - (sizeof title - 1u) / 2u, row0 + 1u, title, PAL_VALUE, 0);
+    tg_put(d, mid - a.n / 2u, row0 + 2u, a.s, PAL_VALUE, 0);
+    const uint32_t x = tg_put(d, mid - (4u + b.n) / 2u, row0 + 3u, "KEY ", PAL_LABEL, 0);
+    tg_put(d, x, row0 + 3u, b.s, PAL_VALUE, 0);
 }
 
 /* top left: the place of NG's mark over the game's VI. Only for a 16:9 frame up to 3840 wide (the PS5's outputs): the
@@ -427,8 +452,10 @@ int ti_compose(struct text_draft *d, const struct text_view *v)
     const int others = v->level || (v->banner && v->banner_alpha) || v->intro || v->qr;
     if (v->level)
         rates(d, v);
-    if (v->qr && !v->intro) /* the picture's place is the intro's while the intro is up */
-        qr_panel(d, v);
+    if (v->qr == 2 && !v->intro) /* the picture's place is the intro's while the intro is up */
+        qr_card(d);
+    else if (v->qr && !v->intro)
+        qr_text_card(d, v);
     if (v->banner && v->banner_alpha)
         banner(d, v);
     if (v->intro)

@@ -126,15 +126,16 @@ of these passes its PC tests (`make all`); none of them has been seen working on
 - **Settings page for a phone or a PC** (`web`, on by default; `loader/web.c`): the loader serves every setting of
   this build as one web page at `http://<the console's address>:8111/` (`web_port`), for a browser on the same
   network. A change there is a line of `settings.txt`, as a row of the game's menu makes it, and shows in the menu's
-  row. **Phone Settings (QR Code)** in the FGNG tab (`web_qr`) puts the page's address on the screen as a small QR
-  code in the bottom right corner, with the address and the page's key under it, while the game's menu is open (never
-  over the game); the
-  row goes back to Off once a phone opened the page, when the menu is left, or after 90 s. On
-  10-bit (HDR) frames only the text shows. Reading the settings needs no code; changing them, `status.txt` and
-  `report.zip` (the page has a download for the tester's report) need the page's 6-digit code, which the QR code's
-  address carries (`web-key.txt`; remove the file for a new code). The address with the code is also in `web.txt`.
-  The page takes no memory from the game and runs no thread: the loader serves it from its own waits. Not yet run on
-  a console.
+  row. **Phone Settings (QR Code)** in the FGNG tab (`web_qr`) shows a small card in the bottom right corner while the
+  game's Settings menu is open (never over the game): "Settings on your phone", the page's address as a QR code, and
+  the address and the page's key under it. The row goes back to Off 2 s after the Settings menu was left. On 10-bit
+  (HDR) frames only the text shows. Reading the settings needs no key; changing them, `status.txt` and
+  `report.zip` (the page has a download for the tester's report) need the page's 6-digit key, which the QR code's
+  address carries (`web-key.txt`; remove the file for a new key). The address with the key is also in `web.txt`.
+  The page takes no memory from the game and runs no thread: the loader serves it from its own waits. Run on a Pro
+  (2026-12-10): the page, the QR code scanned with a phone, changes from the phone, the card in the Settings menu;
+  not yet seen: the 10-bit (HDR) text card. The card's letters are Ubuntu Sans: its licence is inside the loader,
+  which puts it beside the settings as `card_glyphs.LICENCE.txt`.
 - **Timeline** (ps5-mvfg's, `loader/timeline.c`): one line a minute of the game, kept in the loader's memory (ten
   hours at most) and written only into the report, as `timeline.txt`, so "it got worse after N minutes" shows there.
   Each line covers the minute before it: `min` (minutes since the game's first line), `real` and `gen` (frames of
@@ -311,6 +312,7 @@ the game gives the core's memory back, and the loader waits for the next start.
 | `tools/ngsc`, `tools/build_shaders.sh` | every `.comp` to SPIR-V to PS5 GPU code (`make shaders`) |
 | `tools/lsfg_import.py` | `lsfg.ngp` from your own `Lossless.dll` (`docs/LSFG.md`); never run by the build on a real DLL |
 | `tools/gen_font.py` | the text layer's font, drawn at build time |
+| `tools/gen_card.py` | `assets/card_glyphs.bin`: the settings card's letters, from Ubuntu Sans (`make gen-card`; needs Pillow and the font). Kept in the tree, so a build needs neither |
 
 ## Two builds
 
@@ -359,7 +361,10 @@ make all             # everything
   (Ultrawide 21:9 and 32:9), OverkillLabs3 (No Dark Edges).
 - AMD FidelityFX SDK (MIT): FSR 3.1, through ps5-mvfg's shaders.
 - Lossless Scaling: LSFG runs only from a file each user makes from their own bought copy; nothing of it is here.
+- Ubuntu Sans (Canonical, Ubuntu Font Licence 1.0): the letters of the settings card, as glyph pictures in
+  `assets/card_glyphs.bin` (a Modified Version under that licence: `assets/card_glyphs.LICENCE.txt`).
 
 ## Licence
 
-GPL-3.0-or-later, see `LICENSE`.
+GPL-3.0-or-later, see `LICENSE`; `assets/card_glyphs.bin` (inside the core, so inside the loader) is under the Ubuntu
+Font Licence 1.0, see `assets/card_glyphs.LICENCE.txt`.

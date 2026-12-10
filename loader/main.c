@@ -220,8 +220,8 @@ static void web_idle(unsigned ms)
 
 static struct ng_web_qr_watch qr_watch; /* the setting web_qr's own end (loader/web.c ng_web_qr_watch) */
 
-/* Each tick while the core stays: the page's address for the screen (loader/inject.c sends it), and the setting web_qr
- * back to 0 by itself (loader/web.h ng_web_qr_watch: a scan, the menu left, 90 s, no address) */
+/* Each tick while the core stays: the page's address for the screen (loader/inject.c sends it, and the Settings menu's
+ * word with it), and the setting web_qr back to 0 by itself (loader/web.h ng_web_qr_watch: the menu left, no address) */
 static void web_tick(struct ng_cfg *cfg)
 {
     web_follow(cfg);
@@ -230,8 +230,8 @@ static void web_tick(struct ng_cfg *cfg)
     if (on && !qr_watch.since && !ng_webqr_block.magic)
         ng_note(NG_NOTE_ALWAYS, NG_SW(cfg, web) ? "no QR code: the settings page has no address yet (is the console on a network?)."
                                                 : "no QR code: the web settings page is off (the setting web is 0).");
-    /* frames: the core's count, read back by loader/inject.c each tick */
-    const enum ng_web_qr_end why = ng_web_qr_watch(&qr_watch, on, web_now(), ng_webqr_block.frames, ng_web_opens(),
+    /* frames: the core's count, read back by loader/inject.c each tick; menu: the game's Settings menu, by its row pool */
+    const enum ng_web_qr_end why = ng_web_qr_watch(&qr_watch, on, web_now(), ng_webqr_block.frames, ng_webqr_block.menu,
                                                    ng_webqr_block.magic != 0);
     if (why == NG_WEB_QR_KEEP)
         return;
@@ -590,12 +590,17 @@ static int write_status(const char *state, int code)
     }
     if (n > 0 && (size_t)n < sizeof text - 320) /* the settings page (loader/web.c): neither its address nor its code */
         n += ng_web_status(text + n, sizeof text - (size_t)n);
-    if (n > 0 && (size_t)n < sizeof text - 320) /* the QR code's panel: shown only while the game's menu is open */
+    if (n > 0 && (size_t)n < sizeof text - 320) /* the settings card: shown only while the game's Settings menu is open */
         n += snprintf(text + n, sizeof text - (size_t)n,
-                      "web_qr_panel=laid out on %u frames (only while the game's menu is open); web_qr put back to 0 by "
-                      "the loader %u times after a scan, %u after the menu was left, %u after %d s, %u without an address\n",
-                      ng_webqr_block.frames, qr_watch.ends[NG_WEB_QR_SCANNED], qr_watch.ends[NG_WEB_QR_LEFT],
-                      qr_watch.ends[NG_WEB_QR_TIME], NG_WEB_QR_MS / 1000, qr_watch.ends[NG_WEB_QR_NO_ADDR]);
+                      "web_qr_panel=laid out on %u frames in this game (only while the game's Settings menu is open; the "
+                      "menu %s); web_qr put back to 0 by the loader %u times after the menu was left, %u without an "
+                      "address\n",
+                      ng_webqr_block.frames,
+                      !qr_watch.since                               ? "not looked at: web_qr is 0"
+                      : ng_webqr_block.menu == NG_WEBQR_MENU_OPEN   ? "open at the last look"
+                      : ng_webqr_block.menu == NG_WEBQR_MENU_CLOSED ? "closed at the last look"
+                                                                    : "not known: no world drawn counts as the menu",
+                      qr_watch.ends[NG_WEB_QR_LEFT], qr_watch.ends[NG_WEB_QR_NO_ADDR]);
     if (n < 0 || (size_t)n >= sizeof text)
         return -1;
     return write_file(NG_STATUS, text, (size_t)n);
@@ -914,6 +919,9 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     memset(&r, 0, sizeof r);
     flips0 = shown0 = 0, calls = captures = 0, game_fps = shown_fps = 0, waiting_shown = 0, went_in = 0;
     left_why[0] = 0, closefix_said[0] = 0, left_go = NG_LIFE_GO;
+    /* the settings card's count and ends are this game's (status.txt is per game); the address block itself stays */
+    ng_webqr_block.frames = 0, ng_webqr_block.menu = NG_WEBQR_MENU_UNKNOWN;
+    memset(&qr_watch, 0, sizeof qr_watch);
     ng_ui_reset(); /* the UI layer's search (loader/uiscan.c) starts afresh with each game: r.ui is cleared above */
     boot.abi = NG_ABI_VERSION;
     boot.firmware = kernel_get_fw_version() >> 16; /* 0x13000000 -> 0x1300 */
@@ -1243,9 +1251,27 @@ static void wait_left(pid_t pid, long long start)
 
 /* The loader stays: it is sent once, and each start of the game gets NG, until the stop file is made or a newer
  * loader replaces it. A start that went wrong is followed by one start left alone (loader/life.c), then NG again. */
+/* the settings card's letters are glyphs of Ubuntu Sans (assets/card_glyphs.bin, inside the core): their notice and
+ * licence travel inside this file and are put beside the settings, where a player can read them (Ubuntu Font Licence
+ * 1.0, condition 1) */
+extern const unsigned char ng_card_licence[];
+extern const unsigned ng_card_licence_len;
+static void card_licence(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) == 0 && (unsigned long long)st.st_size == ng_card_licence_len)
+        return;
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return;
+    fwrite(ng_card_licence, 1, ng_card_licence_len, f);
+    fclose(f);
+}
+
 int main(void)
 {
     mkdir(NG_DIR, 0777);
+    card_licence(NG_DIR "/card_glyphs.LICENCE.txt");
     ng_bb_init(NG_DIR); /* the log that survives a console crash (loader/blackbox.h) */
     ng_bb("loader start: version " NG_VERSION ", " NG_FLAVOUR " build, pid %d", (int)getpid());
     ng_inject_set_name(NG_PROC_NAME); /* listed (and endable) in a payload manager; how a newer loader finds this one */

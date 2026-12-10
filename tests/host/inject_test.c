@@ -416,7 +416,7 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                 w = body + count;
                 continue;
             }
-            if ((code & 0x1fffff) == 0xb0000 || (code & 0x1fffff) == 0xb2000) { /* the text layer (inject_text.h) */
+            if ((code & 0x1fffff) == 0xb0000 || (code & 0x1fffff) == 0xb3000) { /* the text layer (inject_text.h) */
                 const int rc = text_gpu(code, user, groups, threads);
                 if (rc < 0)
                     return rc;

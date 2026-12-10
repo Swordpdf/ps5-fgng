@@ -3,7 +3,8 @@
  * (core/textinfo.c), the intro's sunset look: its place, and the picture (argv[1], tools/gen_sunset.py's) read as
  * shaders/text/text.comp reads it. The counter's place against the game's HUD boxes (shaders/common/ng_hud.glsl's, and
  * the minimap's and the compass's as shaders/post/sharpen.comp, argv[2], has them) at 1080p, 1440p and 4K, and
- * core/textinfo.c's (argv[3]) status bars' bottom against hud_box's.
+ * core/textinfo.c's (argv[3]) status bars' bottom against hud_box's. The settings card: its place, and its text made
+ * from the glyph file (argv[4], tools/gen_card.py's).
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include <stdbool.h>
@@ -790,8 +791,15 @@ static void qr_tests(void)
         memset(qr_pic, 0xa5, sizeof qr_pic);
         const uint32_t n = (side + 8u) * 4u, bytes = tq_picture(bits, side, qr_pic, sizeof qr_pic);
         EXPECT(bytes == 16u + 1024u + n * n && bytes <= TEXT_PICTURE_BYTES && bytes % 4u == 0);
-        EXPECT(qr_pic[0] == TEXT_PICTURE_MAGIC && qr_pic[1] == (n | n << 16) && qr_pic[2] == 4 && qr_pic[3] == 0);
+        EXPECT(qr_pic[0] == TEXT_PICTURE_MAGIC && qr_pic[1] == (n | n << 16) &&
+               qr_pic[2] == TEXT_CARD_PAL + TEXT_CARD_INKS * TEXT_CARD_LEVELS && qr_pic[3] == 0);
         EXPECT(qr_pic[4] == 0 && qr_pic[5] == 0 && qr_pic[4 + TEXT_QR_LIGHT] == 0xffffffffu && qr_pic[4 + TEXT_QR_DARK] == 0xff000000u);
+        /* the card's colours after them (multiplied by their alpha), each ink in 32 steps; nothing after the last */
+        EXPECT(qr_pic[4 + TEXT_CARD_PAL + TEXT_CARD_LEVELS - 1u] == 0xfff2eae8u && /* the title, full */
+               qr_pic[4 + TEXT_CARD_PAL + TEXT_CARD_INK_ADDR * TEXT_CARD_LEVELS + TEXT_CARD_LEVELS - 1u] == 0xffffffffu &&
+               qr_pic[4 + TEXT_CARD_PAL + TEXT_CARD_INK_LABEL * TEXT_CARD_LEVELS + TEXT_CARD_LEVELS - 1u] == 0xffb29c96u &&
+               qr_pic[4 + TEXT_CARD_PAL + TEXT_CARD_INK_KEY * TEXT_CARD_LEVELS + 15u] == 0x80808080u && /* half */
+               qr_pic[4 + TEXT_CARD_PAL + TEXT_CARD_INKS * TEXT_CARD_LEVELS] == 0 && qr_pic[4 + 255] == 0);
         EXPECT(qr_pic[bytes / 4] == 0xa5a5a5a5u); /* nothing past its end */
         uint32_t bad = 0, dark = 0;
         for (uint32_t y = 0; y < n; y++)
@@ -810,35 +818,70 @@ static void qr_tests(void)
     EXPECT(tq_picture(none, 0, qr_pic, sizeof qr_pic) == 0 && tq_picture(none, 22, qr_pic, sizeof qr_pic) == 0 &&
            tq_picture(none, 37, qr_pic, sizeof qr_pic) == 0);
 
-    /* the panel: small, in the bottom right corner (clear of a row's description above and of the game's button hints
-     * under it), the code a square of whole cells under the title, the address and the key under it, all centred */
+    /* the card: small, in the bottom right corner (clear of a row's description above and of the game's button hints
+     * under it), no line around it; the title's picture, the code, the lines' picture, top to bottom, all centred */
     struct text_view v;
-    static const uint32_t sizes[3][3] = { { 3840, 2160, 12 }, { 2560, 1440, 8 }, { 1920, 1080, 12 } }; /* and the code's rows */
+    static const uint32_t sizes[3][2] = { { 3840, 2160 }, { 2560, 1440 }, { 1920, 1080 } };
     for (uint32_t i = 0; i < 3; i++) {
         tg_frame(&d, sizes[i][0], sizes[i][1]);
         view_base(&v);
         v.level = 0, v.qr = 2, v.qr_addr = "192.168.1.100:8111", v.qr_code = "482913";
         EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && d.grid.head.pic_pal == PAL_QR);
         const struct text_box_words *b = &d.grid.head.box[0];
+        EXPECT(b->border_w == 0 && (b->radius & 0xffffu) >= 8u && (b->c0 >> 24) >= 200u && (b->c1 >> 24) >= 200u);
+        const struct text_part_words *tp = &d.grid.head.part[0], *lp = &d.grid.head.part[1];
+        EXPECT(tp->at == (TEXT_CARD_AT | PAL_QR << 24) && tp->size == (TEXT_CARD_W | TEXT_CARD_TITLE_H << 16));
+        EXPECT(lp->at == (TEXT_CARD_LINES_AT | PAL_QR << 24) && lp->size == (TEXT_CARD_W | TEXT_CARD_LINES_H << 16));
         const uint32_t bx0 = b->a & 0xffffu, by0 = b->a >> 16, bx1 = b->z & 0xffffu, by1 = b->z >> 16;
         const uint32_t px0 = d.grid.head.pic_a & 0xffffu, py0 = d.grid.head.pic_a >> 16, px1 = d.grid.head.pic_z & 0xffffu,
                        py1 = d.grid.head.pic_z >> 16;
-        EXPECT(px1 - px0 == py1 - py0 && px1 - px0 == sizes[i][2] * TEXT_CELL_H && (px0 & 1u) == 0 && py0 % TEXT_CELL_H == 0);
-        /* 18 % of the frame's height, about: smaller than a fifth, larger than a sixth */
-        EXPECT((px1 - px0) * 5u < d.layout_h && (px1 - px0) * 6u > d.layout_h);
-        /* the corner: its right side at 96 %, its foot at 90 % of the frame (the hints start near 94 %); its top below
-         * a row's description (36 %), its left side right of 3/4 at 4K, of the middle at 1440p (the text is larger there) */
+        const uint32_t tx0 = tp->a & 0xffffu, ty0 = tp->a >> 16, tx1 = tp->z & 0xffffu, ty1 = tp->z >> 16;
+        const uint32_t lx0 = lp->a & 0xffffu, ly0 = lp->a >> 16, lx1 = lp->z & 0xffffu, ly1 = lp->z >> 16;
+        /* at 4K and 1080p (both laid out at 4K): its place, a picture's texel a layout texel */
+        if (d.layout_h == 2160)
+            EXPECT(bx0 == 3236 && by0 == 1330 && bx1 == 3700 && by1 == 1920 && tx0 == 3260 && ty0 == 1350 && tx1 == 3676 &&
+                   ty1 == 1398 && px0 == 3276 && py0 == 1410 && px1 == 3660 && py1 == 1794 && lx0 == 3260 && ly0 == 1806 &&
+                   lx1 == 3676 && ly1 == 1902);
+        /* even, so a 1080p frame starts and ends each on a texel's edge */
+        EXPECT(((bx0 | by0 | bx1 | by1 | px0 | py0 | px1 | py1 | tx0 | ty0 | tx1 | ty1 | lx0 | ly0 | lx1 | ly1) & 1u) == 0);
+        /* the parts keep their pictures' shape (to a texel); the code a square, 18 % of the frame's height, about */
+        EXPECT((tx1 - tx0) * TEXT_CARD_TITLE_H + TEXT_CARD_W >= (ty1 - ty0) * TEXT_CARD_W &&
+               (tx1 - tx0) * TEXT_CARD_TITLE_H <= (ty1 - ty0) * TEXT_CARD_W + TEXT_CARD_W);
+        EXPECT((lx1 - lx0) * TEXT_CARD_LINES_H + TEXT_CARD_W >= (ly1 - ly0) * TEXT_CARD_W &&
+               (lx1 - lx0) * TEXT_CARD_LINES_H <= (ly1 - ly0) * TEXT_CARD_W + TEXT_CARD_W);
+        EXPECT(px1 - px0 == py1 - py0 && (px1 - px0) * 5u < d.layout_h && (px1 - px0) * 6u > d.layout_h);
+        /* the corner: its right side at 96 %, its foot at 89 % of the frame (the hints start near 94 %); its top below a
+         * row's description (36 %), its left side right of 3/4 */
         EXPECT(bx1 <= d.layout_w * 97u / 100u && bx1 >= d.layout_w * 95u / 100u && by1 <= d.layout_h * 9u / 10u &&
-               by1 + TEXT_CELL_H > d.layout_h * 9u / 10u);
-        EXPECT(by0 >= d.layout_h * 36u / 100u && bx0 >= d.layout_w * (sizes[i][1] == 1440 ? 50u : 75u) / 100u);
-        EXPECT(px0 >= bx0 + 20u && px1 + 20u <= bx1 && py0 >= by0 + 2u * TEXT_CELL_H && py1 + 3u * TEXT_CELL_H < by1);
-        EXPECT((px0 + px1) / 2u + 10u >= (bx0 + bx1) / 2u && (px0 + px1) / 2u <= (bx0 + bx1) / 2u + 10u);
-        const uint32_t title = find_row("SETTINGS ON YOUR PHONE"), addr = find_row("192.168.1.100:8111"), key = find_row("KEY 482913");
-        EXPECT(title * TEXT_CELL_H == by0 + TEXT_CELL_H && (title + 1u) * TEXT_CELL_H == py0);
-        EXPECT(addr * TEXT_CELL_H == py1 + TEXT_CELL_H && key == addr + 1u && (key + 2u) * TEXT_CELL_H == by1);
-        EXPECT(colour_of(title, "SETTINGS") == PAL_MARK && colour_of(addr, "192.168.1.100:8111") == PAL_AMBER &&
-               colour_of(key, "KEY 482913") == PAL_VALUE && find_row("FGNG") == TEXT_ROWS && find_row("SCAN") == TEXT_ROWS);
-        /* its three lines, each inside the panel and centred on it; no text on the code's rows */
+               by1 >= d.layout_h * 85u / 100u);
+        EXPECT(by0 >= d.layout_h * 36u / 100u && bx0 >= d.layout_w * 75u / 100u);
+        /* inside it with room, in order: the title, the code, the lines; the code and the parts centred on it */
+        EXPECT(tx0 > bx0 && tx1 < bx1 && px0 > bx0 && px1 < bx1 && lx0 == tx0 && lx1 == tx1);
+        EXPECT(ty0 > by0 && ty1 < py0 && py1 < ly0 && ly1 < by1);
+        EXPECT(tx0 + tx1 == bx0 + bx1 && px0 + px1 + 4u >= bx0 + bx1 && px0 + px1 <= bx0 + bx1 + 4u);
+        /* nothing in the grid's cells */
+        uint32_t lines = 0;
+        for (uint32_t r = 0; r < TEXT_ROWS; r++)
+            lines += row_text(r)[0] != 0;
+        EXPECT(lines == 0);
+    }
+    /* the text card (10-bit frames, which have no picture pass; or a card that could not be made): the three lines in
+     * the grid, centred on a card with no line around it, in the same corner */
+    for (uint32_t i = 0; i < 3; i++) {
+        tg_frame(&d, sizes[i][0], sizes[i][1]);
+        view_base(&v);
+        v.level = 0, v.qr = 1, v.qr_addr = "10.0.0.2:8111", v.qr_code = "000000";
+        EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && d.grid.head.pic_z == 0 && d.grid.head.part[0].z == 0 &&
+               d.grid.head.part[1].z == 0 && d.grid.head.box[0].border_w == 0);
+        const struct text_box_words *b = &d.grid.head.box[0];
+        const uint32_t bx0 = b->a & 0xffffu, by0 = b->a >> 16, bx1 = b->z & 0xffffu, by1 = b->z >> 16;
+        const uint32_t t1 = find_row("SETTINGS ON YOUR PHONE");
+        EXPECT(t1 < TEXT_ROWS && row_has(t1 + 1, "10.0.0.2:8111") && row_has(t1 + 2, "KEY 000000") &&
+               t1 * TEXT_CELL_H == by0 + TEXT_CELL_H && (t1 + 4u) * TEXT_CELL_H == by1);
+        EXPECT(colour_of(t1, "SETTINGS") == PAL_VALUE && colour_of(t1 + 1, "10.0.0.2") == PAL_VALUE &&
+               colour_of(t1 + 2, "KEY") == PAL_LABEL && colour_of(t1 + 2, "000000") == PAL_VALUE);
+        EXPECT(bx1 <= d.layout_w * 97u / 100u && bx1 >= d.layout_w * 95u / 100u && by1 <= d.layout_h * 9u / 10u &&
+               by1 + TEXT_CELL_H > d.layout_h * 9u / 10u && by0 >= d.layout_h * 36u / 100u);
         uint32_t lines = 0;
         for (uint32_t r = 0; r < TEXT_ROWS; r++) {
             const char *t = row_text(r);
@@ -848,46 +891,159 @@ static void qr_tests(void)
             if (first == last)
                 continue;
             lines++;
-            EXPECT((r == title || r == addr || r == key) && first * TEXT_CELL_W >= bx0 + TEXT_CELL_W && last * TEXT_CELL_W + TEXT_CELL_W <= bx1);
+            EXPECT(r >= t1 && r <= t1 + 2u && first * TEXT_CELL_W >= bx0 + TEXT_CELL_W && last * TEXT_CELL_W + TEXT_CELL_W <= bx1);
             const uint32_t l = first * TEXT_CELL_W, rr = last * TEXT_CELL_W;
             EXPECT((l + rr) / 2u + TEXT_CELL_W >= (bx0 + bx1) / 2u && (l + rr) / 2u <= (bx0 + bx1) / 2u + TEXT_CELL_W);
         }
         EXPECT(lines == 3);
     }
-    /* the longest address: the panel grows to it, still inside the frame */
+    /* the longest address: inside the frame */
     tg_frame(&d, 2560, 1440);
     view_base(&v);
-    v.level = 0, v.qr = 2, v.qr_addr = "255.255.255.255:65535", v.qr_code = "999999";
+    v.level = 0, v.qr = 1, v.qr_addr = "255.255.255.255:65535", v.qr_code = "999999";
     EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && find_row("255.255.255.255:65535") < TEXT_ROWS &&
            (d.grid.head.box[0].z & 0xffffu) <= d.layout_w);
-    /* the text alone: no picture box (10-bit frames; or the code is not in its place yet): the three lines */
+    /* 10-bit: the same */
     tg_frame(&d, 3840, 2160);
     view_base(&v);
-    v.level = 0, v.qr = 1, v.qr_addr = "10.0.0.2:8111", v.qr_code = "000000";
-    EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && d.grid.head.pic_z == 0);
-    const uint32_t t1 = find_row("SETTINGS ON YOUR PHONE");
-    EXPECT(t1 < TEXT_ROWS && row_has(t1 + 1, "10.0.0.2:8111") && row_has(t1 + 2, "KEY 000000") && find_row("SCAN") == TEXT_ROWS &&
-           (t1 + 4u) * TEXT_CELL_H == (d.grid.head.box[0].z >> 16));
-    v.hdr = 1;
+    v.level = 0, v.qr = 1, v.qr_addr = "10.0.0.2:8111", v.qr_code = "000000", v.hdr = 1;
     EXPECT(ti_compose(&d, &v) == 1 && find_row("KEY 000000") < TEXT_ROWS && d.grid.head.pic_z == 0);
-    /* no address from the loader: status.txt is named, nothing is read through a null pointer */
+    /* no address from the loader: a question mark, nothing is read through a null pointer */
     v.hdr = 0, v.qr_addr = 0, v.qr_code = 0;
-    EXPECT(ti_compose(&d, &v) == 1 && find_row("SEE STATUS.TXT") < TEXT_ROWS && find_row("KEY ?") < TEXT_ROWS);
-    /* with the counter: both (the counter under the status bars, with no backing: the panel's is the one box); under
-     * the intro: not the panel (the picture's place is the intro's) */
+    EXPECT(ti_compose(&d, &v) == 1 && find_row("KEY ?") < TEXT_ROWS && find_row("KEY ?") > 0 &&
+           !strcmp(row_text(find_row("KEY ?") - 1u) + strspn(row_text(find_row("KEY ?") - 1u), " "), "?"));
+    /* with the counter: both (the counter under the status bars, with no backing: the card's is the one box); under
+     * the intro: not the card (the picture's place is the intro's) */
     view_base(&v);
     v.qr = 2, v.qr_addr = "10.0.0.2:8111", v.qr_code = "000000";
-    EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && d.grid.head.pic_z != 0 && row_has(7, "R 30"));
+    EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && d.grid.head.pic_z != 0 && d.grid.head.part[0].z != 0 &&
+           row_has(7, "R 30"));
     v.level = 0, v.intro = 1, v.intro_alpha = 255, v.intro_style = 0;
-    EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 0 && d.grid.head.pic_z == 0 && d.grid.head.logo_z != 0 &&
-           find_row("FGNG SETTINGS") == TEXT_ROWS);
-    /* the mark alone stays "alone" only without the panel */
+    EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 0 && d.grid.head.pic_z == 0 && d.grid.head.part[0].z == 0 &&
+           d.grid.head.part[1].z == 0 && d.grid.head.logo_z != 0 && find_row("SETTINGS") == TEXT_ROWS);
+    v.qr = 1;
+    EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 0 && find_row("SETTINGS") == TEXT_ROWS);
+    /* the mark alone stays "alone" only without the card */
     view_base(&v);
     v.level = 0, v.mark = 1;
     EXPECT(ti_compose(&d, &v) == 1 && (d.grid.head.mark_pal & TEXT_MARK_ALONE));
     v.qr = 2, v.qr_addr = "10.0.0.2:8111", v.qr_code = "000000";
     EXPECT(ti_compose(&d, &v) == 1 && !(d.grid.head.mark_pal & TEXT_MARK_ALONE) && d.grid.head.pic_z != 0);
+    /* a part's words as the pass reads them; a part refused when it does not fit its words or the frame */
     tg_frame(&d, 3840, 2160);
+    tg_clear(&d);
+    tg_part(&d, 1, 100, 200, 516, 296, TEXT_CARD_LINES_AT, TEXT_CARD_W, TEXT_CARD_LINES_H, PAL_QR);
+    EXPECT(d.grid.head.part[1].a == (100u | 200u << 16) && d.grid.head.part[1].z == (516u | 296u << 16) &&
+           d.grid.head.part[1].at == (TEXT_CARD_LINES_AT | PAL_QR << 24) && d.grid.head.part[0].z == 0 && d.x1 == 516);
+    tg_clear(&d);
+    tg_part(&d, 2, 100, 200, 516, 296, TEXT_CARD_AT, TEXT_CARD_W, TEXT_CARD_TITLE_H, PAL_QR);
+    tg_part(&d, 0, 100, 200, 100, 296, TEXT_CARD_AT, TEXT_CARD_W, TEXT_CARD_TITLE_H, PAL_QR);
+    tg_part(&d, 0, 100, 200, 3841, 296, TEXT_CARD_AT, TEXT_CARD_W, TEXT_CARD_TITLE_H, PAL_QR);
+    tg_part(&d, 0, 100, 200, 516, 296, TEXT_CARD_AT + 2u, TEXT_CARD_W, TEXT_CARD_TITLE_H, PAL_QR);
+    tg_part(&d, 0, 100, 200, 516, 296, 1u << 24, TEXT_CARD_W, TEXT_CARD_TITLE_H, PAL_QR);
+    tg_part(&d, 0, 100, 200, 516, 296, TEXT_CARD_AT, 0, TEXT_CARD_TITLE_H, PAL_QR);
+    EXPECT(d.grid.head.part[0].z == 0 && d.grid.head.part[1].z == 0 && d.x1 == 0);
+    tg_frame(&d, 3840, 2160);
+}
+
+/* the settings card's text (core/textgrid.c tq_card) from the glyph file (argv[4], tools/gen_card.py's): its bytes as
+ * the pass reads a part (an index a texel, TEXT_CARD_W a row) */
+static uint32_t card_pic[TEXT_PICTURE_BYTES / 4];
+static uint8_t card_glyphs[65536] __attribute__((aligned(16)));
+
+static uint32_t card_texel(uint32_t at, uint32_t x, uint32_t y)
+{
+    const uint32_t i = at + y * TEXT_CARD_W + x;
+    return card_pic[i / 4u] >> ((i & 3u) * 8u) & 255u;
+}
+
+/* texels of ink `ink` (any: ~0u) in a part of h rows, and their box x0 y0 x1 y1 */
+static uint32_t card_ink_box(uint32_t at, uint32_t h, uint32_t ink, uint32_t box[4])
+{
+    uint32_t n = 0;
+    box[0] = box[1] = ~0u, box[2] = box[3] = 0;
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < TEXT_CARD_W; x++) {
+            const uint32_t c = card_texel(at, x, y);
+            if (!c || (ink != ~0u && (c - TEXT_CARD_PAL) / TEXT_CARD_LEVELS != ink))
+                continue;
+            n++;
+            box[0] = x < box[0] ? x : box[0], box[1] = y < box[1] ? y : box[1];
+            box[2] = x + 1u > box[2] ? x + 1u : box[2], box[3] = y + 1u > box[3] ? y + 1u : box[3];
+        }
+    return n;
+}
+
+static void card_tests(const char *path)
+{
+    uint8_t *const g = card_glyphs;
+    FILE *f = fopen(path, "rb");
+    const uint32_t bytes = f ? (uint32_t)fread(g, 1, sizeof card_glyphs, f) : 0;
+    if (f)
+        fclose(f);
+    EXPECT(bytes > 4096u && bytes < sizeof card_glyphs && tq_card_ok(g, bytes));
+    /* not as the core reads it: refused, and tq_card writes nothing */
+    uint32_t *const h = (uint32_t *)(void *)g;
+    EXPECT(!tq_card_ok(g, bytes - 4u) && !tq_card_ok(g + 4, bytes - 4u) && !tq_card_ok(0, bytes) && !tq_card_ok(g, 16));
+    uint32_t keep = h[0];
+    h[0] ^= 1u;
+    EXPECT(!tq_card_ok(g, bytes));
+    h[0] = keep, keep = h[3];
+    h[3] = (TEXT_CARD_W + 4u) | TEXT_CARD_TITLE_H << 16;
+    EXPECT(!tq_card_ok(g, bytes));
+    h[3] = keep, keep = h[1];
+    h[1] = 1000u;
+    EXPECT(!tq_card_ok(g, bytes));
+    h[1] = keep;
+    EXPECT(tq_card_ok(g, bytes));
+    memset(card_pic, 0x5a, sizeof card_pic);
+    h[0] ^= 1u;
+    EXPECT(tq_card(g, bytes, "192.168.1.100:8111", "482913", card_pic, sizeof card_pic) == 0 && card_pic[TEXT_CARD_AT / 4u] == 0x5a5a5a5au);
+    h[0] ^= 1u;
+    EXPECT(tq_card(g, bytes, "10.0.0.2:8111a", "482913", card_pic, sizeof card_pic) == 0 && /* a character without a glyph */
+           tq_card(g, bytes, 0, "482913", card_pic, sizeof card_pic) == 0 && tq_card(g, bytes, "", "1", card_pic, sizeof card_pic) == 0 &&
+           tq_card(g, bytes, "10.0.0.2:8111", "48a913", card_pic, sizeof card_pic) == 0 &&
+           tq_card(g, bytes, "10.0.0.2:8111", "482913", card_pic, TEXT_CARD_END - 4u) == 0);
+    uint32_t untouched = 0;
+    for (uint32_t i = 0; i < TEXT_PICTURE_BYTES / 4u; i++)
+        untouched += card_pic[i] == 0x5a5a5a5au;
+    EXPECT(untouched == TEXT_PICTURE_BYTES / 4u);
+
+    memset(card_pic, 0xa5, sizeof card_pic);
+    EXPECT(tq_card(g, bytes, "192.168.1.100:8111", "482913", card_pic, sizeof card_pic) == TEXT_CARD_END);
+    /* nothing before its place (the code's) nor after it; each texel nothing or a card colour */
+    EXPECT(card_pic[TEXT_CARD_AT / 4u - 1u] == 0xa5a5a5a5u && card_pic[TEXT_CARD_END / 4u] == 0xa5a5a5a5u);
+    uint32_t bad = 0, full = 0;
+    for (uint32_t i = TEXT_CARD_AT; i < TEXT_CARD_END; i++) {
+        const uint32_t c = card_pic[i / 4u] >> ((i & 3u) * 8u) & 255u;
+        bad += c && (c < TEXT_CARD_PAL || c >= TEXT_CARD_PAL + TEXT_CARD_INKS * TEXT_CARD_LEVELS);
+        full += c && (c - TEXT_CARD_PAL) % TEXT_CARD_LEVELS == TEXT_CARD_LEVELS - 1u;
+    }
+    EXPECT(bad == 0 && full > 1500u);
+    /* the title: its ink only, centred, a texel from each edge at least */
+    uint32_t b[4], a[4], kl[4], kd[4];
+    const uint32_t tn = card_ink_box(TEXT_CARD_AT, TEXT_CARD_TITLE_H, ~0u, b);
+    EXPECT(tn > 1500u && card_ink_box(TEXT_CARD_AT, TEXT_CARD_TITLE_H, TEXT_CARD_INK_TITLE, b) == tn);
+    EXPECT(b[0] >= 8u && b[2] + 8u <= TEXT_CARD_W && b[1] >= 1u && b[3] < TEXT_CARD_TITLE_H &&
+           b[0] + b[2] + 2u >= TEXT_CARD_W && b[0] + b[2] <= TEXT_CARD_W + 2u);
+    /* the lines: the address above, centred; under it the word Key left of the key's digits, the two centred together */
+    const uint32_t ln = card_ink_box(TEXT_CARD_LINES_AT, TEXT_CARD_LINES_H, ~0u, b);
+    EXPECT(card_ink_box(TEXT_CARD_LINES_AT, TEXT_CARD_LINES_H, TEXT_CARD_INK_ADDR, a) > 800u &&
+           card_ink_box(TEXT_CARD_LINES_AT, TEXT_CARD_LINES_H, TEXT_CARD_INK_LABEL, kl) > 200u &&
+           card_ink_box(TEXT_CARD_LINES_AT, TEXT_CARD_LINES_H, TEXT_CARD_INK_KEY, kd) > 400u && ln > 1500u &&
+           card_ink_box(TEXT_CARD_LINES_AT, TEXT_CARD_LINES_H, TEXT_CARD_INK_TITLE, b) == 0);
+    EXPECT(a[3] <= kl[1] && a[3] <= kd[1] && kl[2] + 4u <= kd[0] && a[1] >= 1u && kl[3] < TEXT_CARD_LINES_H && kd[3] < TEXT_CARD_LINES_H);
+    EXPECT(a[0] + a[2] + 8u >= TEXT_CARD_W && a[0] + a[2] <= TEXT_CARD_W + 8u);
+    EXPECT(kl[0] + kd[2] + 8u >= TEXT_CARD_W && kl[0] + kd[2] <= TEXT_CARD_W + 8u);
+    /* the longest address and key: inside; no key: a question mark in the key's colour */
+    EXPECT(tq_card(g, bytes, "255.255.255.255:65535", "999999", card_pic, sizeof card_pic) == TEXT_CARD_END);
+    EXPECT(card_ink_box(TEXT_CARD_LINES_AT, TEXT_CARD_LINES_H, TEXT_CARD_INK_ADDR, a) > 800u && a[0] >= 2u && a[2] + 2u <= TEXT_CARD_W);
+    EXPECT(tq_card(g, bytes, "10.0.0.2:8111", 0, card_pic, sizeof card_pic) == TEXT_CARD_END &&
+           card_ink_box(TEXT_CARD_LINES_AT, TEXT_CARD_LINES_H, TEXT_CARD_INK_KEY, kd) > 30u && kd[2] - kd[0] < 40u &&
+           tq_card(g, bytes, "10.0.0.2:8111", "", card_pic, sizeof card_pic) == TEXT_CARD_END);
+    /* a glyph file at an address not a multiple of 4: refused */
+    memmove(g + 1, g, bytes);
+    EXPECT(!tq_card_ok(g + 1, bytes) && tq_card(g + 1, bytes, "10.0.0.2:8111", "1", card_pic, sizeof card_pic) == 0);
 }
 
 int main(int argc, char **argv)
@@ -919,6 +1075,10 @@ int main(int argc, char **argv)
     info[m] = 0;
     const char *bars_y1 = strstr(info, "#define HUD_BARS_Y1 ");
     EXPECT(bars_y1 && strtoul(bars_y1 + 20, NULL, 10) == (unsigned long)hud_box(1u, 3u, false));
+    if (argc > 4)
+        card_tests(argv[4]);
+    else
+        EXPECT(!"the settings card's glyph file (argv[4])");
     if (fails) {
         printf("text_test: %d failed\n", fails);
         return 1;

@@ -80,11 +80,12 @@ static uint64_t text_probe_pending; /* the frame the last probes' run read, unti
 static int text_probe_runs, text_probe_order_bad, text_mark_frames_drawn;
 static int text_picture_frames, text_picture_bad; /* passes with the sunset picture laid out; 8-bit passes whose picture
                                                    * binding or block was wrong */
+static const uint32_t *text_pic; /* the picture's place in NG's block, as the last 8-bit pass had it bound */
 
 static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups, const uint32_t *threads)
 {
     const struct { uint32_t ubo[4], dst[8], grid[4], font[4], seen[4], pic[4]; } *t = (void *)(uintptr_t)(0x200000000ull | user[2]);
-    const int hdr = (code & 0x1fffff) == 0xb2000;
+    const int hdr = (code & 0x1fffff) == 0xb3000;
     const uint64_t ubo = t_buffer_at(t->ubo), grid = t_buffer_at(t->grid), font = t_buffer_at(t->font), to = t_image_at(t->dst);
     const uint64_t seen = t_buffer_at(t->seen);
     /* the frame block sits in the ring at 0xb4100 + n * 0x800 of the 64 KiB-aligned GPU block; the probes' at + 0x40 */
@@ -94,7 +95,7 @@ static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
     const int probes = in_ring == 0x40;
     const uint64_t place = ubo - in_ring;
     const uint64_t base = place - 0xb4100 - ((place & 0xffff) - 0x4100);
-    if (code != base + (hdr ? 0xb2000 : 0xb0000) || font != base + 0xb8000 || (grid != base + 0xc0000 && grid != base + 0xc8000))
+    if (code != base + (hdr ? 0xb3000 : 0xb0000) || font != base + 0xb8000 || (grid != base + 0xc0000 && grid != base + 0xc8000))
         return -61;
     if (seen < place + 0x80 || seen >= place + 0x80 + 3 * 16 || (seen - place) % 16 || t->seen[2] != 16)
         return -65; /* the counts under the logo: this target's own, between the frame block and the tables */
@@ -104,6 +105,7 @@ static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
         const uint32_t *const pic = (const uint32_t *)(uintptr_t)(base + 0x1a0000);
         text_picture_bad += t_buffer_at(t->pic) != base + 0x1a0000 || t->pic[2] != TEXT_PICTURE_BYTES ||
                             pic[0] != TEXT_PICTURE_MAGIC || pic[1] != (TEXT_PICTURE_W | TEXT_PICTURE_H << 16);
+        text_pic = pic;
     }
     const int32_t *block = (const int32_t *)(uintptr_t)ubo;
     const uint32_t w = ((t->dst[2] & 0x3fff) << 2 | t->dst[1] >> 30) + 1, h = (t->dst[2] >> 14 & 0x3fff) + 1;
@@ -1013,10 +1015,39 @@ static void text_wide_session(struct session *t, const char *stub, const char *c
     text_stop(t, core);
 }
 
-/* the settings page's panel (web_qr): only while the game draws no world (a menu: the game stops calling its upscaler,
- * core/scene.c), never over it. In the world nothing is laid out and the block's count stands; TEXT_QR_IDLE frames
- * without a call put the panel up (its text, then its code as a picture); the first frame of the world again takes it
- * away. The loader ends web_qr when the count stops (loader/web.h ng_web_qr_watch; tests/host/web_test.c) */
+/* the settings card's bytes in the picture's place (core/textgrid.c tq_card, tq_picture): the code's head, and the
+ * texels of the card's text that draw anything, in the title's part and the lines' */
+static int text_card_placed(uint32_t side, uint32_t *title, uint32_t *lines)
+{
+    const uint32_t n = (side + 8u) * 4u;
+    *title = *lines = 0;
+    if (!text_pic || text_pic[0] != TEXT_PICTURE_MAGIC || text_pic[1] != (n | n << 16))
+        return 0;
+    const uint8_t *const b = (const uint8_t *)text_pic;
+    for (uint32_t i = TEXT_CARD_AT; i < TEXT_CARD_LINES_AT; i++)
+        *title += b[i] != 0;
+    for (uint32_t i = TEXT_CARD_LINES_AT; i < TEXT_CARD_END; i++)
+        *lines += b[i] != 0;
+    return 1;
+}
+
+/* the card as pictures in the grid the pass read last: the code, the title's and the lines' parts, and no cells */
+static int text_card_laid(void)
+{
+    return text_grid && text_grid[243] && text_grid[246] && text_grid[250] &&
+           text_grid[247] == (TEXT_CARD_AT | (uint32_t)PAL_QR << 24) &&
+           text_grid[251] == (TEXT_CARD_LINES_AT | (uint32_t)PAL_QR << 24) && !text_grid_has("192.168") &&
+           !text_grid_has("KEY") && !text_grid_has("SETTINGS");
+}
+
+/* the settings card (web_qr): only while the game's Settings menu is open, never over the game. The loader tells the
+ * core whether that menu is open (struct ng_webqr menu, by the game's row pool); where it cannot, the core takes a game
+ * that draws no world (it stops calling its upscaler, core/scene.c) for its menu. In the world nothing is laid out and
+ * the block's count stands; TEXT_QR_IDLE frames without a call put the card up, as pictures (the code, its text in a
+ * real typeface); the first frame of the world again takes it away. With the menu known: the card all the time it is
+ * open, world or not (the owner's Pro: the game draws its world behind its Settings menu at times), and never while it
+ * is closed. 10-bit frames: the text card in the grid. The loader ends web_qr when the menu was left
+ * (loader/web.h ng_web_qr_watch; tests/host/web_test.c) */
 static void text_qr_session(struct session *t, const char *stub, const char *core)
 {
     struct scene_run r;
@@ -1030,6 +1061,13 @@ static void text_qr_session(struct session *t, const char *stub, const char *cor
     for (uint32_t i = 0; i < NG_QR_BITS; i++)
         q->bits[i] = (uint8_t)(i * 37u + 11u); /* modules of no code: the core does not read them as one */
     t->s->cfg.intro = 0, t->s->cfg.web_qr = 1;
+    /* a release build shows the start logo whatever intro says (core/text.c reads the constant 1): its end first, in
+     * the world. The card waits for it (qr_step), so nothing of the card's comes meanwhile */
+    const struct ng_text *const qtx = (const struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
+    const double qt0 = text_now();
+    while (text_now() - qt0 < 20.0 && (qtx->intro != TI_INTRO_DONE || qtx->banner))
+        scene_step(&r, 1, 0, 1.0f, -1);
+    EXPECT(qtx->intro == TI_INTRO_DONE && qtx->banner == 0 && q->frames == 0);
     int passes = 0;
     for (int i = 0; i < 300; i++) { /* the world: a call each frame */
         text_n = 0;
@@ -1050,24 +1088,25 @@ static void text_qr_session(struct session *t, const char *stub, const char *cor
     EXPECT(passes == 0 && q->frames == 0);
     if (fails)
         printf("  qr, the world: passes %d frames %u\n", passes, q->frames);
-    /* the menu: no call */
-    int first = -1, panel = 0, picture = 0, other = 0;
+    /* the menu (not known to the loader): no call. The card at once, as pictures: the place was quiet long enough */
+    int first = -1, card = 0, other = 0;
     for (int i = 0; i < 120; i++) {
         text_n = 0;
         scene_step(&r, 0, 0, 0, -1);
         if (!text_n)
             continue;
         first = first < 0 ? i : first;
-        const int has = text_grid_has("192.168.1.100:8111") && text_grid_has("KEY 482913");
-        panel += has, other += !has;
-        picture += has && text_grid[243] != 0;
+        const int has = text_card_laid();
+        card += has, other += !has;
     }
-    EXPECT(first == (int)TEXT_QR_IDLE - 1 && panel == 120 - first && other == 0 && picture >= panel - 2 &&
-           q->frames == (uint32_t)panel);
+    uint32_t title = 0, lines = 0;
+    EXPECT(first == (int)TEXT_QR_IDLE - 1 && card == 120 - first && other == 0 && q->frames == (uint32_t)card);
+    EXPECT(text_card_placed(21, &title, &lines) && title > 2000 && lines > 2000);
     if (fails)
-        printf("  qr, the menu: first %d panel %d picture %d other %d frames %u\n", first, panel, picture, other, q->frames);
-    /* the world again: the first frame with a call has no panel, nor any after it; the count stands */
-    const uint32_t laid = q->frames;
+        printf("  qr, the menu: first %d card %d other %d frames %u; texels: title %u lines %u\n", first, card, other,
+               q->frames, title, lines);
+    /* the world again: the first frame with a call has no card, nor any after it; the count stands */
+    uint32_t laid = q->frames;
     passes = 0;
     for (int i = 0; i < 100; i++) {
         text_n = 0;
@@ -1075,16 +1114,79 @@ static void text_qr_session(struct session *t, const char *stub, const char *cor
         passes += text_n;
     }
     EXPECT(passes == 0 && q->frames == laid);
-    /* the menu again: the panel again, with its picture at once (the code is in its place); web_qr 0 there: gone at
-     * the next frame */
-    int again = 0, pictured = 0;
+    /* the menu again: the card again, at once (its pictures are in their place) */
+    int again = 0, carded = 0;
     for (int i = 0; i < 40; i++) {
         text_n = 0;
         scene_step(&r, 0, 0, 0, -1);
         again += text_n != 0;
-        pictured += text_n && text_grid[243] != 0;
+        carded += text_n && text_card_laid();
     }
-    EXPECT(again == 40 - ((int)TEXT_QR_IDLE - 1) && pictured == again && q->frames == laid + (uint32_t)again);
+    EXPECT(again == 40 - ((int)TEXT_QR_IDLE - 1) && carded == again && q->frames == laid + (uint32_t)again);
+    if (fails)
+        printf("  qr, again: frames %d with the card %d count %u\n", again, carded, q->frames);
+    /* the loader finds the Settings menu open: the card on every frame, also while the game draws its world, while
+     * the loader goes on looking (menu_beat moves) */
+    q->menu = NG_WEBQR_MENU_OPEN;
+    q->menu_beat++;
+    laid = q->frames;
+    int world = 0;
+    for (int i = 0; i < 100; i++) {
+        text_n = 0;
+        if (i % 3 == 0)
+            q->menu_beat++;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        world += text_n && text_card_laid();
+    }
+    EXPECT(world == 100 && q->frames == laid + 100u);
+    /* the loader stopped looking with the menu open (its beat stands for NG_WEBQR_BEAT_MS): the card goes in the world */
+    usleep((NG_WEBQR_BEAT_MS + 300u) * 1000u);
+    laid = q->frames;
+    int stale = 0;
+    for (int i = 0; i < 20; i++) {
+        text_n = 0;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        stale += text_n != 0;
+    }
+    EXPECT(stale == 0 && q->frames == laid);
+    if (fails)
+        printf("  qr, beat stopped: frames with passes %d\n", stale);
+    q->menu_beat++; /* and it is back with the next beat */
+    text_n = 0;
+    scene_step(&r, 1, 0, 1.0f, -1);
+    EXPECT(text_n && text_card_laid());
+    laid = q->frames;
+    /* the menu closed: nothing, at once, also in frames without a call (a loading screen) */
+    q->menu = NG_WEBQR_MENU_CLOSED;
+    passes = 0;
+    for (int i = 0; i < 60; i++) {
+        text_n = 0;
+        scene_step(&r, i < 10, 0, i < 10 ? 1.0f : 0.0f, -1);
+        passes += text_n;
+    }
+    EXPECT(passes == 0 && q->frames == laid);
+    if (fails)
+        printf("  qr, the menu known: open in the world %d, closed %d passes\n", world, passes);
+    /* not known again: the core's own test, as before (the game drew no world in the last 50 frames: at once) */
+    q->menu = NG_WEBQR_MENU_UNKNOWN;
+    again = 0;
+    for (int i = 0; i < 20; i++) {
+        text_n = 0;
+        scene_step(&r, 0, 0, 0, -1);
+        again += text_n && text_card_laid();
+    }
+    EXPECT(again == 20);
+    for (int i = 0; i < 10; i++) /* the world: gone */
+        scene_step(&r, 1, 0, 1.0f, -1);
+    again = 0;
+    for (int i = 0; i < 20; i++) {
+        text_n = 0;
+        scene_step(&r, 0, 0, 0, -1);
+        again += text_n && text_card_laid();
+    }
+    EXPECT(again == 20 - ((int)TEXT_QR_IDLE - 1));
+    /* web_qr 0 there: gone at the next frame */
+    laid = q->frames;
     t->s->cfg.web_qr = 0;
     passes = 0;
     for (int i = 0; i < 40; i++) {
@@ -1092,9 +1194,36 @@ static void text_qr_session(struct session *t, const char *stub, const char *cor
         scene_step(&r, 0, 0, 0, -1);
         passes += text_n;
     }
-    EXPECT(passes == 0 && q->frames == laid + (uint32_t)again);
+    EXPECT(passes == 0 && q->frames == laid);
     if (fails)
-        printf("  qr, again: frames %d pictured %d after web_qr 0: passes %d count %u\n", again, pictured, passes, q->frames);
+        printf("  qr, after web_qr 0: passes %d count %u\n", passes, q->frames);
+    text_stop(t, core);
+
+    /* 10-bit frames: no picture pass. The text card, in the grid's capitals, while the menu is open */
+    text_launch(0x8100000022000000ull);
+    text_start(t, stub, core, &r, 1, 0, 1);
+    struct ng_webqr *const q10 = (struct ng_webqr *)((uint8_t *)t->s + NG_WEBQR_OFFSET); /* this start's block */
+    memset(q10, 0, sizeof *q10);
+    q10->magic = NG_WEBQR_MAGIC, q10->seq = 1, q10->side = 21, q10->menu = NG_WEBQR_MENU_OPEN;
+    snprintf(q10->addr, sizeof q10->addr, "192.168.1.100:8111");
+    snprintf(q10->code, sizeof q10->code, "482913");
+    t->s->cfg.intro = 0, t->s->cfg.web_qr = 1;
+    const int hdr0 = text_hdr_passes;
+    int text_card = 0, pictures = 0;
+    for (int i = 0; i < 3000 && t->s->copy != NG_COPY_SHOWING; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    for (int i = 0; i < 100; i++) {
+        text_n = 0;
+        q10->menu_beat++;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        text_card += text_n && text_grid_has("SETTINGS ON YOUR PHONE") && text_grid_has("192.168.1.100:8111") &&
+                     text_grid_has("KEY 482913");
+        pictures += text_n && text_grid && (text_grid[243] || text_grid[246] || text_grid[250]);
+    }
+    EXPECT(t->s->hdr_on == 1 && text_hdr_passes > hdr0 + 50 && text_card >= 90 && pictures == 0);
+    if (fails)
+        printf("  qr, 10-bit: on %u passes %d text card %d pictures %d\n", t->s->hdr_on, text_hdr_passes - hdr0, text_card,
+               pictures);
     text_stop(t, core);
 }
 

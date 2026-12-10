@@ -94,6 +94,12 @@ int ng_gametab_rows_tick(struct ng_cfg *cfg);
 
 int ng_gametab_status(char *out, size_t cap);
 
+/* The game's Settings menu, by its row pool (read only, now): 1 open (rows in use), 0 closed, -1 not known (no table for
+ * this game, the pool not made yet or not as NG reads it, the game going). The Settings screen takes its rows from the
+ * pool and gives them back when it closes (docs/ARCHITECTURE.md; status.txt game_menu_pool=: 56 in use in the menu, 0
+ * after it on the owner's Pro). For the settings card (common/ng_webqr.h menu) */
+int ng_gametab_menu_open(void);
+
 /* The game held stopped (the core's end): the pause image's hooks out. IMG_MODE 0 first (from then on both pieces pass
  * everything), then the game's bytes at each site, only where it holds NG's (read up to NG_SLOT_READS times,
  * loader/undo.h). The pieces and NG's object stay for the game's life. Returns 1 out, 0 nothing to do, -1 one left in */

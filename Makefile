@@ -38,12 +38,16 @@ PAUSE_IMAGE_C  := $(foreach p,$(PAUSE_PICTURES),$(BUILD)/gen/$(p)_bin.c)
 EXTRAS_C   := loader/hitch.c loader/preset.c loader/report.c loader/screen.c loader/timeline.c
 # the settings page (loader/web.c) and its QR code; the page itself is made for each build ($(BUILD)/<flavour>/gen/webui_bin.c)
 WEB_C      := loader/web.c common/ng_qr.c
+# the settings card's glyphs (core/textgrid.c tq_card) and their licence (the Ubuntu Font Licence 1.0), kept in this
+# tree: `make gen-card` makes them again (Pillow and the font Ubuntu Sans). Here, before the rules that use them
+CARD_GLYPHS  := assets/card_glyphs.bin
+CARD_LICENCE := assets/card_glyphs.LICENCE.txt
 WEB_SRC    := web/index.html tools/gen_webui.py switches/switches.def
 LIFE_C     := loader/life.c loader/blackbox.c
 LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/lsfg.c loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/game.c $(COMMON_C) $(PATCH_C) \
               $(GAMETAB_C) loader/extras.c $(EXTRAS_C) loader/live.c $(WEB_C)
 
-.PHONY: all test test-inject gen ngsc shaders core loader check-release clean gen-patches gen-gametab gen-vipatch
+.PHONY: all test test-inject gen ngsc shaders core loader check-release clean gen-patches gen-gametab gen-vipatch gen-card
 all: gen test shaders core test-inject loader check-release
 
 # --- generated files ---
@@ -171,10 +175,11 @@ $(foreach f,$(FLAVOURS),$(eval $(call WEB_TEST,$(f))))
 # the text layer's grid, upload choice, stats lines, graph, banner and intro clocks (core/textgrid.c, core/textinfo.c)
 # (and the sunset picture as the pass reads it, the counter's place against the game's HUD boxes)
 $(BUILD)/host/text_test.ok: tests/host/text_test.c core/textgrid.c core/textinfo.c core/text.h common/ng_text.h common/ng_stats.h \
-                            common/ng_qr.c common/ng_qr.h $(BUILD)/text_sunset.bin shaders/common/ng_hud.glsl shaders/post/sharpen.comp
+                            common/ng_qr.c common/ng_qr.h $(BUILD)/text_sunset.bin shaders/common/ng_hud.glsl shaders/post/sharpen.comp \
+                            $(CARD_GLYPHS)
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/text_test.c core/textgrid.c core/textinfo.c common/ng_qr.c
-	$(@:.ok=) $(BUILD)/text_sunset.bin shaders/post/sharpen.comp core/textinfo.c
+	$(@:.ok=) $(BUILD)/text_sunset.bin shaders/post/sharpen.comp core/textinfo.c $(CARD_GLYPHS)
 	@touch $@
 
 # Anti-Lag's pacer (core/antilag.c) against a fake clock, a fake GPU and a fake game
@@ -188,6 +193,11 @@ $(BUILD)/host/antilag_test.ok: tests/host/antilag_test.c core/antilag.c core/ant
 $(BUILD)/text_font.bin: tools/gen_font.py
 	@mkdir -p $(@D)
 	$(PY) tools/gen_font.py $@
+
+# the settings card's glyphs again (CARD_GLYPHS above): python3 -P (3.11 or later), not -I, as Pillow may be the
+# user's own install; Pillow with raqm (the title's kerning) and the font Ubuntu Sans (fonts-ubuntu 0.869 or later)
+gen-card:
+	python3 -P tools/gen_card.py $(CARD_GLYPHS) --licence $(CARD_LICENCE)
 
 # the intro's sunset look (intro_style 1), drawn at build time from the mark's letters (no picture file)
 $(BUILD)/text_sunset.bin: tools/gen_sunset.py tools/gen_font.py
@@ -427,7 +437,7 @@ $(BUILD)/$(1)/host/launch_test.ok: tests/host/launch_test.c $(BUILD)/$(1)/core/r
 	@touch $$@
 
 $(BUILD)/$(1)/core/core.img: $(CORE_C) core/blobs.S core/blobs_fsr3.S core/core.ld $(wildcard core/*.h common/*.h gpu/*.h) switches/switches.def \
-                             tools/check_blob.py $(BUILD)/$(1)/shaders/.ok $(BUILD)/text_font.bin $(BUILD)/text_sunset.bin
+                             tools/check_blob.py $(BUILD)/$(1)/shaders/.ok $(BUILD)/text_font.bin $(BUILD)/text_sunset.bin $(CARD_GLYPHS)
 	@mkdir -p $$(@D)
 	for f in $(CORE_C); do $(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIE -fvisibility=hidden -c $$$$f \
 	    -o $$(@D)/$$$$(basename $$$$f .c).o || exit 1; done
@@ -445,7 +455,8 @@ $(BUILD)/$(1)/core/core.img: $(CORE_C) core/blobs.S core/blobs_fsr3.S core/core.
 	    -DNG_POST_SHARPEN_HDR='"$(BUILD)/$(1)/shaders/post/sharpen_hdr.ngs"' \
 	    -DNG_PROBE_OVERLAY_HDR='"$(BUILD)/$(1)/shaders/probe/overlay_hdr.ngs"' \
 	    -DNG_TEXT_TEXT='"$(BUILD)/$(1)/shaders/text/text.ngs"' -DNG_TEXT_TEXT_HDR='"$(BUILD)/$(1)/shaders/text/text_hdr.ngs"' \
-	    -DNG_TEXT_FONT='"$(BUILD)/text_font.bin"' -DNG_TEXT_PICTURE='"$(BUILD)/text_sunset.bin"' -c core/blobs.S -o $$(@D)/blobs.o
+	    -DNG_TEXT_FONT='"$(BUILD)/text_font.bin"' -DNG_TEXT_PICTURE='"$(BUILD)/text_sunset.bin"' \
+	    -DNG_TEXT_CARD='"$(CARD_GLYPHS)"' -c core/blobs.S -o $$(@D)/blobs.o
 	ld.lld -pie --no-dynamic-linker -z norelro -z notext --apply-dynamic-relocs -e ng_core_entry -T core/core.ld \
 	    -o $$(@D)/core.elf $$(patsubst %.c,$$(@D)/%.o,$$(notdir $(CORE_C))) $$(@D)/blobs.o
 	llvm-objcopy -O binary $$(@D)/core.elf $$(@D)/core.whole
@@ -473,7 +484,7 @@ define LOADER
 $(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(wildcard loader/*.h common/*.h) switches/switches.def \
                              $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/regstub.bin $(BUILD)/$(1)/core/applystub.bin \
                              $(BUILD)/$(1)/core/sizestub.bin $(BUILD)/$(1)/core/padstub.bin $(BUILD)/$(1)/core/core.img tools/bin2c.py \
-                             $(PAUSE_IMAGE_C) $(BUILD)/$(1)/gen/webui_bin.c
+                             $(PAUSE_IMAGE_C) $(BUILD)/$(1)/gen/webui_bin.c $(CARD_LICENCE)
 	@test -n "$$(PS5_PAYLOAD_SDK)" || { echo "set PS5_PAYLOAD_SDK (ps5-payload-dev SDK)"; exit 1; }
 	@mkdir -p $$(@D)
 	$(PY) tools/bin2c.py ng_stub_bin $(BUILD)/$(1)/core/stub.bin $$(@D)/gen/stub_bin.c
@@ -482,9 +493,10 @@ $(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(wildcard loader/*.h common/*.h) switc
 	$(PY) tools/bin2c.py ng_sizestub_bin $(BUILD)/$(1)/core/sizestub.bin $$(@D)/gen/sizestub_bin.c
 	$(PY) tools/bin2c.py ng_padstub_bin $(BUILD)/$(1)/core/padstub.bin $$(@D)/gen/padstub_bin.c
 	$(PY) tools/bin2c.py ng_core_img $(BUILD)/$(1)/core/core.img $$(@D)/gen/core_img.c
+	$(PY) tools/bin2c.py ng_card_licence $(CARD_LICENCE) $$(@D)/gen/card_licence.c
 	$$(PS5_PAYLOAD_SDK)/bin/prospero-clang $(WARN) -Os -ffunction-sections -fdata-sections -Wl,--gc-sections \
 	    $(DEF_$(1)) -DNG_SWITCH_TEXT -o $$@ $(LOADER_C) $$(@D)/gen/stub_bin.c $$(@D)/gen/regstub_bin.c $$(@D)/gen/applystub_bin.c $$(@D)/gen/sizestub_bin.c $$(@D)/gen/padstub_bin.c \
-	    $$(@D)/gen/core_img.c $(PAUSE_IMAGE_C) $$(@D)/gen/webui_bin.c 2> $$@.log; rc=$$$$?; \
+	    $$(@D)/gen/core_img.c $$(@D)/gen/card_licence.c $(PAUSE_IMAGE_C) $$(@D)/gen/webui_bin.c 2> $$@.log; rc=$$$$?; \
 	    grep -v 'no version information' $$@.log; rm -f $$@.log; exit $$$$rc
 	@test -s $$@ || { echo "BUILD FAILED: $$@"; exit 1; }
 	@echo "$$@ $$$$(stat -c %s $$@) bytes"
@@ -500,6 +512,7 @@ check-release: loader
 	@if llvm-nm $(BUILD)/release/ps5-fg-ng.elf | grep -q -E ' ng_pause_(sunset|card|pink_x3)_'; then \
 	    echo "check-release FAILED: the debug build's pause pictures inside the release loader (PAUSE_PICTURES)"; exit 1; fi
 	@llvm-nm $(BUILD)/debug/ps5-fg-ng.elf | grep -q ' ng_pause_sunset_' || { echo "check-release FAILED: the debug loader has no sunset pause picture, the check is blind"; exit 1; }
+	@grep -q -a 'UBUNTU FONT LICENCE Version 1.0' $(BUILD)/release/ps5-fg-ng.elf || { echo "check-release FAILED: the card glyphs' licence is not inside the release loader"; exit 1; }
 	@echo "check-release ok"
 
 clean:
