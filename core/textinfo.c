@@ -7,7 +7,8 @@
  *              bar a frame of the game for the last 120 (3): cyan as usual, amber over 1.25 x, red over 1.75 x the
  *              usual one, lines a display frame apart, the longest and the spikes (over 1.5 x) below. Under the
  *              game's status bars (its health bar), clear of all of its HUD; text with its shadow, as his rows, on a
- *              dark box of the opacity counter_box sets (0: none, as his), the graph on his half-dark backing
+ *              dark box of the opacity counter_box sets (0: none, as his), the graph on his half-dark backing. None
+ *              of it in the game's menus, where the settings card may show (text_view menu)
  *   top right  the banner: NG's version and frame rates at the start, or why something did not run, in plain words
  *   centre     the intro: NG's logo while the game shows black at its start
  *   top left   on the game's pause menu: NG's mark FGNG in place of the game's VI, where the pass finds the VI
@@ -227,10 +228,11 @@ static void graph(struct text_draft *d, const struct text_view *v, uint32_t col,
 }
 
 /* the game's status bars (its health bar) at the top left end at y 215 of a 3840 x 2160 picture: ps5-mvfg's BOX_BARS,
- * 60..540 x 45..215 (mvfg.comp; NG's shaders/common/ng_hud.glsl hud_box 1). The counter starts in the first row below
- * them; tests/host/text_test.c checks it against every HUD box of the game NG knows, at 1080p, 1440p and 4K, and this
- * value against hud_box's. With a banner up at the top right (the first seconds of a start, a refusal) or the mark at
- * the top left, the pass's one rectangle reaches from them down to the counter's last row */
+ * 60..540 x 45..215 (mvfg.comp; NG's shaders/common/ng_hud.glsl hud_box 1). The counter starts in the second row below
+ * them, one row free between (the owner's call, 2026-12-10: a little lower than right under them); tests/host/text_test.c
+ * checks it against every HUD box of the game NG knows, at 1080p, 1440p and 4K, and this value against hud_box's. With
+ * a banner up at the top right (the first seconds of a start, a refusal) or the mark at the top left, the pass's one
+ * rectangle reaches from them down to the counter's last row */
 #define HUD_BARS_Y1 215u
 
 /* top left, under the game's status bars: the rates (level 1), the stats (2), the graph (3) */
@@ -238,7 +240,7 @@ static void rates(struct text_draft *d, const struct text_view *v)
 {
     const uint32_t shift = d->grid.head.shift;
     const uint32_t bars = (HUD_BARS_Y1 * d->layout_h + 2159u) / 2160u; /* their bottom in layout texels */
-    const uint32_t col = ((64u << shift) + TEXT_CELL_W - 1) / TEXT_CELL_W, row = (bars + TEXT_CELL_H - 1) / TEXT_CELL_H;
+    const uint32_t col = ((64u << shift) + TEXT_CELL_W - 1) / TEXT_CELL_W, row = (bars + TEXT_CELL_H - 1) / TEXT_CELL_H + 1;
     uint32_t x = col;
     if (!v->running)
         x = tg_put(d, x, row, "FG OFF  ", PAL_AMBER, 1);
@@ -302,7 +304,7 @@ static void rates(struct text_draft *d, const struct text_view *v)
     /* the setting counter_box: a dark box behind the lines, of that opacity in percent (0: none). ti_compose lays the
      * counter out first, so the draft's box is the counter's alone: every line with its shadow, and the graph. 16
      * texels left and right of the cells, 8 above and 10 below, as before the counter moved under the status bars:
-     * at 4K its top (216) stays under them (215) */
+     * at 4K its top (248) stays a row's height under them (215) */
     if (v->counter_box) {
         const uint32_t back = fade(RGBA(10, 10, 20, 255), (v->counter_box * 255u + 50u) / 100u);
         tg_box(d, (int32_t)d->x0 - 16, (int32_t)d->y0 - 8, (int32_t)(d->x1 - TEXT_SHADOW) + 16,
@@ -362,7 +364,7 @@ static void intro(struct text_draft *d, const struct text_view *v)
     tg_put(d, col, row, t, PAL_INTRO_WARN, 1);
 }
 
-/* The settings card (the setting web_qr; core/text.c qr_step lays it out only while the game's Settings menu is open):
+/* The settings card (the setting web_qr; core/text.c qr_step lays it out only in the game's menus, never over the game):
  * small, in the bottom right corner, above the game's button hints (the last 6 % of the frame) and below a row's
  * description in the FGNG tab (the right half's top, down to about 36 % for its longest texts). A dark rounded card
  * with no line around it (the owner's call, 2026-12-10): the title "Settings on your phone", the page's address as a QR
@@ -459,11 +461,12 @@ int ti_compose(struct text_draft *d, const struct text_view *v)
 {
     tg_clear(d);
     palette(d, v);
-    if (v->level)
+    const int counter = v->level && !v->menu; /* none in the game's menus, where the card may show (owner, 2026-12-10) */
+    if (counter)
         rates(d, v); /* first: its box (counter_box) is the draft's box after it */
     if (v->mark)
         ti_mark(d, v->shown_w, v->shown_h);
-    const int others = v->level || (v->banner && v->banner_alpha) || v->intro || v->qr;
+    const int others = counter || (v->banner && v->banner_alpha) || v->intro || v->qr;
     if (v->qr == 2 && !v->intro) /* the picture's place is the intro's while the intro is up */
         qr_card(d);
     else if (v->qr && !v->intro)

@@ -279,32 +279,13 @@ static uint32_t reasons(int running, const struct ng_apply *a)
     return w;
 }
 
-/* The settings card (the setting web_qr): what this frame's draft shows of it (struct text_view qr). It is for the
- * game's Settings menu, where its row is, and never lies over the game: shown while the loader finds that menu open
- * (common/ng_webqr.h menu, the game's row pool, 25 looks a second); where the loader cannot tell, while idle (frame_draft:
- * the game draws no world). The game draws its world behind its Settings menu at times (seen on the owner's Pro): that
- * is no end of the menu. The loader's block has the address, the page's key and the QR code's modules. The card is a
- * picture as the intro's sunset and takes its place in NG's block (the 8-bit pass's binding 5): the code's picture and
- * the card's text (core/textgrid.c tq_card: a real typeface), only once the intro is over, and only after
- * TEXT_QR_FRAMES frames whose draft laid out no picture, so no pass in flight reads the place while its bytes change
- * (long over once the intro is: the card then comes at once). Nothing shows meanwhile (a new address waits the same
- * way). From then on the intro of this core is the outline
- * (frame_draft): its picture is gone. 10-bit frames have no picture pass, and a card that cannot be made (a character
- * without a glyph) none either: the text card, in the text layer's capitals. The block's last word counts the frames
- * the card was laid out on (status.txt; where the menu is not known the loader puts the setting back to 0 when that
- * count stopped: loader/web.h ng_web_qr_watch) */
-/* the card laid out on this frame as how (struct text_view qr): counted in the loader's block */
-static uint32_t qr_count(struct ng_webqr *q, uint32_t how)
+/* The game in a menu, each frame: the card's decision (qr_step), and the counter's too (struct text_view menu: no
+ * counter where the card may show). The Settings menu the loader finds open (common/ng_webqr.h menu, the game's row
+ * pool: the Settings screen), world or not; else idle, a game that draws no world: the pause menu, the map, a loading
+ * screen (also with the Settings menu closed: the owner, 2026-12-10, the card in every menu) */
+static int in_menu(int idle)
 {
-    if (q->frames != 0xffffffffu)
-        q->frames++;
-    return how;
-}
-
-static uint32_t qr_step(uint32_t k, int idle)
-{
-    struct ng_webqr *const q = (struct ng_webqr *)((uint8_t *)g + NG_WEBQR_OFFSET);
-    qr_quiet = qr_laid ? 0 : qr_quiet + (qr_quiet < TEXT_QR_FRAMES);
+    const struct ng_webqr *const q = (const struct ng_webqr *)((const uint8_t *)g + NG_WEBQR_OFFSET);
     uint32_t m = q->menu;
     /* an open menu counts only while the loader goes on looking: its beat moved since this core started and within
      * NG_WEBQR_BEAT_MS. Else not known (a loader stopped or gone must not leave the card over the game) */
@@ -316,9 +297,35 @@ static uint32_t qr_step(uint32_t k, int idle)
         qr_beat = beat, qr_beat_at = now ? now : 1;
     if (m == NG_WEBQR_MENU_OPEN && (!qr_beat_at || now - qr_beat_at > g->tsc_hz / 1000u * NG_WEBQR_BEAT_MS))
         m = NG_WEBQR_MENU_UNKNOWN;
-    /* the Settings menu the loader finds open, world or not; else a game that draws no world: the pause menu, the
-     * map, a loading screen (also with the Settings menu closed: the owner, 2026-12-10, the card in every menu) */
-    const int menu = m == NG_WEBQR_MENU_OPEN || idle;
+    return m == NG_WEBQR_MENU_OPEN || idle;
+}
+
+/* The settings card (the setting web_qr): what this frame's draft shows of it (struct text_view qr). It is for the
+ * game's menus and never lies over the game (in_menu): shown while the loader finds the Settings menu open
+ * (common/ng_webqr.h menu, the game's row pool, 25 looks a second), and while idle (frame_draft: the game draws no
+ * world: the pause menu, the map, a loading screen). The game draws its world behind its Settings menu at times (seen
+ * on the owner's Pro): that is no end of the menu. The loader's block has the address, the page's key and the QR
+ * code's modules. The card is a picture as the intro's sunset and takes its place in NG's block (the 8-bit pass's
+ * binding 5): the code's picture and the card's text (core/textgrid.c tq_card: a real typeface), only once the intro
+ * is over, and only after
+ * TEXT_QR_FRAMES frames whose draft laid out no picture, so no pass in flight reads the place while its bytes change
+ * (long over once the intro is: the card then comes at once). Nothing shows meanwhile (a new address waits the same
+ * way). From then on the intro of this core is the outline
+ * (frame_draft): its picture is gone. 10-bit frames have no picture pass, and a card that cannot be made (a character
+ * without a glyph) none either: the text card, in the text layer's capitals. The block's last word counts the frames
+ * the card was laid out on (status.txt) */
+/* the card laid out on this frame as how (struct text_view qr): counted in the loader's block */
+static uint32_t qr_count(struct ng_webqr *q, uint32_t how)
+{
+    if (q->frames != 0xffffffffu)
+        q->frames++;
+    return how;
+}
+
+static uint32_t qr_step(uint32_t k, int menu)
+{
+    struct ng_webqr *const q = (struct ng_webqr *)((uint8_t *)g + NG_WEBQR_OFFSET);
+    qr_quiet = qr_laid ? 0 : qr_quiet + (qr_quiet < TEXT_QR_FRAMES);
     if (!k || !menu || !NG_SW(&cfg, web_qr) || q->magic != NG_WEBQR_MAGIC || !q->seq || intro.state != TI_INTRO_DONE)
         return 0;
     /* the seq read before the block's text and again after its modules: the loader writes the seq after them
@@ -398,11 +405,13 @@ static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
     /* the sunset look: 8-bit frames only (its colours are not made for the 10-bit pass's encoding), else the outline */
     view.intro_style = NG_SW(&cfg, intro_style) == 1 && k == 1 && picture_ok && !qr_wrote;
     /* the game draws no world: no call of its upscaler for TEXT_QR_IDLE frames in a row (a menu, a pause, a loading
-     * screen): the card's menu beside the Settings menu the loader finds open (qr_step). Without the upscaler's hook
-     * the world cannot be seen: then only a menu the loader finds open shows the card */
+     * screen): the card's menu beside the Settings menu the loader finds open (in_menu), and no counter there either.
+     * Without the upscaler's hook the world cannot be seen: then only a menu the loader finds open shows the card and
+     * hides the counter */
     qr_idle = calls ? 0 : qr_idle + (qr_idle < TEXT_QR_IDLE);
-    view.qr = qr_step(k, hooked && qr_idle >= TEXT_QR_IDLE);
-    others = view.level || view.intro || view.banner || view.qr;
+    view.menu = (uint32_t)in_menu(hooked && qr_idle >= TEXT_QR_IDLE);
+    view.qr = qr_step(k, (int)view.menu);
+    others = (view.level && !view.menu) || view.intro || view.banner || view.qr;
     if (!can_draw || !g->tsc_hz || (!others && !view.mark)) {
         qr_laid = 0;
         return 0;

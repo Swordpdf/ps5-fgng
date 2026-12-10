@@ -430,13 +430,22 @@ static void server_tests(void)
     ng_web_stop();
 }
 
-/* web_qr's own end (loader/web.h ng_web_qr_watch), as loader/main.c web_tick asks it twice a second: only when there
- * is no address; it stays on in the game (the core hides the card there) */
 /* the game's Settings menu as the loader writes it into the game (loader/web.c ng_web_menu_look, loader/inject.c) */
 static void menu_look_tests(void)
 {
+    /* looked at while the card or the counter is on: the counter hides in the menu with the card Off too */
+    struct ng_cfg c;
+    ng_cfg_defaults(&c);
+    EXPECT(c.web_qr == 1 && c.fps_counter == 0 && ng_web_menu_wanted(&c) == 1); /* Phone Settings On by default */
+    c.web_qr = 0;
+    EXPECT(ng_web_menu_wanted(&c) == 0);
+    c.fps_counter = 1;
+    EXPECT(ng_web_menu_wanted(&c) == 1);
+    c.fps_counter = 3, c.web_qr = 1;
+    EXPECT(ng_web_menu_wanted(&c) == 1);
+
     struct ng_web_menu m = { NG_WEBQR_MENU_UNKNOWN, 7, 0, 0 };
-    /* web_qr 0: not known, nothing to write while it stays so */
+    /* web_qr and fps_counter 0: not known, nothing to write while it stays so */
     EXPECT(ng_web_menu_look(&m, 0, -1) == 0 && m.menu == NG_WEBQR_MENU_UNKNOWN && m.beat == 7);
     /* open: written at once with a new beat; then a new beat each NG_WEB_MENU_BEAT_LOOKS looks, nothing between */
     EXPECT(ng_web_menu_look(&m, 1, 1) == 1 && m.menu == NG_WEBQR_MENU_OPEN && m.beat == 8);
@@ -464,7 +473,7 @@ static void menu_look_tests(void)
     EXPECT(ng_web_menu_look(&m, 1, 0) == 1 && m.menu == NG_WEBQR_MENU_CLOSED);
     EXPECT(ng_web_menu_look(&m, 1, -1) == 0 && m.menu == NG_WEBQR_MENU_CLOSED && m.fails == 1);
     EXPECT(ng_web_menu_look(&m, 1, 1) == 1 && m.fails == 0);
-    /* web_qr 0 with the menu open: not known at once */
+    /* both 0 with the menu open: not known at once */
     EXPECT(ng_web_menu_look(&m, 0, 1) == 1 && m.menu == NG_WEBQR_MENU_UNKNOWN);
     EXPECT(ng_web_menu_look(&m, 0, 1) == 0);
     /* the beat wraps without a stop: 300 open looks, a change each NG_WEB_MENU_BEAT_LOOKS */
@@ -474,38 +483,6 @@ static void menu_look_tests(void)
     for (int i = 0; i < 300; i++)
         writes += ng_web_menu_look(&m, 1, 1);
     EXPECT(writes == 300 / NG_WEB_MENU_BEAT_LOOKS && m.beat == (uint8_t)(251 + 300 / NG_WEB_MENU_BEAT_LOOKS));
-}
-
-static void qr_watch_tests(void)
-{
-    struct ng_web_qr_watch w;
-    memset(&w, 0, sizeof w);
-    /* off: nothing to end, with an address or without */
-    EXPECT(ng_web_qr_watch(&w, 0, 1000, 1) == NG_WEB_QR_KEEP && ng_web_qr_watch(&w, 0, 1500, 0) == NG_WEB_QR_KEEP);
-    EXPECT(w.since == 0);
-    /* on, 10 minutes (menus and the game alike: the core decides where the card shows): it stays */
-    long long t = 10000;
-    EXPECT(ng_web_qr_watch(&w, 1, t, 1) == NG_WEB_QR_KEEP && w.since == t);
-    for (int i = 0; i < 1200; i++) {
-        t += 500;
-        EXPECT(ng_web_qr_watch(&w, 1, t, 1) == NG_WEB_QR_KEEP);
-    }
-    EXPECT(w.since == 10000);
-    /* off by the player, on again: a new since */
-    EXPECT(ng_web_qr_watch(&w, 0, t + 500, 1) == NG_WEB_QR_KEEP && w.since == 0);
-    EXPECT(ng_web_qr_watch(&w, 1, t + 1000, 1) == NG_WEB_QR_KEEP && w.since == t + 1000);
-    /* no address: at once */
-    t += 2000;
-    EXPECT(ng_web_qr_watch(&w, 1, t, 0) == NG_WEB_QR_NO_ADDR);
-    EXPECT(ng_web_qr_watch(&w, 1, t + 500, 0) == NG_WEB_QR_NO_ADDR); /* not written yet: again */
-    ng_web_qr_ended(&w, NG_WEB_QR_NO_ADDR);
-    EXPECT(w.since == 0 && w.ends[NG_WEB_QR_NO_ADDR] == 1);
-    ng_web_qr_ended(&w, NG_WEB_QR_KEEP); /* not a reason: not counted */
-    EXPECT(w.ends[NG_WEB_QR_KEEP] == 0 && w.ends[NG_WEB_QR_NO_ADDR] == 1);
-    /* a clock at 0 (as a test's): "never 0" holds */
-    struct ng_web_qr_watch z;
-    memset(&z, 0, sizeof z);
-    EXPECT(ng_web_qr_watch(&z, 1, 0, 1) == NG_WEB_QR_KEEP && z.since == 1);
 }
 
 int main(int argc, char **argv)
@@ -547,7 +524,6 @@ int main(int argc, char **argv)
         unlink(path);
     }
     parse_tests();
-    qr_watch_tests();
     menu_look_tests();
     server_tests();
     if (fails) {

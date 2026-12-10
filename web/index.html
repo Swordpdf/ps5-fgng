@@ -12,6 +12,7 @@
   --night: #0c0518; --violet: #220a48; --plum: #68147a; --pink: #d62680; --coral: #ff6252; --orange: #ffa046;
   --gold: #ffd66e; --sun: #fff3d6; --mark: #ff83b9; --ink: #f4ecff; --dim: #b9a8d6; --card: rgba(34, 10, 72, .62);
   --line: rgba(255, 131, 185, .28); --sunset: linear-gradient(90deg, #d62680, #ff6252 45%, #ffa046 75%, #ffd66e);
+  color-scheme: dark;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html { background: var(--night); }
@@ -32,7 +33,7 @@ header { text-align: center; padding: 1.6rem 1rem .4rem; }
 .pill.ok { border-color: rgba(255, 214, 110, .55); color: var(--gold); }
 .pill.bad { border-color: var(--coral); color: var(--coral); }
 main { max-width: 46rem; margin: 0 auto; padding: 1rem 1rem 4rem; }
-section { margin: 1.4rem 0 0; }
+section { margin: 1.4rem 0 0; scroll-margin-top: 3.6rem; }
 h2 { margin: 0 0 .55rem .2rem; font-size: .8rem; letter-spacing: .2em; text-transform: uppercase; color: var(--mark); display: flex; align-items: center; gap: .7rem; }
 h2::after { content: ""; flex: 1; height: 2px; border-radius: 2px; background: var(--sunset); opacity: .55; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
@@ -62,7 +63,7 @@ h2::after { content: ""; flex: 1; height: 2px; border-radius: 2px; background: v
 .num input[type=range] { flex: 1; accent-color: var(--coral); height: 2rem; min-width: 0; }
 .num input[type=number] { width: 5.6rem; font: inherit; color: var(--ink); background: rgba(12, 5, 24, .6); border: 1px solid var(--line); border-radius: 10px; padding: .4rem .5rem; text-align: right; }
 .num button { font: inherit; font-weight: 700; width: 2.4rem; height: 2.4rem; border-radius: 10px; border: 1px solid var(--line); background: rgba(12, 5, 24, .55); color: var(--ink); cursor: pointer; }
-button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .row.busy { opacity: .6; }
 details > summary { list-style: none; cursor: pointer; }
 details > summary::-webkit-details-marker { display: none; }
@@ -80,6 +81,41 @@ details[open] > summary h2::before { content: "\2212"; }
 #toast.on { opacity: 1; }
 #toast.bad { border-color: var(--coral); color: var(--coral); }
 footer { text-align: center; color: rgba(185, 168, 214, .6); font-size: .76rem; padding: 0 1rem 2rem; }
+#nav { display: none; }
+/* a mouse: rows, buttons and links answer the pointer */
+@media (hover: hover) {
+  .row:hover { background: rgba(255, 131, 185, .06); }
+  .sw:hover, .opts button:hover, .num button:hover, .act.ghost:hover { border-color: var(--mark); }
+  .opts button:hover:not([aria-pressed="true"]), .num button:hover, .act.ghost:hover { background: rgba(104, 20, 122, .55); }
+  .act:not(.ghost):hover, #gate button:hover { filter: brightness(1.1); }
+  .more:hover, #nav a:hover { color: var(--gold); }
+  details > summary:hover h2 { color: var(--gold); }
+}
+/* a PC's window: a column of the sections at the left, the sections as cards in two columns, every text shown */
+@media (min-width: 900px) {
+  header { display: flex; align-items: center; gap: 1.5rem; max-width: 92rem; margin: 0 auto; padding: 1.2rem 2rem .7rem; text-align: left; }
+  #logo { width: 15rem; margin: 0; }
+  #word { font-size: 3rem; }
+  .sub { margin: 0; }
+  #bar { justify-content: flex-start; padding: .55rem max(2rem, calc((100% - 88rem) / 2)); }
+  .wrap { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 2rem; max-width: 92rem; margin: 0 auto; padding: 0 2rem; }
+  #nav { display: block; position: sticky; top: 2.9rem; align-self: start; max-height: calc(100vh - 2.9rem); overflow-y: auto; padding: 1.3rem 0 2rem; }
+  #nav a { display: block; padding: .42rem .8rem; border-left: 2px solid rgba(255, 131, 185, .18); color: var(--dim); text-decoration: none; font-size: .9rem; }
+  #nav a:focus-visible { outline-offset: -2px; }
+  #nav a[aria-current="true"] { border-left-color: var(--coral); color: var(--ink); background: rgba(34, 10, 72, .5); font-weight: 600; }
+  main { max-width: none; margin: 0; padding: 1rem 0 4rem; }
+  #list { columns: 2 25rem; column-gap: 1.5rem; }
+  #list > section { break-inside: avoid; margin: 0 0 1.5rem; }
+  #list > section.all { column-span: all; }
+  #list > section.all .card { columns: 2 25rem; column-gap: 0; }
+  #list > section.all .row { break-inside: avoid; }
+  .row { padding: .9rem 1.1rem; }
+  .desc.long { display: block; font-size: .8rem; color: rgba(185, 168, 214, .78); }
+  .more { display: none; }
+  .num input[type=range] { height: 1.6rem; }
+  .num input[type=number] { width: 6.5rem; }
+}
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
@@ -95,13 +131,15 @@ footer { text-align: center; color: rgba(185, 168, 214, .6); font-size: .76rem; 
   <span class="pill" id="p-fps" hidden></span>
   <span class="pill" id="p-auth">&hellip;</span>
 </div>
+<div class="wrap">
+<nav id="nav" aria-label="Sections"></nav>
 <main>
   <div id="gate">
     <p id="gate-text">To change settings, enter the 6-digit key. It is shown on the TV under the QR code (FGNG Settings &rarr; Phone Settings), and in web.txt in NG's folder on the console.</p>
     <form id="gate-form"><input id="gate-code" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" placeholder="000000" aria-label="The page's key"><button>Unlock</button></form>
   </div>
   <div id="list"></div>
-  <section>
+  <section id="s-files">
     <h2>Console files</h2>
     <div class="card">
       <div class="acts">
@@ -113,6 +151,7 @@ footer { text-align: center; color: rgba(185, 168, 214, .6); font-size: .76rem; 
     </div>
   </section>
 </main>
+</div>
 <footer id="foot"></footer>
 <div id="toast" role="status" aria-live="polite"></div>
 <script>
@@ -217,15 +256,33 @@ function control(s, row) {
   rows[s.name] = { show, pre, row };
 }
 
+/* the column of the sections (a wide window only): a link each, the one in view marked */
+function nav(box, title) {
+  const a = el("a", "", title); a.href = "#" + box.id; $("nav").appendChild(a);
+  a.onclick = () => { const d = box.querySelector("details"); if (d) d.open = true; };
+  if (window.IntersectionObserver) {
+    /* the sections in the band now (two columns can show two at once): the first of them in the page's order is
+       marked; between two sections the mark stays */
+    nav.in = nav.in || new Set();
+    nav.seen = nav.seen || new IntersectionObserver((es) => {
+      es.forEach((e) => { if (e.isIntersecting) nav.in.add(e.target.id); else nav.in.delete(e.target.id); });
+      const links = [...$("nav").children], at = links.find((l) => nav.in.has(l.hash.slice(1)));
+      if (at) for (const l of links) l.setAttribute("aria-current", l === at ? "true" : "false");
+    }, { rootMargin: "-20% 0px -70% 0px" });
+    nav.seen.observe(box);
+  }
+}
+
 function build() {
   const list = $("list"), by = {};
   T.switches.forEach((s) => { by[s.name] = s; });
   const used = new Set();
   T.sections.forEach((sec) => {
     const box = el("section"), card = el("div", "card");
+    box.id = "s-" + sec.id;
     box.appendChild(el("h2", "", sec.title));
     sec.rows.forEach((n) => { if (!by[n]) return; const row = el("div", "row"); control(by[n], row); card.appendChild(row); used.add(n); });
-    box.appendChild(card); list.appendChild(box);
+    box.appendChild(card); list.appendChild(box); nav(box, sec.title);
   });
   const rest = T.switches.filter((s) => !used.has(s.name));
   if (rest.length) {
@@ -234,8 +291,9 @@ function build() {
     d.appendChild(sum);
     rest.forEach((s) => { const row = el("div", "row"); control(s, row); card.appendChild(row); });
     d.appendChild(card);
-    const box = el("section"); box.appendChild(d); list.appendChild(box);
+    const box = el("section", "all"); box.id = "s-advanced"; box.appendChild(d); list.appendChild(box); nav(box, "Advanced");
   }
+  nav($("s-files"), "Console files");
 }
 
 /* --- the console --- */

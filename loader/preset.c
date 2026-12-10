@@ -29,7 +29,8 @@
  * (ng_preset_print) has each line whose value is its default behind a #, so that a default changed in a later NG
  * reaches it; its version line tells such a file from 1.0.0-beta1's, which had every line active and is brought to
  * the same form once (ng_settings_migrate). Version 3: the setting report changed its meaning (a request for one
- * report then, set back to 0; Write Report On or Off now): its line in an older file goes behind a # once.
+ * report then, set back to 0; Write Report On or Off now): its line in an older file goes behind a # once. Version 4:
+ * the same for web_qr, which the loader set back to 0 by itself before (Phone Settings (QR Code) stays as set now).
  */
 #include <fcntl.h>
 #include <stddef.h>
@@ -426,6 +427,7 @@ enum { SF_UNREAD, SF_NONE, SF_MARKED, SF_LATER, SF_MOVED, SF_CUT, SF_FAILED };
 static struct {
     int state, version, lines;
     int from;       /* SF_MOVED, SF_CUT, SF_FAILED: the file's version before (0: no version line, beta1's) */
+    int qr;         /* SF_MOVED: the lines of web_qr among `lines` */
     char news[192]; /* the settings that took a new default by it: " name=value" each */
 } sf;
 
@@ -475,7 +477,7 @@ int ng_settings_migrate(const char *path)
             sf.state = version > NG_SETTINGS_VERSION ? SF_LATER : SF_MARKED;
         return 0;
     }
-    sf.version = version, sf.from = version, sf.lines = 0, sf.news[0] = 0;
+    sf.version = version, sf.from = version, sf.lines = 0, sf.qr = 0, sf.news[0] = 0;
     if (n == (ssize_t)sizeof text) { /* a file cut by the read is never written back */
         sf.state = SF_CUT;
         return -1;
@@ -505,10 +507,11 @@ int ng_settings_migrate(const char *path)
         struct ng_cfg one; /* this line alone: a damaged line stays as written */
         given(&one, sw ? text + i : NULL, e - i);
         const int valid = sw && *(const int32_t *)((const char *)&one + sw->offset) != UNSET;
-        /* Write Report before version 3 (every file here: preset.h NG_SETTINGS_VERSION): a request for one report, set
-         * back to 0 after it (so every tester who wrote one has report=0), never the player's choice of the setting it
-         * is now (1 = written after each game) */
-        int hide = valid && sw->offset == offsetof(struct ng_cfg, report);
+        /* Write Report before version 3: a request for one report, set back to 0 after it (so every tester who wrote one
+         * has report=0), never the player's choice of the setting it is now (1 = written after each game). Phone
+         * Settings before version 4 (every file here: preset.h NG_SETTINGS_VERSION): set back to 0 by the loader */
+        const int qr = valid && version < 4 && sw->offset == offsetof(struct ng_cfg, web_qr);
+        int hide = qr || (valid && version < 3 && sw->offset == offsetof(struct ng_cfg, report));
         for (unsigned b = 0; !version && sw && b < sizeof beta1 / sizeof beta1[0]; b++)
             if (!strcmp(beta1[b].name, sw->name)) {
                 hide |= *(const int32_t *)((const char *)&g + sw->offset) == beta1[b].def && valid;
@@ -521,6 +524,7 @@ int ng_settings_migrate(const char *path)
         if (hide)
             out[o++] = '#';
         sf.lines += hide;
+        sf.qr += qr;
         memcpy(out + o, text + i, e - i);
         o += e - i;
         out[o++] = '\n';
@@ -551,11 +555,19 @@ int ng_settings_file_status(char *out, size_t cap)
         n = snprintf(out, cap, "settings_file=version %d, of a later NG: read as it is\n", sf.version);
         break;
     case SF_MOVED:
-        if (sf.from)
-            n = snprintf(out, cap, "settings_file=version %d since this loader's start, from version %d: %d line%s of "
-                         "report put behind a # (before version 3 Write Report was a request for one report, set back "
-                         "to Off after it), so Write Report is On now, its default\n", NG_SETTINGS_VERSION, sf.from,
-                         sf.lines, sf.lines == 1 ? "" : "s");
+        if (sf.from) {
+            const int report = sf.lines - sf.qr;
+            n = snprintf(out, cap, "settings_file=version %d since this loader's start, from version %d: ", NG_SETTINGS_VERSION,
+                         sf.from);
+            if (sf.from < 3 && n > 0 && (size_t)n < cap)
+                n += snprintf(out + n, cap - (size_t)n, "%d line%s of report put behind a # (before version 3 Write "
+                              "Report was a request for one report, set back to Off after it), so Write Report is On "
+                              "now, its default; ", report, report == 1 ? "" : "s");
+            if (n > 0 && (size_t)n < cap)
+                n += snprintf(out + n, cap - (size_t)n, "%d line%s of web_qr put behind a # (before version 4 the loader "
+                              "set Phone Settings (QR Code) back to Off by itself), so Phone Settings is On now, its "
+                              "default\n", sf.qr, sf.qr == 1 ? "" : "s");
+        }
         else
             n = snprintf(out, cap, "settings_file=version %d since this loader's start: the file had no version line (1.0.0-"
                          "beta1's first-run file); %d line%s at beta1's default put behind a #, so %s NG's defaults now%s%s; "
@@ -566,9 +578,11 @@ int ng_settings_file_status(char *out, size_t cap)
     default:
         if (sf.from)
             n = snprintf(out, cap, "settings_file=version %d, and it could NOT be brought to version %d: %s. Its lines "
-                         "stay as written, so a line report=0 left by Write Report before version 3 keeps Write Report "
+                         "stay as written, so %sa line web_qr=0 left by the loader before version 4 keeps Phone Settings "
                          "Off\n", sf.from, NG_SETTINGS_VERSION,
-                         sf.state == SF_CUT ? "the file is 8 KiB or more" : "it could not be written");
+                         sf.state == SF_CUT ? "the file is 8 KiB or more" : "it could not be written",
+                         sf.from < 3 ? "a line report=0 left by Write Report before version 3 keeps Write Report Off, and "
+                                     : "");
         else
             n = snprintf(out, cap, "settings_file=no version line (1.0.0-beta1's first-run file), and it could NOT be "
                          "brought to version %d: %s. Its lines stay as written, so NG's defaults changed since beta1 do "

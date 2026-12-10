@@ -164,28 +164,28 @@ static void compose_tests(void)
     view_base(&v);
     v.level = 0;
     EXPECT(ti_compose(&d, &v) == 0 && d.x1 == 0);
-    /* level 1: the rates at the top left, x 80, in the first row under the game's status bars (y 224 of 2160: they
-     * end at 215), with counter_box 0 no backing: one line of text and its shadow */
+    /* level 1: the rates at the top left, x 80, in the second row under the game's status bars (y 256 of 2160: they
+     * end at 215, one row free between), with counter_box 0 no backing: one line of text and its shadow */
     view_base(&v);
     EXPECT(ti_compose(&d, &v) == 1);
-    EXPECT(!strcmp(row_text(7), "    R 30  G 30  T 60") && colour_of(7, "R") == PAL_LABEL && colour_of(7, "30") == PAL_VALUE);
-    EXPECT(d.grid.head.boxes == 0 && d.rows_lo == 7 && d.rows_hi == 8 && !row_has(8, "MOTION"));
-    EXPECT(d.x0 == 80 && d.y0 == 224 && d.x1 == 20 * 20 + TEXT_SHADOW && d.y1 == 256 + TEXT_SHADOW);
+    EXPECT(!strcmp(row_text(8), "    R 30  G 30  T 60") && colour_of(8, "R") == PAL_LABEL && colour_of(8, "30") == PAL_VALUE);
+    EXPECT(d.grid.head.boxes == 0 && d.rows_lo == 8 && d.rows_hi == 9 && !row_has(9, "MOTION"));
+    EXPECT(d.x0 == 80 && d.y0 == 256 && d.x1 == 20 * 20 + TEXT_SHADOW && d.y1 == 288 + TEXT_SHADOW);
     /* counter_box: one dark box behind the line, 16 texels left and right of its cells, 8 above, 10 below; its
      * opacity in percent as alpha (50: 128, 100: 255, 10: 26); the mark and a banner change neither its size nor its
      * place (ti_compose lays the counter out first) */
     static const uint32_t box_alpha[3][2] = { { 50, 128 }, { 100, 255 }, { 10, 26 } };
     for (uint32_t i = 0; i < 3; i++) {
         v.counter_box = box_alpha[i][0];
-        EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && row_has(7, "R 30"));
+        EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && row_has(8, "R 30"));
         const struct text_box_words *b = &d.grid.head.box[0];
-        EXPECT(b->a == (64u | 216u << 16) && b->z == (416u | 266u << 16) && b->c0 == b->c1 &&
+        EXPECT(b->a == (64u | 248u << 16) && b->z == (416u | 298u << 16) && b->c0 == b->c1 &&
                b->c0 == (0x140a0au | box_alpha[i][1] << 24) && (b->radius & 0xffffu) == 14);
-        EXPECT(d.x0 == 64 && d.y0 == 216 && d.x1 == 416 && d.y1 == 266);
+        EXPECT(d.x0 == 64 && d.y0 == 248 && d.x1 == 416 && d.y1 == 298);
     }
     v.counter_box = 50, v.mark = 1, v.banner = NG_BANNER_START, v.banner_alpha = 255;
     EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.mark_z != 0 && d.grid.head.boxes == 1 &&
-           d.grid.head.box[0].a == (64u | 216u << 16) && d.grid.head.box[0].z == (416u | 266u << 16));
+           d.grid.head.box[0].a == (64u | 248u << 16) && d.grid.head.box[0].z == (416u | 298u << 16));
     v.counter_box = 0, v.mark = 0, v.banner = 0, v.banner_alpha = 0;
     EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 0 && d.x0 == 80);
     v.level = 0, v.counter_box = 100; /* no counter: no box */
@@ -193,19 +193,19 @@ static void compose_tests(void)
     view_base(&v);
     v.fps[0] = v.fps[1] = v.fps[2] = -1;
     ti_compose(&d, &v);
-    EXPECT(!strcmp(row_text(7), "    R --  G --  T --") && colour_of(7, "--") == PAL_LABEL);
+    EXPECT(!strcmp(row_text(8), "    R --  G --  T --") && colour_of(8, "--") == PAL_LABEL);
     v.running = 0, v.fps[0] = 29;
     ti_compose(&d, &v);
-    EXPECT(!strcmp(row_text(7), "    FG OFF  R 29") && colour_of(7, "FG OFF") == PAL_AMBER);
+    EXPECT(!strcmp(row_text(8), "    FG OFF  R 29") && colour_of(8, "FG OFF") == PAL_AMBER);
     /* 1920 x 1080: the same place on screen, twice the layout texels */
     tg_frame(&d, 1920, 1080);
     view_base(&v);
     ti_compose(&d, &v);
-    EXPECT(!strcmp(row_text(7), "       R 30  G 30  T 60") && d.grid.head.boxes == 0);
-    /* 2560 x 1440: the status bars end at 143.3 texels: row 5 */
+    EXPECT(!strcmp(row_text(8), "       R 30  G 30  T 60") && d.grid.head.boxes == 0);
+    /* 2560 x 1440: the status bars end at 143.3 texels (row 5 starts under them): row 6 */
     tg_frame(&d, 2560, 1440);
     ti_compose(&d, &v);
-    EXPECT(!strcmp(row_text(5), "    R 30  G 30  T 60") && d.y0 == 160 && d.grid.head.boxes == 0);
+    EXPECT(!strcmp(row_text(6), "    R 30  G 30  T 60") && d.y0 == 192 && d.grid.head.boxes == 0);
     tg_frame(&d, 3840, 2160);
 
     /* level 2: the stats; unknown readings as "--", warm and hot colours */
@@ -215,18 +215,18 @@ static void compose_tests(void)
     for (int i = 0; i < 40; i++)
         ti_time(&times, 1000000ull + (uint64_t)i * 33333ull, 1000000ull);
     ti_compose(&d, &v);
-    EXPECT(row_has(8, "MOTION  RENDER 2560X1440  BUFFER 3840X2160") && colour_of(8, "MOTION") == PAL_CYAN);
-    EXPECT(row_has(9, "FRAME 33.3 MS  LAG 33 MS"));
-    EXPECT(!strcmp(row_text(10), "    CPU  63\x7f" "C  41%") && colour_of(10, "63") == PAL_VALUE);
-    EXPECT(!strcmp(row_text(11), "    GPU  75\x7f" "C  2230 MHZ") && colour_of(11, "75") == PAL_AMBER);
-    EXPECT(!strcmp(row_text(12), "    FAN  91%   POWER 212 W") && colour_of(12, "91") == PAL_RED);
-    EXPECT(d.grid.head.boxes == 0 && d.rows_lo == 7 && d.rows_hi == 13);
+    EXPECT(row_has(9, "MOTION  RENDER 2560X1440  BUFFER 3840X2160") && colour_of(9, "MOTION") == PAL_CYAN);
+    EXPECT(row_has(10, "FRAME 33.3 MS  LAG 33 MS"));
+    EXPECT(!strcmp(row_text(11), "    CPU  63\x7f" "C  41%") && colour_of(11, "63") == PAL_VALUE);
+    EXPECT(!strcmp(row_text(12), "    GPU  75\x7f" "C  2230 MHZ") && colour_of(12, "75") == PAL_AMBER);
+    EXPECT(!strcmp(row_text(13), "    FAN  91%   POWER 212 W") && colour_of(13, "91") == PAL_RED);
+    EXPECT(d.grid.head.boxes == 0 && d.rows_lo == 8 && d.rows_hi == 14);
     stats.seq = 0; /* nothing sampled yet */
     v.render_w = 0, v.lag_ms = -1, v.gen = TI_GEN_MIX, v.hdr = 1;
     ti_compose(&d, &v);
-    EXPECT(row_has(8, "MIX  BUFFER 3840X2160 HDR") && colour_of(8, "MIX") == PAL_AMBER && row_has(9, "LAG --"));
-    EXPECT(!strcmp(row_text(10), "    CPU  --    --") && !strcmp(row_text(12), "    FAN  --    POWER --"));
-    EXPECT(!row_has(13, "MAX") && d.grid.head.graph_n == 0);
+    EXPECT(row_has(9, "MIX  BUFFER 3840X2160 HDR") && colour_of(9, "MIX") == PAL_AMBER && row_has(10, "LAG --"));
+    EXPECT(!strcmp(row_text(11), "    CPU  --    --") && !strcmp(row_text(13), "    FAN  --    POWER --"));
+    EXPECT(!row_has(14, "MAX") && d.grid.head.graph_n == 0);
 
     /* level 3: the graph. 33.3 ms as usual, a 60 ms frame red (over 1.75 x), a 45 ms one amber (over 1.25 x) */
     v.level = 3;
@@ -241,9 +241,9 @@ static void compose_tests(void)
     /* 4 display frames of 16.67 ms tall: 33.3 ms is half */
     const uint32_t gh = (h->graph_z >> 16) - (h->graph_a >> 16);
     EXPECT((h->bar[0] & 0xfff) == gh * 3333 / 6668 && h->graph_line[1] == gh / 2);
-    EXPECT(row_has(18, "MAX 60 MS  SPIKES 1") && colour_of(18, "60 MS") == PAL_RED && colour_of(18, "1") == PAL_RED);
+    EXPECT(row_has(19, "MAX 60 MS  SPIKES 1") && colour_of(19, "60 MS") == PAL_RED && colour_of(19, "1") == PAL_RED);
     EXPECT((h->graph_a & 0xffff) == 80 && (h->graph_z & 0xffff) == 80 + TEXT_BARS * 4);
-    EXPECT((h->graph_a >> 16) == 13 * TEXT_CELL_H + 4 && h->boxes == 0); /* the graph's own half-dark backing only */
+    EXPECT((h->graph_a >> 16) == 14 * TEXT_CELL_H + 4 && h->boxes == 0); /* the graph's own half-dark backing only */
 }
 
 /* the HUD that is always up, as shaders/post/sharpen.comp leaves it alone (3840 x 2160 places, x1 y1 outside): the
@@ -602,7 +602,7 @@ static void mark_tests(void)
     EXPECT(ti_compose(&d, &v) == 0 && h->mark_z == 0);
     /* with the rates and the intro: all of them in one draft */
     v.mark = 1, v.level = 1, v.intro = 1, v.intro_alpha = 255;
-    EXPECT(ti_compose(&d, &v) == 1 && h->mark_z != 0 && h->logo_z != 0 && h->boxes == 0 && row_has(7, "R 30"));
+    EXPECT(ti_compose(&d, &v) == 1 && h->mark_z != 0 && h->logo_z != 0 && h->boxes == 0 && row_has(8, "R 30"));
     EXPECT(h->mark_pal == (PAL_MARK | TEXT_PROBES << 8 | 4u << 16)); /* not alone: the pass reads the frame */
     /* each of the others alone with the mark also takes the flag away: the counter, the banner, the intro */
     v.intro = 0;
@@ -938,7 +938,17 @@ static void qr_tests(void)
     view_base(&v);
     v.qr = 2, v.qr_addr = "10.0.0.2:8111", v.qr_code = "000000";
     EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && d.grid.head.pic_z != 0 && d.grid.head.part[0].z != 0 &&
-           row_has(7, "R 30"));
+           row_has(8, "R 30"));
+    /* the game in a menu (core/text.c in_menu: its Settings menu, the pause menu, the map): the card alone, none of the
+     * counter (its lines, its graph, its box), whatever fps_counter and counter_box say; nothing at all without the card */
+    v.level = 3, v.counter_box = 100, v.menu = 1;
+    EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && d.grid.head.pic_z != 0 && d.grid.head.graph_n == 0 &&
+           find_row("R 30") == TEXT_ROWS && find_row("CPU") == TEXT_ROWS);
+    v.qr = 0;
+    EXPECT(ti_compose(&d, &v) == 0 && d.grid.head.boxes == 0 && d.grid.head.graph_n == 0);
+    v.menu = 0; /* the game again: the counter again */
+    EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && row_has(8, "R 30") && find_row("CPU") < TEXT_ROWS);
+    v.qr = 2, v.counter_box = 0;
     v.level = 0, v.intro = 1, v.intro_alpha = 255, v.intro_style = 0;
     EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 0 && d.grid.head.pic_z == 0 && d.grid.head.part[0].z == 0 &&
            d.grid.head.part[1].z == 0 && d.grid.head.logo_z != 0 && find_row("SETTINGS") == TEXT_ROWS);

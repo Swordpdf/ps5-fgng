@@ -67,7 +67,11 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   start (until the game's own picture comes, 2 s at least), as the pink outline or, with `intro_style=1`, as filled
   capitals with a sunset inside them (made at build time by `tools/gen_sunset.py`). The logo and the banners are
   always on in the release build (the owner's decision; no row, no setting); only the debug build has the switch
-  `intro` to turn them off for tests. It is drawn after the generator, never into a frame a generator reads.
+  `intro` to turn them off for tests. It is drawn after the generator, never into a frame a generator reads. The
+  counter starts one text row below the game's status bars. It (its lines, its graph, its box) is hidden in the game's
+  menus, wherever the settings card of `web_qr` may show, by the same decision (`core/text.c in_menu`): the game's
+  Settings menu, and any frame the game draws no world (the pause menu, the map, a loading screen); also with
+  `web_qr` Off. It comes back in the game.
 - **Pause menu logo**, always on in the release build (the owner's decision, as for the start's logo; no row, no
   setting): NG's mark FGNG in the place of the game's VI on the pause menu's front page, from the first opening, twice
   the VI's size, as the pink outline. The game's own texture and quad are changed at their source (its texture lookup
@@ -143,10 +147,11 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   network. A change there is a line of `settings.txt`, as a row of the game's menu makes it, and shows in the menu's
   row. **Phone Settings (QR Code)** in the FGNG tab (`web_qr`) shows a small card in the bottom right corner in the
   game's menus (its Settings menu, the pause menu, the map; never over the game): "Settings on your phone", the page's
-  address as a QR code, and the address and the page's key under it. The row stays On, in the game too, until it is
-  turned Off. On 10-bit (HDR) frames only the text shows. Reading the settings needs no key; changing them, `status.txt` and
-  `report.zip` (the page has a download for the tester's report) need the page's 6-digit key, which the QR code's
-  address carries (`web-key.txt`; remove the file for a new key). The address with the key is also in `web.txt`.
+  address as a QR code, and the address and the page's key under it. On by default; the row stays as set, in the game
+  too (Off: no card). On 10-bit (HDR) frames only the text shows. Reading the settings needs no key; changing them,
+  `status.txt` and `report.zip` (the page has a download for the tester's report) need the page's 6-digit key, which
+  the QR code's address carries (`web-key.txt`; remove the file for a new key). The address with the key is also in
+  `web.txt`.
   The page takes no memory from the game and runs no thread: the loader serves it from its own waits. Run on a Pro
   (2026-12-10): the page, the QR code scanned with a phone, changes from the phone, the card in the Settings menu;
   not yet seen: the 10-bit (HDR) text card. The card's letters are Ubuntu Sans: its licence is inside the loader,
@@ -282,7 +287,7 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 
 | File | What |
 |---|---|
-| `settings.txt` | the settings, `name=value` per line (`docs/SWITCHES.md`). Written at the first run with each line at its default behind a `#` (so a later default reaches it) and a version line; a file of 1.0.0-beta1 (every line active) is brought to that form once, and a file of version 2 or before has its `report` line (a request for one report then) put behind a `#` once (`settings_file=` in `status.txt`); edited by you and by the pause-menu rows. Read twice a second while a game runs; after a start where frame generation did not start (or ended while the game runs), the pause-menu rows stay in step with it until the game closes, and a row changed there applies at the next start |
+| `settings.txt` | the settings, `name=value` per line (`docs/SWITCHES.md`). Written at the first run with each line at its default behind a `#` (so a later default reaches it) and a version line; a file of 1.0.0-beta1 (every line active) is brought to that form once, a file of version 2 or before has its `report` line (a request for one report then) put behind a `#` once, and one of version 3 or before its `web_qr` line (set back to 0 by the loader then) (`settings_file=` in `status.txt`); edited by you and by the pause-menu rows. Read twice a second while a game runs; after a start where frame generation did not start (or ended while the game runs), the pause-menu rows stay in step with it until the game closes, and a row changed there applies at the next start |
 | `status.txt` | what NG found and does, written every 2 s: versions, game, state, memory, generators, HDR, the game's UI layer and MOTION's HUD rules (`ui_masks=`, `hud_check=`, `hud_frames=`: which HUD rules the added frames ran by, and how often the exact masks dropped out), patches, the pause-menu tab, sensors, `preset=`, `settings_file=`, `hitches=`, `heat=`, `report=`, each XML entry (`xml_<id>=` with its state, its name and its file), the reads and writes into the game (`game_writes=`, `game_access=`), the loader (`loader=`, `loader_start=`, `next_start=`, `debugger=`, `notifications=`) |
 | `status-prev.txt` | `status.txt` of the game before (a status of no game, or of a start left alone, is not kept) |
 | `patches.txt` | each game patch and XML entry: applied, already in place, or refused and why |

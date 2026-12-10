@@ -407,15 +407,15 @@ static void text_stats_session(struct session *t, const char *stub, const char *
     EXPECT(text_in_inputs == 0 && t->s->real_frames > 0);
     if (fails)
         printf("  stats: added %u text read by a resolve %d real %u\n", added, text_in_inputs, t->s->real_frames);
-    /* what it shows: the counter's place (x 70, y 112 on the frame, under the game's status bars: row 7 at half size),
+    /* what it shows: the counter's place (x 70, y 128 on the frame, under the game's status bars: row 8 at half size),
      * the stats, the graph */
-    EXPECT(!strncmp(text_row(7), "       R ", 9) && strstr(text_row(7), "  G ") && strstr(text_row(7), "  T "));
-    EXPECT(!strncmp(text_row(8), "       MOTION  ", 15) && strstr(text_row(8), "BUFFER 1920X1080") && strstr(text_row(9), "FRAME ") && strstr(text_row(9), " MS  LAG "));
-    EXPECT(!strcmp(text_row(10), "       CPU  55\x7f" "C  20%") && !strcmp(text_row(11), "       GPU  61\x7f" "C  2230 MHZ"));
-    EXPECT(!strcmp(text_row(12), "       FAN  33%   POWER 180 W") && !strncmp(text_row(18), "       MAX ", 11));
+    EXPECT(!strncmp(text_row(8), "       R ", 9) && strstr(text_row(8), "  G ") && strstr(text_row(8), "  T "));
+    EXPECT(!strncmp(text_row(9), "       MOTION  ", 15) && strstr(text_row(9), "BUFFER 1920X1080") && strstr(text_row(10), "FRAME ") && strstr(text_row(10), " MS  LAG "));
+    EXPECT(!strcmp(text_row(11), "       CPU  55\x7f" "C  20%") && !strcmp(text_row(12), "       GPU  61\x7f" "C  2230 MHZ"));
+    EXPECT(!strcmp(text_row(13), "       FAN  33%   POWER 180 W") && !strncmp(text_row(19), "       MAX ", 11));
     EXPECT(text_grid && text_grid[22] > 20 && text_grid[22] <= 120 && text_passes > 0 && text_hdr_passes == 0);
     if (fails)
-        for (uint32_t row = 6; row < 20; row++)
+        for (uint32_t row = 7; row < 21; row++)
             printf("  row %u: %s\n", row, text_row(row));
 
     /* paused: the game's frames alone, the GPU busy while a pass is out; then the stop */
@@ -431,9 +431,9 @@ static void text_stats_session(struct session *t, const char *stub, const char *
         paused_ok += text_n == 1 && flip_n == 1 && text_into[0] == text_l.game_buffer[index];
         busy += t->s->gpu_busy == 1;
     }
-    EXPECT(paused_ok == 20 && busy == 20 && strstr(text_row(7), "FG OFF  R "));
+    EXPECT(paused_ok == 20 && busy == 20 && strstr(text_row(8), "FG OFF  R "));
     if (fails)
-        printf("  paused: ok %d busy %d row %s\n", paused_ok, busy, text_row(7));
+        printf("  paused: ok %d busy %d row %s\n", paused_ok, busy, text_row(8));
     /* on again: the first added frames read the copy the paused frames left, not their text */
     t->s->cfg.enabled = 1;
     const uint32_t warps0 = t->s->warp_frames + t->s->mix_frames;
@@ -1046,7 +1046,9 @@ static int text_card_laid(void)
  * world (it stops calling its upscaler, core/scene.c) for a menu: the pause menu, the map, a loading screen. In the
  * world nothing is laid out and the block's count stands; TEXT_QR_IDLE frames without a call put the card up, as
  * pictures (the code, its text in a real typeface); the first frame of the world again takes it away. 10-bit frames:
- * the text card in the grid. web_qr stays 1 in the game (loader/web.h ng_web_qr_watch; tests/host/web_test.c) */
+ * the text card in the grid. web_qr stays as set (no end of its own): the card again in each menu. The counter
+ * (fps_counter) is not drawn wherever the card may show, by the card's own decision (core/text.c in_menu), also with
+ * web_qr 0 */
 static void text_qr_session(struct session *t, const char *stub, const char *core)
 {
     struct scene_run r;
@@ -1202,6 +1204,56 @@ static void text_qr_session(struct session *t, const char *stub, const char *cor
     EXPECT(passes == 0 && q->frames == laid);
     if (fails)
         printf("  qr, after web_qr 0: passes %d count %u\n", passes, q->frames);
+    /* the counter and the menus: hidden with the card while the loader finds the Settings menu open, world or not;
+     * back in the world at the first frame the menu is closed; hidden with web_qr 0 too (a frame without a pass shows
+     * none either) */
+    t->s->cfg.fps_counter = 1, t->s->cfg.web_qr = 1;
+    q->menu = NG_WEBQR_MENU_OPEN;
+    q->menu_beat++;
+    int hidden = 0, shown = 0, hidden_off = 0;
+    for (int i = 0; i < 30; i++) {
+        text_n = 0;
+        if (i % 3 == 0)
+            q->menu_beat++;
+        scene_step(&r, i % 2, 0, i % 2 ? 1.0f : 0.0f, -1);
+        hidden += text_n && text_card_laid() && !text_grid_has("R ");
+    }
+    q->menu = NG_WEBQR_MENU_CLOSED;
+    q->menu_beat++;
+    for (int i = 0; i < 30; i++) {
+        text_n = 0;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        shown += text_n && text_grid_has("R ") && !text_card_laid();
+    }
+    /* the Settings menu closed and no world (the pause menu, the map): the card and none of the counter from the
+     * TEXT_QR_IDLE-th frame without a call; the world again: the counter at once, the card gone */
+    int menu_hidden = 0, world_shown = 0;
+    for (int i = 0; i < 30; i++) {
+        text_n = 0;
+        scene_step(&r, 0, 0, 0, -1);
+        menu_hidden += text_n && text_card_laid() && !text_grid_has("R ");
+    }
+    for (int i = 0; i < 10; i++) {
+        text_n = 0;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        world_shown += text_n && text_grid_has("R ") && !text_card_laid();
+    }
+    t->s->cfg.web_qr = 0;
+    q->menu = NG_WEBQR_MENU_OPEN;
+    q->menu_beat++;
+    for (int i = 0; i < 30; i++) {
+        text_n = 0;
+        if (i % 3 == 0)
+            q->menu_beat++;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        hidden_off += !text_n || !text_grid_has("R ");
+    }
+    EXPECT(hidden == 30 && shown == 30 && menu_hidden == 30 - ((int)TEXT_QR_IDLE - 1) && world_shown == 10 &&
+           hidden_off == 30);
+    if (fails)
+        printf("  qr, the counter in the menus: hidden %d, shown when closed %d, hidden with no world %d, shown in the "
+               "world again %d, hidden with web_qr 0 %d\n", hidden, shown, menu_hidden, world_shown, hidden_off);
+    t->s->cfg.fps_counter = 0;
     text_stop(t, core);
 
     /* 10-bit frames: no picture pass. The text card, in the grid's capitals, while the menu is open */

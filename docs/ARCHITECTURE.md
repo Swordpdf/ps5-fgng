@@ -319,14 +319,17 @@ Sans, drawn at build time into `assets/card_glyphs.bin` (`tools/gen_card.py`, 18
 licence beside it), laid out at 4K, one picture texel a texel there (a 1080p frame averages two by two, 1440p scales
 them). 10-bit frames have no picture pass: the text card, the three lines in the grid's capitals, without the code.
 The card is for the game's menus and never lies over the game. The loader reads the game's row pool 25 times a
-second while `web_qr` is 1 (`loader/gametab.c ng_gametab_menu_open`: the Settings screen takes its rows from it and
-gives them back when it closes) and writes open or closed into the block's `menu`; the core lays the card out while
-it says open, world or not (the game draws its world behind its Settings menu at times). Any other menu is a game
-that draws no world: `TEXT_QR_IDLE` (6) frames in a row without a call of its upscaler (`core/scene.c` reads the same
-calls), the pause menu, the map, a loading screen; the first frame with a call takes the card away, and without the
-upscaler's hook only the Settings menu shows it. `web_qr` stays 1 in the game until the player turns it off (the
-owner, 2026-12-10); the loader puts it back to 0 only when there is no address to show (`loader/web.c
-ng_web_qr_watch`; status.txt `web_qr_panel=`).
+second while `web_qr` or `fps_counter` is on (`loader/gametab.c ng_gametab_menu_open`: the Settings screen takes its
+rows from it and gives them back when it closes) and writes open or closed into the block's `menu`; the core lays the
+card out while it says open, world or not (the game draws its world behind its Settings menu at times). Any other
+menu is a game that draws no world: `TEXT_QR_IDLE` (6) frames in a row without a call of its upscaler (`core/scene.c`
+reads the same calls), the pause menu, the map, a loading screen; the first frame with a call takes the card away,
+and without the upscaler's hook only the Settings menu shows it. One function decides both (`core/text.c in_menu`):
+the counter (`fps_counter`: its lines, its graph, its box) is not drawn wherever the card may show, that is in every
+menu, also with `web_qr` 0, and comes back with the game's world. `web_qr` is 1 by default and stays as set, in the
+game too (the owner, 2026-12-10): nothing puts it back to 0, no address to show either, so a console without a
+network keeps its On (the loader notes "no QR code" only when the row is turned on during a game; status.txt
+`web_qr_panel=` counts the card's frames).
 
 ### The pause-menu tab
 
@@ -554,11 +557,14 @@ pass reads the frame and runs the rest of the pass, as without the mark. A texel
 written back (in any frame, with or without the mark). The pass covers one box over everything it draws, so the mark at
 the top left with the intro in the middle or a banner at the top right makes that box much larger (at 4K with the
 intro about 2456 x 1180 texels in place of 1180 x 360, with a banner about the frame's width by 290 rows): this is
-accepted, as both come only in the first seconds of a start and the counter sits at the top left, partly over the
-mark, anyway; a dispatch of its own for the mark would cost one more dispatch and flush a target in every frame. Nothing is
-touched when the VI is not there: every probe must pass, the panel's
-colour at 10 places and the pink at 4. The counter (`fps_counter`) and the intro draw over the mark; the probes read
-the frame before either.
+accepted, as both come only in the first seconds of a start. Where the game draws its world behind the pause menu,
+the counter sits at the top left, partly over the mark, anyway. Where it draws none, the counter is not drawn from the
+`TEXT_QR_IDLE`th frame on (`core/text.c in_menu`, the settings card's decider), and with `web_qr` 1 (the default) the
+card in the bottom right corner shares the box with the mark, which then covers about the whole frame: accepted too,
+as in these frames the GPU has no world to draw. A dispatch of its own for the mark would cost one more dispatch and
+flush a target in every frame. Nothing is touched when the VI is not there: every probe must pass, the panel's colour
+at 10 places and the pink at 4. The intro, and the counter where the world is drawn, draw over the mark; the probes
+read the frame before either.
 
 The probes sit where the VI and NG's mark look alike: the pink ones where the VI's stroke and the mark's lie on each
 other (the V's top over the F's top, the I's top and bottom over the G's), the panel ones clear of both (inside the I,

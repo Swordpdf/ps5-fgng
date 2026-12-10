@@ -43,10 +43,11 @@
 #define TEXT_QR_LIGHT   2u      /* the picture's colours: 0 and 1 draw nothing (the intro measures the frame there) */
 #define TEXT_QR_DARK    3u
 #define TEXT_QR_FRAMES  32u     /* frames without a picture laid out before the picture's place gets other bytes */
-/* Where the loader cannot tell whether the game's Settings menu is open (common/ng_webqr.h menu), the card shows only
- * while the game draws no world: its upscaler was not called for this many frames of the game in a row (a menu, a
- * pause, a loading screen; core/scene.c calls two such frames stale, more here so that no single late frame of the
- * world puts the card over the game). The first frame with a call takes it away */
+/* Beside the Settings menu the loader finds open (common/ng_webqr.h menu), the game's menus are a game that draws no
+ * world: its upscaler was not called for this many frames of the game in a row (the pause menu, the map, a loading
+ * screen; core/scene.c calls two such frames stale, more here so that no single late frame of the world puts the card
+ * over the game or takes the counter away). The first frame with a call takes the card away and brings the counter
+ * back (core/text.c in_menu) */
 #define TEXT_QR_IDLE    6u
 _Static_assert(16u + 1024u + TEXT_QR_MAX * TEXT_QR_MAX <= TEXT_PICTURE_BYTES, "a QR code's picture fits the sunset's place");
 /* The card's text (core/textinfo.c qr_card): two pictures in the same place after the QR code's largest, each an index a
@@ -241,6 +242,8 @@ struct text_view {
                                * real typeface (NG's picture place holds them: core/textgrid.c tq_card, 8-bit frames) */
     const char *qr_addr;      /* for example 192.168.1.20:8111; with qr */
     const char *qr_code;      /* the page's key, 6 digits; with qr */
+    uint32_t menu;            /* 1 = the game is in a menu (core/text.c in_menu, the card's own decision: its
+                               * Settings menu, or no world drawn): no counter there, whatever level says */
 };
 /* the draft for this frame; 0 = nothing to draw */
 int ti_compose(struct text_draft *d, const struct text_view *v);

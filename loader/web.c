@@ -755,15 +755,9 @@ void ng_web_qr(struct ng_webqr *out)
     memcpy((void *)out, &b, offsetof(struct ng_webqr, frames)); /* frames is the core's */
 }
 
-enum ng_web_qr_end ng_web_qr_watch(struct ng_web_qr_watch *w, int on, long long now, int addr)
+int ng_web_menu_wanted(const struct ng_cfg *cfg)
 {
-    if (!on) {
-        w->since = 0;
-        return NG_WEB_QR_KEEP;
-    }
-    if (!w->since)
-        w->since = now ? now : 1;
-    return addr ? NG_WEB_QR_KEEP : NG_WEB_QR_NO_ADDR;
+    return NG_SW(cfg, web_qr) != 0 || NG_SW(cfg, fps_counter) != 0;
 }
 
 int ng_web_menu_look(struct ng_web_menu *m, int on, int open)
@@ -785,13 +779,6 @@ int ng_web_menu_look(struct ng_web_menu *m, int on, int open)
         return 1;
     }
     return 0;
-}
-
-void ng_web_qr_ended(struct ng_web_qr_watch *w, enum ng_web_qr_end why)
-{
-    w->since = 0; /* a later 1 starts anew, also one that comes before a tick has read the 0 */
-    if (why > NG_WEB_QR_KEEP && why < NG_WEB_QR_ENDS)
-        w->ends[why]++;
 }
 
 int ng_web_status(char *out, size_t cap)

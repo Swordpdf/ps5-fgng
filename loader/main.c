@@ -217,24 +217,23 @@ static void web_idle(unsigned ms)
     }
 }
 
-static struct ng_web_qr_watch qr_watch; /* the setting web_qr's own end (loader/web.c ng_web_qr_watch) */
+static int qr_was; /* web_qr at the last tick in this game; -1 = none yet (run_once sets it so) */
 
 /* Each tick while the core stays: the page's address for the screen (loader/inject.c sends it, and the Settings menu's
- * word with it), and the setting web_qr back to 0 by itself (loader/web.h ng_web_qr_watch: the menu left, no address) */
-static void web_tick(struct ng_cfg *cfg)
+ * word with it). web_qr stays as set: the card shows in the game's menus, never over the game (core/text.c in_menu).
+ * Nothing puts it back to 0, no address to show either: a 0 written then would cost a console without a network (or
+ * one whose address comes late) its On, the default, at its first start. A note when it is turned on in this game and
+ * there is no address to show; not for one that was on from the start: no note at each start of a console without a
+ * network */
+static void web_tick(const struct ng_cfg *cfg)
 {
     web_follow(cfg);
     ng_web_qr(&ng_webqr_block);
     const int on = NG_SW(cfg, web_qr) != 0;
-    if (on && !qr_watch.since && !ng_webqr_block.magic)
+    if (on && qr_was == 0 && !ng_webqr_block.magic)
         ng_note(NG_NOTE_ALWAYS, NG_SW(cfg, web) ? "no QR code: the settings page has no address yet (is the console on a network?)."
-                                                : "no QR code: the web settings page is off (the setting web is 0).");
-    const enum ng_web_qr_end why = ng_web_qr_watch(&qr_watch, on, web_now(), ng_webqr_block.magic != 0);
-    if (why == NG_WEB_QR_KEEP)
-        return;
-    cfg->web_qr = 0;
-    if (ng_settings_set(NG_SETTINGS, "web_qr", 0) == 0) /* that one line only, as capture's */
-        ng_web_qr_ended(&qr_watch, why);
+                                                : "no QR code: the row Web Settings Page is Off.");
+    qr_was = on;
 }
 
 static struct ng_screen_run screen; /* this start's frame rates: the mode set, the screen, the mode it runs */
@@ -613,14 +612,12 @@ static int write_status(const char *state, int code)
     if (n > 0 && (size_t)n < sizeof text - 320) /* the settings card: shown only in the game's menus */
         n += snprintf(text + n, sizeof text - (size_t)n,
                       "web_qr_panel=laid out on %u frames in this game (only in the game's menus: its Settings menu or "
-                      "no world drawn; the Settings menu %s); web_qr put back to 0 by the loader %u times, without an "
-                      "address\n",
+                      "no world drawn; the Settings menu %s)\n",
                       ng_webqr_block.frames,
-                      !qr_watch.since                               ? "not looked at: web_qr is 0"
-                      : ng_webqr_block.menu == NG_WEBQR_MENU_OPEN   ? "open at the last look"
+                      ng_webqr_block.menu == NG_WEBQR_MENU_OPEN     ? "open at the last look"
                       : ng_webqr_block.menu == NG_WEBQR_MENU_CLOSED ? "closed at the last look"
-                                                                    : "not known: no world drawn counts as the menu",
-                      qr_watch.ends[NG_WEB_QR_NO_ADDR]);
+                      : !ng_web_menu_wanted(&boot.cfg) ? "not looked at: Phone Settings and the FPS counter are Off"
+                                                       : "not known");
     if (n < 0 || (size_t)n >= sizeof text)
         return -1;
     return write_file(NG_STATUS, text, (size_t)n);
@@ -850,8 +847,6 @@ static int starting(void)
 {
     struct ng_cfg now;
     load_settings(&now); /* auto_launch as it is at the start; the defaults without a file */
-    if (NG_SW(&now, web_qr)) /* left on by a game that ended meanwhile: the page's address is asked for anew each time */
-        ng_settings_set(NG_SETTINGS, "web_qr", 0);
     web_follow(&now);
     ng_life_quiet(!NG_SW(&now, intro));
     ng_life_closing_check(now_ms(), 1); /* the game before still in the system's list while this one starts */
@@ -959,9 +954,8 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     ng_life_wait_status_new(); /* the next wait writes its status at once (loader/life.c) */
     added_log = (struct ng_added_log)NG_ADDED_LOG_INIT;
     left_why[0] = 0, closefix_said[0] = 0, left_go = NG_LIFE_GO;
-    /* the settings card's count and ends are this game's (status.txt is per game); the address block itself stays */
-    ng_webqr_block.frames = 0, ng_webqr_block.menu = NG_WEBQR_MENU_UNKNOWN;
-    memset(&qr_watch, 0, sizeof qr_watch);
+    /* the settings card's count is this game's (status.txt is per game); the address block itself stays */
+    ng_webqr_block.frames = 0, ng_webqr_block.menu = NG_WEBQR_MENU_UNKNOWN, qr_was = -1;
     ng_ui_reset(); /* the UI layer's search (loader/uiscan.c) starts afresh with each game: r.ui is cleared above */
     boot.abi = NG_ABI_VERSION;
     boot.firmware = kernel_get_fw_version() >> 16; /* 0x13000000 -> 0x1300 */
@@ -971,7 +965,8 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     /* a settings file of an older version, brought to this one once (loader/preset.c; status.txt settings_file=):
      * 1.0.0-beta1's first-run file had every line active: its lines at beta1's defaults go behind a #, so NG's
      * defaults since then reach them; before version 3 the line report was a request for one report, now Write Report
-     * On or Off: it goes behind a #, so Write Report takes its default, On */
+     * On or Off: it goes behind a #, so Write Report takes its default, On; before version 4 the loader set web_qr back
+     * to 0 by itself: its line goes behind a #, so Phone Settings (QR Code) takes its default, On */
     const int migrated = ng_settings_migrate(NG_SETTINGS);
     if (migrated)
         ng_bb("settings.txt of an older version: %d lines put behind a # (-1 = not written)", migrated);
