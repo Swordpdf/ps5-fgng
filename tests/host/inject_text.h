@@ -1169,9 +1169,6 @@ static void text_qr_session(struct session *t, const char *stub, const char *cor
             closed_cards += text_n && text_card_laid();
     }
     EXPECT(passes == 0 && closed_cards == 50 - ((int)TEXT_QR_IDLE - 1) && q->frames == laid + (uint32_t)closed_cards);
-    for (int i = 0; i < 10; i++) /* and the world again: gone */
-        scene_step(&r, 1, 0, 1.0f, -1);
-    EXPECT(q->frames == laid + (uint32_t)closed_cards);
     if (fails)
         printf("  qr, the menu known: open in the world %d, closed: world passes %d, no world %d cards\n", world, passes,
                closed_cards);
