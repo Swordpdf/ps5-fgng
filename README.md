@@ -126,8 +126,10 @@ of these passes its PC tests (`make all`); none of them has been seen working on
 - **Settings page for a phone or a PC** (`web`, on by default; `loader/web.c`): the loader serves every setting of
   this build as one web page at `http://<the console's address>:8111/` (`web_port`), for a browser on the same
   network. A change there is a line of `settings.txt`, as a row of the game's menu makes it, and shows in the menu's
-  row. **Phone Settings (QR Code)** in the FGNG tab (`web_qr`) puts the page's address on the screen as a QR code,
-  with the address and the page's code as text under it; it goes away once a phone opened the page, or after 90 s. On
+  row. **Phone Settings (QR Code)** in the FGNG tab (`web_qr`) puts the page's address on the screen as a small QR
+  code in the bottom right corner, with the address and the page's key under it, while the game's menu is open (never
+  over the game); the
+  row goes back to Off once a phone opened the page, when the menu is left, or after 90 s. On
   10-bit (HDR) frames only the text shows. Reading the settings needs no code; changing them, `status.txt` and
   `report.zip` (the page has a download for the tester's report) need the page's 6-digit code, which the QR code's
   address carries (`web-key.txt`; remove the file for a new code). The address with the code is also in `web.txt`.

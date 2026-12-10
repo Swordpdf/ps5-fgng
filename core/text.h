@@ -43,6 +43,10 @@
 #define TEXT_QR_LIGHT   2u      /* the picture's colours: 0 and 1 draw nothing (the intro measures the frame there) */
 #define TEXT_QR_DARK    3u
 #define TEXT_QR_FRAMES  32u     /* frames without a picture laid out before the picture's place gets other bytes */
+/* The panel shows only while the game draws no world: its upscaler was not called for this many frames of the game in a
+ * row (a menu, a pause, a loading screen; core/scene.c calls two such frames stale, more here so that no single late
+ * frame of the world puts the panel over the game). The first frame with a call takes it away */
+#define TEXT_QR_IDLE    6u
 _Static_assert(16u + 1024u + TEXT_QR_MAX * TEXT_QR_MAX <= TEXT_PICTURE_BYTES, "a QR code's picture fits the sunset's place");
 #define TEXT_MIN_W      1920u   /* frames narrower get no text */
 

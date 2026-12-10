@@ -2,8 +2,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * The loader serves NG's settings as a web page (loader/web.c). To open it from the couch, the player sets web_qr
- * (the row "Phone Settings (QR Code)" of the FGNG tab): the text layer then shows the page's address as a QR code,
- * large, with the address and the page's code as text under it (core/textinfo.c ti_compose, core/text.c). The QR
+ * (the row "Phone Settings (QR Code)" of the FGNG tab): while the game's menu is open (no world drawn) the text layer
+ * then shows the page's address as a QR code, large, with the address and the page's code as text under it
+ * (core/textinfo.c ti_compose, core/text.c qr_step). The QR
  * code is made in the loader (common/ng_qr.c); the core only gets its modules, here.
  * The block lives in the game's spare data, NG_WEBQR_OFFSET from struct ng_shared: in the room kept for that struct,
  * at its end (struct ng_shared ends before it; an assert in loader/inject.c says so), before struct
@@ -32,7 +33,8 @@ struct ng_webqr {
     char addr[24];         /* L  the page's address without "http://", for example 192.168.1.20:8111, ends in 0 */
     char code[8];          /* L  the page's code, 6 digits, ends in 0 */
     uint8_t bits[NG_QR_BITS + 3]; /* L  the modules as ng_qr_encode gives them; the 3 bytes after them are 0 */
-    volatile uint32_t frames;     /* C  frames the panel was laid out in, held at 0xffffffff */
+    volatile uint32_t frames;     /* C  frames the panel was laid out in, held at 0xffffffff. The loader reads it
+                                   *    each tick: a count that stopped = the menu was left (loader/web.h) */
 };
 
 _Static_assert(sizeof(struct ng_webqr) == 192, "struct ng_webqr is 192 bytes: its place is the last of the room before struct ng_launch");

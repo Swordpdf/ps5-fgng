@@ -350,50 +350,51 @@ static void intro(struct text_draft *d, const struct text_view *v)
     tg_put(d, col, row, t, PAL_INTRO_WARN, 1);
 }
 
-/* The settings page's address (the setting web_qr): a panel in the lower right of the frame, where the FGNG tab of
- * the game's Settings menu has nothing (its rows fill the left half; a row's description the right half's top, down
- * to about 36 % of the frame for its longest texts; the button hints the last 5 %): a title, the QR code (40 % of a
- * 4K or 1080p frame's height: a module near 1 cm on a 65 inch screen, a phone reads it from across the room), and
- * under it the address and the page's code for a browser without a camera. v->qr 1: the text alone (10-bit frames have
- * no picture pass; or the code is not in the picture's place yet). Text stands on the grid's cells, so the panel's
- * rows are whole cells: at most 53 % of the frame's, from 37 % down; the picture's box is an even layout texel (as the
- * intro's). The panel: the deep violet of the sunset mark's sky (tools/gen_sunset.py SKY), the mark's pink as its line
- * and title */
+/* The settings page's address (the setting web_qr; core/text.c qr_step lays it out only while the game's menu is open):
+ * a small panel in the bottom right corner, above the game's button hints (the last 6 % of the frame) and below a
+ * row's description in the FGNG tab (the right half's top, down to about 36 % for its longest texts). Its title, the
+ * QR code (18 % of the frame's height: a module near 4 mm on a 65 inch screen, a phone reads it from the couch), and
+ * under it the page's address (the console's IP and port) and its key for a browser without a camera. v->qr 1: the
+ * three lines alone (10-bit frames have no picture pass; or the code is not in the picture's place yet). Text stands
+ * on the grid's cells, so the panel's rows are whole cells, and so is the picture's top; its box is an even layout
+ * texel (as the intro's). The panel: the deep violet of the sunset mark's sky (tools/gen_sunset.py SKY), the mark's
+ * pink as its thin line and title */
 static void qr_panel(struct text_draft *d, const struct text_view *v)
 {
+    static const char title[] = "SETTINGS ON YOUR PHONE";
     const uint32_t cols = d->layout_w / TEXT_CELL_W, rows = d->layout_h / TEXT_CELL_H;
-    const uint32_t most = rows * 53u / 100u; /* the panel's rows with the code: 35 at 4K and 1080p, 23 at 1440p */
-    const uint32_t side = v->qr == 2 && most > 16u ? (most - 8u) * TEXT_CELL_H : 0; /* 864 layout texels, 480 at 1440p */
-    const uint32_t body = side ? side / TEXT_CELL_H + 1u : 0;  /* the code's rows and one free row under it */
-    const uint32_t lines = 5u + body;                           /* title, a free row, [the code], three lines of text */
-    const uint32_t wide = (side / TEXT_CELL_W > 30u ? side / TEXT_CELL_W + 1u : 30u) & ~1u; /* cells, even: the longest line is 27 */
-    if (rows < lines + 2u || cols < wide + 8u)
-        return;
-    const uint32_t mid = cols * 3u / 4u, col0 = mid - wide / 2u - 2u, col1 = mid + wide / 2u + 2u;
-    const uint32_t row0 = (rows * 37u + 50u) / 100u, row1 = row0 + lines + 2u;
-    if (col1 > cols || row1 > rows)
-        return;
-    tg_box(d, (int32_t)(col0 * TEXT_CELL_W), (int32_t)(row0 * TEXT_CELL_H), (int32_t)(col1 * TEXT_CELL_W), (int32_t)(row1 * TEXT_CELL_H),
-           RGBA(34, 10, 72, 240), RGBA(14, 6, 30, 240), 28, 0, RGBA(MARK_R, MARK_G, MARK_B, 255), 3);
-    uint32_t row = row0 + 1u;
-    static const char title[] = "FGNG SETTINGS ON YOUR PHONE";
-    tg_put(d, mid - (sizeof title - 1u) / 2u, row, title, PAL_MARK, 0);
-    row += 2u;
-    if (side) {
-        const uint32_t x0 = (mid * TEXT_CELL_W - side / 2u) & ~1u, y0 = row * TEXT_CELL_H;
-        tg_picture(d, x0, y0, x0 + side, y0 + side, PAL_QR);
-        row += body;
-    }
+    const uint32_t qrows = v->qr == 2 ? rows * 18u / 100u : 0;  /* the code's rows: 12 at 4K and 1080p, 8 at 1440p */
+    const uint32_t side = qrows >= 6u ? qrows * TEXT_CELL_H : 0; /* 384 layout texels, 256 at 1440p */
     struct line a, b;
     l_start(&a);
     l_add(&a, v->qr_addr && v->qr_addr[0] ? v->qr_addr : "SEE STATUS.TXT");
     l_start(&b);
-    l_add(&b, "CODE ");
+    l_add(&b, "KEY ");
     l_add(&b, v->qr_code && v->qr_code[0] ? v->qr_code : "?");
-    const char *const how = side ? "SCAN THE CODE, OR OPEN" : v->hdr ? "NO QR CODE ON HDR. OPEN" : "ON THE SAME NETWORK, OPEN";
-    tg_put(d, mid - tg_len(how) / 2u, row, how, PAL_LABEL, 0);
-    tg_put(d, mid - a.n / 2u, row + 1u, a.s, PAL_AMBER, 0);
-    tg_put(d, mid - b.n / 2u, row + 2u, b.s, PAL_VALUE, 0);
+    /* the inner width in cells: the longest line, or the code; even, so the middle is a cell's edge */
+    uint32_t wide = sizeof title - 1u;
+    wide = a.n > wide ? a.n : wide;
+    wide = (side + TEXT_CELL_W - 1u) / TEXT_CELL_W > wide ? (side + TEXT_CELL_W - 1u) / TEXT_CELL_W : wide;
+    wide = (wide + 1u) & ~1u;
+    const uint32_t lines = 3u + (side ? side / TEXT_CELL_H + 1u : 0u); /* the title, [the code, a free row], address, key */
+    const uint32_t margin = cols * 4u / 100u;                         /* from the right edge, as the game's hints */
+    const uint32_t row1 = rows * 9u / 10u;                            /* the panel's last row ends here */
+    if (cols < wide + 4u + margin || row1 < lines + 2u)
+        return;
+    const uint32_t col1 = cols - margin, col0 = col1 - wide - 4u, row0 = row1 - lines - 2u; /* two free cells, a free row */
+    tg_box(d, (int32_t)(col0 * TEXT_CELL_W), (int32_t)(row0 * TEXT_CELL_H), (int32_t)(col1 * TEXT_CELL_W), (int32_t)(row1 * TEXT_CELL_H),
+           RGBA(34, 10, 72, 230), RGBA(14, 6, 30, 230), 18, 0, RGBA(MARK_R, MARK_G, MARK_B, 255), 2);
+    const uint32_t mid = (col0 + col1) / 2u;
+    uint32_t row = row0 + 1u;
+    tg_put(d, mid - (sizeof title - 1u) / 2u, row, title, PAL_MARK, 0);
+    row++;
+    if (side) {
+        const uint32_t x0 = (mid * TEXT_CELL_W - side / 2u) & ~1u, y0 = row * TEXT_CELL_H;
+        tg_picture(d, x0, y0, x0 + side, y0 + side, PAL_QR);
+        row += side / TEXT_CELL_H + 1u;
+    }
+    tg_put(d, mid - a.n / 2u, row, a.s, PAL_AMBER, 0);
+    tg_put(d, mid - b.n / 2u, row + 1u, b.s, PAL_VALUE, 0);
 }
 
 /* top left: the place of NG's mark over the game's VI. Only for a 16:9 frame up to 3840 wide (the PS5's outputs): the

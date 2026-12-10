@@ -1985,6 +1985,12 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 if (rd(pid, s.launch_at, &change.launch, sizeof change.launch) == 0)
                     change.pending = 0, change.seq = 0, change.answered = 1;
             }
+            { /* the frames the core laid the settings page's panel out on, for loader/main.c web_tick. Each tick, also
+               * while web_qr is 0: the count web_tick starts from when the setting comes on must be the game's */
+                uint32_t laid = 0;
+                if (rd(pid, shared_at + NG_WEBQR_OFFSET + offsetof(struct ng_webqr, frames), &laid, sizeof laid) == 0)
+                    ng_webqr_block.frames = laid;
+            }
             if (tick(r, cfg))
                 break;
             /* tick() took its time (files, sensors): asked again before the writes */

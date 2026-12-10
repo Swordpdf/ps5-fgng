@@ -810,9 +810,10 @@ static void qr_tests(void)
     EXPECT(tq_picture(none, 0, qr_pic, sizeof qr_pic) == 0 && tq_picture(none, 22, qr_pic, sizeof qr_pic) == 0 &&
            tq_picture(none, 37, qr_pic, sizeof qr_pic) == 0);
 
-    /* the panel: right of the middle, the code a square of whole cells, the lines under it centred on it */
+    /* the panel: small, in the bottom right corner (clear of a row's description above and of the game's button hints
+     * under it), the code a square of whole cells under the title, the address and the key under it, all centred */
     struct text_view v;
-    static const uint32_t sizes[3][2] = { { 3840, 2160 }, { 2560, 1440 }, { 1920, 1080 } };
+    static const uint32_t sizes[3][3] = { { 3840, 2160, 12 }, { 2560, 1440, 8 }, { 1920, 1080, 12 } }; /* and the code's rows */
     for (uint32_t i = 0; i < 3; i++) {
         tg_frame(&d, sizes[i][0], sizes[i][1]);
         view_base(&v);
@@ -822,17 +823,22 @@ static void qr_tests(void)
         const uint32_t bx0 = b->a & 0xffffu, by0 = b->a >> 16, bx1 = b->z & 0xffffu, by1 = b->z >> 16;
         const uint32_t px0 = d.grid.head.pic_a & 0xffffu, py0 = d.grid.head.pic_a >> 16, px1 = d.grid.head.pic_z & 0xffffu,
                        py1 = d.grid.head.pic_z >> 16;
-        EXPECT(px1 - px0 == py1 - py0 && px1 - px0 >= d.layout_h / 3u && (px0 & 1u) == 0 && py0 % TEXT_CELL_H == 0);
-        EXPECT(sizes[i][1] == 1440 || px1 - px0 == d.layout_h * 2u / 5u); /* 4K and 1080p: 40 % of the frame's height */
-        /* clear of the menu's rows (the left half), of a row's description (down to 36 %) and of the button hints */
-        EXPECT(bx0 >= d.layout_w / 2u + 40u && bx1 <= d.layout_w - 40u && by0 >= d.layout_h * 36u / 100u && by1 <= d.layout_h * 9u / 10u);
-        EXPECT(px0 >= bx0 + 20u && px1 + 20u <= bx1 && py0 >= by0 + 64u && py1 + 96u <= by1);
+        EXPECT(px1 - px0 == py1 - py0 && px1 - px0 == sizes[i][2] * TEXT_CELL_H && (px0 & 1u) == 0 && py0 % TEXT_CELL_H == 0);
+        /* 18 % of the frame's height, about: smaller than a fifth, larger than a sixth */
+        EXPECT((px1 - px0) * 5u < d.layout_h && (px1 - px0) * 6u > d.layout_h);
+        /* the corner: its right side at 96 %, its foot at 90 % of the frame (the hints start near 94 %); its top below
+         * a row's description (36 %), its left side right of 3/4 at 4K, of the middle at 1440p (the text is larger there) */
+        EXPECT(bx1 <= d.layout_w * 97u / 100u && bx1 >= d.layout_w * 95u / 100u && by1 <= d.layout_h * 9u / 10u &&
+               by1 + TEXT_CELL_H > d.layout_h * 9u / 10u);
+        EXPECT(by0 >= d.layout_h * 36u / 100u && bx0 >= d.layout_w * (sizes[i][1] == 1440 ? 50u : 75u) / 100u);
+        EXPECT(px0 >= bx0 + 20u && px1 + 20u <= bx1 && py0 >= by0 + 2u * TEXT_CELL_H && py1 + 3u * TEXT_CELL_H < by1);
         EXPECT((px0 + px1) / 2u + 10u >= (bx0 + bx1) / 2u && (px0 + px1) / 2u <= (bx0 + bx1) / 2u + 10u);
-        const uint32_t title = find_row("FGNG SETTINGS ON YOUR PHONE"), how = find_row("SCAN THE CODE, OR OPEN");
-        EXPECT(title * TEXT_CELL_H >= by0 + TEXT_CELL_H && (title + 2u) * TEXT_CELL_H == py0 && how * TEXT_CELL_H >= py1 + TEXT_CELL_H);
-        EXPECT(row_has(how + 1, "192.168.1.100:8111") && colour_of(how + 1, "192.168.1.100:8111") == PAL_AMBER);
-        EXPECT(row_has(how + 2, "CODE 482913") && (how + 3u) * TEXT_CELL_H < by1 && colour_of(title, "FGNG") == PAL_MARK);
-        /* its four lines, each inside the panel; no text on the code's rows */
+        const uint32_t title = find_row("SETTINGS ON YOUR PHONE"), addr = find_row("192.168.1.100:8111"), key = find_row("KEY 482913");
+        EXPECT(title * TEXT_CELL_H == by0 + TEXT_CELL_H && (title + 1u) * TEXT_CELL_H == py0);
+        EXPECT(addr * TEXT_CELL_H == py1 + TEXT_CELL_H && key == addr + 1u && (key + 2u) * TEXT_CELL_H == by1);
+        EXPECT(colour_of(title, "SETTINGS") == PAL_MARK && colour_of(addr, "192.168.1.100:8111") == PAL_AMBER &&
+               colour_of(key, "KEY 482913") == PAL_VALUE && find_row("FGNG") == TEXT_ROWS && find_row("SCAN") == TEXT_ROWS);
+        /* its three lines, each inside the panel and centred on it; no text on the code's rows */
         uint32_t lines = 0;
         for (uint32_t r = 0; r < TEXT_ROWS; r++) {
             const char *t = row_text(r);
@@ -842,22 +848,31 @@ static void qr_tests(void)
             if (first == last)
                 continue;
             lines++;
-            EXPECT((r == title || r >= how) && first * TEXT_CELL_W >= bx0 + TEXT_CELL_W && last * TEXT_CELL_W + TEXT_CELL_W <= bx1);
+            EXPECT((r == title || r == addr || r == key) && first * TEXT_CELL_W >= bx0 + TEXT_CELL_W && last * TEXT_CELL_W + TEXT_CELL_W <= bx1);
+            const uint32_t l = first * TEXT_CELL_W, rr = last * TEXT_CELL_W;
+            EXPECT((l + rr) / 2u + TEXT_CELL_W >= (bx0 + bx1) / 2u && (l + rr) / 2u <= (bx0 + bx1) / 2u + TEXT_CELL_W);
         }
-        EXPECT(lines == 4);
+        EXPECT(lines == 3);
     }
-    /* the text alone: no picture box (10-bit frames; or the code is not in its place yet) */
+    /* the longest address: the panel grows to it, still inside the frame */
+    tg_frame(&d, 2560, 1440);
+    view_base(&v);
+    v.level = 0, v.qr = 2, v.qr_addr = "255.255.255.255:65535", v.qr_code = "999999";
+    EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && find_row("255.255.255.255:65535") < TEXT_ROWS &&
+           (d.grid.head.box[0].z & 0xffffu) <= d.layout_w);
+    /* the text alone: no picture box (10-bit frames; or the code is not in its place yet): the three lines */
     tg_frame(&d, 3840, 2160);
     view_base(&v);
     v.level = 0, v.qr = 1, v.qr_addr = "10.0.0.2:8111", v.qr_code = "000000";
     EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && d.grid.head.pic_z == 0);
-    uint32_t how = find_row("ON THE SAME NETWORK, OPEN");
-    EXPECT(how < TEXT_ROWS && row_has(how + 1, "10.0.0.2:8111") && row_has(how + 2, "CODE 000000") && find_row("SCAN") == TEXT_ROWS);
+    const uint32_t t1 = find_row("SETTINGS ON YOUR PHONE");
+    EXPECT(t1 < TEXT_ROWS && row_has(t1 + 1, "10.0.0.2:8111") && row_has(t1 + 2, "KEY 000000") && find_row("SCAN") == TEXT_ROWS &&
+           (t1 + 4u) * TEXT_CELL_H == (d.grid.head.box[0].z >> 16));
     v.hdr = 1;
-    EXPECT(ti_compose(&d, &v) == 1 && find_row("NO QR CODE ON HDR. OPEN") < TEXT_ROWS);
+    EXPECT(ti_compose(&d, &v) == 1 && find_row("KEY 000000") < TEXT_ROWS && d.grid.head.pic_z == 0);
     /* no address from the loader: status.txt is named, nothing is read through a null pointer */
     v.hdr = 0, v.qr_addr = 0, v.qr_code = 0;
-    EXPECT(ti_compose(&d, &v) == 1 && find_row("SEE STATUS.TXT") < TEXT_ROWS);
+    EXPECT(ti_compose(&d, &v) == 1 && find_row("SEE STATUS.TXT") < TEXT_ROWS && find_row("KEY ?") < TEXT_ROWS);
     /* with the counter: both (the counter under the status bars, with no backing: the panel's is the one box); under
      * the intro: not the panel (the picture's place is the intro's) */
     view_base(&v);

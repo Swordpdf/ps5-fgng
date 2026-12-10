@@ -28,6 +28,7 @@
 #include "../../common/ng_apply.h"
 #include "../../common/ng_pad.h"
 #include "../../common/ng_hitch.h"
+#include "../../common/ng_webqr.h"
 #include "../../loader/uiscan.h"
 #include <sys/uio.h>
 #include <signal.h>

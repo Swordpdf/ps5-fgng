@@ -425,6 +425,72 @@ static void server_tests(void)
     ng_web_stop();
 }
 
+/* web_qr's own end (loader/web.h ng_web_qr_watch), as loader/main.c web_tick asks it twice a second: the core counts
+ * the frames it laid the panel out on, only while the game's menu is open */
+static void qr_watch_tests(void)
+{
+    struct ng_web_qr_watch w;
+    memset(&w, 0, sizeof w);
+    /* off: nothing to end, whatever the count does */
+    EXPECT(ng_web_qr_watch(&w, 0, 1000, 5, 0, 1) == NG_WEB_QR_KEEP && ng_web_qr_watch(&w, 0, 1500, 9, 0, 0) == NG_WEB_QR_KEEP);
+    EXPECT(w.since == 0);
+    /* on in the menu: the panel is laid out (the count moves); then the menu is left (it stops): back to 0 after 2 s */
+    long long t = 10000;
+    EXPECT(ng_web_qr_watch(&w, 1, t, 9, 3, 1) == NG_WEB_QR_KEEP && w.since == t && w.laid_at == 0);
+    for (uint32_t f = 30; f <= 300; f += 30) { /* 5 s in the menu: 30 frames a tick */
+        t += 500;
+        EXPECT(ng_web_qr_watch(&w, 1, t, 9 + f, 3, 1) == NG_WEB_QR_KEEP);
+    }
+    const long long last = t;
+    EXPECT(w.laid_at == last && w.laid == 309);
+    while (t < last + NG_WEB_QR_LEFT_MS) { /* the world again: the count stands */
+        t += 500;
+        EXPECT(ng_web_qr_watch(&w, 1, t, 309, 3, 1) == NG_WEB_QR_KEEP);
+    }
+    t += 500;
+    EXPECT(ng_web_qr_watch(&w, 1, t, 309, 3, 1) == NG_WEB_QR_LEFT);
+    EXPECT(ng_web_qr_watch(&w, 1, t + 500, 309, 3, 1) == NG_WEB_QR_LEFT); /* settings.txt not written yet: asked again */
+    ng_web_qr_ended(&w, NG_WEB_QR_LEFT);
+    EXPECT(w.since == 0 && w.ends[NG_WEB_QR_LEFT] == 1);
+    /* on again before a tick read the 0: a new start, the count as it is now; on during the game's world (no panel,
+     * the count stands): it stays, not "left", until the time limit */
+    t += 1000;
+    EXPECT(ng_web_qr_watch(&w, 1, t, 309, 3, 1) == NG_WEB_QR_KEEP && w.since == t && w.laid_at == 0);
+    const long long on_at = t;
+    while (t + 500 <= on_at + NG_WEB_QR_MS) {
+        t += 500;
+        EXPECT(ng_web_qr_watch(&w, 1, t, 309, 3, 1) == NG_WEB_QR_KEEP);
+    }
+    EXPECT(ng_web_qr_watch(&w, 1, on_at + NG_WEB_QR_MS + 1, 309, 3, 1) == NG_WEB_QR_TIME);
+    ng_web_qr_ended(&w, NG_WEB_QR_TIME);
+    /* scanned while shown: a page opened with the code ends it at once, before the menu is left */
+    t += 5000;
+    EXPECT(ng_web_qr_watch(&w, 1, t, 400, 7, 1) == NG_WEB_QR_KEEP);
+    EXPECT(ng_web_qr_watch(&w, 1, t + 500, 430, 7, 1) == NG_WEB_QR_KEEP);
+    EXPECT(ng_web_qr_watch(&w, 1, t + 1000, 460, 8, 1) == NG_WEB_QR_SCANNED);
+    ng_web_qr_ended(&w, NG_WEB_QR_SCANNED);
+    /* no address: at once */
+    EXPECT(ng_web_qr_watch(&w, 1, t + 2000, 460, 8, 0) == NG_WEB_QR_NO_ADDR);
+    ng_web_qr_ended(&w, NG_WEB_QR_NO_ADDR);
+    /* the menu opened and closed again within 2 s more than once: still on while it keeps coming back */
+    t += 10000;
+    EXPECT(ng_web_qr_watch(&w, 1, t, 460, 8, 1) == NG_WEB_QR_KEEP);
+    uint32_t f = 460;
+    for (int i = 0; i < 12; i++) { /* 1.5 s in the menu, 1.5 s out, each tick 0.5 s */
+        t += 500;
+        f += (i % 6) < 3 ? 20u : 0u;
+        EXPECT(ng_web_qr_watch(&w, 1, t, f, 8, 1) == NG_WEB_QR_KEEP);
+    }
+    ng_web_qr_ended(&w, NG_WEB_QR_KEEP); /* not a reason: not counted */
+    EXPECT(w.ends[NG_WEB_QR_LEFT] == 1 && w.ends[NG_WEB_QR_TIME] == 1 && w.ends[NG_WEB_QR_SCANNED] == 1 &&
+           w.ends[NG_WEB_QR_NO_ADDR] == 1 && w.ends[NG_WEB_QR_KEEP] == 0);
+    /* a clock at 0 (as a test's): "never 0" holds, so the start is still seen as one */
+    struct ng_web_qr_watch z;
+    memset(&z, 0, sizeof z);
+    EXPECT(ng_web_qr_watch(&z, 1, 0, 0, 0, 1) == NG_WEB_QR_KEEP && z.since == 1);
+    EXPECT(ng_web_qr_watch(&z, 1, 0, 5, 0, 1) == NG_WEB_QR_KEEP && z.laid_at == 1);
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 4 && !strcmp(argv[1], "--serve")) {
@@ -464,6 +530,7 @@ int main(int argc, char **argv)
         unlink(path);
     }
     parse_tests();
+    qr_watch_tests();
     server_tests();
     if (fails) {
         printf("web_test: %d failed\n", fails);

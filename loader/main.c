@@ -166,7 +166,6 @@ static const struct ng_life_os life_os = { now_s, nap, ng_inject_proc_start, ng_
                                            ng_inject_rights };
 
 /* --- the settings page (loader/web.c) --- */
-#define NG_WEB_QR_S 90 /* the page's address stays on screen this long at most (the setting web_qr) */
 extern const unsigned char ng_core_img[];
 extern const unsigned ng_core_img_len;
 static const char *web_game = "starting"; /* the state the page shows: status.txt's state= */
@@ -219,32 +218,26 @@ static void web_idle(unsigned ms)
     }
 }
 
+static struct ng_web_qr_watch qr_watch; /* the setting web_qr's own end (loader/web.c ng_web_qr_watch) */
+
 /* Each tick while the core stays: the page's address for the screen (loader/inject.c sends it), and the setting web_qr
- * back to 0 by itself: once a browser came with the code (the phone has scanned it), after NG_WEB_QR_S seconds, or at
- * once when there is no address to show */
+ * back to 0 by itself (loader/web.h ng_web_qr_watch: a scan, the menu left, 90 s, no address) */
 static void web_tick(struct ng_cfg *cfg)
 {
-    static long long since;
-    static unsigned opens;
     web_follow(cfg);
     ng_web_qr(&ng_webqr_block);
-    if (!NG_SW(cfg, web_qr)) {
-        since = 0;
-        return;
-    }
-    const long long now = web_now();
-    if (!since) {
-        since = now ? now : 1;
-        opens = ng_web_opens();
-        if (!ng_webqr_block.magic)
-            ng_note(NG_NOTE_ALWAYS, NG_SW(cfg, web) ? "no QR code: the settings page has no address yet (is the console on a network?)."
-                                                    : "no QR code: the web settings page is off (the setting web is 0).");
-    }
-    if (ng_webqr_block.magic && ng_web_opens() == opens && now - since <= NG_WEB_QR_S * 1000ll)
+    const int on = NG_SW(cfg, web_qr) != 0;
+    if (on && !qr_watch.since && !ng_webqr_block.magic)
+        ng_note(NG_NOTE_ALWAYS, NG_SW(cfg, web) ? "no QR code: the settings page has no address yet (is the console on a network?)."
+                                                : "no QR code: the web settings page is off (the setting web is 0).");
+    /* frames: the core's count, read back by loader/inject.c each tick */
+    const enum ng_web_qr_end why = ng_web_qr_watch(&qr_watch, on, web_now(), ng_webqr_block.frames, ng_web_opens(),
+                                                   ng_webqr_block.magic != 0);
+    if (why == NG_WEB_QR_KEEP)
         return;
     cfg->web_qr = 0;
     if (ng_settings_set(NG_SETTINGS, "web_qr", 0) == 0) /* that one line only, as capture's */
-        since = 0;
+        ng_web_qr_ended(&qr_watch, why);
 }
 
 /* While the loader waits for the game to be started: the status, once, and 1 when the stop file or a newer loader
@@ -597,6 +590,12 @@ static int write_status(const char *state, int code)
     }
     if (n > 0 && (size_t)n < sizeof text - 320) /* the settings page (loader/web.c): neither its address nor its code */
         n += ng_web_status(text + n, sizeof text - (size_t)n);
+    if (n > 0 && (size_t)n < sizeof text - 320) /* the QR code's panel: shown only while the game's menu is open */
+        n += snprintf(text + n, sizeof text - (size_t)n,
+                      "web_qr_panel=laid out on %u frames (only while the game's menu is open); web_qr put back to 0 by "
+                      "the loader %u times after a scan, %u after the menu was left, %u after %d s, %u without an address\n",
+                      ng_webqr_block.frames, qr_watch.ends[NG_WEB_QR_SCANNED], qr_watch.ends[NG_WEB_QR_LEFT],
+                      qr_watch.ends[NG_WEB_QR_TIME], NG_WEB_QR_MS / 1000, qr_watch.ends[NG_WEB_QR_NO_ADDR]);
     if (n < 0 || (size_t)n >= sizeof text)
         return -1;
     return write_file(NG_STATUS, text, (size_t)n);

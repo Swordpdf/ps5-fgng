@@ -750,6 +750,37 @@ void ng_web_qr(struct ng_webqr *out)
     memcpy((void *)out, &b, offsetof(struct ng_webqr, frames)); /* frames is the core's */
 }
 
+enum ng_web_qr_end ng_web_qr_watch(struct ng_web_qr_watch *w, int on, long long now, uint32_t frames, unsigned opens, int addr)
+{
+    if (!on) {
+        w->since = 0;
+        return NG_WEB_QR_KEEP;
+    }
+    if (!w->since) { /* it came on: the count as it is now is the one to move */
+        w->since = now ? now : 1;
+        w->opens = opens;
+        w->laid = frames, w->laid_at = 0;
+    }
+    if (frames != w->laid)
+        w->laid = frames, w->laid_at = now ? now : 1;
+    if (!addr)
+        return NG_WEB_QR_NO_ADDR;
+    if (opens != w->opens)
+        return NG_WEB_QR_SCANNED;
+    if (w->laid_at && now - w->laid_at > NG_WEB_QR_LEFT_MS)
+        return NG_WEB_QR_LEFT;
+    if (now - w->since > NG_WEB_QR_MS)
+        return NG_WEB_QR_TIME;
+    return NG_WEB_QR_KEEP;
+}
+
+void ng_web_qr_ended(struct ng_web_qr_watch *w, enum ng_web_qr_end why)
+{
+    w->since = 0; /* a later 1 starts anew, also one that comes before a tick has read the 0 */
+    if (why > NG_WEB_QR_KEEP && why < NG_WEB_QR_ENDS)
+        w->ends[why]++;
+}
+
 int ng_web_status(char *out, size_t cap)
 {
     if (!W.started)

@@ -105,6 +105,7 @@ static uint32_t qr_seq;            /* the code in the picture's place (the loade
 static uint32_t qr_quiet;          /* frames in a row whose draft laid out no picture: none in flight reads the place */
 static int qr_laid;                /* the last draft laid out a picture (the sunset or the code) */
 static char qr_addr[24], qr_code[8];
+static uint32_t qr_idle;           /* frames of the game in a row without a call of its upscaler, up to TEXT_QR_IDLE */
 
 static struct ng_text *block(void)
 {
@@ -271,16 +272,19 @@ static uint32_t reasons(int running, const struct ng_apply *a)
 }
 
 /* The settings page's address on screen (the setting web_qr): what this frame's draft shows of it (struct text_view qr).
- * The loader's block has the address, the page's code and the QR code's modules. The QR code is a picture as the
- * intro's sunset and takes its place in NG's block (the 8-bit pass's binding 5): only once the intro is over, and only
- * after TEXT_QR_FRAMES frames whose draft laid out no picture, so no pass in flight reads the place while its bytes
- * change (a new code from the loader waits the same way, the text alone meanwhile). From then on the intro of this
- * core is the outline (frame_draft): its picture is gone. 10-bit frames have no picture pass: the text alone */
-static uint32_t qr_step(uint32_t k)
+ * menu: the game draws no world now (frame_draft): the panel is for the game's menu, where its row is, and never lies
+ * over the game. The loader's block has the address, the page's code and the QR code's modules. The QR code is a
+ * picture as the intro's sunset and takes its place in NG's block (the 8-bit pass's binding 5): only once the intro is
+ * over, and only after TEXT_QR_FRAMES frames whose draft laid out no picture, so no pass in flight reads the place
+ * while its bytes change (a new code from the loader waits the same way, the text alone meanwhile). From then on the
+ * intro of this core is the outline (frame_draft): its picture is gone. 10-bit frames have no picture pass: the text
+ * alone. The block's last word counts the frames the panel was laid out on: the loader puts the setting back to 0
+ * when that count stopped (the menu was left; loader/web.h ng_web_qr_watch) */
+static uint32_t qr_step(uint32_t k, int menu)
 {
     struct ng_webqr *const q = (struct ng_webqr *)((uint8_t *)g + NG_WEBQR_OFFSET);
     qr_quiet = qr_laid ? 0 : qr_quiet + (qr_quiet < TEXT_QR_FRAMES);
-    if (!k || !NG_SW(&cfg, web_qr) || q->magic != NG_WEBQR_MAGIC || !q->seq || intro.state != TI_INTRO_DONE)
+    if (!k || !menu || !NG_SW(&cfg, web_qr) || q->magic != NG_WEBQR_MAGIC || !q->seq || intro.state != TI_INTRO_DONE)
         return 0;
     for (uint32_t i = 0; i + 1 < sizeof qr_addr; i++)
         qr_addr[i] = q->addr[i];
@@ -345,7 +349,10 @@ static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
     view.mark = NG_SW(&cfg, pause_mark) && k == 1; /* not in 10-bit frames: the VI's colours there are not measured */
     /* the sunset look: 8-bit frames only (its colours are not made for the 10-bit pass's encoding), else the outline */
     view.intro_style = NG_SW(&cfg, intro_style) == 1 && k == 1 && picture_ok && !qr_seq;
-    view.qr = qr_step(k);
+    /* the game draws no world: no call of its upscaler for TEXT_QR_IDLE frames in a row (a menu, a pause, a loading
+     * screen). Without the upscaler's hook the world cannot be seen: then the panel shows whenever it is asked for */
+    qr_idle = calls ? 0 : qr_idle + (qr_idle < TEXT_QR_IDLE);
+    view.qr = qr_step(k, !hooked || qr_idle >= TEXT_QR_IDLE);
     others = view.level || view.intro || view.banner || view.qr;
     if (!can_draw || !g->tsc_hz || (!others && !view.mark)) {
         qr_laid = 0;

@@ -1013,6 +1013,91 @@ static void text_wide_session(struct session *t, const char *stub, const char *c
     text_stop(t, core);
 }
 
+/* the settings page's panel (web_qr): only while the game draws no world (a menu: the game stops calling its upscaler,
+ * core/scene.c), never over it. In the world nothing is laid out and the block's count stands; TEXT_QR_IDLE frames
+ * without a call put the panel up (its text, then its code as a picture); the first frame of the world again takes it
+ * away. The loader ends web_qr when the count stops (loader/web.h ng_web_qr_watch; tests/host/web_test.c) */
+static void text_qr_session(struct session *t, const char *stub, const char *core)
+{
+    struct scene_run r;
+    text_launch(0x8000000022000000ull);
+    text_start(t, stub, core, &r, 1, 0, 0);
+    struct ng_webqr *const q = (struct ng_webqr *)((uint8_t *)t->s + NG_WEBQR_OFFSET);
+    memset(q, 0, sizeof *q);
+    q->magic = NG_WEBQR_MAGIC, q->seq = 1, q->side = 21;
+    snprintf(q->addr, sizeof q->addr, "192.168.1.100:8111");
+    snprintf(q->code, sizeof q->code, "482913");
+    for (uint32_t i = 0; i < NG_QR_BITS; i++)
+        q->bits[i] = (uint8_t)(i * 37u + 11u); /* modules of no code: the core does not read them as one */
+    t->s->cfg.intro = 0, t->s->cfg.web_qr = 1;
+    int passes = 0;
+    for (int i = 0; i < 300; i++) { /* the world: a call each frame */
+        text_n = 0;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        passes += text_n;
+    }
+    /* the world with late frames: one without a call now and then, and TEXT_QR_IDLE - 1 in a row once */
+    for (int i = 0; i < 200; i++) {
+        text_n = 0;
+        scene_step(&r, i % 7 != 3 && !(i >= 100 && i < 100 + (int)TEXT_QR_IDLE - 1), 0, 1.0f, -1);
+        passes += text_n;
+    }
+    for (int i = 0; i < 10; i++) { /* the last frames of the world with a call: the menu below starts from none */
+        text_n = 0;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        passes += text_n;
+    }
+    EXPECT(passes == 0 && q->frames == 0);
+    if (fails)
+        printf("  qr, the world: passes %d frames %u\n", passes, q->frames);
+    /* the menu: no call */
+    int first = -1, panel = 0, picture = 0, other = 0;
+    for (int i = 0; i < 120; i++) {
+        text_n = 0;
+        scene_step(&r, 0, 0, 0, -1);
+        if (!text_n)
+            continue;
+        first = first < 0 ? i : first;
+        const int has = text_grid_has("192.168.1.100:8111") && text_grid_has("KEY 482913");
+        panel += has, other += !has;
+        picture += has && text_grid[243] != 0;
+    }
+    EXPECT(first == (int)TEXT_QR_IDLE - 1 && panel == 120 - first && other == 0 && picture >= panel - 2 &&
+           q->frames == (uint32_t)panel);
+    if (fails)
+        printf("  qr, the menu: first %d panel %d picture %d other %d frames %u\n", first, panel, picture, other, q->frames);
+    /* the world again: the first frame with a call has no panel, nor any after it; the count stands */
+    const uint32_t laid = q->frames;
+    passes = 0;
+    for (int i = 0; i < 100; i++) {
+        text_n = 0;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        passes += text_n;
+    }
+    EXPECT(passes == 0 && q->frames == laid);
+    /* the menu again: the panel again, with its picture at once (the code is in its place); web_qr 0 there: gone at
+     * the next frame */
+    int again = 0, pictured = 0;
+    for (int i = 0; i < 40; i++) {
+        text_n = 0;
+        scene_step(&r, 0, 0, 0, -1);
+        again += text_n != 0;
+        pictured += text_n && text_grid[243] != 0;
+    }
+    EXPECT(again == 40 - ((int)TEXT_QR_IDLE - 1) && pictured == again && q->frames == laid + (uint32_t)again);
+    t->s->cfg.web_qr = 0;
+    passes = 0;
+    for (int i = 0; i < 40; i++) {
+        text_n = 0;
+        scene_step(&r, 0, 0, 0, -1);
+        passes += text_n;
+    }
+    EXPECT(passes == 0 && q->frames == laid + (uint32_t)again);
+    if (fails)
+        printf("  qr, again: frames %d pictured %d after web_qr 0: passes %d count %u\n", again, pictured, passes, q->frames);
+    text_stop(t, core);
+}
+
 static void text_tests(struct session *t, const char *stub, const char *core)
 {
     text_loader_tests();
@@ -1032,6 +1117,7 @@ static void text_tests(struct session *t, const char *stub, const char *core)
     text_held_session(t, stub, core);
     text_mark_session(t, stub, core);
     text_sunset_session(t, stub, core);
+    text_qr_session(t, stub, core); /* last: the code takes the sunset picture's place */
     for (int i = 0; i < 8; i++)
         munmap(text_mem[i], text_l.block_bytes), text_mem[i] = 0;
 }

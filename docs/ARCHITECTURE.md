@@ -298,9 +298,16 @@ the test's own reader and by OpenCV's) and writes its modules, the address and t
 game's spare data. The core draws it with what the text layer has: a box, three lines of text, and the code as a
 picture in the place of the intro's sunset picture (`core/text.c qr_step`: only once the intro is over and no frame
 in flight reads the place; from then on this core's intro is the outline), read bilinear by the same pass, no new
-shader. The panel stands in the lower right of the frame, where the FGNG tab has nothing (`core/textinfo.c
-qr_panel`). 10-bit frames have no picture pass: the panel shows the address and the code as text. The loader puts
-`web_qr` back to 0 once a browser came with the code, after 90 s, or at once when there is no address to show.
+shader. The panel is a small card in the bottom right corner, above the game's button hints: "SETTINGS ON YOUR
+PHONE", the code (18 % of the frame's height), the address (IP and port) and the page's key (`core/textinfo.c
+qr_panel`). 10-bit frames have no picture pass: the panel shows the three lines alone. The panel is for
+the game's menu, where its row is, and never lies over the game: the core lays it out only after `TEXT_QR_IDLE` (6)
+frames of the game in a row without a call of its upscaler (the game stops calling it in its menus, on a pause and
+on a loading screen; `core/scene.c` reads the same calls), and the first frame with a call takes it away. Without
+the upscaler's hook the world cannot be seen: then the panel shows whenever `web_qr` asks for it. The core counts
+the frames it laid the panel out on (the block's last word); the loader reads that count each tick and puts
+`web_qr` back to 0 once a browser came with the code, 2 s after the count last moved (the menu was left), after
+90 s, or at once when there is no address to show (`loader/web.c ng_web_qr_watch`; status.txt `web_qr_panel=`).
 
 ### The pause-menu tab
 

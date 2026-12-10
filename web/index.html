@@ -97,8 +97,8 @@ footer { text-align: center; color: rgba(185, 168, 214, .6); font-size: .76rem; 
 </div>
 <main>
   <div id="gate">
-    <p id="gate-text">To change settings, enter the 6-digit code. It is shown on the TV under the QR code (FGNG Settings &rarr; Phone Settings), and in web.txt in NG's folder on the console.</p>
-    <form id="gate-form"><input id="gate-code" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" placeholder="000000" aria-label="The page's code"><button>Unlock</button></form>
+    <p id="gate-text">To change settings, enter the 6-digit key. It is shown on the TV under the QR code (FGNG Settings &rarr; Phone Settings), and in web.txt in NG's folder on the console.</p>
+    <form id="gate-form"><input id="gate-code" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" placeholder="000000" aria-label="The page's key"><button>Unlock</button></form>
   </div>
   <div id="list"></div>
   <section>
@@ -254,7 +254,7 @@ function take(j) {
   if (auth === 0 && key) { key = ""; try { localStorage.removeItem("ngk"); } catch (e) {} } /* a code that is not right is not sent again */
   $("gate").style.display = auth === 1 ? "none" : "block";
   $("gate-form").hidden = auth < 0;
-  $("gate-text").textContent = auth < 0 ? "Too many wrong codes. Wait a minute, then try again." : GATE;
+  $("gate-text").textContent = auth < 0 ? "Too many wrong keys. Wait a minute, then try again." : GATE;
   $("a-status").href = auth === 1 ? "status.txt?k=" + key : "#"; $("a-report").href = auth === 1 ? "report.zip?k=" + key : "#";
   for (const n in j.s) {
     values[n] = j.s[n][0];
@@ -274,7 +274,7 @@ async function refresh() {
   catch (e) { if (++lost === 2) { $("p-game").textContent = "No answer from the console"; $("p-game").className = "pill bad"; } }
 }
 async function change(s, v, row) {
-  if (auth !== 1) { toast("Enter the code first", 1); $("gate-code").focus(); rows[s.name].show(values[s.name]); return; }
+  if (auth !== 1) { toast("Enter the key first", 1); $("gate-code").focus(); rows[s.name].show(values[s.name]); return; }
   if (s.name === "web" && !v && !confirm("Turn this page off? It comes back with web=1 in settings.txt, or from the game's FGNG Settings.")) { rows[s.name].show(values[s.name]); return; }
   busy++; row.classList.add("busy"); rows[s.name].show(v);
   try {
@@ -289,11 +289,11 @@ async function change(s, v, row) {
 $("gate-form").onsubmit = (e) => {
   e.preventDefault();
   const k = $("gate-code").value.trim();
-  if (!/^[0-9]{6}$/.test(k)) { toast("The code has 6 digits", 1); return; }
+  if (!/^[0-9]{6}$/.test(k)) { toast("The key has 6 digits", 1); return; }
   key = k; try { localStorage.setItem("ngk", k); } catch (x) {}
-  refresh().then(() => { if (auth === 1) { toast("Unlocked"); $("gate-code").value = ""; } else if (auth === 0) toast("That code is not right", 1); });
+  refresh().then(() => { if (auth === 1) { toast("Unlocked"); $("gate-code").value = ""; } else if (auth === 0) toast("That key is not right", 1); });
 };
-for (const id of ["a-status", "a-report"]) $(id).addEventListener("click", (e) => { if (auth !== 1) { e.preventDefault(); toast("Enter the code first", 1); } });
+for (const id of ["a-status", "a-report"]) $(id).addEventListener("click", (e) => { if (auth !== 1) { e.preventDefault(); toast("Enter the key first", 1); } });
 $("foot").textContent = T.switches.length + " settings · changes go to settings.txt on the console, as a row of the game's FGNG Settings does";
 build(); logo(); refresh();
 setInterval(refresh, 2000);
