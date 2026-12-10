@@ -698,7 +698,7 @@ static void test_report(void)
     mkdir(path("patches"), 0777);
     put_file("patches/mine.xml", "<xml/>");
     put_file("report.zip", "the last one");
-    const struct ng_report_in in = { dir, path("patches"), path("none.xml"), "console: PS5 Pro (direct memory 13654 MiB)\n" };
+    const struct ng_report_in in = { dir, path("patches"), path("none.xml"), "console: PS5 Pro (direct memory 13654 MiB)\n", NULL };
     EXPECT(ng_report_write(&in, said, sizeof said) == 0 && strstr(said, "report=report.zip written") && strstr(said, ": 8 files"));
     EXPECT(file_text("report-prev.zip", text, sizeof text) == 12);
     FILE *z = fopen(path("report.zip"), "rb");
@@ -740,7 +740,7 @@ static void test_report(void)
     char name[64], xml_dir[512], psp[512];
     snprintf(xml_dir, sizeof xml_dir, "%s/patches", dir); /* not path(): it reuses its buffers */
     snprintf(psp, sizeof psp, "%s/none.xml", dir);
-    const struct ng_report_in many = { dir, xml_dir, psp, in.head };
+    const struct ng_report_in many = { dir, xml_dir, psp, in.head, NULL };
     put_file("patches/.hidden.xml", "<xml/>");
     for (int i = 16; i >= 0; i--) {
         snprintf(name, sizeof name, "patches/p%02d.xml", i);
@@ -760,6 +760,49 @@ static void test_report(void)
     for (int i = 0; i <= 16; i++) {
         snprintf(name, sizeof name, "patches/p%02d.xml", i);
         unlink(path(name));
+    }
+    /* written by itself (a start refused or gone wrong: loader/main.c): report.txt and status.txt say so; a report asked
+     * for stays as report-prev.zip through any number of these, and the next one asked for rotates as before */
+    {
+        static char asked[4 << 20], one[4 << 20], prev[4 << 20];
+        const long an = file_text("report.zip", asked, sizeof asked); /* the last one asked for (`many`) */
+        struct ng_report_in by = many;
+        by.auto_why = "frame generation did not start: no free place of 1912 bytes";
+        EXPECT(an > 0 && ng_report_write(&by, said, sizeof said) == 0 && strstr(said, "report=report.zip written by itself ") &&
+               strstr(said, " UTC (frame generation did not start: no free place of 1912 bytes): "));
+        EXPECT(file_text("report-prev.zip", prev, sizeof prev) == an && !memcmp(prev, asked, (size_t)an));
+        long on = file_text("report.zip", one, sizeof one);
+        EXPECT(on > 64 && !memcmp(one + 30, "report.txt", 10) &&
+               has(one, 256, "\nasked: by itself: frame generation did not start: no free place of 1912 bytes\n"));
+        /* a second one by itself replaces the first in place: the one asked for is still report-prev.zip */
+        EXPECT(ng_report_write(&by, said, sizeof said) == 0);
+        EXPECT(file_text("report-prev.zip", prev, sizeof prev) == an && !memcmp(prev, asked, (size_t)an));
+        /* asked for after one by itself: that one becomes report-prev.zip, as at every request */
+        on = file_text("report.zip", one, sizeof one);
+        EXPECT(ng_report_write(&many, said, sizeof said) == 0 && strstr(said, "report=report.zip written ") &&
+               !strstr(said, "by itself"));
+        EXPECT(file_text("report-prev.zip", prev, sizeof prev) == on && !memcmp(prev, one, (size_t)on));
+        EXPECT(file_text("report.zip", one, sizeof one) > 64 && has(one, 256, "\nasked: Write Report or the report file\n"));
+        /* a report.zip that is not NG's bundle (or an older one without the line): kept, as one asked for */
+        put_file("report.zip", "the last one");
+        EXPECT(ng_report_write(&by, said, sizeof said) == 0 && file_text("report-prev.zip", text, sizeof text) == 12);
+        /* a zip whose first entry is not report.txt, even with the words: kept */
+        static const char other[] = "PK\003\004xxxxxxxxxxxxxxxxxxxxxxxxxxstatus.txt\nasked: by itself: no\n";
+        FILE *o = fopen(path("report.zip"), "wb");
+        if (o) {
+            fwrite(other, 1, sizeof other - 1, o);
+            fclose(o);
+        }
+        EXPECT(ng_report_write(&by, said, sizeof said) == 0 && file_text("report-prev.zip", text, sizeof text) ==
+                                                                   (long)sizeof other - 1);
+        /* a folder that cannot be written: -1, the bundles where they were */
+        char nowhere[512];
+        snprintf(nowhere, sizeof nowhere, "%s/no-such-folder", dir);
+        on = file_text("report.zip", one, sizeof one);
+        struct ng_report_in lost = by;
+        lost.dir = nowhere;
+        EXPECT(ng_report_write(&lost, said, sizeof said) == -1 && strstr(said, "could not be written"));
+        EXPECT(file_text("report.zip", prev, sizeof prev) == on && !memcmp(prev, one, (size_t)on));
     }
     unlink(path("debug.txt"));
 }
@@ -814,7 +857,7 @@ static void test_timeline(void)
     ng_timeline_take(&sh, &sn, 6 * 60000);
     EXPECT(ng_timeline_text(text, sizeof text) > 0 && count_lines(text, "  ") == 5 && strstr(text, "\n  6 min | real  10.0 "));
     /* into the report, from memory */
-    EXPECT(ng_report_write(&(struct ng_report_in){ dir, path("patches"), path("none.xml"), "" }, said, sizeof said) == 0);
+    EXPECT(ng_report_write(&(struct ng_report_in){ dir, path("patches"), path("none.xml"), "", NULL }, said, sizeof said) == 0);
     FILE *z = fopen(path("report.zip"), "rb");
     const size_t zn = z ? fread(zip, 1, sizeof zip, z) : 0;
     if (z)

@@ -2,7 +2,11 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * On request (the file /data/ps5-fg-ng/report, or the setting report=1: loader/extras.c) the loader writes
- * /data/ps5-fg-ng/report.zip; the one before is kept as report-prev.zip. ps5-mvfg's report.zip (one/report.inc, by
+ * /data/ps5-fg-ng/report.zip; the one before is kept as report-prev.zip. Also by itself at the end of a start that was
+ * refused or went wrong (loader/main.c, loader/life.c ng_life_report_due), where the menu's Write Report may not be
+ * there: such a bundle says so in report.txt's third line ("asked: by itself"), and it replaces only a report.zip that
+ * was written by itself too, so a report the player asked for stays as report-prev.zip through any number of failed
+ * starts (by_itself below). ps5-mvfg's report.zip (one/report.inc, by
  * Sword) is the model: report.txt first (the date, the versions, the console, the settings, the players' XML patch
  * files by name and size, what is in the bundle and what was left out), then the logs and settings.txt. NG's
  * bundle takes NG's own files only, by name, never a whole folder:
@@ -374,6 +378,23 @@ static int sensors_text(char *out, size_t cap, long long now)
     return n > 0 && (size_t)n < cap ? n : -1;
 }
 
+/* 1 = the bundle at `zip` was written by itself (its first entry report.txt, stored: its text from byte 40, the line
+ * "asked: by itself" within its first lines). No file, another first entry, or an older bundle without the line: 0,
+ * a bundle the player asked for (it is kept) */
+static int by_itself(const char *zip)
+{
+    char b[257];
+    const int fd = open(zip, O_RDONLY);
+    if (fd < 0)
+        return 0;
+    const ssize_t n = read(fd, b, 256);
+    close(fd);
+    if (n <= 40 || memcmp(b + 30, "report.txt", 10) != 0)
+        return 0;
+    b[n] = 0;
+    return strstr(b + 40, "\nasked: by itself") != NULL;
+}
+
 int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
 {
     static const char *const files[] = { "status.txt", "settings.txt", "patches.txt", "hitches.txt", "hitches-prev.txt",
@@ -407,6 +428,10 @@ int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
     txt_n = 0, txt[0] = 0;
     stamp(now, when, sizeof when);
     add("ps5-fg-ng report: send this one file, report.zip, with a problem report\nwritten: %s UTC (the console's clock)\n", when);
+    if (in->auto_why)
+        add("asked: by itself: %.100s\n", in->auto_why);
+    else
+        add("asked: Write Report or the report file\n");
     if (data[0])
         status_head(data[0], len[0]);
     if (data[STATUS_PREV]) { /* the game before (loader/life.c keeps it): often the one the problem was in */
@@ -461,13 +486,20 @@ int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
         snprintf(said, said_cap, "report=could not be written: the last report.zip stays as it was\n");
         return -1;
     }
-    rename(zip, prev); /* the last one is kept once; none yet: nothing to keep */
+    /* the last one is kept once; none yet: nothing to keep. A bundle written by itself replaces one written by itself
+     * in place: one the player asked for stays as report-prev.zip */
+    if (!in->auto_why || !by_itself(zip))
+        rename(zip, prev);
     if (rename(tmp, zip) != 0) {
         unlink(tmp);
         snprintf(said, said_cap, "report=could not be named report.zip\n");
         return -1;
     }
     stamp(now, when, sizeof when);
-    snprintf(said, said_cap, "report=report.zip written %s UTC: %u files, %u KiB\n", when, zn, zoff >> 10);
+    if (in->auto_why)
+        snprintf(said, said_cap, "report=report.zip written by itself %s UTC (%.60s): %u files, %u KiB\n", when,
+                 in->auto_why, zn, zoff >> 10);
+    else
+        snprintf(said, said_cap, "report=report.zip written %s UTC: %u files, %u KiB\n", when, zn, zoff >> 10);
     return 0;
 }

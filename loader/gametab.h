@@ -27,7 +27,9 @@
  *      where more than 2 rows changed since the tick before is left) -> the settings and settings.txt; settings.txt
  *      changed from outside -> the row. Also the game's row pool, read for status.txt, and with menu_graphics = 1 the
  *      second tab turned on when the pool has room and the Settings menu is closed (or off again when a build of the
- *      Graphics page took more rows than counted, or the setting says 0)
+ *      Graphics page took more rows than counted, or the setting says 0).
+ *      ng_gametab_rows_tick (main's wait_closed, until the game closes, after a start whose core did not start or
+ *      ended): FGNG's rows only, both ways as the tick; no step of the menu block, the second tab or the pause image
  *   5. ng_gametab_status (main): lines for status.txt
  *   6. ng_gametab_image_out (inject, in the held stop at the core's end, or in a stop of its own when the loader
  *      ends without that stop): the pause image's hooks taken out
@@ -88,6 +90,7 @@ enum ng_gametab_poll_result ng_gametab_poll(void);
 
 /* returns 1 when a row changed in the menu changed cfg */
 int ng_gametab_tick(struct ng_cfg *cfg);
+int ng_gametab_rows_tick(struct ng_cfg *cfg);
 
 int ng_gametab_status(char *out, size_t cap);
 

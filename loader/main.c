@@ -121,6 +121,8 @@ static int replaced;      /* a newer loader took over (loader/life.c): this one 
 static char last_left[160] = "none: no game ended since this loader was sent";
 static char closefix_said[300]; /* status.txt closefix_left= ("" = a start NG launched) */
 static int left_go;            /* ng_life_start's answer at this start (NG_LIFE_*) */
+static const char *end_state = "stopped"; /* the start's last status (run_once's end), written again by wait_closed */
+static int end_code;
 static long long now_ms(void);
 
 /* the system's side of loader/life.c */
@@ -441,7 +443,10 @@ static int write_status(const char *state, int code)
                       "frame the grid runs on, fitted to the times of the shown flips; 0 = not measured yet: no grid) "
                       "fits=%u not_used=%u not_clock=%u (flip status times not of the processor's clock: no fit from them)\n",
                       live, p->mode_live < 4 ? modes[p->mode_live] : "?", p->rate_asked, (int)p->rate_found,
-                      p->rate_checked, p->rate_other, p->cfg.rate_again ? "on (rate_again=1)" : "off (rate_again=0)",
+                      p->rate_checked, p->rate_other,
+                      p->cfg.rate_again == 1   ? "on (rate_again=1)"
+                      : p->cfg.rate_again == 2 ? "off, once after a measure found another rate (rate_again=2)"
+                                               : "off (rate_again=0)",
                       p->rate_again_calls, (unsigned)p->rate_again_rc, p->cfg.pace_grid ? "on" : "off",
                       (double)p->grid_period * to_ms, p->grid_floor_fps, p->grid_waits,
                       (double)p->grid_wait_ticks * to_ms, p->grid_late, p->grid_anchors, p->grid_drains,
@@ -777,18 +782,31 @@ static int held_step(void)
     return r;
 }
 
-/* a start that ended without NG: one notification with the reason (the starts left alone said theirs already) */
-static void say_why(int launch, int code)
+/* the start's game still runs: its process is there and not on its way out, and its number is not another process's
+ * now (its start time). The skip marker's `ended` and wait_closed's rows ask it */
+static int game_still_ours(void)
 {
+    return lr.pid > 0 && !ng_inject_gone(lr.pid) && (lr.pid_start < 0 || ng_inject_proc_start(lr.pid) == lr.pid_start);
+}
+
+/* a start that ended without NG (loader/life.c ng_life_refused): one notification with the reason (the starts left
+ * alone said theirs already). `report`: report.zip was written by itself for this start, said in the same note (a
+ * second one could be held back: loader/life.c ng_note). Returns 1 when it spoke */
+static int say_why(int launch, int code, int report)
+{
+    if (!ng_life_refused(launch, code, stop_asked))
+        return 0;
+    const char *const rep = report ? " report.zip is in /data/ps5-fg-ng." : "";
     if (launch == NG_INJ_TOO_LATE && !lr.hooked)
         ng_note(NG_NOTE_ALWAYS, "the game was already running, so NG left it as it is. Close the game: NG goes in at its "
-                                "next start.");
+                                "next start."); /* no report for it (loader/life.c ng_life_report_due) */
     else if (launch == NG_INJ_TOO_LATE)
-        ng_note(NG_NOTE_ALWAYS, "NG came too late for this game start (%s). It goes in at the next start.", lr.why);
-    else if (launch != NG_INJ_OK && launch != NG_INJ_NO_GAME && launch != NG_INJ_GAME_GONE && launch != NG_INJ_LEFT)
-        ng_note(NG_NOTE_ALWAYS, "not in this game start: %s.", lr.why);
-    else if (launch == NG_INJ_OK && code != NG_INJ_OK && code != NG_INJ_GAME_GONE && code != NG_INJ_NO_GAME && !stop_asked)
-        ng_note(NG_NOTE_ALWAYS, "frame generation did not start: %s.", r.why);
+        ng_note(NG_NOTE_ALWAYS, "NG came too late for this game start (%s). It goes in at the next start.%s", lr.why, rep);
+    else if (launch != NG_INJ_OK)
+        ng_note(NG_NOTE_ALWAYS, "not in this game start: %s.%s", lr.why, rep);
+    else
+        ng_note(NG_NOTE_ALWAYS, "frame generation did not start: %s.%s", r.why, rep);
+    return 1;
 }
 
 /* One game, from its start to its end (or to the stop file). Returns ng_inject_probe's code; *launch the launch's,
@@ -854,6 +872,11 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     NG_LOG(1, &boot.cfg, "launch: code %d, %s; hook in after %u ms, calls %u, blocks %u, expanded %u", launch_code,
            lr.why, lr.waited_ms, lr.launch.calls, lr.launch.blocks, lr.launch.expanded);
     if (launch_code == NG_INJ_OK) {
+        char planned_out[160]; /* built-in patches left out for a place planned for NG's (loader/patch.c apply_one) */
+        const int outs = ng_patch_planned_out(planned_out, sizeof planned_out);
+        if (outs)
+            ng_note(NG_NOTE_ALWAYS, "%s %s off at this start: FGNG needed %s in the game's code padding.", planned_out,
+                    outs == 1 ? "is" : "are", outs == 1 ? "its place" : "their places");
         /* the screen's answer of this start: kept for the next one; this start runs by it (common/ng_launch.h) */
         screen.launch = lr.mode_launch, screen.unlock = lr.unlock, screen.limit_back = lr.limit_back;
         /* a "no" the display measure may still overrule (common/ng_launch.h ng_mode_run_waits) is kept at the measure
@@ -1001,14 +1024,14 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     /* the skip marker (loader/life.c): kept for the next start when the core went in and this start went wrong, or
      * when the game ended before the core went in after NG's launch writes (a launch patch that brings the game down
      * is not repeated at every start) */
+    int bad = 0;   /* this start went wrong (ng_life_unhealthy): also the automatic report's reason below */
+    char why[220] = "";
     if (went_in) {
         /* ended: from the game's process only (gone, on its way out, or its number another process's now), not from the
          * codes: a code says what the loader saw at one moment, and a game that runs on must not count as ended */
-        const int ended = lr.pid > 0 && (ng_inject_gone(lr.pid) ||
-                                         (lr.pid_start >= 0 && ng_inject_proc_start(lr.pid) != lr.pid_start));
-        const int bad = ng_life_unhealthy(core_in, code == NG_INJ_CORE || code == NG_INJ_WRITE, r.shared.show_flips,
-                                          stop_asked, r.stopped_clean, lr.wrote, ended);
-        char why[220];
+        const int ended = lr.pid > 0 && !game_still_ours();
+        bad = ng_life_unhealthy(core_in, code == NG_INJ_CORE || code == NG_INJ_WRITE, r.shared.show_flips,
+                                stop_asked, r.stopped_clean, lr.wrote, ended);
         if (!core_in && bad)
             snprintf(why, sizeof why, "the game ended before NG's core went in, after NG's launch writes");
         else if (code == NG_INJ_CORE || code == NG_INJ_WRITE)
@@ -1021,25 +1044,73 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
         ng_bb("start over: skip marker %s (%s)", bad ? "kept" : "removed", bad ? why : "the start went well");
         ng_life_end(bad, why);
     }
-    say_why(launch_code, code);
 
     /* weather=: a last reading, or the one before */
     ng_patch_watch(now_ms(), lr.pid <= 0 || ng_inject_gone(lr.pid), ng_inject_watch_rd);
     const struct ng_shared *p = &r.shared;
-    write_status(launch_code == NG_INJ_LEFT ? "left-alone"
-                 : code != NG_INJ_OK        ? "stopped"
-                 : p->probe_runs == 100 && p->probe_pass == 100 ? "probe-pass" : "probe-fail",
-                 launch_code == NG_INJ_LEFT ? NG_INJ_LEFT : code);
+    end_state = launch_code == NG_INJ_LEFT ? "left-alone"
+                : code != NG_INJ_OK        ? "stopped"
+                : p->probe_runs == 100 && p->probe_pass == 100 ? "probe-pass" : "probe-fail";
+    end_code = launch_code == NG_INJ_LEFT ? NG_INJ_LEFT : code;
+    write_status(end_state, end_code);
+    /* a start that was refused or went wrong: report.zip by itself (loader/life.c ng_life_report_due), after the
+     * status above so the bundle holds it; the menu's Write Report may not be there in such a start (ps5-mvfg writes
+     * his once when his payload starts, before any game). One report a start; one the player asked for is kept as
+     * report-prev.zip (loader/report.c). Said in say_why's note, else in one of its own. A player who closes the game
+     * in the waits or before NG_HEALTHY_FLIPS shown frames is a start that went wrong too (the skip marker's rule):
+     * that one gets a report and the note as well */
+    static unsigned starts, mvfg_starts; /* this loader's game starts before this one, and those ps5-mvfg took */
+    int rep = -1;
+    if (ng_life_report_due(launch_code, code, lr.hooked, stop_asked, left_go, bad, starts, mvfg_starts)) {
+        rep = ng_extras_report_auto(&boot.cfg, bad ? why : r.why);
+        const char *said = ng_extras_report_said();
+        ng_bb("report by itself: %.*s", (int)strcspn(said, "\n"), said);
+    }
+    if (launch_code != NG_INJ_NO_GAME)
+        starts++;
+    mvfg_starts += launch_code == NG_INJ_LEFT && left_go == NG_LIFE_LEFT_MVFG;
+    int spoke = say_why(launch_code, code, rep == 0);
+    if (!spoke && rep == 0) {
+        ng_note(NG_NOTE_ALWAYS, "report.zip was written for this start: /data/ps5-fg-ng/report.zip. If something went "
+                                "wrong, send it with your problem report.");
+        spoke = 1;
+    }
+    if (spoke)
+        write_status(end_state, end_code); /* the same status, with its report= and notifications= lines */
     return code;
 }
 
 /* After a start, whatever came of it: the next start comes once this game has closed (a game NG left alone, refused
- * or ended in). The stop file still ends the loader, a report is still written when asked */
-static void wait_closed(void)
+ * or ended in). The stop file still ends the loader, a report is still written when asked.
+ * FGNG's tab may stay in a game whose core did not start or ended (a probe that failed, came too late after the hook,
+ * or a core that stopped while the game runs): while loader/life.c ng_life_tab_follows says so and the game is the
+ * start's own process, its rows are kept in step with settings.txt both ways until the game closes, twice a second as
+ * tick(), so a row the player changes there (the one that made the start fail, say) is in settings.txt for the next
+ * start. The rows only (loader/gametab.c ng_gametab_rows_tick): nothing else of the tab is written. A start with no tab
+ * of its own (refused at the launch, left alone, sent after the game started) waits a second a look, as before. A start
+ * whose core runs ends only when the game is gone, so it never gets here with the game still there */
+static void wait_closed(int launch)
 {
+    struct ng_cfg cfg = boot.cfg;
+    int follow = ng_life_tab_follows(launch, ng_gametab_added());
     while (!stop_asked && !replaced && ng_inject_game() > 0) {
-        sleep(1);
-        ng_extras_tick(NULL, NULL, NULL);
+        if (follow)
+            usleep(500000);
+        else
+            sleep(1);
+        int took = 0;
+        follow = follow && game_still_ours(); /* another process's number now: never the start's again */
+        if (follow) {
+            struct ng_cfg fresh;
+            if (load_settings(&fresh) >= 0) /* else the last settings read stay, as in tick() */
+                cfg = fresh;
+            took = ng_gametab_rows_tick(&cfg); /* a row changed in the menu: in settings.txt now */
+        }
+        ng_extras_tick(NULL, NULL, NULL); /* after the rows: a Write Report row taken now is written now */
+        if (took) {
+            ng_bb("a row of FGNG's tab changed while NG is not in the game: in settings.txt for the next start");
+            write_status(end_state, end_code); /* game_menu_changes= and report= as they are now */
+        }
         if (unlink(NG_STOP) == 0) {
             ng_bb("stop file seen while the game ran without NG: about to end");
             stop_asked = 1;
@@ -1107,7 +1178,7 @@ int main(void)
             break;
         if (launch == NG_INJ_NO_GAME)
             continue; /* nobody started a game in the wait: wait on */
-        wait_closed();
+        wait_closed(launch);
         if (stop_asked || replaced)
             break;
         ng_bb("the game closed (pid %d): waiting until it has left the process list", (int)game);

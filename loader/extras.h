@@ -36,6 +36,13 @@ void ng_extras_launched(void);
  * game (all NULL): the hitch ring, the sensor history, a report when one is asked for */
 void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s, struct ng_cfg *cfg);
 
+/* report.zip written by itself at the end of a start that was refused or went wrong (loader/main.c, loader/life.c
+ * ng_life_report_due), with the start's settings and why (report.txt says so; loader/report.c keeps a report asked for
+ * as report-prev.zip). Returns 0, or -1 with the last bundle left as it was */
+int ng_extras_report_auto(const struct ng_cfg *cfg, const char *why);
+/* the last report's status line (report=...), "" before the first */
+const char *ng_extras_report_said(void);
+
 /* the extras' lines for status.txt: preset, hitches, heat, the last report; returns the length written (< cap) */
 int ng_extras_status(char *out, size_t cap);
 

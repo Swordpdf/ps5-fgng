@@ -668,11 +668,13 @@ static void grid_hold(uint64_t handle, uint64_t period)
  * before and the time from the last of those then to the last now. No flip goes up sooner after the one before than the
  * rate lets, and a flip that waited for the GPU or for the game goes up later, so the fewest display frames a flip over
  * LOOK_FRAMES frames is the rate's (+ 1): one frame whose flips went up back to back is enough. A rate other than NG's is
- * one the game (or the system) set: rate_again puts NG's back at the next frame. A stage that starts or comes back
+ * one the game (or the system) set: rate_again 1 puts NG's back at every frame, 2 at the next frame after such a measure
+ * (rate_repair). A flip late for the GPU or the game only reads slower, never faster. A stage that starts or comes back
  * starts a new measure, and rate_found is -1 again until it has one */
 #define LOOK_FRAMES 16u
 static uint64_t look_count, look_at, look_min;
 static uint32_t look_n, look_new;
+static uint32_t rate_wrong; /* the last measure found another rate than NG's (rate_repair, rate_again 2) */
 static void rate_look(void)
 {
     const uint64_t count = g->flip_status[0], at = g->flip_status[2], v = g->vblank_ticks;
@@ -686,6 +688,7 @@ static void rate_look(void)
             g->rate_found = found;
             g->rate_checked++;
             g->rate_other += found != (int32_t)show_hold - 1;
+            rate_wrong = found != (int32_t)show_hold - 1;
             look_n = 0, look_min = 0;
         }
     }
@@ -705,7 +708,22 @@ static void rate_look_drop(void)
 static void measures_restart(void)
 {
     grid_last = 0, look_new = 1;
+    rate_wrong = 0; /* the stage starts or comes back: NG's rate is set then (show_rate) */
     rate_look_drop();
+}
+
+/* rate_again 2, a console trial: NG's rate set again once, at the frame after a measure found another. The game sets
+ * its own when it applies its video settings (the FGNG Graphics tab, its own Graphics page): in the dump of 01.002.001
+ * the apply 0x3f73e57 writes 0xff to the interval byte 0xe7bbb08, the present 0x852232e calls the rate import 0x8f67a00
+ * with interval - 1 (its 30 FPS lock, rate 1) and 0x852233b keeps it, so no second call. A measure also reads slower
+ * when every flip of its 16 frames went out late (a long GPU-bound stretch): the call then sets the rate NG holds
+ * already. Not in Unlocked (unlocked_flip measures nothing) */
+static void rate_repair(uint64_t handle)
+{
+    g->rate_again_rc = ((rate_fn)g->fn_set_flip_rate)((int32_t)handle, (int32_t)show_hold - 1);
+    g->rate_again_calls++;
+    rate_wrong = 0;
+    rate_look_drop(); /* the next measure from the flips at NG's rate */
 }
 
 /* the display frame taken anew (flip_check_take, change_step): the grid and the measure of the flip rate start again,
@@ -1003,10 +1021,11 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     const int fast = g->tsc_hz && g->vblank_ticks && g->vblank_ticks * 100 < g->tsc_hz;
     const uint32_t added = show_mode == 1 && have >= 4 && fast ? 2 : 1;
     g->mode_live = show_mode + 1, g->rate_asked = show_hold - 1;
-    if (NG_SW(&cfg, rate_again)) { /* ps5-mvfg: every frame while his loop runs, the game's own rate a frame at most */
+    if (NG_SW(&cfg, rate_again) == 1) { /* ps5-mvfg: every frame while his loop runs, the game's own rate a frame at most */
         g->rate_again_rc = ((rate_fn)g->fn_set_flip_rate)((int32_t)handle, (int32_t)show_hold - 1);
         g->rate_again_calls++;
-    }
+    } else if (NG_SW(&cfg, rate_again) == 2 && rate_wrong) /* a measure found another rate: NG's again, once */
+        rate_repair(handle);
     /* the time grid first (ps5-mvfg's order: his frame limit, then the display's back-pressure); its period from the
      * frames this stage added to the frame before (the mix adds one where MOTION adds two) */
     if (NG_SW(&cfg, pace_grid) && g->tsc_hz && grid_vblank)

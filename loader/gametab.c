@@ -322,8 +322,8 @@ const char *ng_gametab_other_mod(const struct ng_game *game, const struct ng_pat
         const struct ng_gametab_chunk *c = &t->chunk[i];
         if (c->kind == NG_GT_HOOK && c->other && c->bytes <= sizeof at && io->rd(io->pid, io->base + c->at, at, c->bytes) == 0 &&
             !memcmp(at, c->other, c->bytes))
-            return "VI-Patch's \"Unlock hidden settings\" is in this game: it and NG cannot run together. Set "
-                   "\"Unlock hidden settings=0\" in /data/vi-patch/vipatch.txt and start the game again";
+            return "VI-Patch's \"Unlock hidden settings\" is in this game: FGNG cannot run with it. Start the game "
+                   "without the VI-Patch payload: FGNG has its patches built in";
     }
     return NULL;
 }
@@ -1060,7 +1060,8 @@ static unsigned take_pending(const struct ng_gametab *t)
     return taken;
 }
 
-enum ng_gametab_poll_result ng_gametab_poll(void)
+/* ng_gametab_poll; `menu` 0 (ng_gametab_rows_tick) leaves the menu block as it is */
+static enum ng_gametab_poll_result look(int menu)
 {
     const struct ng_gametab *t = S.tab;
     if (!S.added || !t)
@@ -1078,7 +1079,8 @@ enum ng_gametab_poll_result ng_gametab_poll(void)
         return NG_GT_POLL_REFUSED;
     }
     S.calls = calls;
-    menu_step(t); /* the game answers as a live one */
+    if (menu)
+        menu_step(t); /* the game answers as a live one */
     S.io.rd(S.io.pid, S.io.base + t->tabs_at, &S.tabs, 4);
     if (S.menu == NG_MB_LIVE)
         S.io.rd(S.io.pid, S.io.base + t->mcalls_at, &S.mcalls, 4);
@@ -1099,6 +1101,11 @@ enum ng_gametab_poll_result ng_gametab_poll(void)
     forget_pending();
     S.calls_seen = calls; /* not built yet: stays 0 */
     return NG_GT_POLL_SETTINGS;
+}
+
+enum ng_gametab_poll_result ng_gametab_poll(void)
+{
+    return look(1);
 }
 
 /* settings.txt with the lines of the changed switches replaced (or added); every other line stays */
@@ -2416,15 +2423,16 @@ static int image_trace(char *out, size_t cap)
                     S.qm_miss == 1 ? "" : "s", tail);
 }
 
-int ng_gametab_tick(struct ng_cfg *cfg)
+/* ng_gametab_tick (`all` 1) and ng_gametab_rows_tick (0: FGNG's rows only) */
+static int tick(struct ng_cfg *cfg, int all)
 {
     const struct ng_gametab *t = S.tab;
     if (!S.added || !t)
         return 0;
     S.cfg = *cfg; /* what main's tick read from settings.txt */
     S.took = 0;   /* one a poll took between ticks is in settings.txt, which main's tick read */
-    const enum ng_gametab_poll_result polled = ng_gametab_poll();
-    if (polled == NG_GT_POLL_SETTINGS || polled == NG_GT_POLL_BUILT) {
+    const enum ng_gametab_poll_result polled = look(all);
+    if (all && (polled == NG_GT_POLL_SETTINGS || polled == NG_GT_POLL_BUILT)) {
         graphics_step(t);
         image_tick(t);
     }
@@ -2518,6 +2526,16 @@ int ng_gametab_tick(struct ng_cfg *cfg)
         S.file_failed++;
     S.cfg = *cfg;
     return any;
+}
+
+int ng_gametab_tick(struct ng_cfg *cfg)
+{
+    return tick(cfg, 1);
+}
+
+int ng_gametab_rows_tick(struct ng_cfg *cfg)
+{
+    return tick(cfg, 0);
 }
 
 int ng_gametab_status(char *out, size_t cap)

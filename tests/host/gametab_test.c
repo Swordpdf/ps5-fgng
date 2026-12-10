@@ -637,6 +637,18 @@ static void happy_path(void)
     EXPECT(ng_gametab_tick(&cfg) == 1 && cfg.sharpen == 68);
     EXPECT(file_has(settings, "sharpen=68") && file_has(settings, "# my settings") && file_has(settings, "something_new=7") &&
            file_has(settings, "fov=120") && !file_has(settings, "sharpen=40"));
+    /* the rows alone (main's wait_closed, after a start whose core did not run): a row changed in the menu is taken
+     * on the second look as by the tick, and a setting changed in settings.txt goes into its row */
+    set_word("sharpen", 70);
+    EXPECT(ng_gametab_rows_tick(&cfg) == 0 && cfg.sharpen == 68 && !file_has(settings, "sharpen=70"));
+    EXPECT(ng_gametab_rows_tick(&cfg) == 1 && cfg.sharpen == 70 && file_has(settings, "sharpen=70"));
+    set_word("sharpen", 68);
+    EXPECT(ng_gametab_rows_tick(&cfg) == 0 && ng_gametab_rows_tick(&cfg) == 1 && cfg.sharpen == 68 &&
+           file_has(settings, "sharpen=68"));
+    cfg.sharpen = 69;
+    EXPECT(ng_gametab_rows_tick(&cfg) == 0 && word("sharpen") == 69);
+    cfg.sharpen = 68;
+    EXPECT(ng_gametab_rows_tick(&cfg) == 0 && word("sharpen") == 68 && file_has(settings, "sharpen=68"));
     set_word("fov", 4); /* two rows at once are still the player's */
     set_word("enabled", 0);
     EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.fov == 120 && cfg.enabled == 1);
@@ -706,7 +718,7 @@ static void happy_path(void)
     ng_gametab_status(status, sizeof status);
     snprintf(want, sizeof want, "game_menu=added: %u rows in its own tab \"FGNG Settings\" of the game's Settings menu (%u in "
              "the game's memory, %u in NG's menu block)", T->rows, T->rows_base, T->rows - T->rows_base);
-    EXPECT(strstr(status, want) && strstr(status, "page built 2 times") && strstr(status, "4 from the menu"));
+    EXPECT(strstr(status, want) && strstr(status, "page built 2 times") && strstr(status, "6 from the menu"));
     snprintf(want, sizeof want, "game_menu_block=live at %#llx: its rows show from the next opening of the Settings menu; "
              "%u of its %#x bytes filled, %u rows on", MB_AT, T->menu_content, T->menu_bytes, T->rows - T->rows_base);
     EXPECT(strstr(status, want));
@@ -967,6 +979,10 @@ static void menu_block(void)
      * it is written last */
     menu_start(&cfg);
     blob_takes(0, MB_AT);
+    /* the rows alone (main's wait_closed) leave the menu block as it is: not filled, MENU 0 */
+    ng_gametab_rows_tick(&cfg);
+    ng_gametab_rows_tick(&cfg);
+    EXPECT(menu_word() == 0 && blk[0] == 0);
     nev = 0, logging = 1;
     ng_gametab_poll();
     EXPECT(menu_word() == 0 && !memcmp(blk, "FGNGMEN1", 8));
@@ -1461,8 +1477,13 @@ static void graphics_route(void)
     EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 0);
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "waiting for the Settings menu to close (21 rows of the game's row pool in use)"));
-    /* closed, and the game took the larger pool: the whole page, the game's words as they ship */
+    /* closed, and the game took the larger pool. The rows alone (main's wait_closed, after a start whose core did not
+     * run) leave the second tab as it is: GTAB and the Graphics page's words stay the game's */
     pool(grown, 0, 0x90, 0x1ffff);
+    for (int i = 0; i < 4; i++)
+        EXPECT(ng_gametab_rows_tick(&cfg) == 0);
+    EXPECT(gword(0) == 0 && game_words(NG_GT_PRUNE, 0) && game_words(NG_GT_GRAPHICS, 0));
+    /* the tick: the whole page, the game's words as they ship */
     EXPECT(ng_gametab_tick(&cfg) == 0 && gword(0) == 1);
     EXPECT(pages_are(T->page_own) && game_words(NG_GT_GRAPHICS, 0)); /* FGNG's tab keeps its own page */
     /* the rows of no use on a PS5 leave the page and some rows get their range, before the tab is on */
@@ -2772,6 +2793,11 @@ static void refusals(void)
     EXPECT(text && text->other);
     memcpy(mem + TEXT_SITE, text->other, text->bytes);
     EXPECT(ng_gametab_other_mod(G, &io) != NULL);
+    /* a notification and status.txt why= (char[160]): whole, and naming no file to edit */
+    {
+        const char *msg = ng_gametab_other_mod(G, &io);
+        EXPECT(msg && strlen(msg) < 160 && !strstr(msg, "/data/") && !strstr(msg, ".txt") && strstr(msg, "VI-Patch payload"));
+    }
     ng_gametab_prepare(&cfg, settings);
     ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
     ng_gametab_status(status, sizeof status);

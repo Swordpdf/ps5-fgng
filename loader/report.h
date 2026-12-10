@@ -27,9 +27,12 @@ struct ng_report_in {
     const char *xml_dir;   /* the players' XML patch files: names and sizes only */
     const char *psp_file;  /* the PS Patch System's file: its size only */
     const char *head;      /* lines the caller knows (console, game profile, preset, hitches), each ending in \n */
+    const char *auto_why;  /* NULL: asked for (Write Report, the report file). Else written by itself at a start that
+                            * was refused or went wrong, and why (report.txt says so) */
 };
 
-/* report.zip in in->dir (the one before becomes report-prev.zip): report.txt, sensors.txt and NG's own files.
+/* report.zip in in->dir (the one before becomes report-prev.zip; a bundle written by itself replaces only one written
+ * by itself, so one asked for stays as report-prev.zip): report.txt, sensors.txt and NG's own files.
  * Returns 0, or -1 with the last bundle left as it was. `said`: one line for status.txt about the result */
 int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap);
 

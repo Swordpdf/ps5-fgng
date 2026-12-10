@@ -77,10 +77,11 @@ int ng_patch_plan_pad(const struct ng_game *game, const uint8_t *raw, struct ng_
 const char *ng_patch_pad_room(void);
 
 /* The launch's plan: ng_patch_plan_pad with NG_PLACE_PIECES pieces (0 the launch blob, 1 the flip stub, 2 the
- * upscaler's piece with Anti-Lag's blob, 3 the menu's code), and its fallbacks: with no room for all, the menu's code
- * is left out (p[3].bytes 0, menu_why says so), then Anti-Lag's blob (p[2].bytes cut to piece_alone). Returns the
- * level used, the planned places kept clear of the XML lines (ng_patch_keep_pad); -1 = no room even so: nothing is
- * kept, and the launch writes nothing (ng_patch_pad_room says why) */
+ * upscaler's piece with Anti-Lag's blob, 3 the menu's code), and its fallbacks: with no room for all, Anti-Lag's blob
+ * is left out (p[2].bytes cut to piece_alone) when that keeps the menu's code at no lower level than the menu's code
+ * left out would reach; else the menu's code (p[3].bytes 0, menu_why says so), then Anti-Lag's blob. Returns the level used, the planned places kept clear of the XML lines and
+ * the built-in patches (ng_patch_keep_pad); -1 = no room even so: nothing is kept, and the launch writes nothing
+ * (ng_patch_pad_room says why) */
 int ng_patch_plan_launch(const struct ng_game *game, const uint8_t *raw, struct ng_place_piece *p, uint32_t piece_alone,
                          char *menu_why, size_t cap);
 /* the bytes of the places kept by ng_patch_keep_pad (host tests) */
@@ -90,17 +91,28 @@ uint32_t ng_patch_keep_bytes(void);
  * padding as it read it (`raw`, unmarked), named as in padding=, for status.txt padding_at_probe=. Returns that text */
 const char *ng_patch_pad_probe(const struct ng_game *game, const uint8_t *raw);
 
-/* The places planned for NG's pieces at this start: no XML line may change them (as the launch blob's). Before
- * ng_patch_launch; ng_patch_prepare clears them */
+/* The places planned for NG's pieces at this start: no XML line may change them (as the launch blob's), and a built-in
+ * patch with a line there stays out at this start (ng_patch_planned_out). Before ng_patch_launch; ng_patch_prepare
+ * clears them */
 void ng_patch_keep_pad(const struct ng_place_piece *p, unsigned n);
 
 /* bytes of the code padding the XML entries NG applied at this start hold */
 uint32_t ng_patch_pad_xml(const struct ng_game *game);
 
+/* The probe found no free place for a piece (inject.c NO_ROOM): what is in the way, for its why (64 bytes or more).
+ * planned_lost 1: the launch planned that piece's place and it is not free any more, so another tool wrote there (the
+ * player's XML entries never go on a planned place); else the XML entries' bytes, or where status.txt says more */
+void ng_patch_room_why(const struct ng_game *game, int planned_lost, char *out, size_t cap);
+
 /* The game must be stopped. direct_bytes: the console's direct memory; budget_places: what NG's launch lowered;
  * stub_at, stub_bytes: NG's launch blob, which no XML line may touch */
 void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, long long direct_bytes, int budget_places,
                      uint32_t stub_at, uint32_t stub_bytes);
+
+/* The built-in patches ng_patch_launch refused at this start because a line of theirs is on a place planned for NG's
+ * pieces (only at plan level 0: no room clear of the patches' places): their names, ", " between them, in `out`.
+ * Returns how many (0 = none) */
+int ng_patch_planned_out(char *out, size_t cap);
 
 /* One patch that is not in the game's table (loader/gametab.c), by the same rules: every line holds `was` or `now`,
  * all or none, put back on a failure; refused when it shares bytes with a built-in patch in at this start. The

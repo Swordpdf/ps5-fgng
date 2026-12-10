@@ -26,6 +26,7 @@ static struct {
     char instance[200]; /* status: one loader */
     char start[260];    /* status: this game start */
     char skip[260];     /* status: what the next start does */
+    char mvfg_found[32]; /* ng_life_mvfg_running: what it found (a process name, or the pid of a lock) */
     int quiet, good_said, healthy_now, debugger;
     int marker_unsynced; /* the skip marker is written but maybe not on the disk yet (ng_life_sync) */
     struct ng_once auto_once; /* auto_launch=0 set back to 1 (ng_life_start): stuck while settings.txt cannot be written */
@@ -206,8 +207,8 @@ int ng_life_take(void)
     /* with a game running the older one may be in it: it stays (ps5-mvfg refuses a send while the game runs) */
     if (L.os->game() > 0) {
         snprintf(L.instance, sizeof L.instance, "refused: another NG loader (pid %d) is with the running game", (int)old);
-        ng_note(NG_NOTE_ALWAYS, "another loader is with the running game, so this one ends. To replace it, close the "
-                                "game and send this one again.");
+        ng_note(NG_NOTE_ALWAYS, "FGNG already runs with this game (sent before, or by an autoload), so this copy ends. "
+                                "To replace it, close the game and send FGNG again.");
         return 0;
     }
     const int had = read_text(lock, before, sizeof before);
@@ -255,14 +256,55 @@ void ng_life_drop(void)
 /* --- game starts --- */
 int ng_life_mvfg_running(void)
 {
-    int n = L.os->named(NG_MVFG_NAME, 0) + L.os->named(NG_MVFG_AUTO_NAME, 0);
+    const int plain = L.os->named(NG_MVFG_NAME, 0), autoload = L.os->named(NG_MVFG_AUTO_NAME, 0);
+    int n = plain + autoload;
+    L.mvfg_found[0] = 0;
+    if (n)
+        snprintf(L.mvfg_found, sizeof L.mvfg_found, "%s", autoload ? NG_MVFG_AUTO_NAME : NG_MVFG_NAME);
     static const char *const locks[] = { "state/auto.pid", "state/armed.pid" }; /* its launcher, its armed payload */
     char p[240];
     for (unsigned i = 0; L.mvfg_dir[0] && i < sizeof locks / sizeof locks[0]; i++) {
         snprintf(p, sizeof p, "%s/%s", L.mvfg_dir, locks[i]);
-        n += lock_owner(p, 1) > 0; /* with its start time only: an old lock may name a pid in use again */
+        const pid_t owner = lock_owner(p, 1); /* with its start time only: an old lock may name a pid in use again */
+        if (owner > 0 && !n++)
+            snprintf(L.mvfg_found, sizeof L.mvfg_found, "pid %d", (int)owner);
     }
     return n;
+}
+
+int ng_life_zero(pid_t pid, uint64_t at, uint32_t bytes, int (*rd)(pid_t pid, uint64_t at, void *buf, size_t n),
+                 uint32_t *first)
+{
+    uint8_t page[0x1000];
+    for (uint32_t done = 0; done < bytes; done += sizeof page) {
+        const uint32_t k = bytes - done < sizeof page ? bytes - done : (uint32_t)sizeof page;
+        if (rd(pid, at + done, page, k) != 0)
+            return -1;
+        for (uint32_t i = 0; i < k; i++)
+            if (page[i]) {
+                if (first)
+                    *first = done + i;
+                return 0;
+            }
+    }
+    return 1;
+}
+
+void ng_life_spare_why(int state, uint32_t addr, const char *mod, int after_launch, char *why, size_t cap)
+{
+    if (state < 0)
+        snprintf(why, cap, "the game's spare data could not be read. Close the game and start it again");
+    else if (mod && !after_launch)
+        snprintf(why, cap, "%.40s is in this game: NG and it cannot run together. Start the game again without it", mod);
+    else if (mod)
+        snprintf(why, cap, "%.40s went into this game after NG's launch: NG and it cannot run together. Start the game "
+                           "again without it", mod);
+    else if (!after_launch)
+        snprintf(why, cap, "another payload or a PS Patch System patch uses the game's spare data (at %#x): nothing was "
+                           "written. Start the game without them", addr);
+    else
+        snprintf(why, cap, "another payload or a PS Patch System patch wrote into the game's spare data (at %#x) after "
+                           "NG's launch. Start the game without them", addr);
 }
 
 int ng_life_start(const struct ng_cfg *cfg, int taken_over, char *why, size_t cap)
@@ -283,8 +325,8 @@ int ng_life_start(const struct ng_cfg *cfg, int taken_over, char *why, size_t ca
                                    : ", and Auto-Launch is On again for the next start");
     } else if (ng_life_mvfg_running()) {
         go = NG_LIFE_LEFT_MVFG;
-        snprintf(why, cap, "ps5-mvfg is running and hooks the same game start: this one runs without NG. Remove "
-                           "ps5-mvfg (and its autoload entry), then start the game again");
+        snprintf(why, cap, "ps5-mvfg is running (%.19s): this game start is without FGNG. Take ps5-mvfg out of your "
+                           "payload manager's autoload, restart the console", L.mvfg_found);
     } else if (read_text(marker, was, sizeof was) >= 0 && unlink(marker) == 0) {
         go = NG_LIFE_LEFT_SKIP;
         snprintf(why, cap, "NG did not run properly last time (%.160s): this game start runs without it, the next one "
@@ -321,6 +363,30 @@ int ng_life_sync(void)
 int ng_life_core_may_go(int launch_code)
 {
     return launch_code == NG_INJ_OK;
+}
+
+int ng_life_refused(int launch_code, int code, int stop_asked)
+{
+    if (launch_code == NG_INJ_TOO_LATE)
+        return 1;
+    if (launch_code != NG_INJ_OK)
+        return launch_code != NG_INJ_NO_GAME && launch_code != NG_INJ_GAME_GONE && launch_code != NG_INJ_LEFT;
+    return code != NG_INJ_OK && code != NG_INJ_GAME_GONE && code != NG_INJ_NO_GAME && !stop_asked;
+}
+
+int ng_life_report_due(int launch_code, int code, int hooked, int stop_asked, int left_go, int went_wrong,
+                       unsigned starts_before, unsigned mvfg_before)
+{
+    if (launch_code == NG_INJ_TOO_LATE && !hooked)
+        return 0; /* sent after the game started: NG did nothing, and an automatic report of a real failure stays */
+    return went_wrong || ng_life_refused(launch_code, code, stop_asked) ||
+           (launch_code == NG_INJ_LEFT && ((left_go == NG_LIFE_LEFT_MVFG && !mvfg_before) ||
+                                           (left_go == NG_LIFE_LEFT_SKIP && !starts_before)));
+}
+
+int ng_life_tab_follows(int launch_code, int added)
+{
+    return added && launch_code != NG_INJ_LEFT;
 }
 
 void ng_life_shown(unsigned long long show_flips, unsigned long long game_flips, const struct ng_cfg *cfg)

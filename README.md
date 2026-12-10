@@ -112,7 +112,17 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   the game before), `status.txt`, `status-prev.txt`, `settings.txt` (its setting lines only), `patches.txt`,
   `hitches.txt`, `hitches-prev.txt`, the sensor history of the last ten minutes, the timeline of the last game, and `debug.txt` in the debug build. It holds no personal data: no account or user name, no user id, no IP
   address, no console id; files are taken by fixed name, never a folder, and a player's own comments in
-  `settings.txt` stay out.
+  `settings.txt` stay out. It is also written by itself at the end of a start that was refused or went wrong (where
+  the menu's Write Report may not be there), said in that start's notification; such a bundle replaces only one
+  written by itself, so a report asked for is kept as `report-prev.zip`. A game closed by the player in NG's first
+  10 to 20 s, or before NG showed 300 frames, counts as a start that went wrong (the next start is left alone for
+  it, as before), so it gets one too; the bundle is written after the game has closed, before NG waits for the next
+  start. A start left alone because ps5-mvfg runs gets one at the first such start of the loader's life only. None
+  is written by itself for a game that was already running when NG was sent, a game version NG does not know, a
+  second FGNG copy that ends at once, a loader that went down during the start, a game that closed before NG wrote
+  anything, a wait for the debugger's tool ended by the stop file, or the start left alone after one that went wrong
+  in the same loader's life (that one has it). When the write fails, `status.txt` `report=` says so; the notification
+  does not.
 - **Timeline** (ps5-mvfg's, `loader/timeline.c`): one line a minute of the game, kept in the loader's memory (ten
   hours at most) and written only into the report, as `timeline.txt`, so "it got worse after N minutes" shows there.
   Each line covers the minute before it: `min` (minutes since the game's first line), `real` and `gen` (frames of
@@ -226,10 +236,13 @@ why, and its range. The debug build's switch `menu_graphics_all=1` brings every 
 The loader adds the rows at the game's start, all or none. It adds nothing, and `status.txt` (`game_menu=`) says why,
 when a place is not as the game ships it: VI-Patch's "Unlock hidden settings" is in (it and NG cannot run together),
 another mod holds one of the three hook sites, a free place is not zero, or the game's code padding has no room left
-beside NG's own pieces. Other mods that write into the code padding (0x8F69300..0x8F6C000) without looking first can
-overwrite NG's code there when they are sent after NG: vice-mod-menu and ViceTuner (from 0x8F6A800), LPZ Framegen
-(0x8F6A600..0x8F6BD31), GTA VI TR (the whole padding), VI-Patch 1.9.1's custom radio (0x8F6B9A0) and VI-Patch's gyro
-(0x8F6BC00..0x8F6BDD0). Send them before NG, or not with it.
+beside NG's own pieces. When the padding has room for the rows only without Anti-Lag's piece, the rows come first,
+as long as NG's pieces stay as clear of other patches' places as they would without the rows: Anti-Lag then does
+nothing at that start, and `status.txt` `anti_lag=` says so. When NG's pieces fit only over the places of the built-in
+patches, a patch you turned on whose place went to NG is left out at that start, with a notification naming it. Other mods that write into the code padding (0x8F69300..0x8F6C000) without
+looking first can overwrite NG's code there when they are sent after NG: vice-mod-menu and ViceTuner (from 0x8F6A800),
+LPZ Framegen (0x8F6A600..0x8F6BD31), GTA VI TR (the whole padding), VI-Patch 1.9.1's custom radio (0x8F6B9A0) and
+VI-Patch's gyro (0x8F6BC00..0x8F6BDD0). Send them before NG, or not with it.
 
 ## Files on the console
 
@@ -237,7 +250,7 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 
 | File | What |
 |---|---|
-| `settings.txt` | the settings, `name=value` per line (`docs/SWITCHES.md`). Written at the first run with each line at its default behind a `#` (so a later default reaches it) and a version line; a file of 1.0.0-beta1 (every line active) is brought to that form once (`settings_file=` in `status.txt`); edited by you and by the pause-menu rows. Read twice a second while a game runs |
+| `settings.txt` | the settings, `name=value` per line (`docs/SWITCHES.md`). Written at the first run with each line at its default behind a `#` (so a later default reaches it) and a version line; a file of 1.0.0-beta1 (every line active) is brought to that form once (`settings_file=` in `status.txt`); edited by you and by the pause-menu rows. Read twice a second while a game runs; after a start where frame generation did not start (or ended while the game runs), the pause-menu rows stay in step with it until the game closes, and a row changed there applies at the next start |
 | `status.txt` | what NG found and does, written every 2 s: versions, game, state, memory, generators, HDR, the game's UI layer and MOTION's HUD rules (`ui_masks=`, `hud_check=`, `hud_frames=`: which HUD rules the added frames ran by, and how often the exact masks dropped out), patches, the pause-menu tab, sensors, `preset=`, `settings_file=`, `hitches=`, `heat=`, `report=`, each XML entry (`xml_<id>=` with its state, its name and its file), the reads and writes into the game (`game_writes=`, `game_access=`), the loader (`loader=`, `loader_start=`, `next_start=`, `debugger=`, `notifications=`) |
 | `status-prev.txt` | `status.txt` of the game before (a status of no game, or of a start left alone, is not kept) |
 | `patches.txt` | each game patch and XML entry: applied, already in place, or refused and why |

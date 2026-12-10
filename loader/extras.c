@@ -88,7 +88,7 @@ static int settings_now(struct ng_cfg *cfg)
 
 static struct ng_once report_once; /* report=1: one request, one report (loader/preset.c ng_settings_once) */
 
-static void report(const struct ng_cfg *cfg)
+static int report(const struct ng_cfg *cfg, const char *auto_why)
 {
     static char head[4096];
     const int model = ng_extras_model();
@@ -113,8 +113,18 @@ static void report(const struct ng_cfg *cfg)
     n += snprintf(head + n, sizeof head - (size_t)n, "\n");
     if (n > 0 && (size_t)n < sizeof head)
         n += ng_extras_status(head + n, sizeof head - (size_t)n);
-    const struct ng_report_in in = { NG_DIR, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, head };
-    ng_report_write(&in, report_said, sizeof report_said);
+    const struct ng_report_in in = { NG_DIR, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, head, auto_why };
+    return ng_report_write(&in, report_said, sizeof report_said);
+}
+
+int ng_extras_report_auto(const struct ng_cfg *cfg, const char *why)
+{
+    return report(cfg, why && why[0] ? why : "a start that was refused or went wrong");
+}
+
+const char *ng_extras_report_said(void)
+{
+    return report_said;
 }
 
 void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s, struct ng_cfg *cfg)
@@ -154,11 +164,11 @@ void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s
     if (!by_file && !by_setting)
         return;
     if (cfg)
-        report(cfg);
+        report(cfg, NULL);
     else {
         struct ng_cfg def;
         ng_cfg_defaults(&def);
-        report(&def);
+        report(&def, NULL);
     }
 }
 

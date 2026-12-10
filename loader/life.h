@@ -91,6 +91,26 @@ int ng_life_start(const struct ng_cfg *cfg, int taken_over, char *why, size_t ca
  * (launch_code NG_INJ_OK). A game past its start (NG_INJ_TOO_LATE), a start left alone or refused gets nothing
  * written: without NG's launch block the core cannot show a frame of its own anyway */
 int ng_life_core_may_go(int launch_code);
+/* 1 = a start that ended without NG and is told so (loader/main.c say_why): refused at the launch (NG_INJ_TOO_LATE,
+ * NG_INJ_BUSY, NG_INJ_NO_ROOM, ...), or launched and the core did not start (code not OK, the game still there, no
+ * stop file). Not a start with no game, a game gone, or one left alone (that one said its own) */
+int ng_life_refused(int launch_code, int code, int stop_asked);
+/* 1 = report.zip is written by itself at this start's end (loader/report.c): refused (ng_life_refused), went wrong
+ * (ng_life_unhealthy: went_wrong), or left alone:
+ * - because ps5-mvfg runs (NG_LIFE_LEFT_MVFG), at the first such start of this loader's life only (`mvfg_before`: such
+ *   starts before this one), not again at every game start while it runs;
+ * - because the start before went wrong (NG_LIFE_LEFT_SKIP), at this loader's first start only (`starts_before`: its
+ *   game starts before this one). There the marker is from a loader or console that went down (a crash found at the
+ *   next start), or from a start under the loader before: with FGNG sent again since, this report replaces the one
+ *   that start wrote by itself. Later in the same loader's life the start that went wrong wrote its report already.
+ * Not with auto_launch = 0: the player's choice. Not for a game that was already running when the loader came
+ * (NG_INJ_TOO_LATE, `hooked` 0: NG wrote nothing), which would replace an automatic report of a real failure */
+int ng_life_report_due(int launch_code, int code, int hooked, int stop_asked, int left_go, int went_wrong,
+                       unsigned starts_before, unsigned mvfg_before);
+/* 1 = FGNG's tab in a game whose core did not start or ended follows settings.txt until the game closes
+ * (loader/main.c wait_closed): the rows were added at this start (`added`: loader/gametab.c ng_gametab_added), and NG
+ * did not leave the start alone (a game left alone is not written to, as its pause image's hook) */
+int ng_life_tab_follows(int launch_code, int added);
 /* while the core stays: the frames NG showed so far (show_flips), and the game's frames that passed the core
  * (game_flips). At NG_HEALTHY_FLIPS the marker goes; the first good start of this loader's life is notified. With frame
  * generation switched off (enabled = 0) NG shows no frame of its own, so the game's frames count: ps5-mvfg's launcher
@@ -109,8 +129,17 @@ int ng_life_sync(void);
 void ng_life_end(int unhealthy, const char *why);
 
 /* --- the other mods --- */
-/* other processes of ps5-mvfg, by name or by a live lock of its own; 0 = none */
+/* other processes of ps5-mvfg, by name or by a live lock of its own; 0 = none. ng_life_start's text names the first
+ * found (its process name, or the pid of its lock) */
 int ng_life_mvfg_running(void);
+/* [at, at + bytes) of the game: 1 = all zero, 0 = a byte in use (*first, if given: its offset from at), -1 = a read
+ * failed (not "in use": nothing is known of it) */
+int ng_life_zero(pid_t pid, uint64_t at, uint32_t bytes, int (*rd)(pid_t pid, uint64_t at, void *buf, size_t n),
+                 uint32_t *first);
+/* the refusal when the game's spare data is not free (under 160 bytes, struct ng_inject_result why): `state` -1 or 0
+ * from ng_life_zero, `addr` the image offset of the first byte in use, `mod` a mod ng_life_mark named (NULL = none),
+ * `after_launch` 1 at the probe (NG's launch found that data zero: bytes there now came after it) */
+void ng_life_spare_why(int state, uint32_t addr, const char *mod, int after_launch, char *why, size_t cap);
 /* the first of the game's marks (struct ng_game marks) that its memory holds: the mod's name, or NULL */
 const char *ng_life_mark(const struct ng_game *game, pid_t pid, uint64_t base,
                          int (*rd)(pid_t pid, uint64_t at, void *buf, size_t n));

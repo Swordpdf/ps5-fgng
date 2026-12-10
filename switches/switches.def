@@ -173,13 +173,16 @@ NG_SWITCH(closefix_left, TUNE, 0, 0, 1, 0, "1 = a game start NG otherwise leaves
 /* ps5-mvfg's time grid, his frame limit (m3b3/loop_label_inline.inc flip_hook): core/show.c, before the hold on the flip
  * queue, which stays as it is behind it. On, as his. No row; set in settings.txt */
 NG_SWITCH(pace_grid,   TUNE,  1, 0,   1, 0, "1 = each frame of the game goes on a time grid of the mode's frame time, (added frames + 1) display frames and never shorter than the frame the game is timed for, as ps5-mvfg's frame limit: with time to spare the game waits for its place on the grid instead of for a full flip queue, so its frame reaches the screen sooner (about 8 to 22 ms at 40 to 120). A frame up to half a frame time late keeps its place; a later one starts a new grid. The hold on the flip queue (queue) stays behind it. The grid runs on the display frame fitted to the times of the flips the system showed, from the start of frame generation on; until a fit is in, and with none, that hold alone. 0 = that hold alone, as before. status.txt pace_grid= says what it did. Live")
-/* ps5-mvfg sets his flip rate again at every frame his worker shows (m3b3/loop_label_inline.inc worker_frame). Whether the
- * game sets its own rate while NG shows is not known: off until status.txt flip_rate_live= shows another rate found in
- * play (mode_live= then shows the rate found, flagged as not NG's). A tester on a base PS5 saw 20 to 60 in 40 to 120
- * after a pause (beta1, which had no such reading): a console A/B, 0 against 1 there, decides the default. NG calls it
- * on the game's flip thread, where he called it on his worker's: its cost there is not measured. No row; set in
+/* ps5-mvfg sets his flip rate again at every frame his worker shows (m3b3/loop_label_inline.inc worker_frame). The game
+ * sets its own rate once each time it applies its video settings (the FGNG Graphics tab, its Graphics page): the apply
+ * writes 0xff to its interval byte 0xe7bbb08 (0x3f73e57, 0x40d2bc8), its present function then calls the rate import
+ * 0x8f67a00 with its 30 FPS lock, rate 1 (0x852232e), and keeps that (0x852233b): no second call. 2, NG's own trial: set
+ * again at the next frame after a measure of 16 frames finds another rate (core/show.c rate_repair; not in Unlocked). A
+ * measure also finds another when every flip of its 16 frames went out late, so 2 calls in a long GPU-bound stretch too.
+ * A console A/B, 0 against 1 and 2 (flip_rate_live=, pace_grid=, hitches.txt, pace_full), decides the default; NG calls
+ * it on the game's flip thread, where he called it on his worker's, and its cost there is not measured. No row; set in
  * settings.txt */
-NG_SWITCH(rate_again,  TUNE,  0, 0,   1, 0, "1 = NG sets its flip rate again at every frame it shows, as ps5-mvfg does, so a flip rate the game sets for itself lasts one frame at most. 0 = set once when frame generation starts or comes back, as before. status.txt flip_rate_live= says which rate the shown flips had and how often another one was found. Live")
+NG_SWITCH(rate_again,  TUNE,  0, 0,   2, 0, "1 = NG sets its flip rate again at every frame it shows, as ps5-mvfg does, so a flip rate the game sets for itself lasts one frame at most. 2 = set again once, at the next frame after a measure of 16 frames found another rate (the game sets its own when its video settings are applied; a long stretch of late flips also reads as another rate). 0 = set once when frame generation starts or comes back, as before. status.txt flip_rate_live= says which rate the shown flips had and how often another one was found. Live")
 /* Console trials for aiming and scopes, off by default; no row, set in settings.txt (core/scene.c). On a PS5 Pro with
  * PSSR the game's own field of view test never runs (it needs the TAA object), so a scope is a camera cut only when the
  * game sets its cut byte; whether it does is not known. status.txt upscaler_watch= and upscaler_last_jump=, and the

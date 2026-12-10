@@ -661,18 +661,39 @@ static uint64_t fnv(const uint8_t *p, size_t n)
     return sum;
 }
 
+/* 1 = all zero, 0 = a byte in use, -1 = a read failed (loader/life.c ng_life_zero) */
 static int all_zero(pid_t pid, uint64_t at, uint32_t bytes)
 {
-    uint8_t page[0x1000];
-    for (uint32_t done = 0; done < bytes; done += sizeof page) {
-        const uint32_t k = bytes - done < sizeof page ? bytes - done : (uint32_t)sizeof page;
-        if (rd(pid, at + done, page, k) != 0)
-            return -1;
-        for (uint32_t i = 0; i < k; i++)
-            if (page[i])
-                return 0;
-    }
-    return 1;
+    return ng_life_zero(pid, at, bytes, rd, NULL);
+}
+
+/* The game's spare data from `at` is not free: `state` and `first` as loader/life.c ng_life_zero gave them (-1 a read
+ * failed, 0 a byte in use at at + first). The refusal (loader/life.c ng_life_spare_why) goes into why, and one black
+ * box line has the first byte in use and 16 bytes from it, so another tool's can be told apart in report.zip. Returns
+ * NG_INJ_BUSY, or NG_INJ_INTERNAL when it could not be read (not "in use": nothing is known) */
+static int spare_refused(pid_t pid, uint64_t base, uint64_t at, int state, uint32_t first, const char *mod,
+                         int after_launch, char *why, size_t cap)
+{
+    uint8_t b[16] = { 0 };
+    const int got = state == 0 && rd(pid, at + first, b, sizeof b) == 0;
+    ng_bb_nosync("%s: the game's spare data at %#llx: %s; %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x "
+                 "%02x %02x %02x%s", after_launch ? "probe" : "launch", (unsigned long long)(at + first - base),
+                 state < 0 ? "a read failed" : "the first byte in use", b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8],
+                 b[9], b[10], b[11], b[12], b[13], b[14], b[15], got ? "" : " (not read)");
+    ng_life_spare_why(state, (uint32_t)(at + first - base), mod, after_launch, why, cap);
+    return state < 0 ? NG_INJ_INTERNAL : NG_INJ_BUSY;
+}
+
+/* the game's spare data from `at`, `bytes` long: 1 = free, else 0 with the refusal (spare_refused) in why and *code */
+static int spare_free(pid_t pid, uint64_t base, uint64_t at, uint32_t bytes, const char *mod, int after_launch, char *why,
+                      size_t cap, int *code)
+{
+    uint32_t first = 0;
+    const int state = ng_life_zero(pid, at, bytes, rd, &first);
+    if (state == 1)
+        return 1;
+    *code = spare_refused(pid, base, at, state, first, mod, after_launch, why, cap);
+    return 0;
 }
 
 /* a place the launch planned (struct planned) that the probe may take: it still holds only NG's held bytes, or it is
@@ -960,13 +981,19 @@ look:
     const uint64_t shared_at = base + game->shared_at;
     if (NG_LAUNCH_OFFSET + sizeof l > game->shared_bytes)
         STOP(NG_INJ_INTERNAL, "the launch block does not fit the profile");
-    if (all_zero(pid, shared_at, game->shared_bytes) != 1 ||
-        all_zero(pid, base + game->other_fg_at, game->other_fg_bytes) != 1) {
-        const char *other = ng_gametab_other_mod(game, &(struct ng_patch_io){ pid, base, rd, wr });
-        const char *mod = other ? NULL : ng_life_mark(game, pid, base, rd);
-        if (mod)
-            STOP(NG_INJ_BUSY, "%s is in this game: NG and it cannot run together. Start the game again without it", mod);
-        STOP(NG_INJ_BUSY, "%s", other ? other : "the game's spare data is in use (another frame generation started with this game)");
+    {
+        uint64_t spare_at = shared_at;
+        uint32_t first = 0;
+        int state = ng_life_zero(pid, spare_at, game->shared_bytes, rd, &first);
+        if (state == 1)
+            spare_at = base + game->other_fg_at, state = ng_life_zero(pid, spare_at, game->other_fg_bytes, rd, &first);
+        if (state != 1) { /* in use (the mod named, when known), or not read: this one read decides */
+            const char *other = state == 0 ? ng_gametab_other_mod(game, &(struct ng_patch_io){ pid, base, rd, wr }) : NULL;
+            if (other)
+                STOP(NG_INJ_BUSY, "%s", other);
+            const char *mod = state == 0 ? ng_life_mark(game, pid, base, rd) : NULL;
+            return spare_refused(pid, base, spare_at, state, first, mod, 0, r->why, sizeof r->why);
+        }
     }
     const uint32_t pad_bytes = game->pad_hi - game->pad_lo;
     uint8_t *pad = malloc(pad_bytes);
@@ -978,8 +1005,9 @@ look:
      * ng_patch_plan_pad): the launch blob, the flip stub and the upscaler's piece the probe writes later, and the menu's
      * code. One at a time (before), the launch blob could take the room the flip stub needed (beta1: a padding partly in
      * use, "no free place of 1912 bytes"). The places of the probe's two are held in the stop below. With no room for
-     * the menu's code the rows stay out, then Anti-Lag's blob; with no room for the other three nothing is written:
-     * frame generation is off for this start and the game runs as it ships */
+     * all, Anti-Lag's blob goes first when that keeps the menu's code at the level the menu's code out reaches, else the
+     * menu's code (the rows stay out), then the blob; with no room for the other three nothing is written: frame generation is off for this start and the
+     * game runs as it ships */
     const struct ng_patch_io pio = { pid, base, rd, wr };
     struct ng_place_piece pc[NG_PLACE_PIECES] = { { "launch blob", ng_regstub_bin_len, 0 },
                                                   { "flip stub", ng_stub_bin_len, 0 },
@@ -987,7 +1015,8 @@ look:
                                                   { "menu code", ng_gametab_code_bytes(game, &pio), 0 } };
     const uint32_t menu_asked = pc[3].bytes;
     char menu_why[200] = "";
-    /* the fallbacks (the menu's code out, then Anti-Lag's blob) and the places kept clear of the XML lines: loader/patch.c */
+    /* the fallbacks (which of the menu's code and Anti-Lag's blob goes first) and the places kept clear of the XML
+     * lines and the built-in patches: loader/patch.c */
     const int planned_level = ng_patch_plan_launch(game, pad, pc, apply_piece_len(), menu_why, sizeof menu_why);
     free(pad);
     if (planned_level < 0)
@@ -1152,8 +1181,9 @@ look:
         r->budget_places = 0;
     }
     /* the places planned for the probe's flip stub and upscaler's piece: held with NG_PLACE_HELD bytes (loader/place.h)
-     * before the patches, so that neither a patch nor another tool's search takes them; no XML line may change any
-     * planned place (loader/patch.c keep_hit). The probe takes them while they still are held, else it searches */
+     * before the patches, so that neither a patch nor another tool's search takes them; no XML line and no built-in
+     * patch may change any planned place, the menu's code's included (loader/patch.c keep_hit, apply_one). The probe
+     * takes them while they still are held, else it searches */
     memset(&planned, 0, sizeof planned);
     if (ok) {
         planned.pid = pid, planned.start = r->pid_start, planned.pad_room = pad_room;
@@ -1503,8 +1533,13 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     uint64_t original = 0;
     if (rd(pid, slot, &original, 8) != 0 || !original)
         STOP(NG_INJ_OTHER_VERSION, "the flip slot cannot be read or is empty");
-    if (original >= base && original < base + game->image_end)
+    if (original >= base && original < base + game->image_end) {
+        uint64_t was = 0; /* NG's own shared block there: an earlier loader's core, its loader ended while the game ran */
+        if (rd(pid, base + game->shared_at, &was, 8) == 0 && was == NG_SHARED_MAGIC)
+            STOP(NG_INJ_BUSY, "an earlier FGNG core is still in this game (its loader was ended while the game ran). Close "
+                 "the game and start it again");
         STOP(NG_INJ_BUSY, "the game's flip is already hooked (another frame generation or mod is in this game)");
+    }
 
     /* 3b: the game's import of the controller read, for Anti-Lag (common/ng_pad.h), as the flip's above. Not as the
      * profile says: NG runs without Anti-Lag, and status.txt game_pad= says why */
@@ -1525,14 +1560,17 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         STOP(NG_INJ_INTERNAL, "the game's spare data cannot be read");
     /* names the mod in a refusal below; with NG's own block there its words are no mark */
     const char *mod = magic == NG_SHARED_MAGIC ? NULL : ng_life_mark(game, pid, base, rd);
-    if (magic != NG_SHARED_MAGIC && all_zero(pid, shared_at, NG_LAUNCH_OFFSET) != 1)
-        STOP(NG_INJ_BUSY, "the game's spare data is in use%s%s", mod ? " by " : "", mod ? mod : "");
-    if (launch_magic != NG_LAUNCH_MAGIC &&
-        all_zero(pid, shared_at + NG_LAUNCH_OFFSET, game->shared_bytes - NG_LAUNCH_OFFSET) != 1)
-        STOP(NG_INJ_BUSY, "the game's spare data is in use%s%s", mod ? " by " : "", mod ? mod : "");
-    if (all_zero(pid, base + game->other_fg_at, game->other_fg_bytes) != 1)
-        STOP(NG_INJ_BUSY, "%s was in this game since it started; start the game again without it",
-             mod ? mod : "another frame generation");
+    /* the launch found all of it zero (at this start, or at the earlier loader's): bytes in use now came after it */
+    {
+        int code = NG_INJ_BUSY;
+        if ((magic != NG_SHARED_MAGIC &&
+             !spare_free(pid, base, shared_at, NG_LAUNCH_OFFSET, mod, 1, r->why, sizeof r->why, &code)) ||
+            (launch_magic != NG_LAUNCH_MAGIC && !spare_free(pid, base, shared_at + NG_LAUNCH_OFFSET,
+                                                            game->shared_bytes - NG_LAUNCH_OFFSET, mod, 1, r->why,
+                                                            sizeof r->why, &code)) ||
+            !spare_free(pid, base, base + game->other_fg_at, game->other_fg_bytes, mod, 1, r->why, sizeof r->why, &code))
+            return code;
+    }
 
     /* 5 */
     const uint32_t pad_bytes = game->pad_hi - game->pad_lo;
@@ -1578,16 +1616,13 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     const int live_kept = rd(pid, shared_at + NG_LIVE_OFFSET, &live_magic, 8) == 0 && live_magic == NG_LIVE_MAGIC;
     if (!place || !apply_place) { /* what is in the way: NG's own XML writes are not "other mods" */
         char in_way[96];
-        const uint32_t xml_bytes = ng_patch_pad_xml(game);
         /* the padding as it is now, named (padding= is the launch's: the room found then was taken since) */
         uint8_t *raw = malloc(pad_bytes);
         if (raw && rd(pid, base + game->pad_lo, raw, pad_bytes) == 0)
             ng_patch_pad_probe(game, raw);
         free(raw);
-        if (xml_bytes)
-            snprintf(in_way, sizeof in_way, "your XML patches NG applied at this start hold %u bytes of it", xml_bytes);
-        else
-            snprintf(in_way, sizeof in_way, "status.txt padding_at_probe= says what is in it now");
+        /* the missing piece's planned place was not free any more (planned_free above): written since the launch */
+        ng_patch_room_why(game, plan_ours && (!place || !apply_planned), in_way, sizeof in_way);
         STOP(NG_INJ_NO_ROOM, "no free place of %u bytes in the game's code padding for the %s (%s)",
              place ? apply_piece_len() : ng_stub_bin_len, place ? "upscaler's piece" : "flip stub",
              live_kept ? "an earlier run's live render piece stays there for the game's life: start the game again"

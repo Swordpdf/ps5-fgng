@@ -219,11 +219,13 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         t->s->step_at = 0;
     }
 
-    /* 4. the flip rate: NG's (0) found while the flips wait back to back; the game sets its own (1): found, and kept
-     * while rate_again is 0; with rate_again 1 NG's is back at the next frame */
+    /* 4. the flip rate: NG's (0) found while the flips wait back to back, and nothing set again (200 frames); the game
+     * sets its own (1), as at each apply of its video settings (the FGNG Graphics tab: graphics30): found, and kept
+     * while rate_again is 0, as before; with rate_again 2 NG's is back after the next measure, one call, and one call
+     * again at each of the game's calls; with rate_again 1 at every frame */
     {
         const uint32_t checked0 = t->s->rate_checked, other0 = t->s->rate_other;
-        for (int i = 0; i < 40; i++)
+        for (int i = 0; i < 200; i++)
             grid_step(&r, 15000000);
         EXPECT(t->s->rate_asked == 0 && t->s->mode_live == 2 && t->s->rate_other == other0 && t->s->rate_again_calls == 0);
         int other = -1; /* status.txt mode_live= (common/ng_inject.h ng_rate_live): NG's rate, as asked */
@@ -231,19 +233,40 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         fake_set_flip_rate(2, 1); /* the game's own call */
         for (int i = 0; i < 40; i++)
             grid_step(&r, 15000000);
-        EXPECT(flip_rate == 1 && t->s->rate_found == 1 && t->s->rate_other > 0 && t->s->rate_checked > checked0);
+        EXPECT(flip_rate == 1 && t->s->rate_found == 1 && t->s->rate_other > 0 && t->s->rate_checked > checked0 &&
+               t->s->rate_again_calls == 0);
         /* tester issue 7: mode_live= shows the rate found (20 to 60 in 40 to 120 at 120 Hz), said not to be NG's */
         EXPECT(ng_rate_live(t->s, &other) == 1 && other == 1 && t->s->added_per_frame == 2);
-        t->s->cfg.rate_again = 1;
-        grid_step(&r, 15000000);
-        EXPECT(flip_rate == 0 && t->s->rate_again_calls == 1 && t->s->rate_again_rc == 0);
+        t->s->cfg.rate_again = 2;
+        int back = -1;
+        for (int i = 0; i < 40 && back < 0; i++) {
+            grid_step(&r, 15000000);
+            if (flip_rate == 0)
+                back = i;
+        }
+        EXPECT(back >= 0 && back <= 17 && t->s->rate_again_calls == 1 && t->s->rate_again_rc == 0);
         for (int i = 0; i < 40; i++)
             grid_step(&r, 15000000);
-        EXPECT(flip_rate == 0 && t->s->rate_found == 0 && t->s->rate_again_calls == 41);
+        EXPECT(flip_rate == 0 && t->s->rate_found == 0 && t->s->rate_again_calls == 1 && t->s->mode_live == 2);
         EXPECT(ng_rate_live(t->s, &other) == 0 && other == 0);
+        for (int k = 0; k < 3; k++) { /* the game's call again at each apply: NG's back after each, one call each */
+            fake_set_flip_rate(2, 1);
+            for (int i = 0; i < 50; i++)
+                grid_step(&r, 15000000);
+        }
+        EXPECT(flip_rate == 0 && t->s->rate_again_calls == 4 && t->s->rate_found == 0 && t->s->mode_live == 2);
         if (fails)
-            printf("  rate: asked %u found %d checked %u other %u again %u\n", t->s->rate_asked, t->s->rate_found,
-                   t->s->rate_checked, t->s->rate_other, t->s->rate_again_calls);
+            printf("  rate: back after %d, asked %u found %d checked %u other %u again %u\n", back, t->s->rate_asked,
+                   t->s->rate_found, t->s->rate_checked, t->s->rate_other, t->s->rate_again_calls);
+        const uint32_t calls0 = t->s->rate_again_calls;
+        t->s->cfg.rate_again = 1;
+        fake_set_flip_rate(2, 1);
+        grid_step(&r, 15000000);
+        EXPECT(flip_rate == 0 && t->s->rate_again_calls == calls0 + 1 && t->s->rate_again_rc == 0);
+        for (int i = 0; i < 40; i++)
+            grid_step(&r, 15000000);
+        EXPECT(flip_rate == 0 && t->s->rate_found == 0 && t->s->rate_again_calls == calls0 + 41);
+        EXPECT(ng_rate_live(t->s, &other) == 0 && other == 0);
         t->s->cfg.rate_again = 0;
     }
 
@@ -265,7 +288,69 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
             grid_step(&r, 15000000);
         EXPECT(t->s->rate_found == 0 && t->s->grid_fits == fits && t->s->grid_waits - waits0 >= 30);
     }
+
+    /* 5r. rate_again 2 and a pause: the measures found the game's rate (1) until the stage paused. The stage that comes
+     * back sets NG's rate itself (show_rate), so no call follows from a measure made before the pause */
+    {
+        fake_set_flip_rate(2, 1);
+        for (int i = 0; i < 40; i++)
+            grid_step(&r, 15000000);
+        EXPECT(flip_rate == 1 && t->s->rate_found == 1);
+        t->s->cfg.enabled = 0;
+        for (int i = 0; i < 200 && t->s->copy != NG_COPY_PAUSED; i++)
+            grid_step(&r, 15000000);
+        const uint32_t calls0 = t->s->rate_again_calls;
+        t->s->cfg.rate_again = 2, t->s->cfg.enabled = 1;
+        for (int i = 0; i < 20 && t->s->copy != NG_COPY_SHOWING; i++)
+            grid_step(&r, 15000000);
+        for (int i = 0; i < 10; i++)
+            grid_step(&r, 15000000);
+        EXPECT(t->s->copy == NG_COPY_SHOWING && flip_rate == 0 && t->s->rate_again_calls == calls0);
+        t->s->cfg.rate_again = 0;
+    }
+
+    /* 5s. a long GPU-bound stretch in 40 to 120: the game and the GPU at 45 ms a frame (22 FPS) for 400 frames. With
+     * rate_again 0, as at every start, the rate is never set again whatever the measures read */
+    {
+        const uint32_t calls0 = t->s->rate_again_calls, checked0 = t->s->rate_checked;
+        sim_g = 45000000;
+        for (int i = 0; i < 400; i++)
+            grid_step(&r, 45000000);
+        EXPECT(t->s->rate_again_calls == calls0 && flip_rate == 0 && t->s->rate_checked > checked0);
+        if (fails)
+            printf("  slow: found %d checked %u other %u again %u\n", t->s->rate_found, t->s->rate_checked - checked0,
+                   t->s->rate_other, t->s->rate_again_calls - calls0);
+        sim_g = 15000000;
+    }
     grid_stop(t, core);
+
+    /* 5u. Unlocked (mode 3): no stage, the game's own flips at NG's rate 0, set once. A game slower than the display
+     * (50 FPS at 120 Hz, 25 FPS at 60 Hz) never has its rate set again, whatever rate_again says (unlocked_flip
+     * measures nothing) */
+    static const struct { uint32_t hz; uint64_t work; } unl[] = { { 120, 20000000 }, { 60, 40000000 } };
+    for (unsigned c = 0; c < sizeof unl / sizeof unl[0]; c++) {
+        grid_begin(1000000000ull / unl[c].hz, 8000000);
+        start(t, stub, core);
+        t->s->launch_at = (uint64_t)(uintptr_t)l;
+        t->s->stay = 1;
+        t->s->tsc_hz = 1000000000ull;
+        t->s->fn_usleep = (uint64_t)(uintptr_t)fake_usleep;
+        t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = 3, t->s->cfg.pace_grid = 1;
+        t->s->cfg.rate_again = 2;
+        t->s->run_mode = 3;
+        t->s->cfg_set = 1;
+        flip_rate = 1, rate_calls = queue_now = 0;
+        r = (struct scene_run){ t, l, core, (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET), 1, 1, 1.0f, 0 };
+        r.apply->magic = NG_APPLY_MAGIC;
+        for (int i = 0; i < 600; i++)
+            grid_step(&r, unl[c].work);
+        EXPECT(flip_rate == 0 && t->s->extra_flips == 0 && t->s->rate_again_calls == 0 && t->s->show_flips > 100);
+        if (fails)
+            printf("  unlocked %u Hz: rate %d again %u shown %u\n", unl[c].hz, flip_rate, t->s->rate_again_calls,
+                   t->s->show_flips);
+        t->s->cfg.rate_again = 0;
+        grid_stop(t, core);
+    }
 
     /* 6. the review's cases: the measure at the start reads the display frame 0.1 % off the other side of the snap
      * between 120 and 119.88 Hz. The grid runs on the fitted frame, not on that reading: over 3000 frames at 40 to 120

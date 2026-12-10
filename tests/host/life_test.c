@@ -215,7 +215,7 @@ static void test_one_loader(void)
     game_pid = 900;
     EXPECT(ng_life_take() == 0 && ended == 0 && proc(77));
     EXPECT(text_of(at(NG_LIFE_LOCK), t, sizeof t) > 0 && !strcmp(t, "77 4000\n"));
-    EXPECT(nsent == 1 && strstr(sent[0], "PS5 FGNG: another loader is with the running game"));
+    EXPECT(nsent == 1 && strstr(sent[0], "PS5 FGNG: FGNG already runs with this game (sent before, or by an autoload)"));
 
     /* a game starts while the older one is being replaced: the lock goes back to it, this one refuses */
     fresh();
@@ -369,13 +369,14 @@ static void test_starts(void)
      * enough (an older build's lock may name a pid in use again) */
     fresh();
     procs[nprocs++] = (struct proc){ 50, 300, NG_MVFG_AUTO_NAME, 1, 0 };
-    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_MVFG && strstr(why, "ps5-mvfg is running"));
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_MVFG && strstr(why, "ps5-mvfg is running") &&
+           strstr(why, "(auto-ps5-mvfg.elf)") && strstr(why, "autoload") && strlen(why) < 160);
     fresh();
     procs[nprocs++] = (struct proc){ 51, 301, "eboot.bin", 1, 0 };
     put(at("mvfg/state/auto.pid"), "51\n");
     EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO);
     put(at("mvfg/state/auto.pid"), "51 301\n");
-    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_MVFG);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_MVFG && strstr(why, "(pid 51)") && strlen(why) < 160);
     unlink(at("mvfg/state/auto.pid"));
 
     /* a start NG goes into makes the marker before anything is written; at NG_HEALTHY_FLIPS it goes, and the first
@@ -466,6 +467,40 @@ static void test_starts(void)
     EXPECT(!ng_life_core_may_go(NG_INJ_TOO_LATE) && !ng_life_core_may_go(NG_INJ_LEFT) && !ng_life_core_may_go(NG_INJ_BUSY) &&
            !ng_life_core_may_go(NG_INJ_NO_ROOM) && !ng_life_core_may_go(NG_INJ_OTHER_VERSION) &&
            !ng_life_core_may_go(NG_INJ_NO_SYMBOL) && !ng_life_core_may_go(NG_INJ_WRITE) && !ng_life_core_may_go(NG_INJ_NO_GAME));
+
+    /* a start that ended without NG and is told so (main.c say_why), and the report written by itself at its end */
+    EXPECT(ng_life_refused(NG_INJ_TOO_LATE, NG_INJ_NO_GAME, 0) && ng_life_refused(NG_INJ_TOO_LATE, NG_INJ_NO_GAME, 1));
+    EXPECT(!ng_life_refused(NG_INJ_LEFT, NG_INJ_NO_GAME, 0) && !ng_life_refused(NG_INJ_NO_GAME, NG_INJ_NO_GAME, 0) &&
+           !ng_life_refused(NG_INJ_GAME_GONE, NG_INJ_NO_GAME, 0));
+    static const int launch_refused[] = { NG_INJ_BUSY, NG_INJ_NO_ROOM, NG_INJ_OTHER_VERSION, NG_INJ_NO_SYMBOL,
+                                          NG_INJ_INTERNAL, NG_INJ_WRITE, NG_INJ_CORE };
+    for (unsigned i = 0; i < sizeof launch_refused / sizeof launch_refused[0]; i++)
+        EXPECT(ng_life_refused(launch_refused[i], NG_INJ_NO_GAME, 0) && ng_life_refused(launch_refused[i], NG_INJ_NO_GAME, 1));
+    EXPECT(!ng_life_refused(NG_INJ_OK, NG_INJ_OK, 0) && !ng_life_refused(NG_INJ_OK, NG_INJ_GAME_GONE, 0) &&
+           !ng_life_refused(NG_INJ_OK, NG_INJ_NO_GAME, 0));
+    EXPECT(ng_life_refused(NG_INJ_OK, NG_INJ_CORE, 0) && ng_life_refused(NG_INJ_OK, NG_INJ_NO_ROOM, 0) &&
+           ng_life_refused(NG_INJ_OK, NG_INJ_BUSY, 0) && !ng_life_refused(NG_INJ_OK, NG_INJ_CORE, 1));
+    /* due: refused, went wrong, left alone for ps5-mvfg at the first such start of the loader's life only (not at
+     * every start while it runs), or for the skip marker at the loader's first start only (a later one follows a start
+     * that wrote its report already); not for auto_launch = 0, nor a start that works. The last two: the loader's game
+     * starts before this one, and those ps5-mvfg took */
+    EXPECT(!ng_life_report_due(NG_INJ_OK, NG_INJ_OK, 0, 0, NG_LIFE_GO, 0, 0, 0) && ng_life_report_due(NG_INJ_OK, NG_INJ_OK, 0, 0, NG_LIFE_GO, 1, 1, 0));
+    EXPECT(ng_life_report_due(NG_INJ_BUSY, NG_INJ_NO_GAME, 0, 0, NG_LIFE_GO, 0, 1, 0) &&
+           ng_life_report_due(NG_INJ_OK, NG_INJ_CORE, 0, 0, NG_LIFE_GO, 0, 1, 1) && !ng_life_report_due(NG_INJ_OK, NG_INJ_CORE, 0, 1, NG_LIFE_GO, 0, 1, 0));
+    EXPECT(!ng_life_report_due(NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_SETTING, 0, 0, 0) &&
+           ng_life_report_due(NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_MVFG, 0, 0, 0) &&
+           ng_life_report_due(NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_MVFG, 0, 3, 0) &&
+           !ng_life_report_due(NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_MVFG, 0, 3, 1) &&
+           ng_life_report_due(NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_SKIP, 0, 0, 0) &&
+           !ng_life_report_due(NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_SKIP, 0, 1, 0));
+    EXPECT(!ng_life_report_due(NG_INJ_NO_GAME, NG_INJ_NO_GAME, 0, 0, NG_LIFE_GO, 0, 0, 0) &&
+           !ng_life_report_due(NG_INJ_OK, NG_INJ_GAME_GONE, 0, 0, NG_LIFE_GO, 0, 0, 0));
+    /* a game already running when the loader came: none (NG wrote nothing); came too late after the hook: one */
+    EXPECT(!ng_life_report_due(NG_INJ_TOO_LATE, NG_INJ_NO_GAME, 0, 0, NG_LIFE_GO, 0, 0, 0) &&
+           ng_life_report_due(NG_INJ_TOO_LATE, NG_INJ_NO_GAME, 1, 0, NG_LIFE_GO, 0, 1, 0));
+    /* the tab follows settings.txt after a start without NG's core: only when it was added, never in a start left alone */
+    EXPECT(ng_life_tab_follows(NG_INJ_OK, 1) && ng_life_tab_follows(NG_INJ_TOO_LATE, 1) &&
+           !ng_life_tab_follows(NG_INJ_OK, 0) && !ng_life_tab_follows(NG_INJ_LEFT, 1) && !ng_life_tab_follows(NG_INJ_LEFT, 0));
 }
 
 /* --- notifications --- */
@@ -631,6 +666,34 @@ static void test_marks(void)
     extern const struct ng_game ng_game_gta6;
     EXPECT(ng_game_gta6.marks[0].mod && strstr(ng_game_gta6.marks[0].mod, "ps5-mvfg") && ng_game_gta6.marks[0].at == ng_game_gta6.other_fg_at);
     EXPECT(ng_game_gta6.marks[2].mod && strstr(ng_game_gta6.marks[2].mod, "VI-Patch"));
+
+    /* the game's spare data: all zero, a byte in use (where), or not read (not "in use"); across a page border whole */
+    uint32_t first = 7;
+    memset(game_mem, 0, sizeof game_mem);
+    EXPECT(ng_life_zero(1, base, 0x2000, game_rd, &first) == 1 && first == 7);
+    game_mem[0x10] = 1;
+    EXPECT(ng_life_zero(1, base, 0x2000, game_rd, &first) == 0 && first == 0x10);
+    game_mem[0x10] = 0, game_mem[0x1ff0] = 0xcc;
+    EXPECT(ng_life_zero(1, base + 0x800, 0x2000, game_rd, &first) == 0 && first == 0x17f0);
+    EXPECT(ng_life_zero(1, base + 0x800, 0x1000, game_rd, NULL) == 1);
+    EXPECT(ng_life_zero(1, base + 0x2800, 0x1000, game_rd, &first) == -1); /* past the stand-in game: a read fails */
+    /* the refusal texts: under 160 bytes (struct ng_inject_result why), true for the moment they are said */
+    char why[400];
+    static const char *const mods[] = { NULL, "ps5-mvfg (its frame generation)" };
+    for (int state = -1; state <= 0; state++)
+        for (int m = 0; m < 2; m++)
+            for (int after = 0; after < 2; after++) {
+                ng_life_spare_why(state, 0xe7c7f00, mods[m], after, why, sizeof why);
+                EXPECT(strlen(why) < 160 && !strstr(why, "since it started"));
+                if (state < 0)
+                    EXPECT(strstr(why, "could not be read") && !strstr(why, "another") && !strstr(why, "ps5-mvfg"));
+                else if (mods[m])
+                    EXPECT(strstr(why, mods[m]) && (after ? strstr(why, "after NG's launch") != NULL : !strstr(why, "after")));
+                else
+                    EXPECT(strstr(why, "(at 0xe7c7f00)") && strstr(why, "another payload or a PS Patch System patch") &&
+                           !strstr(why, "frame generation") && (after ? strstr(why, "after NG's launch") != NULL
+                                                                     : strstr(why, "nothing was written") != NULL));
+            }
 }
 
 /* the game before still listed after its close (loader/main.c wait_left): last_game_closing= says so, one notification,

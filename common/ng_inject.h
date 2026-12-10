@@ -250,8 +250,9 @@ struct ng_shared {
     uint32_t step_stock;
     /* C  the flip rate while the stage shows (core/show.c): the mode it runs (0 = not shown yet, else mode + 1), the rate
      *    NG asks (vblanks a flip, less one), the rate the shown flips had by the flip status (-1 = not measured yet), the
-     *    frames measured and of those the frames with another rate; the calls of the setting rate_again (NG's rate set
-     *    again at each frame, as ps5-mvfg) and the system's last answer to them */
+     *    frames measured and of those the frames with another rate; the calls that set NG's rate again (the setting
+     *    rate_again: 1 at each frame, as ps5-mvfg; 2 once after a measure found another rate) and the system's last
+     *    answer to them */
     volatile uint32_t mode_live, rate_asked;
     volatile int32_t rate_found;
     volatile uint32_t rate_checked, rate_other, rate_again_calls;
@@ -344,7 +345,8 @@ enum ng_change_why {
 /* The flip rate frame generation runs at now (display frames a flip, less one), for status.txt mode_live= (loader/main.c):
  * the rate the shown flips were found to have (core/show.c rate_look) once it is measured, else the one NG asked.
  * *other = 1: found, and not NG's, so the game or the system set it over NG's (tester issue 7: 20 to 60 after a pause
- * in 40 to 120; set again at each frame only with rate_again=1) */
+ * in 40 to 120; the game sets its own at each apply of its video settings). NG's is set again at each frame with
+ * rate_again=1, at the next frame after such a measure with rate_again=2 (core/show.c rate_repair) */
 static inline uint32_t ng_rate_live(const struct ng_shared *p, int *other)
 {
     *other = p->rate_found >= 0 && (uint32_t)p->rate_found != p->rate_asked;

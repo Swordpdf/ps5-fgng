@@ -1356,6 +1356,13 @@ static void pad_plan(void)
         EXPECT(xml_state("on the stub", &w) == 5 && strstr(w, "the place planned for NG's flip stub") && mem[0x8f6b240] == 0);
         /* NG's own XML writes in the padding are counted: the probe's message names them, not "other mods" */
         EXPECT(xml_state("low cave", &w) == 3 && mem[0x8f69400] == 0xc3 && ng_patch_pad_xml(g) == 4);
+        /* the probe's no-room why: a planned place no longer free was another tool's (an XML line never goes there),
+         * even with XML bytes in the padding; else those bytes are named */
+        char in_way[96];
+        ng_patch_room_why(g, 1, in_way, sizeof in_way);
+        EXPECT(strstr(in_way, "another tool wrote over the place NG planned") && !strstr(in_way, "XML"));
+        ng_patch_room_why(g, 0, in_way, sizeof in_way);
+        EXPECT(!strcmp(in_way, "your XML patches NG applied at this start hold 4 bytes of it"));
         unlink(path);
         cfg.xml_patches = 0;
         real_print();
@@ -1393,7 +1400,7 @@ static void pad_plan(void)
         memcpy(p, all, sizeof p);
         EXPECT(ng_patch_plan_launch(g, pad, p, 656, why, sizeof why) == 3 && p[3].bytes == 841 && p[2].bytes == 912 &&
                !why[0] && ng_patch_keep_bytes() == 1500 + 1912 + 912 + 841);
-        /* the menu's code left out, the rest as asked */
+        /* the menu's code left out, the rest as asked (Anti-Lag's blob out would not make room for it: it stays) */
         memset(pad, 0x77, sizeof pad);
         memset(pad + (0x8f69800 - g->pad_lo), 0, 0x800);
         memset(pad + (0x8f6a600 - g->pad_lo), 0, 0x800);
@@ -1420,6 +1427,137 @@ static void pad_plan(void)
         EXPECT(ng_patch_plan_launch(g, pad, p, 656, why, sizeof why) == -1 && ng_patch_keep_bytes() == 0 &&
                p[3].bytes == 0 && p[2].bytes == 656 && !p[0].at && !p[1].at);
         EXPECT(strstr(ng_patch_pad_room(), "no room in the game's code padding for NG's pieces (4068 bytes") != NULL);
+    }
+
+    /* Anti-Lag's blob goes before the menu's code where that keeps the menu at the level the menu's code out reaches
+     * (3 here, three holes clear of the built-in patches' places): one hole has room for the menu's code beside the
+     * upscaler's piece alone, not beside the piece with the blob. Where the blob's room would not keep the menu (above),
+     * the blob stays */
+    {
+        char why[200];
+        const struct ng_place_piece all[4] = PIECES(841);
+        struct ng_place_piece p[4];
+        memset(pad, 0x77, sizeof pad);
+        memset(pad + (0x8f69800 - g->pad_lo), 0, 0x800);
+        memset(pad + (0x8f6b000 - g->pad_lo), 0, 0x700);
+        memset(pad + (0x8f6b780 - g->pad_lo), 0, 0x680);
+        memcpy(p, all, sizeof p);
+        EXPECT(ng_patch_plan_launch(g, pad, p, 656, why, sizeof why) == 3 && p[3].bytes == 841 && p[3].at &&
+               p[2].bytes == 656 && !why[0] && ng_patch_keep_bytes() == 1500 + 1912 + 656 + 841);
+        /* not yet with the blob too */
+        memcpy(p, all, sizeof p);
+        EXPECT(ng_patch_plan_pad(g, pad, p, 4) < 0);
+    }
+
+    /* The places planned at levels 1 to 3 are clear of every built-in patch's place: with the patches that have a line
+     * in the padding turned on, the launch's patches and the padding's bytes come out as with no place planned (a clean
+     * padding, and beta1 report 1's two layouts) */
+    {
+        struct ng_cfg on = cfg;
+        on.vi_dismember = 1, on.vi_no_criminal_profile = 1, on.weather = 2;
+        static const uint32_t used_to[] = { 0, 0x8f69fe7, 0x8f6a1c0 };
+        static uint8_t kept[sizeof pad];
+        for (unsigned e = 0; e < 6; e++) { /* No Bloom and FOV 110, then the game's FPS counter and Ultrawide 21:9 (each
+                                            * pair shares a place) */
+            char why[200], names[160];
+            struct ng_place_piece p[4] = PIECES(841);
+            on.vi_no_bloom = e < 3, on.fov = e < 3 ? 110 : 0, on.game_fps = e >= 3, on.vi_ultrawide = e >= 3;
+            memset(pad, 0, sizeof pad);
+            if (used_to[e % 3])
+                memset(pad, 0x77, used_to[e % 3] - g->pad_lo);
+            ng_patch_prepare(&on, NULL, NULL, logf, NULL);
+            EXPECT(ng_patch_plan_launch(g, pad, p, 656, why, sizeof why) == 3 &&
+                   ng_patch_keep_bytes() == 1500 + 1912 + 912 + 841);
+            stock();
+            ng_patch_launch(g, &io, PRO, 0, p[0].at, p[0].bytes);
+            EXPECT(result(e < 3 ? "vi-no-bloom" : "fpscounter") == 1 && result(e < 3 ? "fov-110" : "vi-ultrawide-21-9") == 1 &&
+                   result("vi-dismemberment-25") == 1 && result("vi-no-criminal-profile") == 1 &&
+                   result("weather-story") == 1);
+            EXPECT(ng_patch_planned_out(names, sizeof names) == 0 && !names[0]);
+            int res[NG_PATCH_MAX];
+            for (int i = 0; i < NG_PATCH_MAX; i++)
+                res[i] = ng_patch_result(i, NULL);
+            memcpy(kept, mem + g->pad_lo, sizeof kept);
+            ng_patch_keep_pad(p, 0); /* no place planned */
+            stock();
+            ng_patch_launch(g, &io, PRO, 0, p[0].at, p[0].bytes);
+            for (int i = 0; i < NG_PATCH_MAX; i++)
+                EXPECT(ng_patch_result(i, NULL) == res[i]);
+            EXPECT(!memcmp(kept, mem + g->pad_lo, sizeof kept));
+        }
+    }
+
+    /* Other tools crowd the padding (a run up to 0x8f69fe7, another at 0x8f6b8d0..0x8f6bbc0): NG's four pieces fit only
+     * over the built-in patches' places (level 0), the menu's code at 0x8f6bc00 over No Bloom's line at 0x8f6bf00 and
+     * the launch blob over No criminal profile's at 0x8f6aba0. Both, turned on by their rows, stay out at this start,
+     * said in patches.txt and status.txt and named for the notification; the menu's code then finds the game's bytes
+     * at its place. No Vignette (not in the padding) and Ultrawide (in it, clear of NG's places) go in */
+    {
+        char mwhy[200], names[160];
+        struct ng_place_piece p[4] = PIECES(841);
+        struct ng_cfg on = cfg;
+        on.vi_no_bloom = 1, on.vi_no_criminal_profile = 1, on.vi_ultrawide = 1;
+        memset(pad, 0, sizeof pad);
+        memset(pad, 0x77, 0x8f69fe7 - g->pad_lo);
+        memset(pad + (0x8f6b8d0 - g->pad_lo), 0x55, 0x8f6bbc0 - 0x8f6b8d0);
+        ng_patch_prepare(&on, NULL, NULL, logf, NULL);
+        EXPECT(ng_patch_plan_launch(g, pad, p, 656, mwhy, sizeof mwhy) == 0 && p[3].at == 0x8f6bc00 &&
+               p[3].bytes == 841 && p[0].at == 0x8f6a640 && !mwhy[0]);
+        stock();
+        ng_patch_launch(g, &io, PRO, 0, p[0].at, p[0].bytes);
+        EXPECT(result("vi-no-bloom") == 3 && holds("vi-no-bloom", 0) &&
+               !strcmp(why("vi-no-bloom"), "its line at 0x8f6bf00 is in the place planned for NG's menu code (no other "
+                                           "room in the code padding)"));
+        EXPECT(result("vi-no-criminal-profile") == 3 && holds("vi-no-criminal-profile", 0) &&
+               strstr(why("vi-no-criminal-profile"), "the place planned for NG's launch blob"));
+        EXPECT(status_has("patch_vi-no-bloom=refused: its line at 0x8f6bf00 is in the place planned for NG's menu "
+                          "code"));
+        EXPECT(ng_patch_planned_out(names, sizeof names) == 2 && !strcmp(names, "No Bloom, No criminal profile"));
+        EXPECT(result("vi-no-vignette") == 1 && result("vi-ultrawide-21-9") == 1 && holds("vi-ultrawide-21-9", 1));
+        static uint8_t zero[841], code[841];
+        memset(code, 0xc3, sizeof code);
+        const struct ng_patch_line line = { 0x8f6bc00, 841, zero, code };
+        const struct ng_patch_def menu = { "game_menu", "the menu's code", "a test", 0, 1, 1, &line };
+        EXPECT(ng_patch_apply_def(&io, &menu, mwhy, sizeof mwhy) == 1);
+        ng_patch_prepare(&cfg, NULL, NULL, logf, NULL);
+    }
+
+    /* Anti-Lag's blob does not go for a lower level than the menu's code out reaches: here the four pieces fit with the
+     * blob out only over the built-in patches' places (level 0), the three with the blob at level 3 (holes at
+     * 0x8f69800 and 0x8f6b000, 0x800 bytes each, and 0x700 at 0x8f6b900). The menu's code goes, as before B */
+    {
+        char why[200];
+        struct ng_place_piece p[4] = PIECES(841), q[4] = PIECES(841);
+        memset(pad, 0x77, sizeof pad);
+        memset(pad + (0x8f69800 - g->pad_lo), 0, 0x800);
+        memset(pad + (0x8f6b000 - g->pad_lo), 0, 0x800);
+        memset(pad + (0x8f6b900 - g->pad_lo), 0, 0x700);
+        q[2].bytes = 656;
+        EXPECT(ng_patch_plan_pad(g, pad, q, 4) == 0 && q[3].at); /* the blob out: the menu's code fits at level 0 */
+        q[2].bytes = 912, q[3].bytes = 0, q[3].at = 0;
+        EXPECT(ng_patch_plan_pad(g, pad, q, 4) == 3);
+        EXPECT(ng_patch_plan_launch(g, pad, p, 656, why, sizeof why) == 3 && p[3].bytes == 0 && p[2].bytes == 912 &&
+               p[0].at == q[0].at && p[1].at == q[1].at && p[2].at == q[2].at && strstr(why, "no room for its 841 bytes"));
+        /* the same where the three with the blob do not fit at all: the level the menu's code and the blob out reach
+         * (3) decides. The fourth hole, over No Bloom's line, has room for the menu's code only at level 0 */
+        const struct ng_place_piece all[4] = PIECES(841);
+        memset(pad, 0x77, sizeof pad);
+        memset(pad + (0x8f69800 - g->pad_lo), 0, 0x800);
+        memset(pad + (0x8f6b000 - g->pad_lo), 0, 0x640);
+        memset(pad + (0x8f6b780 - g->pad_lo), 0, 0x300);
+        memset(pad + (0x8f6bc40 - g->pad_lo), 0, 0x8f6c000 - 0x8f6bc40);
+        memcpy(q, all, sizeof q);
+        q[2].bytes = 656;
+        EXPECT(ng_patch_plan_pad(g, pad, q, 4) == 0 && q[3].at == 0x8f6bc80);
+        memcpy(q, all, sizeof q);
+        q[3].bytes = 0;
+        EXPECT(ng_patch_plan_pad(g, pad, q, 4) < 0);
+        q[2].bytes = 656;
+        EXPECT(ng_patch_plan_pad(g, pad, q, 4) == 3);
+        memcpy(p, all, sizeof p);
+        EXPECT(ng_patch_plan_launch(g, pad, p, 656, why, sizeof why) == 3 && p[3].bytes == 0 && p[2].bytes == 656 &&
+               p[2].at == q[2].at && strstr(why, "no room for its 841 bytes"));
+        ng_patch_prepare(&cfg, NULL, NULL, logf, NULL);
     }
 #undef PIECES
 }

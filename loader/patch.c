@@ -51,6 +51,7 @@ static struct {
     const struct ng_patch_set *set;
     struct ng_patch_plan plan;
     uint8_t result[NG_PATCH_MAX];
+    uint8_t planned_out[NG_PATCH_MAX]; /* refused at this start: a line on a place planned for NG's (apply_one) */
     char why[NG_PATCH_MAX][128];
     char with[NG_PATCH_MAX][NG_CFG_PATCH_ID + 8]; /* an optional patch another one needs: "with <id>" */
     char summary[256];
@@ -533,15 +534,27 @@ static int run_line(const struct entry *u, uint32_t off, uint32_t bytes, void *a
     return overlaps(off, bytes, h->at, h->bytes);
 }
 
+/* the place planned for one of NG's pieces at this start's launch stop (ng_patch_keep_pad) that `at` .. +bytes
+ * touches, named; NULL = none */
+static const char *planned_place(uint32_t at, uint32_t bytes)
+{
+    for (unsigned i = 0; i < W.keeps; i++)
+        if (overlaps(at, bytes, W.keep[i].at, W.keep[i].bytes)) {
+            snprintf(W.keep_why, sizeof W.keep_why, "the place planned for NG's %s", W.keep[i].name);
+            return W.keep_why;
+        }
+    return NULL;
+}
+
 static void run_name(const struct ng_game *game, const struct ng_patch_set *set, uint32_t at, uint32_t bytes, char *out,
                      size_t cap)
 {
     /* NG's own piece or held place, as planned at this start's launch (padding_at_probe=) */
-    for (unsigned i = 0; i < W.keeps; i++)
-        if (overlaps(at, bytes, W.keep[i].at, W.keep[i].bytes)) {
-            snprintf(out, cap, "the place planned for NG's %s", W.keep[i].name);
-            return;
-        }
+    const char *planned = planned_place(at, bytes);
+    if (planned) {
+        snprintf(out, cap, "%s", planned);
+        return;
+    }
     /* inside a built-in patch's line (one that is in already: a modified game, or another tool wrote it) */
     for (unsigned i = 0; set && i < set->count + set->opt_count; i++) {
         const struct ng_patch_def *d = i < set->count ? &set->patch[i] : &set->opt[i - set->count];
@@ -699,6 +712,26 @@ int ng_patch_plan_launch(const struct ng_game *game, const uint8_t *raw, struct 
     if (cap)
         menu_why[0] = 0;
     int level = ng_patch_plan_pad(game, raw, p, NG_PLACE_PIECES);
+    /* Anti-Lag's blob goes before the menu's code: without that code no row is there, so no setting can be changed in
+     * the game, Anti-Lag's own included, while Anti-Lag without its blob only does nothing at this start (status.txt
+     * anti_lag= and game_pad= say so). Only at the level the order below reaches (q): a lower one keeps fewer places
+     * clear (the PS Patch System's entries, the XML entries, the built-in patches). Else the blob stays and the order
+     * below runs: the menu's code goes, then the blob */
+    if (level < 0 && p[3].bytes && p[2].bytes > piece_alone) {
+        struct ng_place_piece q[NG_PLACE_PIECES];
+        memcpy(q, p, sizeof q);
+        q[3].bytes = 0;
+        int without_menu = ng_patch_plan_pad(game, raw, q, NG_PLACE_PIECES);
+        if (without_menu < 0) {
+            q[2].bytes = piece_alone;
+            without_menu = ng_patch_plan_pad(game, raw, q, NG_PLACE_PIECES);
+        }
+        const uint32_t with_blob = p[2].bytes;
+        p[2].bytes = piece_alone;
+        level = ng_patch_plan_pad(game, raw, p, NG_PLACE_PIECES);
+        if (level < 0 || level < without_menu)
+            p[2].bytes = with_blob, level = -1;
+    }
     if (level < 0 && p[3].bytes) {
         if (cap)
             snprintf(menu_why, cap, "no room for its %u bytes of code in the game's code padding beside NG's own pieces "
@@ -766,6 +799,17 @@ uint32_t ng_patch_pad_xml(const struct ng_game *game)
         if (P.ent[k].state == X_APPLIED)
             each_line(&P.ent[k], pad_line_sum, &ps);
     return ps.bytes;
+}
+
+void ng_patch_room_why(const struct ng_game *game, int planned_lost, char *out, size_t cap)
+{
+    const uint32_t xml_bytes = ng_patch_pad_xml(game);
+    if (planned_lost) /* no XML line goes on a planned place (keep_hit): the player's entries did not take it */
+        snprintf(out, cap, "another tool wrote over the place NG planned at the game's start");
+    else if (xml_bytes)
+        snprintf(out, cap, "your XML patches NG applied at this start hold %u bytes of it", xml_bytes);
+    else
+        snprintf(out, cap, "status.txt padding_at_probe= says what is in it now");
 }
 
 /* --- the built-in patches --- */
@@ -892,6 +936,19 @@ static void apply_one(const struct ng_patch_io *io, int i)
                     return;
                 }
     }
+    /* NG's pieces were planned over the built-in patches' places only when the padding had no room clear of them
+     * (plan level 0): such a patch stays out at this start, as an XML line there would (keep_hit). The places of the
+     * launch blob, the flip stub and the upscaler's piece mostly hold NG's bytes already (loader/inject.c holds the
+     * latter two, unless a hold failed); the menu's code goes in after the patches, so its place is kept here. The
+     * patch stays out even when the menu's code is then refused (loader/gametab.c ng_gametab_launch) */
+    for (unsigned a = 0; a < d->lines; a++) {
+        const char *planned = planned_place(d->line[a].at, d->line[a].bytes);
+        if (planned) {
+            refuse(i, "its line at %#x is in %s (no other room in the code padding)", d->line[a].at, planned);
+            P.planned_out[i] = 1;
+            return;
+        }
+    }
     P.result[i] = (uint8_t)lines_apply(io, d, P.why[i], sizeof P.why[i]);
 }
 
@@ -920,11 +977,9 @@ static const char *keep_hit(const struct ng_game *g, uint32_t off, uint32_t n, u
         return "NG's controller hook";
     if (stub_bytes && overlaps(off, n, stub_at, stub_bytes))
         return "NG's launch blob";
-    for (unsigned i = 0; i < W.keeps; i++) /* the places planned for NG's pieces at the launch stop */
-        if (overlaps(off, n, W.keep[i].at, W.keep[i].bytes)) {
-            snprintf(W.keep_why, sizeof W.keep_why, "the place planned for NG's %s", W.keep[i].name);
-            return W.keep_why;
-        }
+    const char *planned = planned_place(off, n);
+    if (planned)
+        return planned;
     if (g->upscaler_active && overlaps(off, n, g->upscaler_active, 8))
         return "the game's upscaler pointer NG reads";
     for (int i = 0; i < 2; i++)
@@ -1200,6 +1255,7 @@ void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, l
     P.ran = 1;
     P.set = set_for(game->title_id, game->version);
     memset(P.result, 0, sizeof P.result);
+    memset(P.planned_out, 0, sizeof P.planned_out);
     W.io = *io, W.io_set = 1, W.gate_done = 0; /* for the watch line (ng_patch_watch): read only, later */
     if (!P.set) {
         snprintf(P.summary, sizeof P.summary, "no patch table for %s %s", game->title_id, game->version);
@@ -1323,6 +1379,23 @@ int ng_patch_result(int index, const char **why)
     if (why)
         *why = P.why[index];
     return P.result[index];
+}
+
+int ng_patch_planned_out(char *out, size_t cap)
+{
+    int n = 0;
+    size_t k = 0;
+    if (cap)
+        out[0] = 0;
+    for (unsigned i = 0; i < n_defs(); i++) {
+        if (!P.planned_out[i])
+            continue;
+        const int w = k < cap ? snprintf(out + k, cap - k, "%s%s", n ? ", " : "", def_at(i)->name) : 0;
+        if (w > 0)
+            k = k + (size_t)w < cap ? k + (size_t)w : cap - 1;
+        n++;
+    }
+    return n;
 }
 
 int ng_patch_xml_result(int index, const char **name, const char **why)
