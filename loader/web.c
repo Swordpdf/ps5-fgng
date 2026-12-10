@@ -16,6 +16,7 @@
  *   POST /api/set?k=<code>&name=<setting>&value=<number>   one setting; answers as /api/state
  *   GET  /status.txt?k=<code>   status.txt as it is
  *   GET  /report.zip?k=<code>   the tester's report, when there is one
+ *   GET  /report-prev.zip?k=<code>   the one before (loader/report.c keeps a problem's there through later games)
  *
  * The code: 6 digits, made once (web-key.txt in NG's folder; remove the file for a new one). Reading the settings
  * needs none; a change, status.txt and the report need it, so a web page of somebody else's that the player's browser
@@ -452,7 +453,8 @@ static void file(struct client *c, const char *name, const char *type, const cha
 static void route(struct client *c, const struct ng_web_req *q)
 {
     const int get = q->method == NG_WEB_GET;
-    const int keyed = !strcmp(q->path, "/api/set") || !strcmp(q->path, "/status.txt") || !strcmp(q->path, "/report.zip");
+    const int keyed = !strcmp(q->path, "/api/set") || !strcmp(q->path, "/status.txt") || !strcmp(q->path, "/report.zip") ||
+                      !strcmp(q->path, "/report-prev.zip");
     if (q->method == NG_WEB_OTHER || (q->method == NG_WEB_POST) != !strcmp(q->path, "/api/set")) {
         text(c, 405, "GET, or POST for /api/set");
     } else if (!strcmp(q->path, "/") || !strcmp(q->path, "/index.html")) {
@@ -477,8 +479,10 @@ static void route(struct client *c, const struct ng_web_req *q)
             json_error(c, a < 0 ? 429 : 403, a < 0 ? "too many wrong codes: wait a minute" : "the code is not right");
         else if (get && q->path[1] == 's')
             file(c, "status.txt", "text/plain; charset=utf-8", "");
-        else if (get)
+        else if (!strcmp(q->path, "/report.zip"))
             file(c, "report.zip", "application/zip", "Content-Disposition: attachment; filename=\"report.zip\"\r\n");
+        else if (get)
+            file(c, "report-prev.zip", "application/zip", "Content-Disposition: attachment; filename=\"report-prev.zip\"\r\n");
         else if (ng_web_check(q->name, q->value, &v, &why) != 0)
             json_error(c, 400, why);
         else if (snprintf(path, sizeof path, "%s/settings.txt", W.host->dir) >= (int)sizeof path || ng_settings_set(path, q->name, v) != 0)

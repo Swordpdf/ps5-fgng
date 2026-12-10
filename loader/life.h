@@ -27,6 +27,7 @@
 #include <sys/types.h>
 
 #include "../common/ng_game.h"
+#include "report.h"
 
 struct ng_cfg;
 
@@ -95,17 +96,20 @@ int ng_life_core_may_go(int launch_code);
  * NG_INJ_BUSY, NG_INJ_NO_ROOM, ...), or launched and the core did not start (code not OK, the game still there, no
  * stop file). Not a start with no game, a game gone, or one left alone (that one said its own) */
 int ng_life_refused(int launch_code, int code, int stop_asked);
-/* 1 = report.zip is written by itself at this start's end (loader/report.c): refused (ng_life_refused), went wrong
- * (ng_life_unhealthy: went_wrong), or left alone:
+/* What report.zip is written for by itself at this start's end (loader/report.c), while Write Report is On (`on`, the
+ * setting report as settings.txt has it at the start's end). Off: NG_REPORT_NONE, nothing at all (the report file
+ * still asks for one).
+ * NG_REPORT_PROBLEM: refused (ng_life_refused), went wrong (ng_life_unhealthy: went_wrong), or left alone:
  * - because ps5-mvfg runs (NG_LIFE_LEFT_MVFG), at the first such start of this loader's life only (`mvfg_before`: such
  *   starts before this one), not again at every game start while it runs;
  * - because the start before went wrong (NG_LIFE_LEFT_SKIP), at this loader's first start only (`starts_before`: its
  *   game starts before this one). There the marker is from a loader or console that went down (a crash found at the
- *   next start), or from a start under the loader before: with FGNG sent again since, this report replaces the one
- *   that start wrote by itself. Later in the same loader's life the start that went wrong wrote its report already.
- * Not with auto_launch = 0: the player's choice. Not for a game that was already running when the loader came
- * (NG_INJ_TOO_LATE, `hooked` 0: NG wrote nothing), which would replace an automatic report of a real failure */
-int ng_life_report_due(int launch_code, int code, int hooked, int stop_asked, int left_go, int went_wrong,
+ *   next start), or from a start under the loader before, whose own report becomes report-prev.zip. Later in the same
+ *   loader's life the start that went wrong wrote its report already.
+ * NG_REPORT_ENDED: every other start NG's launch went into (NG_INJ_OK), at its end: the game closed, or the stop file.
+ * NG_REPORT_NONE for the rest: auto_launch = 0 (the player's choice), a start with no game, and a game that was already
+ * running when the loader came (NG_INJ_TOO_LATE, `hooked` 0: NG wrote nothing) */
+int ng_life_report_due(int on, int launch_code, int code, int hooked, int stop_asked, int left_go, int went_wrong,
                        unsigned starts_before, unsigned mvfg_before);
 /* 1 = FGNG's tab in a game whose core did not start or ended follows settings.txt until the game closes
  * (loader/main.c wait_closed): the rows were added at this start (`added`: loader/gametab.c ng_gametab_added), and NG

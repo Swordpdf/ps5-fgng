@@ -24,10 +24,12 @@ int ng_preset_sets(const char *name);
 int ng_preset_status(char *out, size_t cap);
 
 /* settings.txt's version line: the files NG writes whole begin with it. A file without it was written by 1.0.0-beta1,
- * whose first-run file had every line active (ng_settings_migrate) */
+ * whose first-run file had every line active; one of version 2 or before has the setting report of before, a request
+ * for one report (ng_settings_migrate) */
 #define NG_SETTINGS_MARK "# NG settings file version "
-#define NG_SETTINGS_VERSION 2
-#define NG_SETTINGS_MARK_LINE NG_SETTINGS_MARK "2. A line behind # follows NG's default, also a later one. Keep this line.\n"
+/* a version after 3: ng_settings_migrate's rule for the line report must then take files before version 3 only */
+#define NG_SETTINGS_VERSION 3
+#define NG_SETTINGS_MARK_LINE NG_SETTINGS_MARK "3. A line behind # follows NG's default, also a later one. Keep this line.\n"
 
 /* A settings file for cfg: as ng_cfg_print with a head line and the version line. A setting `text` (the file as it was;
  * NULL = none) does not set itself is written behind a # when its value is its default, so a later default reaches
@@ -40,8 +42,8 @@ int ng_preset_print(const struct ng_cfg *cfg, const char *text, unsigned len, ch
  * or cannot be written (then it is unchanged) */
 int ng_settings_set(const char *path, const char *name, int value);
 
-/* A setting that asks for one thing once (report=1, auto_launch=0), seen set: put back to `value` in the file (report
- * 0, auto_launch 1). Returns 1 = do it, 0 = it was done already for this very file: when the file could not be changed
+/* A setting that asks for one thing once (auto_launch=0), seen set: put back to `value` in the file (auto_launch 1).
+ * Returns 1 = do it, 0 = it was done already for this very file: when the file could not be changed
  * (8192 bytes or more, not writable), the file's size and time are kept in `o` and the same file asks for nothing more,
  * so one request gives one run, not one every tick or every game start. o->stuck: 1 while that is so */
 struct ng_once {
@@ -56,13 +58,17 @@ int ng_settings_once(const char *path, const char *name, int value, struct ng_on
  * holds the defaults) */
 int ng_settings_load(const char *path, struct ng_cfg *cfg, int model);
 
-/* A settings file without the version line, as 1.0.0-beta1 wrote it at its first run (every setting an active line):
- * each active line whose setting's last value in the file is beta1's default is put behind a #, so it takes NG's
- * default now and a later one; a line changed from beta1's default stays as written, and so do the preset's settings
- * (a line of them was written by the player: beta1 wrote them behind a #), lines NG does not know and damaged lines.
- * The file is written again once, with the version line. A file with the version line, and no file, are left alone.
- * Returns the lines put behind a #, or -1 when such a file could not be written (8 KiB or more, or not writable: its
- * lines stay as written) */
+/* A settings file of a version before NG_SETTINGS_VERSION, brought to it once:
+ * - without the version line, as 1.0.0-beta1 wrote it at its first run (every setting an active line): each active
+ *   line whose setting's last value in the file is beta1's default is put behind a #, so it takes NG's default now and
+ *   a later one; a line changed from beta1's default stays as written, and so do the preset's settings (a line of
+ *   them was written by the player: beta1 wrote them behind a #), lines NG does not know and damaged lines;
+ * - before version 3 (also beta1's): each active line of report goes behind a #. It was a request for one report then,
+ *   set back to report=0 by the loader, so the line is no player's choice of Write Report On or Off: it takes the
+ *   default, On.
+ * The file is written again once, with the version line (in place of the old one). A file of this version or a later
+ * one, and no file, are left alone. Returns the lines put behind a #, or -1 when such a file could not be written
+ * (8 KiB or more, or not writable: its lines stay as written) */
 int ng_settings_migrate(const char *path);
 
 /* the status line of the last ng_settings_migrate (settings_file=); returns the length written (< cap) */

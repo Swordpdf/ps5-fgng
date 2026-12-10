@@ -107,8 +107,9 @@ footer { text-align: center; color: rgba(185, 168, 214, .6); font-size: .76rem; 
       <div class="acts">
         <a class="act ghost" id="a-status" href="#" target="_blank" rel="noopener">Open status.txt</a>
         <a class="act ghost" id="a-report" href="#">Download report.zip</a>
+        <a class="act ghost" id="a-report-prev" href="#">Download report-prev.zip</a>
       </div>
-      <p class="desc" style="padding: 0 1rem .9rem; margin: 0">The report is what a tester sends back with a problem (no personal data). Make a new one with Tools &rarr; Write Report first.</p>
+      <p class="desc" style="padding: 0 1rem .9rem; margin: 0">The report is what a tester sends back with a problem (no personal data). While Tools &rarr; Write Report is On, NG writes a new one after each game; turn it Off and On for one now. report-prev.zip is the one before: the report of a game with a problem stays there through the good games after it.</p>
     </div>
   </section>
 </main>
@@ -255,7 +256,7 @@ function take(j) {
   $("gate").style.display = auth === 1 ? "none" : "block";
   $("gate-form").hidden = auth < 0;
   $("gate-text").textContent = auth < 0 ? "Too many wrong keys. Wait a minute, then try again." : GATE;
-  $("a-status").href = auth === 1 ? "status.txt?k=" + key : "#"; $("a-report").href = auth === 1 ? "report.zip?k=" + key : "#";
+  $("a-status").href = auth === 1 ? "status.txt?k=" + key : "#"; $("a-report").href = auth === 1 ? "report.zip?k=" + key : "#"; $("a-report-prev").href = auth === 1 ? "report-prev.zip?k=" + key : "#";
   for (const n in j.s) {
     values[n] = j.s[n][0];
     const r = rows[n];
@@ -293,7 +294,7 @@ $("gate-form").onsubmit = (e) => {
   key = k; try { localStorage.setItem("ngk", k); } catch (x) {}
   refresh().then(() => { if (auth === 1) { toast("Unlocked"); $("gate-code").value = ""; } else if (auth === 0) toast("That key is not right", 1); });
 };
-for (const id of ["a-status", "a-report"]) $(id).addEventListener("click", (e) => { if (auth !== 1) { e.preventDefault(); toast("Enter the key first", 1); } });
+for (const id of ["a-status", "a-report", "a-report-prev"]) $(id).addEventListener("click", (e) => { if (auth !== 1) { e.preventDefault(); toast("Enter the key first", 1); } });
 $("foot").textContent = T.switches.length + " settings · changes go to settings.txt on the console, as a row of the game's FGNG Settings does";
 build(); logo(); refresh();
 setInterval(refresh, 2000);

@@ -374,14 +374,18 @@ int ng_life_refused(int launch_code, int code, int stop_asked)
     return code != NG_INJ_OK && code != NG_INJ_GAME_GONE && code != NG_INJ_NO_GAME && !stop_asked;
 }
 
-int ng_life_report_due(int launch_code, int code, int hooked, int stop_asked, int left_go, int went_wrong,
+int ng_life_report_due(int on, int launch_code, int code, int hooked, int stop_asked, int left_go, int went_wrong,
                        unsigned starts_before, unsigned mvfg_before)
 {
-    if (launch_code == NG_INJ_TOO_LATE && !hooked)
-        return 0; /* sent after the game started: NG did nothing, and an automatic report of a real failure stays */
-    return went_wrong || ng_life_refused(launch_code, code, stop_asked) ||
-           (launch_code == NG_INJ_LEFT && ((left_go == NG_LIFE_LEFT_MVFG && !mvfg_before) ||
-                                           (left_go == NG_LIFE_LEFT_SKIP && !starts_before)));
+    /* Write Report Off: none by itself. A game already running when the loader came: NG did nothing, and the last
+     * game's report stays */
+    if (!on || (launch_code == NG_INJ_TOO_LATE && !hooked))
+        return NG_REPORT_NONE;
+    if (went_wrong || ng_life_refused(launch_code, code, stop_asked) ||
+        (launch_code == NG_INJ_LEFT && ((left_go == NG_LIFE_LEFT_MVFG && !mvfg_before) ||
+                                        (left_go == NG_LIFE_LEFT_SKIP && !starts_before))))
+        return NG_REPORT_PROBLEM;
+    return launch_code == NG_INJ_OK ? NG_REPORT_ENDED : NG_REPORT_NONE;
 }
 
 int ng_life_tab_follows(int launch_code, int added)

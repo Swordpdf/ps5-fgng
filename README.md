@@ -106,23 +106,32 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   flip found more than one call of the game's upscaler, a camera cut, or a jump of its field of view of 1/8 or more
   (with the value before and after), within a share of the file of their own (64 KiB); `status.txt`
   (`upscaler_watch=`, `upscaler_last_jump=`, `snapshots_per_frame=`) counts them.
-- **Report bundle**: the file `/data/ps5-fg-ng/report` (an empty file or folder, removed after) or `report=1` (set
-  back to 0) writes `/data/ps5-fg-ng/report.zip`, the one file a tester sends back: a summary (versions, console
-  model, game version, settings not at their default, patch files by name and size, the state of this game and of
-  the game before), `status.txt`, `status-prev.txt`, `settings.txt` (its setting lines only), `patches.txt`,
-  `hitches.txt`, `hitches-prev.txt`, the sensor history of the last ten minutes, the timeline of the last game, and `debug.txt` in the debug build. It holds no personal data: no account or user name, no user id, no IP
-  address, no console id; files are taken by fixed name, never a folder, and a player's own comments in
-  `settings.txt` stay out. It is also written by itself at the end of a start that was refused or went wrong (where
-  the menu's Write Report may not be there), said in that start's notification; such a bundle replaces only one
-  written by itself, so a report asked for is kept as `report-prev.zip`. A game closed by the player in NG's first
-  10 to 20 s, or before NG showed 300 frames, counts as a start that went wrong (the next start is left alone for
-  it, as before), so it gets one too; the bundle is written after the game has closed, before NG waits for the next
-  start. A start left alone because ps5-mvfg runs gets one at the first such start of the loader's life only. None
-  is written by itself for a game that was already running when NG was sent, a game version NG does not know, a
-  second FGNG copy that ends at once, a loader that went down during the start, a game that closed before NG wrote
-  anything, a wait for the debugger's tool ended by the stop file, or the start left alone after one that went wrong
-  in the same loader's life (that one has it). When the write fails, `status.txt` `report=` says so; the notification
-  does not.
+- **Report bundle**: `/data/ps5-fg-ng/report.zip` (or `report-prev.zip`, the one before), the one file a tester sends
+  back: a summary (versions, console model, game version, settings not at their default, patch files by name and size,
+  the state of this game and of the game before), `status.txt`, `status-prev.txt`, `settings.txt` (its setting lines
+  only), `patches.txt`, `hitches.txt`, `hitches-prev.txt`, the sensor history of the last ten minutes, the timeline of
+  the last game, and `debug.txt` in the debug build. It holds no personal data: no account or user name, no user id,
+  no IP address, no console id; files are taken by fixed name, never a folder, and a player's own comments in
+  `settings.txt` stay out. While **Write Report** (Tools, `report`) is On, its default, NG writes it by itself at the
+  end of every game start NG went into, once NG is out of the game (the game closed, or the stop file) and before NG
+  waits for the next start, and at the end of a start that was refused or went wrong (where the menu's Write Report
+  may not be there), said in that start's notification; a start that went well gets no notification. So a tester who
+  had a problem has its bundle without having asked for one first. Turning Write Report On writes one at once, also
+  while the game runs (for a problem in a long game: Off, then On); the file `/data/ps5-fg-ng/report` (an empty file
+  or folder, removed after) writes one too, also with Write Report Off. Off: none is written by itself, not even at a
+  start that went wrong. The bundle before is kept as `report-prev.zip`, except that a bundle of a start that went
+  well does not push one of a start that went wrong, or one asked for, out of it (it then replaces a good start's
+  `report.zip` in place): such a report stays through any number of good games after it, and with none the last two
+  games are kept. The settings page has both (Download report.zip, Download report-prev.zip), and the failed start's
+  notification says that its bundle is `report-prev.zip` after another game. A game closed by the player in NG's first
+  10 to 20 s, or before NG showed 300 frames, counts as a start that went wrong (the next start is left alone for it,
+  as before). A start left alone because ps5-mvfg runs gets one at the first such start of the loader's life only.
+  None is written by itself for a start left alone by Auto-Launch Off, a game that was already running when NG was
+  sent, a game version NG does not know, a second FGNG copy that ends at once, a loader that went down during the
+  start, a game that closed before NG wrote anything, or the start left alone after one that went wrong in the same
+  loader's life (that one has it). After this update Write Report is On once, also where it showed Off before (that
+  Off was the leftover of the old Write Report, a request for one report that went back to Off). When the write fails,
+  `status.txt` `report=` says so; the notification does not.
 - **Settings page for a phone or a PC** (`web`, on by default; `loader/web.c`): the loader serves every setting of
   this build as one web page at `http://<the console's address>:8111/` (`web_port`), for a browser on the same
   network. A change there is a line of `settings.txt`, as a row of the game's menu makes it, and shows in the menu's
@@ -263,7 +272,7 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 
 | File | What |
 |---|---|
-| `settings.txt` | the settings, `name=value` per line (`docs/SWITCHES.md`). Written at the first run with each line at its default behind a `#` (so a later default reaches it) and a version line; a file of 1.0.0-beta1 (every line active) is brought to that form once (`settings_file=` in `status.txt`); edited by you and by the pause-menu rows. Read twice a second while a game runs; after a start where frame generation did not start (or ended while the game runs), the pause-menu rows stay in step with it until the game closes, and a row changed there applies at the next start |
+| `settings.txt` | the settings, `name=value` per line (`docs/SWITCHES.md`). Written at the first run with each line at its default behind a `#` (so a later default reaches it) and a version line; a file of 1.0.0-beta1 (every line active) is brought to that form once, and a file of version 2 or before has its `report` line (a request for one report then) put behind a `#` once (`settings_file=` in `status.txt`); edited by you and by the pause-menu rows. Read twice a second while a game runs; after a start where frame generation did not start (or ended while the game runs), the pause-menu rows stay in step with it until the game closes, and a row changed there applies at the next start |
 | `status.txt` | what NG found and does, written every 2 s: versions, game, state, memory, generators, HDR, the game's UI layer and MOTION's HUD rules (`ui_masks=`, `hud_check=`, `hud_frames=`: which HUD rules the added frames ran by, and how often the exact masks dropped out), patches, the pause-menu tab, sensors, `preset=`, `settings_file=`, `hitches=`, `heat=`, `report=`, each XML entry (`xml_<id>=` with its state, its name and its file), the reads and writes into the game (`game_writes=`, `game_access=`), the loader (`loader=`, `loader_start=`, `next_start=`, `debugger=`, `notifications=`) |
 | `status-prev.txt` | `status.txt` of the game before (a status of no game, or of a start left alone, is not kept) |
 | `patches.txt` | each game patch and XML entry: applied, already in place, or refused and why |

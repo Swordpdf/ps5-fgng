@@ -342,7 +342,7 @@ static void test_presets(void)
     cfg.preset = 0, cfg.color = 2;
     int n = ng_preset_print(&cfg, NULL, 0, out, sizeof out);
     EXPECT(n > 0 && strstr(out, "\n#sharpen=0\n") && strstr(out, "\n#generator=0\n") && strstr(out, "\n#mode=0\n") &&
-           strstr(out, "\npreset=0\n") && strstr(out, "\ncolor=2\n") && strstr(out, "\n#report=0\n") &&
+           strstr(out, "\npreset=0\n") && strstr(out, "\ncolor=2\n") && strstr(out, "\n#report=1\n") &&
            strstr(out, "\n#vi_no_vignette=1\n") && strstr(out, "\n" NG_SETTINGS_MARK_LINE) &&
            count_lines(out, "#") == 2 + (int)ng_switch_count - 2);
     {
@@ -366,37 +366,39 @@ static void test_presets(void)
     EXPECT(ng_preset_print(&cfg, NULL, 0, out, 64) == -1);
 
     /* one line set, the rest kept as written */
-    put_file("settings.txt", "# mine\nreportx=1\n  report = 1 # ask\npreset=3\nsharpen=7");
-    EXPECT(ng_settings_set(path("settings.txt"), "report", 0) == 0);
+    put_file("settings.txt", "# mine\nauto_launchx=0\n  auto_launch = 0 # once\npreset=3\nsharpen=7");
+    EXPECT(ng_settings_set(path("settings.txt"), "auto_launch", 1) == 0);
     EXPECT(file_text("settings.txt", out, sizeof out) > 0 &&
-           !strcmp(out, "# mine\nreportx=1\nreport=0\npreset=3\nsharpen=7\n"));
+           !strcmp(out, "# mine\nauto_launchx=0\nauto_launch=1\npreset=3\nsharpen=7\n"));
     EXPECT(ng_settings_set(path("settings.txt"), "color", 2) == 0 && file_text("settings.txt", out, sizeof out) > 0 &&
-           !strcmp(out, "# mine\nreportx=1\nreport=0\npreset=3\nsharpen=7\ncolor=2\n"));
+           !strcmp(out, "# mine\nauto_launchx=0\nauto_launch=1\npreset=3\nsharpen=7\ncolor=2\n"));
 
-    /* review finding 1: report=1 twice in the file. Every such line goes back to 0 (the parser takes the last) */
+    /* review finding 1: auto_launch=0 twice in the file. Every such line goes back to 1 (the parser takes the last) */
     struct ng_once once = { 0 };
-    put_file("settings.txt", "report=0\nsharpen=7\n#report=1\nreport = 1\n");
-    EXPECT(ng_settings_once(path("settings.txt"), "report", 0, &once) == 1 && !once.stuck);
-    EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, "report=0\nsharpen=7\n#report=1\nreport=0\n"));
+    put_file("settings.txt", "auto_launch=1\nsharpen=7\n#auto_launch=0\nauto_launch = 0\n");
+    EXPECT(ng_settings_once(path("settings.txt"), "auto_launch", 1, &once) == 1 && !once.stuck);
+    EXPECT(file_text("settings.txt", out, sizeof out) > 0 &&
+           !strcmp(out, "auto_launch=1\nsharpen=7\n#auto_launch=0\nauto_launch=1\n"));
     set(&cfg, out);
-    EXPECT(cfg.report == 0);
-    /* a file of 8192 bytes or more cannot be set back: one report for it, not one each tick, until it changes */
+    EXPECT(cfg.auto_launch == 1);
+    /* a file of 8192 bytes or more cannot be set back: one start left alone for it, not one at every start, until it
+     * changes */
     {
         static char big[9000];
-        int k = snprintf(big, sizeof big, "report=1\n");
+        int k = snprintf(big, sizeof big, "auto_launch=0\n");
         while (k < 8300)
             k += snprintf(big + k, sizeof big - (size_t)k, "# a long comment line of the player's own, to make the file big\n");
         put_file("settings.txt", big);
-        EXPECT(ng_settings_once(path("settings.txt"), "report", 0, &once) == 1 && once.stuck);
-        EXPECT(ng_settings_once(path("settings.txt"), "report", 0, &once) == 0 && once.stuck);
-        EXPECT(ng_settings_once(path("settings.txt"), "report", 0, &once) == 0);
-        EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strncmp(out, "report=1\n", 9)); /* unchanged */
+        EXPECT(ng_settings_once(path("settings.txt"), "auto_launch", 1, &once) == 1 && once.stuck);
+        EXPECT(ng_settings_once(path("settings.txt"), "auto_launch", 1, &once) == 0 && once.stuck);
+        EXPECT(ng_settings_once(path("settings.txt"), "auto_launch", 1, &once) == 0);
+        EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strncmp(out, "auto_launch=0\n", 14)); /* unchanged */
         big[k++] = '\n', big[k] = 0; /* the player edits it: a new request */
         put_file("settings.txt", big);
-        EXPECT(ng_settings_once(path("settings.txt"), "report", 0, &once) == 1 && once.stuck);
-        put_file("settings.txt", "report=1\n"); /* short again: set back, not stuck any more */
-        EXPECT(ng_settings_once(path("settings.txt"), "report", 0, &once) == 1 && !once.stuck);
-        EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, "report=0\n"));
+        EXPECT(ng_settings_once(path("settings.txt"), "auto_launch", 1, &once) == 1 && once.stuck);
+        put_file("settings.txt", "auto_launch=0\n"); /* short again: set back, not stuck any more */
+        EXPECT(ng_settings_once(path("settings.txt"), "auto_launch", 1, &once) == 1 && !once.stuck);
+        EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, "auto_launch=1\n"));
     }
 
     /* the preset taking its settings when it is chosen (ng_settings_load). The first read of a run takes nothing:
@@ -563,7 +565,7 @@ static void test_migrate(void)
     EXPECT(n > 0);
     put_file("settings.txt", text);
     EXPECT(ng_settings_migrate(path("settings.txt")) == 0 && file_text("settings.txt", out, sizeof out) == n && !strcmp(out, text));
-    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && !strcmp(line, "settings_file=version 2\n"));
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && !strcmp(line, "settings_file=version 3\n"));
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.vi_no_vignette == 1 &&
            cfg.vi_no_dark_edges == 1 && cfg.vi_no_motion_blur == 1 && cfg.mode == 1 && cfg.preset == 1);
 
@@ -573,9 +575,10 @@ static void test_migrate(void)
     EXPECT(ng_settings_migrate(path("settings.txt")) == 0 && file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, text));
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.vi_no_vignette == 0 && cfg.vi_no_dark_edges == 1);
     /* ... a later NG's too */
-    put_file("settings.txt", "# NG settings file version 3: newer\nvi_no_vignette=0\n");
+    put_file("settings.txt", "# NG settings file version 4: newer\nvi_no_vignette=0\nreport=0\n");
     EXPECT(ng_settings_migrate(path("settings.txt")) == 0);
-    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "settings_file=version 3, of a later NG"));
+    EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, "# NG settings file version 4: newer\nvi_no_vignette=0\nreport=0\n"));
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "settings_file=version 4, of a later NG"));
 
     /* beta1's first-run file, the player's changes in it: the menu changed fov, No Bloom, No Dark Edges and the Frame
      * Rates row (a preset's setting: beta1 wrote it behind a #, so its active line is the player's, kept even at the
@@ -595,13 +598,15 @@ static void test_migrate(void)
     EXPECT(strstr(out, "\n#vi_no_vignette=0\n") && strstr(out, "\n#vi_no_motion_blur=0\n") && strstr(out, "\n#pan_fix=10\n") &&
            strstr(out, "\n#preset=1\n") && strstr(out, "\nvi_no_dark_edges=1\n") && strstr(out, "\nfov=140\n") &&
            strstr(out, "\nvi_no_bloom=1\n") && strstr(out, "\nmode=0\n") && strstr(out, "\n#sharpen=0\n") &&
+           strstr(out, "\n#report=0\n") && !strstr(out, "\nreport=") &&
            !strstr(out, "##") && count_lines(out, "#") == count_lines(text, "#") + at_def + 1);
     EXPECT(strstr(out, unknown ? "\nintro=1\n" : "\n#intro=1\n")); /* a release build leaves it as written */
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == unknown);
     EXPECT(cfg.vi_no_vignette == 1 && cfg.vi_no_dark_edges == 1 && cfg.vi_no_motion_blur == 1 && cfg.fov == 140 &&
-           cfg.vi_no_bloom == 1 && cfg.mode == 0 && cfg.preset == 1 && cfg.pan_fix == def.pan_fix && cfg.ui_masks == 1);
-    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "settings_file=version 2 since this loader's start") &&
-           strstr(line, " line") && strstr(line, "new since beta1: vi_no_vignette=1 vi_no_motion_blur=1;") &&
+           cfg.vi_no_bloom == 1 && cfg.mode == 0 && cfg.preset == 1 && cfg.pan_fix == def.pan_fix && cfg.ui_masks == 1 &&
+           cfg.report == 1);
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "settings_file=version 3 since this loader's start") &&
+           strstr(line, " line") && strstr(line, "new since beta1: vi_no_vignette=1 vi_no_motion_blur=1 report=1;") &&
            !strstr(line, "vi_no_dark_edges") && line[strlen(line) - 1] == '\n');
     {
         char count[32];
@@ -648,7 +653,45 @@ static void test_migrate(void)
             k += snprintf(big + k, sizeof big - (size_t)k, "# a long comment line of the player's own, to make the file big\n");
         put_file("settings.txt", big);
         EXPECT(ng_settings_migrate(path("settings.txt")) == -1 && file_text("settings.txt", out, sizeof out) == k);
-        EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "could NOT be brought to version 2: the file is 8 KiB or more"));
+        EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "could NOT be brought to version 3: the file is 8 KiB or more"));
+    }
+
+    /* a file of version 2: report was a request for one report then, set back to 0 after it (every tester who wrote
+     * one has report=0). Its active lines go behind a # once, so Write Report takes its default, On; the version line
+     * is put in place of the old one, every other line stays as written (a damaged report line too) */
+    static const char v2[] = "# NG settings file version 2. A line behind # follows NG's default, also a later one. Keep this line.\n";
+    put_file("settings.txt", "# NG's settings\n# NG settings file version 2. A line behind # follows NG's default, also a later "
+                             "one. Keep this line.\n#report=0\nfov=0\nvi_no_vignette=1\nreport=0\nreport=abc\n");
+    EXPECT(ng_settings_migrate(path("settings.txt")) == 1);
+    EXPECT(file_text("settings.txt", out, sizeof out) > 0 &&
+           !strcmp(out, "# NG's settings\n" NG_SETTINGS_MARK_LINE "#report=0\nfov=0\nvi_no_vignette=1\n#report=0\nreport=abc\n"));
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 1 && cfg.report == 1 && cfg.fov == 0 &&
+           cfg.vi_no_vignette == 1);
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 &&
+           strstr(line, "settings_file=version 3 since this loader's start, from version 2: 1 line of report put behind a #") &&
+           strstr(line, "Write Report is On now") && line[strlen(line) - 1] == '\n');
+    /* once: Write Report turned Off afterwards (the menu's row writes report=0) stays Off at every later start */
+    EXPECT(ng_settings_set(path("settings.txt"), "report", 0) == 0);
+    const long off_len = file_text("settings.txt", text, sizeof text);
+    EXPECT(ng_settings_migrate(path("settings.txt")) == 0 && file_text("settings.txt", out, sizeof out) == off_len &&
+           !strcmp(out, text));
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.report == 0);
+    /* a file of version 2 with no line of report: only its version line changes, so a later report=0 is the player's */
+    put_file("settings.txt", "sharpen=40\n# NG settings file version 2. mine\n#report=0\n");
+    EXPECT(ng_settings_migrate(path("settings.txt")) == 0);
+    EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, "sharpen=40\n" NG_SETTINGS_MARK_LINE "#report=0\n"));
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "from version 2: 0 lines of report"));
+    /* ... and one that cannot be written: as it was, and the status says Write Report stays as its line says */
+    {
+        static char big[9000];
+        int k = snprintf(big, sizeof big, "%sreport=0\n", v2);
+        while (k < 8300)
+            k += snprintf(big + k, sizeof big - (size_t)k, "# a long comment line of the player's own, to make the file big\n");
+        put_file("settings.txt", big);
+        EXPECT(ng_settings_migrate(path("settings.txt")) == -1 && file_text("settings.txt", out, sizeof out) == k);
+        EXPECT(ng_settings_file_status(line, sizeof line) > 0 &&
+               strstr(line, "settings_file=version 2, and it could NOT be brought to version 3: the file is 8 KiB or more") &&
+               strstr(line, "keeps Write Report Off"));
     }
     unlink(path("settings.txt"));
 }
@@ -656,6 +699,12 @@ static void test_migrate(void)
 static int has(const char *buf, size_t n, const char *what)
 {
     return memmem(buf, n, what, strlen(what)) != NULL;
+}
+
+static ino_t ino(const char *name)
+{
+    struct stat st;
+    return stat(path(name), &st) == 0 ? st.st_ino : 0;
 }
 
 static void test_report(void)
@@ -698,7 +747,8 @@ static void test_report(void)
     mkdir(path("patches"), 0777);
     put_file("patches/mine.xml", "<xml/>");
     put_file("report.zip", "the last one");
-    const struct ng_report_in in = { dir, path("patches"), path("none.xml"), "console: PS5 Pro (direct memory 13654 MiB)\n", NULL };
+    const struct ng_report_in in = { dir, path("patches"), path("none.xml"), "console: PS5 Pro (direct memory 13654 MiB)\n",
+                                     NG_REPORT_ASKED, NULL };
     EXPECT(ng_report_write(&in, said, sizeof said) == 0 && strstr(said, "report=report.zip written") && strstr(said, ": 8 files"));
     EXPECT(file_text("report-prev.zip", text, sizeof text) == 12);
     FILE *z = fopen(path("report.zip"), "rb");
@@ -740,7 +790,7 @@ static void test_report(void)
     char name[64], xml_dir[512], psp[512];
     snprintf(xml_dir, sizeof xml_dir, "%s/patches", dir); /* not path(): it reuses its buffers */
     snprintf(psp, sizeof psp, "%s/none.xml", dir);
-    const struct ng_report_in many = { dir, xml_dir, psp, in.head, NULL };
+    const struct ng_report_in many = { dir, xml_dir, psp, in.head, NG_REPORT_ASKED, NULL };
     put_file("patches/.hidden.xml", "<xml/>");
     for (int i = 16; i >= 0; i--) {
         snprintf(name, sizeof name, "patches/p%02d.xml", i);
@@ -761,40 +811,66 @@ static void test_report(void)
         snprintf(name, sizeof name, "patches/p%02d.xml", i);
         unlink(path(name));
     }
-    /* written by itself (a start refused or gone wrong: loader/main.c): report.txt and status.txt say so; a report asked
-     * for stays as report-prev.zip through any number of these, and the next one asked for rotates as before */
+    /* written by itself (Write Report On: loader/main.c), at a start refused or gone wrong and at the end of a good one:
+     * report.txt's third line and status.txt say which. report-prev.zip keeps the one before, except that a good start's
+     * bundle never pushes a problem's or an asked-for one out of it: it replaces a good start's report.zip in place then.
+     * A rename keeps the file's inode, so the inodes tell a move from a write in place */
     {
         static char asked[4 << 20], one[4 << 20], prev[4 << 20];
         const long an = file_text("report.zip", asked, sizeof asked); /* the last one asked for (`many`) */
-        struct ng_report_in by = many;
-        by.auto_why = "frame generation did not start: no free place of 1912 bytes";
+        struct ng_report_in by = many, ended = many;
+        by.kind = NG_REPORT_PROBLEM, by.why = "frame generation did not start: no free place of 1912 bytes";
+        ended.kind = NG_REPORT_ENDED;
         EXPECT(an > 0 && ng_report_write(&by, said, sizeof said) == 0 && strstr(said, "report=report.zip written by itself ") &&
                strstr(said, " UTC (frame generation did not start: no free place of 1912 bytes): "));
         EXPECT(file_text("report-prev.zip", prev, sizeof prev) == an && !memcmp(prev, asked, (size_t)an));
         long on = file_text("report.zip", one, sizeof one);
         EXPECT(on > 64 && !memcmp(one + 30, "report.txt", 10) &&
-               has(one, 256, "\nasked: by itself: frame generation did not start: no free place of 1912 bytes\n"));
-        /* a second one by itself replaces the first in place: the one asked for is still report-prev.zip */
-        EXPECT(ng_report_write(&by, said, sizeof said) == 0);
-        EXPECT(file_text("report-prev.zip", prev, sizeof prev) == an && !memcmp(prev, asked, (size_t)an));
-        /* asked for after one by itself: that one becomes report-prev.zip, as at every request */
-        on = file_text("report.zip", one, sizeof one);
-        EXPECT(ng_report_write(&many, said, sizeof said) == 0 && strstr(said, "report=report.zip written ") &&
-               !strstr(said, "by itself"));
-        EXPECT(file_text("report-prev.zip", prev, sizeof prev) == on && !memcmp(prev, one, (size_t)on));
-        EXPECT(file_text("report.zip", one, sizeof one) > 64 && has(one, 256, "\nasked: Write Report or the report file\n"));
-        /* a report.zip that is not NG's bundle (or an older one without the line): kept, as one asked for */
+               has(one, 512, "\nasked: by itself: frame generation did not start: no free place of 1912 bytes\n"));
+        /* a second problem's: the first becomes report-prev.zip (the last two problems kept) */
+        ino_t z = ino("report.zip");
+        EXPECT(ng_report_write(&by, said, sizeof said) == 0 && ino("report-prev.zip") == z);
+        /* a good start's after it: the problem's becomes report-prev.zip */
+        z = ino("report.zip");
+        EXPECT(ng_report_write(&ended, said, sizeof said) == 0 && ino("report-prev.zip") == z &&
+               strstr(said, "report=report.zip written by itself ") && strstr(said, " at the end of a game NG found no problem in: "));
+        EXPECT(file_text("report.zip", one, sizeof one) > 64 &&
+               has(one, 512, "\nasked: by itself at the end of a game (Write Report is On): NG found no problem in it\n"));
+        /* more good starts: each replaces the good one in place; the problem's stays report-prev.zip */
+        const ino_t problem = ino("report-prev.zip");
+        for (int i = 0; i < 3; i++)
+            EXPECT(ng_report_write(&ended, said, sizeof said) == 0 && ino("report-prev.zip") == problem);
+        EXPECT(file_text("report-prev.zip", prev, sizeof prev) > 64 && has(prev, 512, "\nasked: by itself: frame generation"));
+        /* the same with an asked-for one there: asked for (it moves the good one), a good start's (it moves the asked-for
+         * one), then good starts in place */
+        z = ino("report.zip");
+        EXPECT(ng_report_write(&many, said, sizeof said) == 0 && ino("report-prev.zip") == z && !strstr(said, "by itself"));
+        EXPECT(file_text("report.zip", one, sizeof one) > 64 && has(one, 512, "\nasked: Write Report or the report file\n"));
+        z = ino("report.zip");
+        EXPECT(ng_report_write(&ended, said, sizeof said) == 0 && ino("report-prev.zip") == z);
+        EXPECT(ng_report_write(&ended, said, sizeof said) == 0 && ino("report-prev.zip") == z);
+        /* none of those kept: the last two good games */
+        unlink(path("report-prev.zip"));
+        z = ino("report.zip");
+        EXPECT(ng_report_write(&ended, said, sizeof said) == 0 && ino("report-prev.zip") == z);
+        z = ino("report.zip");
+        EXPECT(ng_report_write(&ended, said, sizeof said) == 0 && ino("report-prev.zip") == z);
+        /* a report.zip that is not NG's bundle (or an older one without the line): kept, as one asked for, also with one
+         * such in report-prev.zip */
+        put_file("report-prev.zip", "an older bundle");
         put_file("report.zip", "the last one");
-        EXPECT(ng_report_write(&by, said, sizeof said) == 0 && file_text("report-prev.zip", text, sizeof text) == 12);
-        /* a zip whose first entry is not report.txt, even with the words: kept */
-        static const char other[] = "PK\003\004xxxxxxxxxxxxxxxxxxxxxxxxxxstatus.txt\nasked: by itself: no\n";
+        EXPECT(ng_report_write(&ended, said, sizeof said) == 0 && file_text("report-prev.zip", text, sizeof text) == 12);
+        /* a zip whose first entry is not report.txt, even with a good start's words: kept, with an asked-for one there */
+        static const char other[] = "PK\003\004xxxxxxxxxxxxxxxxxxxxxxxxxxstatus.txt\nasked: by itself at the end of a game "
+                                    "(Write Report is On): NG found no problem in it\n";
         FILE *o = fopen(path("report.zip"), "wb");
         if (o) {
             fwrite(other, 1, sizeof other - 1, o);
             fclose(o);
         }
-        EXPECT(ng_report_write(&by, said, sizeof said) == 0 && file_text("report-prev.zip", text, sizeof text) ==
-                                                                   (long)sizeof other - 1);
+        put_file("report-prev.zip", "the last one");
+        EXPECT(ng_report_write(&ended, said, sizeof said) == 0 && file_text("report-prev.zip", text, sizeof text) ==
+                                                                      (long)sizeof other - 1);
         /* a folder that cannot be written: -1, the bundles where they were */
         char nowhere[512];
         snprintf(nowhere, sizeof nowhere, "%s/no-such-folder", dir);
@@ -803,6 +879,21 @@ static void test_report(void)
         lost.dir = nowhere;
         EXPECT(ng_report_write(&lost, said, sizeof said) == -1 && strstr(said, "could not be written"));
         EXPECT(file_text("report.zip", prev, sizeof prev) == on && !memcmp(prev, one, (size_t)on));
+    }
+    /* Write Report turned On asks for one, once; found On when the loader starts, or On all along, asks for nothing.
+     * The setting stays as it is (nothing here writes it), and it is On by default */
+    {
+        struct ng_cfg def;
+        ng_cfg_defaults(&def);
+        int seen = -1;
+        EXPECT(def.report == 1 && !ng_report_turned_on(&seen, 1) && !ng_report_turned_on(&seen, 1));
+        EXPECT(!ng_report_turned_on(&seen, 0) && !ng_report_turned_on(&seen, 0));
+        EXPECT(ng_report_turned_on(&seen, 1) && !ng_report_turned_on(&seen, 1));
+        seen = -1;
+        EXPECT(!ng_report_turned_on(&seen, 0) && ng_report_turned_on(&seen, 1));
+        /* settings.txt not read for a moment while Write Report is Off: no report, and Off is still what was seen */
+        EXPECT(!ng_report_turned_on(&seen, 0) && !ng_report_turned_on(&seen, -1) && seen == 0 &&
+               ng_report_turned_on(&seen, 1));
     }
     unlink(path("debug.txt"));
 }
@@ -857,7 +948,8 @@ static void test_timeline(void)
     ng_timeline_take(&sh, &sn, 6 * 60000);
     EXPECT(ng_timeline_text(text, sizeof text) > 0 && count_lines(text, "  ") == 5 && strstr(text, "\n  6 min | real  10.0 "));
     /* into the report, from memory */
-    EXPECT(ng_report_write(&(struct ng_report_in){ dir, path("patches"), path("none.xml"), "", NULL }, said, sizeof said) == 0);
+    EXPECT(ng_report_write(&(struct ng_report_in){ dir, path("patches"), path("none.xml"), "", NG_REPORT_ASKED, NULL }, said,
+                           sizeof said) == 0);
     FILE *z = fopen(path("report.zip"), "rb");
     const size_t zn = z ? fread(zip, 1, sizeof zip, z) : 0;
     if (z)

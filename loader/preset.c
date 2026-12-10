@@ -28,7 +28,8 @@
  * afterwards (or a row of the game's menu changed afterwards, which writes its line) wins again. The first-run file
  * (ng_preset_print) has each line whose value is its default behind a #, so that a default changed in a later NG
  * reaches it; its version line tells such a file from 1.0.0-beta1's, which had every line active and is brought to
- * the same form once (ng_settings_migrate).
+ * the same form once (ng_settings_migrate). Version 3: the setting report changed its meaning (a request for one
+ * report then, set back to 0; Write Report On or Off now): its line in an older file goes behind a # once.
  */
 #include <fcntl.h>
 #include <stddef.h>
@@ -424,6 +425,7 @@ enum { SF_UNREAD, SF_NONE, SF_MARKED, SF_LATER, SF_MOVED, SF_CUT, SF_FAILED };
 
 static struct {
     int state, version, lines;
+    int from;       /* SF_MOVED, SF_CUT, SF_FAILED: the file's version before (0: no version line, beta1's) */
     char news[192]; /* the settings that took a new default by it: " name=value" each */
 } sf;
 
@@ -467,13 +469,13 @@ int ng_settings_migrate(const char *path)
         return 0;
     }
     const int version = file_version(text, (unsigned)n);
-    if (version) {
+    if (version >= NG_SETTINGS_VERSION) {
         sf.version = version;
         if (!moved_before) /* this run's rewrite stays in the status while the loader runs */
             sf.state = version > NG_SETTINGS_VERSION ? SF_LATER : SF_MARKED;
         return 0;
     }
-    sf.version = 0, sf.lines = 0, sf.news[0] = 0;
+    sf.version = version, sf.from = version, sf.lines = 0, sf.news[0] = 0;
     if (n == (ssize_t)sizeof text) { /* a file cut by the read is never written back */
         sf.state = SF_CUT;
         return -1;
@@ -481,23 +483,35 @@ int ng_settings_migrate(const char *path)
     struct ng_cfg g; /* each setting's last valid value in the file, as the parser takes it */
     given(&g, text, (unsigned)n);
     static const char mark[] = NG_SETTINGS_MARK_LINE;
-    unsigned o = sizeof mark - 1;
-    memcpy(out, mark, o);
+    unsigned o = 0;
+    if (!version) { /* beta1's file: the version line first, as in the first-run file */
+        memcpy(out, mark, sizeof mark - 1);
+        o = sizeof mark - 1;
+    }
     size_t w = 0;
     for (unsigned i = 0; i < (unsigned)n;) {
         unsigned e = i;
         while (e < (unsigned)n && text[e] != '\n')
             e++;
+        if (e - i >= sizeof NG_SETTINGS_MARK - 1 && !memcmp(text + i, NG_SETTINGS_MARK, sizeof NG_SETTINGS_MARK - 1)) {
+            memcpy(out + o, mark, sizeof mark - 1); /* the old version line: the new one in its place */
+            o += sizeof mark - 1;
+            i = e + 1;
+            continue;
+        }
         const char *at_name;
         const unsigned len = line_name(text + i, text + e, &at_name);
         const struct ng_switch_row *sw = len && is_row(at_name, len) < 0 ? switch_row(at_name, len) : NULL;
-        int hide = 0;
-        for (unsigned b = 0; sw && b < sizeof beta1 / sizeof beta1[0]; b++)
+        struct ng_cfg one; /* this line alone: a damaged line stays as written */
+        given(&one, sw ? text + i : NULL, e - i);
+        const int valid = sw && *(const int32_t *)((const char *)&one + sw->offset) != UNSET;
+        /* Write Report before version 3 (every file here: preset.h NG_SETTINGS_VERSION): a request for one report, set
+         * back to 0 after it (so every tester who wrote one has report=0), never the player's choice of the setting it
+         * is now (1 = written after each game) */
+        int hide = valid && sw->offset == offsetof(struct ng_cfg, report);
+        for (unsigned b = 0; !version && sw && b < sizeof beta1 / sizeof beta1[0]; b++)
             if (!strcmp(beta1[b].name, sw->name)) {
-                struct ng_cfg one; /* this line alone: a damaged line stays as written */
-                given(&one, text + i, e - i);
-                hide = *(const int32_t *)((const char *)&g + sw->offset) == beta1[b].def &&
-                       *(const int32_t *)((const char *)&one + sw->offset) != UNSET;
+                hide |= *(const int32_t *)((const char *)&g + sw->offset) == beta1[b].def && valid;
                 char item[48];
                 snprintf(item, sizeof item, " %s=%d", sw->name, (int)sw->def);
                 if (hide && sw->def != beta1[b].def && !strstr(sf.news, item) && w + strlen(item) < sizeof sf.news)
@@ -537,17 +551,29 @@ int ng_settings_file_status(char *out, size_t cap)
         n = snprintf(out, cap, "settings_file=version %d, of a later NG: read as it is\n", sf.version);
         break;
     case SF_MOVED:
-        n = snprintf(out, cap, "settings_file=version %d since this loader's start: the file had no version line (1.0.0-"
-                     "beta1's first-run file); %d line%s at beta1's default put behind a #, so %s NG's defaults now%s%s; "
-                     "the lines changed from beta1's defaults stay as written\n", NG_SETTINGS_VERSION, sf.lines,
-                     sf.lines == 1 ? "" : "s", sf.lines == 1 ? "it follows" : "they follow",
-                     sf.news[0] ? ", new since beta1:" : "", sf.news);
+        if (sf.from)
+            n = snprintf(out, cap, "settings_file=version %d since this loader's start, from version %d: %d line%s of "
+                         "report put behind a # (before version 3 Write Report was a request for one report, set back "
+                         "to Off after it), so Write Report is On now, its default\n", NG_SETTINGS_VERSION, sf.from,
+                         sf.lines, sf.lines == 1 ? "" : "s");
+        else
+            n = snprintf(out, cap, "settings_file=version %d since this loader's start: the file had no version line (1.0.0-"
+                         "beta1's first-run file); %d line%s at beta1's default put behind a #, so %s NG's defaults now%s%s; "
+                         "the lines changed from beta1's defaults stay as written\n", NG_SETTINGS_VERSION, sf.lines,
+                         sf.lines == 1 ? "" : "s", sf.lines == 1 ? "it follows" : "they follow",
+                         sf.news[0] ? ", new since beta1:" : "", sf.news);
         break;
     default:
-        n = snprintf(out, cap, "settings_file=no version line (1.0.0-beta1's first-run file), and it could NOT be brought "
-                     "to version %d: %s. Its lines stay as written, so NG's defaults changed since beta1 do not reach "
-                     "the settings it has a line for (put a # before such a line to take NG's default)\n",
-                     NG_SETTINGS_VERSION, sf.state == SF_CUT ? "the file is 8 KiB or more" : "it could not be written");
+        if (sf.from)
+            n = snprintf(out, cap, "settings_file=version %d, and it could NOT be brought to version %d: %s. Its lines "
+                         "stay as written, so a line report=0 left by Write Report before version 3 keeps Write Report "
+                         "Off\n", sf.from, NG_SETTINGS_VERSION,
+                         sf.state == SF_CUT ? "the file is 8 KiB or more" : "it could not be written");
+        else
+            n = snprintf(out, cap, "settings_file=no version line (1.0.0-beta1's first-run file), and it could NOT be "
+                         "brought to version %d: %s. Its lines stay as written, so NG's defaults changed since beta1 do "
+                         "not reach the settings it has a line for (put a # before such a line to take NG's default)\n",
+                         NG_SETTINGS_VERSION, sf.state == SF_CUT ? "the file is 8 KiB or more" : "it could not be written");
         break;
     }
     return n > 0 && (size_t)n < cap ? n : 0;

@@ -286,7 +286,7 @@ static void server_tests(void)
     get("settings.txt", file, sizeof file);
     EXPECT(!strcmp(file, "preset=0\nsharpen=40\ncolor=2\n"));
 
-    /* the files: with the code; status.txt in pieces (longer than the server's buffer); no report yet */
+    /* the files: with the code; status.txt in pieces (longer than the server's buffer); no report yet, then each one */
     EXPECT(ask(GET("/status.txt"), 4000, &body, &n) == 403);
     snprintf(req, sizeof req, "GET /status.txt?k=%s HTTP/1.1\r\n\r\n", key);
     EXPECT(ask(req, 4000, &body, &n) == 200 && n == sizeof status && !memcmp(body, status, n) && strstr(reply, "Content-Length: 10000\r\n"));
@@ -295,6 +295,11 @@ static void server_tests(void)
     put("report.zip", "PK\x05\x06zip", 7);
     EXPECT(ask(req, 4000, &body, &n) == 200 && n == 7 && !memcmp(body, "PK\x05\x06zip", 7) && strstr(reply, "filename=\"report.zip\""));
     EXPECT(ask(GET("/report.zip"), 4000, &body, &n) == 403);
+    snprintf(req, sizeof req, "GET /report-prev.zip?k=%s HTTP/1.1\r\n\r\n", key);
+    EXPECT(ask(req, 4000, &body, &n) == 404);
+    put("report-prev.zip", "PK\x05\x06old", 7);
+    EXPECT(ask(req, 4000, &body, &n) == 200 && n == 7 && !memcmp(body, "PK\x05\x06old", 7) && strstr(reply, "filename=\"report-prev.zip\""));
+    EXPECT(ask(GET("/report-prev.zip"), 4000, &body, &n) == 403);
 
     /* what the server has no answer for */
     EXPECT(ask(GET("/nosuch"), 4000, &body, &n) == 404 && ask(GET("/settings.txt"), 4000, &body, &n) == 404 &&
@@ -607,7 +612,7 @@ int main(int argc, char **argv)
     snprintf(settings, sizeof settings, "%s/settings.txt", dir);
     mkdir(dir, 0777);
     char path[240];
-    static const char *const old[] = { "web-key.txt", "web.txt", "report.zip", "settings.txt", "status.txt" };
+    static const char *const old[] = { "web-key.txt", "web.txt", "report.zip", "report-prev.zip", "settings.txt", "status.txt" };
     for (unsigned i = 0; i < sizeof old / sizeof old[0]; i++) {
         snprintf(path, sizeof path, "%s/%s", dir, old[i]);
         unlink(path);

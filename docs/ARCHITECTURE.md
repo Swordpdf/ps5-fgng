@@ -160,10 +160,13 @@ GPU:
    then, and `game_pad=` says why.
 4. **Resident loop** (`loader/main.c` tick, twice a second): settings read again (the preset applied,
    `loader/preset.c`), the pause-menu rows synced both ways, the core's blocks read, `status.txt` every 2 s, the
-   hitch ring drained into `hitches.txt`, a report written when asked (`loader/extras.c`). The stop file, a game end
-   or `enabled=0` end or pause the stage; the core gives its memory back, the loader waits for the next start.
-   At the end of a start that was refused or went wrong, and of some starts left alone, a report is written by itself
-   (`loader/main.c` run_once; which starts: `loader/life.c` ng_life_report_due); one asked for stays `report-prev.zip`.
+   hitch ring drained into `hitches.txt`, a report written when asked (Write Report turned On, the report file:
+   `loader/extras.c`). The stop file, a game end or `enabled=0` end or pause the stage; the core gives its memory
+   back, the loader waits for the next start.
+   While Write Report (`report`) is On, its default, a report is written by itself at the end of every start NG went
+   into, once NG is out of the game, and of a start that was refused or went wrong or some starts left alone
+   (`loader/main.c` run_once; which starts: `loader/life.c` ng_life_report_due). A good start's bundle never pushes a
+   problem's or an asked-for one out of `report-prev.zip` (`loader/report.c`).
    After a start where frame generation did not start, or ended while the game runs (`loader/main.c` wait_closed),
    the pause-menu rows stay in step with `settings.txt` both ways until the game closes, twice a second, and a row
    changed there applies at the next start (the settings page's own, `web` and `web_port`, at once; the rows only, `loader/gametab.c` ng_gametab_rows_tick; not in a start NG

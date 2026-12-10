@@ -6,7 +6,8 @@
 
 #include "sensors.h"
 
-#define NG_REPORT_REQUEST  "/data/ps5-fg-ng/report"   /* a file (or folder) the user makes: one report, then it is removed */
+#define NG_REPORT_REQUEST  "/data/ps5-fg-ng/report"   /* a file (or folder) the user makes: one report, then it is removed
+                                                       * (also with Write Report Off) */
 #define NG_REPORT_SAMPLES  600                        /* sensor samples kept: 10 minutes, one a second */
 #define NG_REPORT_MAX_FILE (2u << 20)                 /* one file in the bundle: a longer one gives its last 2 MiB */
 #define NG_REPORT_MAX_ALL  (16u << 20)                /* the whole bundle */
@@ -22,18 +23,32 @@ void ng_heat_begin(void);
  * nothing for it: ps5-mvfg has no guard either, only the colours of its stats */
 int ng_heat_status(char *out, size_t cap);
 
+/* what a bundle is written for (report.txt's third line, "asked: ..."). NG_REPORT_NONE: no bundle (none due, or no
+ * report.zip there) */
+enum { NG_REPORT_NONE, NG_REPORT_ASKED, NG_REPORT_PROBLEM, NG_REPORT_ENDED };
+
 struct ng_report_in {
     const char *dir;       /* NG's folder: the files are taken from here and the bundle is written here */
     const char *xml_dir;   /* the players' XML patch files: names and sizes only */
     const char *psp_file;  /* the PS Patch System's file: its size only */
     const char *head;      /* lines the caller knows (console, game profile, preset, hitches), each ending in \n */
-    const char *auto_why;  /* NULL: asked for (Write Report, the report file). Else written by itself at a start that
-                            * was refused or went wrong, and why (report.txt says so) */
+    int kind;              /* NG_REPORT_ASKED: Write Report turned On, or the report file. Written by itself (Write
+                            * Report On): NG_REPORT_PROBLEM at a start that was refused or went wrong, `why` says how;
+                            * NG_REPORT_ENDED at the end of a start NG went into that went well */
+    const char *why;
 };
 
-/* report.zip in in->dir (the one before becomes report-prev.zip; a bundle written by itself replaces only one written
- * by itself, so one asked for stays as report-prev.zip): report.txt, sensors.txt and NG's own files.
- * Returns 0, or -1 with the last bundle left as it was. `said`: one line for status.txt about the result */
+/* report.zip in in->dir: report.txt, sensors.txt and NG's own files. The one before becomes report-prev.zip, except
+ * that a bundle of a start that went well (NG_REPORT_ENDED) never pushes a bundle of a problem, or one asked for, out
+ * of report-prev.zip: with such a one there it replaces a report.zip of a start that went well in place. So the last
+ * report of a start that went wrong stays through any number of good starts after it, and with none there the two last
+ * games are kept. Returns 0, or -1 with the last bundle left as it was. `said`: one line for status.txt about the
+ * result */
 int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap);
+
+/* Write Report turned On (the setting report 0, now 1): 1 = a report now, asked for. `seen` keeps the value of the
+ * last call: -1 before the first, so a setting found On when the loader starts asks for nothing. `now` -1: the settings
+ * could not be read, `seen` stays (the defaults in their place would turn a Write Report Off On) */
+int ng_report_turned_on(int *seen, int now);
 
 #endif

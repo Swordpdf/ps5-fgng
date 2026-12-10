@@ -80,15 +80,16 @@ void ng_extras_launched(void)
         ng_live_start(&c, NG_SETTINGS_PATH);
 }
 
-/* the settings file as it is now, the preset applied: for the report and for report=1 while no game runs */
+/* the settings file as it is now, the preset applied (the defaults when there is none): for the report and for Write
+ * Report while no game runs */
 static int settings_now(struct ng_cfg *cfg)
 {
     return ng_settings_load(NG_SETTINGS_PATH, cfg, ng_extras_model()) < 0 ? -1 : 0;
 }
 
-static struct ng_once report_once; /* report=1: one request, one report (loader/preset.c ng_settings_once) */
+static int report_seen = -1; /* the setting report at the last tick (report.h ng_report_turned_on) */
 
-static int report(const struct ng_cfg *cfg, const char *auto_why)
+int ng_extras_report(const struct ng_cfg *cfg, int kind, const char *why)
 {
     static char head[4096];
     const int model = ng_extras_model();
@@ -113,13 +114,8 @@ static int report(const struct ng_cfg *cfg, const char *auto_why)
     n += snprintf(head + n, sizeof head - (size_t)n, "\n");
     if (n > 0 && (size_t)n < sizeof head)
         n += ng_extras_status(head + n, sizeof head - (size_t)n);
-    const struct ng_report_in in = { NG_DIR, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, head, auto_why };
+    const struct ng_report_in in = { NG_DIR, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, head, kind, why };
     return ng_report_write(&in, report_said, sizeof report_said);
-}
-
-int ng_extras_report_auto(const struct ng_cfg *cfg, const char *why)
-{
-    return report(cfg, why && why[0] ? why : "a start that was refused or went wrong");
 }
 
 const char *ng_extras_report_said(void)
@@ -127,7 +123,7 @@ const char *ng_extras_report_said(void)
     return report_said;
 }
 
-void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s, struct ng_cfg *cfg)
+void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s, const struct ng_cfg *cfg)
 {
     ng_preset_output_hdr(r && r->shared.hdr_on); /* the presets follow the output (loader/preset.c) */
     if (!r)
@@ -151,25 +147,16 @@ void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s
         ng_report_sample(s, now);
         sampled_at = now;
     }
-    /* a report: the file /data/ps5-fg-ng/report (removed), or the setting report=1 (set back to 0) */
+    /* a report asked for: the file /data/ps5-fg-ng/report (removed), or Write Report turned On (the setting stays) */
     struct ng_cfg idle;
-    if (!cfg && settings_now(&idle) == 0)
+    int read = 1;
+    if (!cfg) {
+        read = settings_now(&idle) == 0; /* not read: the defaults, for the report file's bundle */
         cfg = &idle;
+    }
     const int by_file = unlink(NG_REPORT_REQUEST) == 0 || rmdir(NG_REPORT_REQUEST) == 0;
-    int by_setting = cfg && NG_SW(cfg, report);
-    if (by_setting) {
-        cfg->report = 0;
-        by_setting = ng_settings_once(NG_SETTINGS_PATH, "report", 0, &report_once);
-    }
-    if (!by_file && !by_setting)
-        return;
-    if (cfg)
-        report(cfg, NULL);
-    else {
-        struct ng_cfg def;
-        ng_cfg_defaults(&def);
-        report(&def, NULL);
-    }
+    if (ng_report_turned_on(&report_seen, read ? NG_SW(cfg, report) : -1) || by_file)
+        ng_extras_report(cfg, NG_REPORT_ASKED, NULL);
 }
 
 /* a part's length kept inside cap: a part cut short by snprintf returns more than it wrote */
@@ -192,9 +179,5 @@ int ng_extras_status(char *out, size_t cap)
     n = add(n, ng_live_status(out + n, cap - (size_t)n), cap);
     if (report_said[0] && (size_t)n + strlen(report_said) < cap)
         n += snprintf(out + n, cap - (size_t)n, "%s", report_said);
-    static const char stuck_text[] = "report_setting=report=1 could NOT be set back to 0 in settings.txt (8 KiB or more, or not "
-                                "writable): set it to 0 yourself; until settings.txt changes no further report is written for it\n";
-    if (report_once.stuck && (size_t)n + sizeof stuck_text < cap)
-        n += snprintf(out + n, cap - (size_t)n, "%s", stuck_text);
     return n;
 }

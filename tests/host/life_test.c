@@ -480,24 +480,34 @@ static void test_starts(void)
            !ng_life_refused(NG_INJ_OK, NG_INJ_NO_GAME, 0));
     EXPECT(ng_life_refused(NG_INJ_OK, NG_INJ_CORE, 0) && ng_life_refused(NG_INJ_OK, NG_INJ_NO_ROOM, 0) &&
            ng_life_refused(NG_INJ_OK, NG_INJ_BUSY, 0) && !ng_life_refused(NG_INJ_OK, NG_INJ_CORE, 1));
-    /* due: refused, went wrong, left alone for ps5-mvfg at the first such start of the loader's life only (not at
-     * every start while it runs), or for the skip marker at the loader's first start only (a later one follows a start
-     * that wrote its report already); not for auto_launch = 0, nor a start that works. The last two: the loader's game
-     * starts before this one, and those ps5-mvfg took */
-    EXPECT(!ng_life_report_due(NG_INJ_OK, NG_INJ_OK, 0, 0, NG_LIFE_GO, 0, 0, 0) && ng_life_report_due(NG_INJ_OK, NG_INJ_OK, 0, 0, NG_LIFE_GO, 1, 1, 0));
-    EXPECT(ng_life_report_due(NG_INJ_BUSY, NG_INJ_NO_GAME, 0, 0, NG_LIFE_GO, 0, 1, 0) &&
-           ng_life_report_due(NG_INJ_OK, NG_INJ_CORE, 0, 0, NG_LIFE_GO, 0, 1, 1) && !ng_life_report_due(NG_INJ_OK, NG_INJ_CORE, 0, 1, NG_LIFE_GO, 0, 1, 0));
-    EXPECT(!ng_life_report_due(NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_SETTING, 0, 0, 0) &&
-           ng_life_report_due(NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_MVFG, 0, 0, 0) &&
-           ng_life_report_due(NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_MVFG, 0, 3, 0) &&
-           !ng_life_report_due(NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_MVFG, 0, 3, 1) &&
-           ng_life_report_due(NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_SKIP, 0, 0, 0) &&
-           !ng_life_report_due(NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_SKIP, 0, 1, 0));
-    EXPECT(!ng_life_report_due(NG_INJ_NO_GAME, NG_INJ_NO_GAME, 0, 0, NG_LIFE_GO, 0, 0, 0) &&
-           !ng_life_report_due(NG_INJ_OK, NG_INJ_GAME_GONE, 0, 0, NG_LIFE_GO, 0, 0, 0));
+    /* due, Write Report On (the first argument): a problem's at a start refused, gone wrong, left alone for ps5-mvfg
+     * at the first such start of the loader's life only (not at every start while it runs), or for the skip marker at
+     * the loader's first start only (a later one follows a start that wrote its report already); a good start's at the
+     * end of every other start NG's launch went into; none for auto_launch = 0 or a start with no game. The last two
+     * arguments: the loader's game starts before this one, and those ps5-mvfg took */
+    EXPECT(ng_life_report_due(1, NG_INJ_OK, NG_INJ_OK, 0, 0, NG_LIFE_GO, 0, 0, 0) == NG_REPORT_ENDED &&
+           ng_life_report_due(1, NG_INJ_OK, NG_INJ_OK, 0, 0, NG_LIFE_GO, 1, 1, 0) == NG_REPORT_PROBLEM);
+    EXPECT(ng_life_report_due(1, NG_INJ_BUSY, NG_INJ_NO_GAME, 0, 0, NG_LIFE_GO, 0, 1, 0) == NG_REPORT_PROBLEM &&
+           ng_life_report_due(1, NG_INJ_OK, NG_INJ_CORE, 0, 0, NG_LIFE_GO, 0, 1, 1) == NG_REPORT_PROBLEM &&
+           ng_life_report_due(1, NG_INJ_OK, NG_INJ_CORE, 0, 1, NG_LIFE_GO, 0, 1, 0) == NG_REPORT_ENDED);
+    EXPECT(ng_life_report_due(1, NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_SETTING, 0, 0, 0) == NG_REPORT_NONE &&
+           ng_life_report_due(1, NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_MVFG, 0, 0, 0) == NG_REPORT_PROBLEM &&
+           ng_life_report_due(1, NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_MVFG, 0, 3, 0) == NG_REPORT_PROBLEM &&
+           ng_life_report_due(1, NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_MVFG, 0, 3, 1) == NG_REPORT_NONE &&
+           ng_life_report_due(1, NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_SKIP, 0, 0, 0) == NG_REPORT_PROBLEM &&
+           ng_life_report_due(1, NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_SKIP, 0, 1, 0) == NG_REPORT_NONE);
+    /* the game closed while the core ran (the usual end of a good game), and a game that closed before NG's launch */
+    EXPECT(ng_life_report_due(1, NG_INJ_NO_GAME, NG_INJ_NO_GAME, 0, 0, NG_LIFE_GO, 0, 0, 0) == NG_REPORT_NONE &&
+           ng_life_report_due(1, NG_INJ_GAME_GONE, NG_INJ_NO_GAME, 0, 0, NG_LIFE_GO, 0, 0, 0) == NG_REPORT_NONE &&
+           ng_life_report_due(1, NG_INJ_OK, NG_INJ_GAME_GONE, 0, 0, NG_LIFE_GO, 0, 0, 0) == NG_REPORT_ENDED);
     /* a game already running when the loader came: none (NG wrote nothing); came too late after the hook: one */
-    EXPECT(!ng_life_report_due(NG_INJ_TOO_LATE, NG_INJ_NO_GAME, 0, 0, NG_LIFE_GO, 0, 0, 0) &&
-           ng_life_report_due(NG_INJ_TOO_LATE, NG_INJ_NO_GAME, 1, 0, NG_LIFE_GO, 0, 1, 0));
+    EXPECT(ng_life_report_due(1, NG_INJ_TOO_LATE, NG_INJ_NO_GAME, 0, 0, NG_LIFE_GO, 0, 0, 0) == NG_REPORT_NONE &&
+           ng_life_report_due(1, NG_INJ_TOO_LATE, NG_INJ_NO_GAME, 1, 0, NG_LIFE_GO, 0, 1, 0) == NG_REPORT_PROBLEM);
+    /* Write Report Off: none at all, a problem's neither */
+    EXPECT(ng_life_report_due(0, NG_INJ_OK, NG_INJ_GAME_GONE, 0, 0, NG_LIFE_GO, 0, 0, 0) == NG_REPORT_NONE &&
+           ng_life_report_due(0, NG_INJ_OK, NG_INJ_OK, 0, 0, NG_LIFE_GO, 1, 1, 0) == NG_REPORT_NONE &&
+           ng_life_report_due(0, NG_INJ_BUSY, NG_INJ_NO_GAME, 0, 0, NG_LIFE_GO, 0, 1, 0) == NG_REPORT_NONE &&
+           ng_life_report_due(0, NG_INJ_LEFT, NG_INJ_NO_GAME, 0, 0, NG_LIFE_LEFT_SKIP, 0, 0, 0) == NG_REPORT_NONE);
     /* the tab follows settings.txt after a start without NG's core: only when it was added, never in a start left alone */
     EXPECT(ng_life_tab_follows(NG_INJ_OK, 1) && ng_life_tab_follows(NG_INJ_TOO_LATE, 1) &&
            !ng_life_tab_follows(NG_INJ_OK, 0) && !ng_life_tab_follows(NG_INJ_LEFT, 1) && !ng_life_tab_follows(NG_INJ_LEFT, 0));

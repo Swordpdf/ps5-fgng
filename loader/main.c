@@ -890,13 +890,13 @@ static int game_still_ours(void)
 }
 
 /* a start that ended without NG (loader/life.c ng_life_refused): one notification with the reason (the starts left
- * alone said theirs already). `report`: report.zip was written by itself for this start, said in the same note (a
- * second one could be held back: loader/life.c ng_note). Returns 1 when it spoke */
+ * alone said theirs already). `report`: report.zip was written by itself for this start's problem, said in the same
+ * note (a second one could be held back: loader/life.c ng_note). Returns 1 when it spoke */
 static int say_why(int launch, int code, int report)
 {
     if (!ng_life_refused(launch, code, stop_asked))
         return 0;
-    const char *const rep = report ? " report.zip is in /data/ps5-fg-ng." : "";
+    const char *const rep = report ? " report.zip is in /data/ps5-fg-ng (after another game: report-prev.zip)." : "";
     if (launch == NG_INJ_TOO_LATE && !lr.hooked)
         ng_note(NG_NOTE_ALWAYS, "the game was already running, so NG left it as it is. Close the game: NG goes in at its "
                                 "next start."); /* no report for it (loader/life.c ng_life_report_due) */
@@ -928,11 +928,13 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     boot.console = NG_CONSOLE_UNKNOWN;
     ng_extras_new_start(); /* the console as known until this start's launch stop (decided()) */
 
-    /* 1.0.0-beta1's first-run file had every line active: its lines at beta1's defaults go behind a # once, so NG's
-     * defaults since then reach them (loader/preset.c; status.txt settings_file=) */
+    /* a settings file of an older version, brought to this one once (loader/preset.c; status.txt settings_file=):
+     * 1.0.0-beta1's first-run file had every line active: its lines at beta1's defaults go behind a #, so NG's
+     * defaults since then reach them; before version 3 the line report was a request for one report, now Write Report
+     * On or Off: it goes behind a #, so Write Report takes its default, On */
     const int migrated = ng_settings_migrate(NG_SETTINGS);
     if (migrated)
-        ng_bb("settings.txt without a version line: %d lines at beta1's defaults put behind a # (-1 = not written)", migrated);
+        ng_bb("settings.txt of an older version: %d lines put behind a # (-1 = not written)", migrated);
     skipped = load_settings(&boot.cfg);
     NG_LOG(1, &boot.cfg, "loader start, firmware %x, settings: %d lines skipped", boot.firmware, skipped);
     ng_life_quiet(!NG_SW(&boot.cfg, intro));
@@ -1156,35 +1158,44 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
                 : p->probe_runs == 100 && p->probe_pass == 100 ? "probe-pass" : "probe-fail";
     end_code = launch_code == NG_INJ_LEFT ? NG_INJ_LEFT : code;
     write_status(end_state, end_code);
-    /* a start that was refused or went wrong: report.zip by itself (loader/life.c ng_life_report_due), after the
-     * status above so the bundle holds it; the menu's Write Report may not be there in such a start (ps5-mvfg writes
-     * his once when his payload starts, before any game). One report a start; one the player asked for is kept as
-     * report-prev.zip (loader/report.c). Said in say_why's note, else in one of its own. A player who closes the game
-     * in the waits or before NG_HEALTHY_FLIPS shown frames is a start that went wrong too (the skip marker's rule):
-     * that one gets a report and the note as well */
+    /* Write Report On (its default; as settings.txt has it now, so a change on the web page while the loader waited
+     * counts): report.zip by itself at the end of every start NG went into, and of one that was refused or went wrong
+     * (loader/life.c ng_life_report_due), so the tester has the bundle of the game with the problem without having
+     * asked first; in a refused start the menu's Write Report may not be there (ps5-mvfg writes his once when his
+     * payload starts, before any game). After the status above so the bundle holds it, and once NG is out of the game
+     * (the game closed, or the stop file): nothing of it runs while NG is in a game. One report a start; which one
+     * stays as report-prev.zip: loader/report.c. A problem's is said in say_why's note, else in one of its own; a
+     * start that went well gets no note. A player who closes the game in the waits or before NG_HEALTHY_FLIPS shown
+     * frames is a start that went wrong too (the skip marker's rule): that one gets a report and the note as well. The
+     * black box has the write's time: it comes before wait_left, where a quick restart is waited for */
     static unsigned starts, mvfg_starts; /* this loader's game starts before this one, and those ps5-mvfg took */
+    struct ng_cfg now;
+    const int on = load_settings(&now) >= 0 ? NG_SW(&now, report) : NG_SW(&boot.cfg, report);
+    const int due = ng_life_report_due(on, launch_code, code, lr.hooked, stop_asked, left_go, bad, starts, mvfg_starts);
     int rep = -1;
-    if (ng_life_report_due(launch_code, code, lr.hooked, stop_asked, left_go, bad, starts, mvfg_starts)) {
-        rep = ng_extras_report_auto(&boot.cfg, bad ? why : r.why);
+    if (due != NG_REPORT_NONE) {
+        const long long t0_ms = now_ms();
+        rep = ng_extras_report(&boot.cfg, due, bad ? why : r.why);
         const char *said = ng_extras_report_said();
-        ng_bb("report by itself: %.*s", (int)strcspn(said, "\n"), said);
+        ng_bb("report by itself in %lld ms: %.*s", now_ms() - t0_ms, (int)strcspn(said, "\n"), said);
     }
     if (launch_code != NG_INJ_NO_GAME)
         starts++;
     mvfg_starts += launch_code == NG_INJ_LEFT && left_go == NG_LIFE_LEFT_MVFG;
-    int spoke = say_why(launch_code, code, rep == 0);
-    if (!spoke && rep == 0) {
-        ng_note(NG_NOTE_ALWAYS, "report.zip was written for this start: /data/ps5-fg-ng/report.zip. If something went "
-                                "wrong, send it with your problem report.");
+    const int problem_rep = rep == 0 && due == NG_REPORT_PROBLEM;
+    int spoke = say_why(launch_code, code, problem_rep);
+    if (!spoke && problem_rep) {
+        ng_note(NG_NOTE_ALWAYS, "report.zip was written for this start: /data/ps5-fg-ng/report.zip (after another game: "
+                                "report-prev.zip). If something went wrong, send it with your problem report.");
         spoke = 1;
     }
-    if (spoke)
+    if (spoke || rep == 0)
         write_status(end_state, end_code); /* the same status, with its report= and notifications= lines */
     return code;
 }
 
 /* After a start, whatever came of it: the next start comes once this game has closed (a game NG left alone, refused
- * or ended in). The stop file still ends the loader, a report is still written when asked.
+ * or ended in). The stop file still ends the loader, a report is still written when asked (Write Report turned On).
  * FGNG's tab may stay in a game whose core did not start or ended (a probe that failed, came too late after the hook,
  * or a core that stopped while the game runs): while loader/life.c ng_life_tab_follows says so and the game is the
  * start's own process, its rows are kept in step with settings.txt both ways until the game closes, twice a second as
@@ -1206,7 +1217,7 @@ static void wait_closed(int launch)
                 cfg = fresh;
             took = ng_gametab_rows_tick(&cfg); /* a row changed in the menu: in settings.txt now */
         }
-        ng_extras_tick(NULL, NULL, NULL); /* after the rows: a Write Report row taken now is written now */
+        ng_extras_tick(NULL, NULL, NULL); /* after the rows: Write Report turned On now is written now */
         if (took) {
             web_follow(&cfg); /* the page's own settings (web, web_port) at once, as in tick() */
             ng_bb("a row of FGNG's tab changed while NG is not in the game: in settings.txt for the next start");

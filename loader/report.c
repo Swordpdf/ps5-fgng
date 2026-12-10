@@ -1,12 +1,13 @@
 /* report.c - the report bundle (what a tester sends back), the sensor history and the heat warning.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * On request (the file /data/ps5-fg-ng/report, or the setting report=1: loader/extras.c) the loader writes
- * /data/ps5-fg-ng/report.zip; the one before is kept as report-prev.zip. Also by itself at the end of a start that was
- * refused or went wrong (loader/main.c, loader/life.c ng_life_report_due), where the menu's Write Report may not be
- * there: such a bundle says so in report.txt's third line ("asked: by itself"), and it replaces only a report.zip that
- * was written by itself too, so a report the player asked for stays as report-prev.zip through any number of failed
- * starts (by_itself below). ps5-mvfg's report.zip (one/report.inc, by
+ * The loader writes /data/ps5-fg-ng/report.zip by itself while the setting report (the menu's Write Report) is On, its
+ * default: at the end of every start NG went into, and of a start that was refused or went wrong (loader/main.c,
+ * loader/life.c ng_life_report_due), so a tester has the bundle of the game with the problem without having asked for
+ * it first. Asked for: Write Report turned On (loader/extras.c), or the file /data/ps5-fg-ng/report (also while Write
+ * Report is Off). report.txt's third line says which ("asked: ..."); the one before is kept as report-prev.zip, except
+ * that a bundle of a start that went well does not push a problem's or an asked-for bundle out of it (kind_of below;
+ * report.h ng_report_write). ps5-mvfg's report.zip (one/report.inc, by
  * Sword) is the model: report.txt first (the date, the versions, the console, the settings, the players' XML patch
  * files by name and size, what is in the bundle and what was left out), then the logs and settings.txt. NG's
  * bundle takes NG's own files only, by name, never a whole folder:
@@ -378,21 +379,38 @@ static int sensors_text(char *out, size_t cap, long long now)
     return n > 0 && (size_t)n < cap ? n : -1;
 }
 
-/* 1 = the bundle at `zip` was written by itself (its first entry report.txt, stored: its text from byte 40, the line
- * "asked: by itself" within its first lines). No file, another first entry, or an older bundle without the line: 0,
- * a bundle the player asked for (it is kept) */
-static int by_itself(const char *zip)
+/* report.txt's third line for each kind (ng_report_write); the first two are a fixed text and the date, so the line is
+ * inside the first 512 bytes of the bundle */
+#define ASKED_LINE   "asked: Write Report or the report file\n"
+#define PROBLEM_LINE "asked: by itself: "
+#define ENDED_LINE   "asked: by itself at the end of a game (Write Report is On): NG found no problem in it\n"
+
+/* what the bundle at `zip` was written for (its first entry report.txt, stored: its text from byte 40, the line
+ * "asked: ..." within its first lines): NG_REPORT_NONE when there is no file. Another first entry, or an older bundle
+ * without the line: NG_REPORT_ASKED, a bundle the player made (it is kept) */
+static int kind_of(const char *zip)
 {
-    char b[257];
+    char b[513];
     const int fd = open(zip, O_RDONLY);
     if (fd < 0)
-        return 0;
-    const ssize_t n = read(fd, b, 256);
+        return NG_REPORT_NONE;
+    const ssize_t n = read(fd, b, 512);
     close(fd);
     if (n <= 40 || memcmp(b + 30, "report.txt", 10) != 0)
-        return 0;
+        return NG_REPORT_ASKED;
     b[n] = 0;
-    return strstr(b + 40, "\nasked: by itself") != NULL;
+    return strstr(b + 40, "\n" ENDED_LINE)     ? NG_REPORT_ENDED
+           : strstr(b + 40, "\n" PROBLEM_LINE) ? NG_REPORT_PROBLEM
+                                               : NG_REPORT_ASKED;
+}
+
+int ng_report_turned_on(int *seen, int now)
+{
+    if (now < 0)
+        return 0; /* not read: the value seen before stays */
+    const int on = *seen == 0 && now == 1;
+    *seen = now;
+    return on;
 }
 
 int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
@@ -410,6 +428,7 @@ int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
     snprintf(prev, sizeof prev, "%s/report-prev.zip", in->dir);
     snprintf(tmp, sizeof tmp, "%s/report.zip.tmp", in->dir);
     const time_t now = time(NULL);
+    const char *const why = in->why && in->why[0] ? in->why : "a start that was refused or went wrong"; /* a problem's */
     uint64_t total = 0;
     for (int i = 0; i < FILES; i++) {
         snprintf(path, sizeof path, "%s/%s", in->dir, files[i]);
@@ -427,11 +446,12 @@ int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
 
     txt_n = 0, txt[0] = 0;
     stamp(now, when, sizeof when);
-    add("ps5-fg-ng report: send this one file, report.zip, with a problem report\nwritten: %s UTC (the console's clock)\n", when);
-    if (in->auto_why)
-        add("asked: by itself: %.100s\n", in->auto_why);
+    add("ps5-fg-ng report: send this one file with a problem report (report.zip; report-prev.zip when the problem was a "
+        "game before)\nwritten: %s UTC (the console's clock)\n", when);
+    if (in->kind == NG_REPORT_PROBLEM)
+        add(PROBLEM_LINE "%.100s\n", why);
     else
-        add("asked: Write Report or the report file\n");
+        add("%s", in->kind == NG_REPORT_ENDED ? ENDED_LINE : ASKED_LINE);
     if (data[0])
         status_head(data[0], len[0]);
     if (data[STATUS_PREV]) { /* the game before (loader/life.c keeps it): often the one the problem was in */
@@ -486,9 +506,12 @@ int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
         snprintf(said, said_cap, "report=could not be written: the last report.zip stays as it was\n");
         return -1;
     }
-    /* the last one is kept once; none yet: nothing to keep. A bundle written by itself replaces one written by itself
-     * in place: one the player asked for stays as report-prev.zip */
-    if (!in->auto_why || !by_itself(zip))
+    /* the last one is kept once; none yet: nothing to keep. A good start's bundle replaces a good start's report.zip in
+     * place while report-prev.zip holds a problem's or an asked-for one, so that one stays */
+    const int kept = kind_of(prev);
+    const int in_place = in->kind == NG_REPORT_ENDED && kind_of(zip) == NG_REPORT_ENDED && kept != NG_REPORT_NONE &&
+                         kept != NG_REPORT_ENDED;
+    if (!in_place)
         rename(zip, prev);
     if (rename(tmp, zip) != 0) {
         unlink(tmp);
@@ -496,9 +519,12 @@ int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
         return -1;
     }
     stamp(now, when, sizeof when);
-    if (in->auto_why)
+    if (in->kind == NG_REPORT_PROBLEM)
         snprintf(said, said_cap, "report=report.zip written by itself %s UTC (%.60s): %u files, %u KiB\n", when,
-                 in->auto_why, zn, zoff >> 10);
+                 why, zn, zoff >> 10);
+    else if (in->kind == NG_REPORT_ENDED)
+        snprintf(said, said_cap, "report=report.zip written by itself %s UTC at the end of a game NG found no problem "
+                 "in: %u files, %u KiB\n", when, zn, zoff >> 10);
     else
         snprintf(said, said_cap, "report=report.zip written %s UTC: %u files, %u KiB\n", when, zn, zoff >> 10);
     return 0;
