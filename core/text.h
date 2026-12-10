@@ -23,6 +23,15 @@
 #define TEXT_LOGO_PAD   4u      /* field texels left of and above the letters */
 #define TEXT_LOGO_INK   64u     /* the letters' height in field texels */
 #define TEXT_FONT_BYTES (TEXT_GLYPH_BYTES + TEXT_LOGO_W * TEXT_LOGO_H) /* the whole file, binding 3 */
+/* the intro's sunset look (intro_style 1): tools/gen_sunset.py's picture, binding 5 of the 8-bit pass. A head of 4
+ * words (TEXT_PICTURE_MAGIC, width | height << 16, the colours in use, 0), 256 colours RGBA8 multiplied by their
+ * alpha, then an index a texel, a byte each. Index 0 and 1 draw nothing; 0 also means nothing drawn within 3 texels:
+ * the intro measures the game's black screen there only. A picture texel is half a layout texel at 4K (1:1 on a 1080p
+ * frame); its letters stand as high as the outline's in the intro (TEXT_LOGO_INK of TEXT_LOGO_H) */
+#define TEXT_PICTURE_MAGIC 0x3150474Eu /* "NGP1" */
+#define TEXT_PICTURE_W     564u
+#define TEXT_PICTURE_H     180u
+#define TEXT_PICTURE_BYTES (16u + 1024u + TEXT_PICTURE_W * TEXT_PICTURE_H)
 #define TEXT_MIN_W      1920u   /* frames narrower get no text */
 
 /* the probes for the game's VI (core/textinfo.c ti_mark, shaders/text/text.comp mark_probe): each reads one texel, a
@@ -62,12 +71,15 @@ struct text_head {
     uint32_t mark_pal;        /* palette index of its outline | probes << 8 | probes that give the cover's colour << 16
                                * | TEXT_MARK_ALONE */
     uint32_t probe[TEXT_PROBES]; /* frame texels: x | y << 13 | kind << 26 | reach << 28 (TEXT_PROBE_*) */
-    uint32_t unused2[33 - 5 - TEXT_PROBES];
+    /* the intro's logo as the sunset picture (intro_style 1), in place of logo_a .. logo_pal: layout texels, x1 y1
+     * outside; pic_z 0 = none. pic_pal: the palette index whose alpha fades it */
+    uint32_t pic_a, pic_z, pic_pal;
+    uint32_t unused2[33 - 5 - TEXT_PROBES - 3];
 };
 _Static_assert(sizeof(struct text_head) == 1024, "the cells start at word 256 (shaders/text/text.comp)");
 _Static_assert(__builtin_offsetof(struct text_head, logo_a) == 220 * 4 && __builtin_offsetof(struct text_head, mark_a) == 223 * 4 &&
-                   __builtin_offsetof(struct text_head, probe) == 228 * 4,
-               "the words shaders/text/text.comp reads: LOGO_AT, MARK_AT, PROBES_AT");
+                   __builtin_offsetof(struct text_head, probe) == 228 * 4 && __builtin_offsetof(struct text_head, pic_a) == 242 * 4,
+               "the words shaders/text/text.comp reads: LOGO_AT, MARK_AT, PROBES_AT, PICTURE_AT");
 struct text_grid {
     struct text_head head;
     uint16_t cells[TEXT_COLS * TEXT_ROWS]; /* code | shadow 0x80 | palette << 8 */
@@ -99,6 +111,9 @@ void tg_box(struct text_draft *d, int32_t x0, int32_t y0, int32_t x1, int32_t y1
 /* the intro's logo (the font file's field, as an outline) over the box x0 y0 to x1 y1 in layout texels, its colour a
  * palette index */
 void tg_logo(struct text_draft *d, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t colour);
+/* the intro's logo as the sunset picture (binding 5) over the box x0 y0 to x1 y1, faded by the alpha of palette index
+ * `colour` */
+void tg_picture(struct text_draft *d, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t colour);
 /* the mark in place of the game's VI: the cover's box and the field's box (layout texels, x0 y0 x1 y1), its colour (a
  * palette index), the probes (count of them, the first `cover` of TEXT_PROBE_COVER kind counted as such by the caller) */
 void tg_mark(struct text_draft *d, const uint32_t box[4], const uint32_t field[4], uint32_t colour, const uint32_t *probe,
@@ -154,6 +169,7 @@ struct text_view {
     uint32_t banner, banner_alpha; /* enum ng_text_banner, 0..255 */
     uint32_t intro;           /* 1 = the intro's logo is laid out (its alpha may be 0: the picture under it is measured) */
     uint32_t intro_alpha;     /* 0..255 */
+    uint32_t intro_style;     /* 1 = the logo as the sunset picture (intro_style; 8-bit frames, the picture loaded) */
     uint32_t running;         /* 1 = the stage shows added frames, 0 = it is paused */
     uint32_t patches_on, patches_refused, xml_on, xml_refused;
     uint32_t refusal;         /* the first refusal now (enum ng_text_banner), for the intro's last line; 0 = none */

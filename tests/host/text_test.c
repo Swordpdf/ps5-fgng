@@ -1,6 +1,7 @@
 /* text_test.c - the text layer's parts that need nothing of the game, on the PC: the grid and its upload choice
  * (core/textgrid.c), the lines of the rates and the stats, the graph, the banner's and the intro's clocks
- * (core/textinfo.c).
+ * (core/textinfo.c), the intro's sunset look: its place, and the picture (argv[1], tools/gen_sunset.py's) read as
+ * shaders/text/text.comp reads it.
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include <stdio.h>
@@ -504,12 +505,185 @@ static void mark_tests(void)
     EXPECT(ti_compose(&d, &v) == 1 && (h->mark_pal & TEXT_MARK_ALONE) && !row_has(2, "PS5 FGNG"));
 }
 
-int main(void)
+
+/* the intro's sunset look (intro_style 1): its box in place of the outline's, and the picture as the pass reads it */
+static uint8_t pic[TEXT_PICTURE_BYTES];
+
+static uint32_t pic_word(uint32_t i)
+{
+    return (uint32_t)pic[i * 4] | (uint32_t)pic[i * 4 + 1] << 8 | (uint32_t)pic[i * 4 + 2] << 16 | (uint32_t)pic[i * 4 + 3] << 24;
+}
+
+static uint32_t pic_index(int32_t x, int32_t y)
+{
+    return pic[16 + 1024 + (uint32_t)y * TEXT_PICTURE_W + (uint32_t)x];
+}
+
+/* shaders/text/text.comp picture(): the colour (multiplied by alpha, 0..1) and alpha at q, in the picture's texels */
+static void pic_sample(float qx, float qy, float out[4], int *clear)
+{
+    const int32_t n[2] = { TEXT_PICTURE_W, TEXT_PICTURE_H };
+    int32_t nx = (int32_t)qx, ny = (int32_t)qy;
+    nx = nx < 0 ? 0 : nx >= n[0] ? n[0] - 1 : nx, ny = ny < 0 ? 0 : ny >= n[1] ? n[1] - 1 : ny;
+    *clear = pic_index(nx, ny) == 0;
+    qx -= 0.5f, qy -= 0.5f;
+    qx = qx < 0 ? 0 : qx > n[0] - 1 ? (float)(n[0] - 1) : qx, qy = qy < 0 ? 0 : qy > n[1] - 1 ? (float)(n[1] - 1) : qy;
+    const int32_t ix = (int32_t)qx, iy = (int32_t)qy, jx = ix + 1 < n[0] ? ix + 1 : n[0] - 1, jy = iy + 1 < n[1] ? iy + 1 : n[1] - 1;
+    const float fx = qx - (float)ix, fy = qy - (float)iy;
+    const uint32_t c[4] = { pic_word(4 + pic_index(ix, iy)), pic_word(4 + pic_index(jx, iy)), pic_word(4 + pic_index(ix, jy)),
+                            pic_word(4 + pic_index(jx, jy)) };
+    for (int k = 0; k < 4; k++) {
+        const float a = (float)(c[0] >> (8 * k) & 255u), b = (float)(c[1] >> (8 * k) & 255u);
+        const float e = (float)(c[2] >> (8 * k) & 255u), f = (float)(c[3] >> (8 * k) & 255u);
+        out[k] = ((a + (b - a) * fx) + ((e + (f - e) * fx) - (a + (b - a) * fx)) * fy) / 255.0f;
+    }
+}
+
+/* the pass over the picture's box in a frame of shown_w x shown_h: its samples of the frame (one texel in 8 x 8 where
+ * the picture's nearest texel is clear), those of them under something the picture draws (must be none), the texels
+ * it draws more than half */
+static void pic_pass(uint32_t shown_w, uint32_t shown_h, uint32_t *samples, uint32_t *under, uint32_t *drawn, uint32_t *texels)
+{
+    const struct text_head *h = &d.grid.head;
+    const uint32_t s = h->shift;
+    const int32_t ax = (int32_t)(h->pic_a & 0xffff), ay = (int32_t)(h->pic_a >> 16);
+    const int32_t zx = (int32_t)(h->pic_z & 0xffff), zy = (int32_t)(h->pic_z >> 16);
+    *samples = *under = *drawn = *texels = 0;
+    for (uint32_t y = 0; y < shown_h; y++)
+        for (uint32_t x = 0; x < shown_w; x++) {
+            const int32_t lx = (int32_t)(x << s), ly = (int32_t)(y << s);
+            if (lx < ax || ly < ay || lx >= zx || ly >= zy)
+                continue;
+            const float qx = (((float)x + 0.5f) * (float)(1u << s) - (float)ax) / (float)(zx - ax) * TEXT_PICTURE_W;
+            const float qy = (((float)y + 0.5f) * (float)(1u << s) - (float)ay) / (float)(zy - ay) * TEXT_PICTURE_H;
+            float c[4];
+            int clear;
+            pic_sample(qx, qy, c, &clear);
+            (*texels)++;
+            *drawn += c[3] > 0.5f;
+            if (((x | y) & 7u) == 0 && clear) {
+                (*samples)++;
+                *under += c[3] > 0.0f;
+            }
+        }
+}
+
+static void picture_tests(const char *path)
+{
+    struct text_view v;
+    const struct text_head *h = &d.grid.head;
+    /* the box: as high as the outline's, as wide as the picture's shape, in the middle, on an even layout texel */
+    tg_frame(&d, 3840, 2160);
+    view_base(&v);
+    v.level = 0, v.intro = 1, v.intro_alpha = 128, v.intro_style = 1;
+    EXPECT(ti_compose(&d, &v) == 1 && h->logo_z == 0 && h->logo_a == 0 && h->pic_pal == PAL_LOGO);
+    EXPECT(h->pic_a == (1356u | 900u << 16) && h->pic_z == (2484u | 1260u << 16) && (h->palette[PAL_LOGO] >> 24) == 128);
+    EXPECT(h->boxes == 0 && d.rows_lo == TEXT_ROWS && h->mark_z == 0);
+    tg_finish(&d, 3840, 2160);
+    EXPECT(h->origin == (1356u | 900u << 16) && h->size == (1128u | 360u << 16)); /* two frame texels a picture texel */
+    /* 1080p: one frame texel a picture texel, on the frame's texels */
+    tg_frame(&d, 1920, 1080);
+    ti_compose(&d, &v);
+    tg_finish(&d, 1920, 1080);
+    EXPECT(h->pic_a == (1356u | 900u << 16) && h->origin == (678u | 450u << 16) && h->size == (564u | 180u << 16));
+    /* 1440p: 1.2 frame texels a picture texel */
+    tg_frame(&d, 2560, 1440);
+    ti_compose(&d, &v);
+    EXPECT(h->pic_a == (942u | 612u << 16) && h->pic_z == (1618u | 828u << 16));
+    /* a refusal keeps its line under it; with the mark the pass reads the frame; intro_style 0: the outline, no picture */
+    tg_frame(&d, 3840, 2160);
+    v.refusal = NG_BANNER_NO_MOTION;
+    ti_compose(&d, &v);
+    EXPECT(row_has(40, ti_banner_text(NG_BANNER_NO_MOTION)) && h->pic_z != 0 && h->boxes == 1);
+    v.refusal = 0, v.mark = 1;
+    EXPECT(ti_compose(&d, &v) == 1 && h->pic_z != 0 && h->mark_z != 0 && !(h->mark_pal & TEXT_MARK_ALONE));
+    v.mark = 0, v.intro_style = 0;
+    EXPECT(ti_compose(&d, &v) == 1 && h->pic_z == 0 && h->pic_a == 0 && h->logo_z == (2510u | 1260u << 16));
+    v.intro_style = 1, v.intro = 0;
+    EXPECT(ti_compose(&d, &v) == 0 && h->pic_z == 0 && h->logo_z == 0);
+
+    /* the picture: the file as core/text.h says */
+    FILE *f = fopen(path, "rb");
+    const size_t got = f ? fread(pic, 1, sizeof pic, f) : 0;
+    const int more = f ? fgetc(f) != EOF : 1;
+    if (f)
+        fclose(f);
+    EXPECT(got == TEXT_PICTURE_BYTES && !more);
+    if (got != TEXT_PICTURE_BYTES) {
+        printf("  picture: %s: %zu bytes, not %u\n", path, got, TEXT_PICTURE_BYTES);
+        return;
+    }
+    EXPECT(pic_word(0) == TEXT_PICTURE_MAGIC && pic_word(1) == (TEXT_PICTURE_W | TEXT_PICTURE_H << 16));
+    EXPECT(pic_word(2) > 64 && pic_word(2) <= 256 && pic_word(3) == 0);
+    /* colours 0 and 1 draw nothing; every colour multiplied by its alpha (no channel above it) */
+    EXPECT(pic_word(4) == 0 && pic_word(5) == 0);
+    int bad = 0;
+    for (uint32_t i = 0; i < 256; i++) {
+        const uint32_t c = pic_word(4 + i), a = c >> 24;
+        bad += (c & 255u) > a || (c >> 8 & 255u) > a || (c >> 16 & 255u) > a || (i >= pic_word(2) && c);
+    }
+    EXPECT(bad == 0);
+    /* index 0: nothing drawn within 3 texels; the edge all clear; an index past the colours in use nowhere */
+    uint32_t zero = 0, ink = 0, edge = 0, past = 0;
+    bad = 0;
+    for (int32_t y = 0; y < (int32_t)TEXT_PICTURE_H; y++)
+        for (int32_t x = 0; x < (int32_t)TEXT_PICTURE_W; x++) {
+            const uint32_t i = pic_index(x, y);
+            zero += i == 0, ink += i >= 2, past += i >= pic_word(2);
+            edge += (x < 3 || y < 3 || x >= (int32_t)TEXT_PICTURE_W - 3 || y >= (int32_t)TEXT_PICTURE_H - 3) && i != 0;
+            if (i != 0)
+                continue;
+            for (int32_t yy = y - 3; yy <= y + 3; yy++)
+                for (int32_t xx = x - 3; xx <= x + 3; xx++)
+                    bad += xx >= 0 && yy >= 0 && xx < (int32_t)TEXT_PICTURE_W && yy < (int32_t)TEXT_PICTURE_H && pic_index(xx, yy) >= 2;
+        }
+    EXPECT(bad == 0 && edge == 0 && past == 0);
+    EXPECT(ink > TEXT_PICTURE_W * TEXT_PICTURE_H / 3 && zero > TEXT_PICTURE_W * TEXT_PICTURE_H / 4);
+    /* the letters where tools/gen_sunset.py puts them: 160 texels high, 10 from the top, 339 design units wide in the
+     * middle (1.6 texels a unit). The F's stem opaque, the first G's counter (above its bar) and the gap after the F
+     * clear, nothing above the letters' outline */
+    const float left = (TEXT_PICTURE_W - 339.0f * 1.6f) / 2;
+    EXPECT(pic_word(4 + pic_index((int32_t)(left + 13 * 1.6f), 90)) >> 24 == 255);
+    EXPECT(pic_index((int32_t)(left + 112 * 1.6f), 58) == 0 && pic_index((int32_t)(left + 64.5f * 1.6f), 150) <= 1);
+    EXPECT(pic_index((int32_t)(left + 13 * 1.6f), 4) == 0 && pic_index((int32_t)(left + 13 * 1.6f), 12) >= 2);
+
+    /* the pass at each output: it never counts a texel it draws over; samples where it draws nothing, a fifth of the
+     * box's (2133 at 4K: the outline's about 2072); the letters about half the box. At 1080p
+     * one picture texel a frame texel, read at its middle: the picture's own colour */
+    static const uint32_t size[3][2] = { { 3840, 2160 }, { 1920, 1080 }, { 2560, 1440 } };
+    v.intro = 1, v.intro_style = 1;
+    for (int k = 0; k < 3; k++) {
+        tg_frame(&d, size[k][0], size[k][1]);
+        ti_compose(&d, &v);
+        uint32_t samples, under, drawn, texels;
+        pic_pass(size[k][0], size[k][1], &samples, &under, &drawn, &texels);
+        EXPECT(under == 0 && samples * 64 * 5 > texels && drawn * 3 > texels && drawn * 4 < texels * 3);
+        if (fails)
+            printf("  picture at %ux%u: %u samples (%u under the picture) of %u texels, %u drawn\n", size[k][0], size[k][1],
+                   samples, under, texels, drawn);
+    }
+    tg_frame(&d, 1920, 1080);
+    ti_compose(&d, &v);
+    float c[4];
+    int clear;
+    const uint32_t x = 678 + 31, y = 450 + 90; /* the F's stem */
+    pic_sample((((float)x + 0.5f) * 2 - 1356.0f) / 1128.0f * TEXT_PICTURE_W, (((float)y + 0.5f) * 2 - 900.0f) / 360.0f * TEXT_PICTURE_H,
+               c, &clear);
+    const uint32_t want = pic_word(4 + pic_index(31, 90));
+    EXPECT(!clear && c[3] == 1.0f && (uint32_t)(c[0] * 255.0f + 0.5f) == (want & 255u) && (uint32_t)(c[2] * 255.0f + 0.5f) == (want >> 16 & 255u));
+    tg_frame(&d, 3840, 2160);
+}
+
+int main(int argc, char **argv)
 {
     grid_tests();
     compose_tests();
     banner_intro_tests();
     mark_tests();
+    if (argc > 1)
+        picture_tests(argv[1]);
+    else
+        EXPECT(!"the sunset picture's file (argv[1])");
     if (fails) {
         printf("text_test: %d failed\n", fails);
         return 1;

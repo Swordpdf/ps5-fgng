@@ -119,6 +119,11 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
  * into the game, and the probe would refuse it as a hook). Read only */
 int ng_inject_flip_linked(pid_t pid);
 
+/* The pause image's hook (loader/gametab.c) out when the loader ends without the held stop at the core's end (it
+ * stopped before the core went in, or that stop could not hold the game): the game `pid` (started at `start`, -1 = not
+ * known) held for it, as there. Nothing when the hook is not in or the game is gone */
+void ng_inject_image_out(pid_t pid, long long start);
+
 /* the system's side for loader/life.c and main.c: a supported game's process (0 = none; a game that is closing is
  * none); when a process started (-1 =
  * no such process); other processes by name, their first 16 characters (ended with end_them); this loader's name */

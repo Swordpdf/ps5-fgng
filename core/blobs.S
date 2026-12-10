@@ -313,4 +313,15 @@ ng_text_font:
     .globl ng_text_font_end
     .hidden ng_text_font_end
 ng_text_font_end:
+
+    /* the intro's sunset look (intro_style 1): tools/gen_sunset.py's picture, core/text.h TEXT_PICTURE_* */
+    .section .rodata.ng_text_picture, "a"
+    .balign 16
+    .globl ng_text_picture
+    .hidden ng_text_picture
+ng_text_picture:
+    .incbin NG_TEXT_PICTURE
+    .globl ng_text_picture_end
+    .hidden ng_text_picture_end
+ng_text_picture_end:
     .section .note.GNU-stack, "", @progbits

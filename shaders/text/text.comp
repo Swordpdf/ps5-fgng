@@ -21,6 +21,8 @@
 //       no mark), 225 226 the field's box as 220 221, 227 palette index | probes << 8 | cover probes << 16 | 1 << 24 when
 //       the grid holds nothing else (core/text.h TEXT_MARK_ALONE); 228.. the probes, frame texels: x | y << 13 |
 //       kind << 26 | reach << 28 (core/text.h TEXT_PROBE_*)
+//   242 the intro's logo as the sunset picture (intro_style 1): x0 | y0 << 16, 243 x1 | y1 << 16 (layout texels; 243
+//       = 0: none), 244 the palette index whose alpha fades it
 //   256 cells, 192 x 68, 16 bits each: code 0..6, shadow 7, palette index 8..11
 // The font (binding 3) holds the glyphs, then NG's mark FGNG: a distance field of LOGO_W x LOGO_H bytes
 // (tools/gen_font.py) to the edges of the letters' strokes, scaled over a box with sharp edges at any size. The pass
@@ -29,6 +31,10 @@
 // where the logo draws nothing (CLEAR field texels off its strokes) counted into binding 4, the black ones into word 0 and the others
 // into word 1 (core/text.h TEXT_SEEN_*), which core/text.c reads back once the frame is done (the intro ends when the
 // game's own picture comes, core/textinfo.c ti_picture).
+// The sunset picture (8-bit only, binding 5: tools/gen_sunset.py, core/text.h TEXT_PICTURE_*): 256 colours, already
+// multiplied by their alpha, and an index a texel, read bilinear over its box and laid over the frame with the fade of
+// word 244's palette alpha. Its measurement of the frame is the logo's, only where the picture's nearest texel has index
+// 0 (nothing of the picture within 3 texels): the pass never counts what it draws itself.
 // The mark (8-bit only): core/text.c runs this pass twice into each frame. First as the probes, one group (its frame
 // block's phase is 1): each of the first invocations reads its probe's texel (a pink probe the most pink of a few down
 // a column) and counts it into word 2 of binding 4 when it looks as the VI's (pink, or the panel's colour), a cover
@@ -51,6 +57,9 @@ layout(set = 0, binding = 1, rgba8) uniform image2D dst;
 layout(set = 0, binding = 2, std430) readonly buffer NgText { uint w[]; } text;
 layout(set = 0, binding = 3, std430) readonly buffer NgFont { uint f[]; } font;
 layout(set = 0, binding = 4, std430) buffer NgSeen { uint n[]; } seen; // this target's own: core/text.h TEXT_SEEN_*
+#if !NG_HDR
+layout(set = 0, binding = 5, std430) readonly buffer NgPicture { uint p[]; } pic; // the sunset picture
+#endif
 
 const int CELL_W = 20;
 const int CELL_H = 32;
@@ -64,6 +73,10 @@ const uint CELLS_AT = 256u;
 const uint LOGO_AT = 220u;
 const uint MARK_AT = 223u;
 const uint PROBES_AT = 228u;
+const uint PICTURE_AT = 242u;
+const uint PIC_SIZE = 1u;     // the picture's words: width | height << 16
+const uint PIC_COLOURS = 4u;  //   256 colours
+const uint PIC_INDEX = 260u;  //   an index a texel, a byte each
 const uint FONT_LOGO = 3840u; // words: after the 96 glyphs of 40 words
 const int LOGO_W = 236;
 const int LOGO_H = 72;
@@ -192,6 +205,28 @@ void mark_probe()
 #endif
 
 #if !NG_HDR
+uint pic_index(ivec2 q, int w)
+{
+    uint i = uint(q.y * w + q.x);
+    return (pic.p[PIC_INDEX + i / 4u] >> ((i & 3u) * 8u)) & 255u;
+}
+
+// the picture at q (its texels, bilinear): colour multiplied by alpha, and alpha; clear = its nearest texel is index 0
+vec4 picture(vec2 q, ivec2 n, out bool clear)
+{
+    ivec2 near = clamp(ivec2(q), ivec2(0), n - 1);
+    clear = pic_index(near, n.x) == 0u;
+    q = clamp(q - 0.5, vec2(0.0), vec2(n - 1));
+    ivec2 i = ivec2(q);
+    ivec2 j = min(i + 1, n - 1);
+    vec2 f = q - vec2(i);
+    vec4 a = rgba(pic.p[PIC_COLOURS + pic_index(i, n.x)]), b = rgba(pic.p[PIC_COLOURS + pic_index(ivec2(j.x, i.y), n.x)]);
+    vec4 c = rgba(pic.p[PIC_COLOURS + pic_index(ivec2(i.x, j.y), n.x)]), d = rgba(pic.p[PIC_COLOURS + pic_index(j, n.x)]);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+#endif
+
+#if !NG_HDR
 shared uint mark_seen[2]; // this target's probes that passed, the cover's colour: read once a group
 #endif
 
@@ -298,6 +333,23 @@ void main()
         col = mix(col, ui(k.rgb), k.a * a);
         drawn = max(drawn, k.a * a);
     }
+
+#if !NG_HDR
+    // the intro's logo as the sunset picture (intro_style 1), with the logo's measurement where it draws nothing
+    ivec2 pa = at(text.w[PICTURE_AT]), pz = at(text.w[PICTURE_AT + 1u]);
+    if (pz.x > pa.x && all(greaterThanEqual(lp, pa)) && all(lessThan(lp, pz))) {
+        uint size = pic.p[PIC_SIZE];
+        ivec2 n = ivec2(int(size & 0xffffu), int(size >> 16));
+        vec2 q = ((vec2(p) + 0.5) * float(1 << shift) - vec2(pa)) / vec2(pz - pa) * vec2(n);
+        bool clear;
+        vec4 c = picture(q, n, clear);
+        if (((p.x | p.y) & 7) == 0 && clear)
+            atomicAdd(seen.n[dot(frame.rgb, vec3(0.2126, 0.7152, 0.0722)) > LIT ? 1 : 0], 1u);
+        float fade = pal(text.w[PICTURE_AT + 2u]).a;
+        col = col * (1.0 - c.a * fade) + c.rgb * fade;
+        drawn = max(drawn, c.a * fade);
+    }
+#endif
 
     // the frame time graph: a dark backing, lines a display frame apart, a bar a frame of the game, newest right
     uint bars = min(text.w[GRAPH_AT + 2u], uint(BARS));

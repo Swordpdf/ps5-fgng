@@ -25,6 +25,8 @@ COMMON_C   := common/ng_switch.c
 PATCH_C    := loader/patch.c loader/xml.c games/patch_sets.c games/gta6/patches.c games/gta6/patches_gen.c \
               games/gta6/patches_vipatch.c
 GAMETAB_C  := loader/gametab.c games/gametabs.c games/gta6/gametab_gen.c
+# NG's texels for the pause menu's image (pause_image = 2), made at build time: the mark, and the debug build's test card
+PAUSE_IMAGE_C := $(BUILD)/gen/pause_image_bin.c $(BUILD)/gen/pause_card_bin.c
 EXTRAS_C   := loader/hitch.c loader/preset.c loader/report.c loader/screen.c loader/timeline.c
 LIFE_C     := loader/life.c loader/blackbox.c
 LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/lsfg.c loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/game.c $(COMMON_C) $(PATCH_C) \
@@ -51,11 +53,32 @@ $(BUILD)/debug/gen/ng_switches.glsl: switches/switches.def tools/gen_switches.py
 test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/gpu_test.ok $(BUILD)/host/place_test.ok \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/patch_test.ok) $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/gametab_test.ok) \
       $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
-      $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok
+      $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok \
+      $(BUILD)/host/pause_image_test.ok
+
+# the pause image's texels (tools/gen_pause_image.py checks its own output), as C arrays for the loader
+$(BUILD)/pause_image.bin $(BUILD)/pause_card.bin &: tools/gen_pause_image.py tools/gen_font.py
+	@mkdir -p $(BUILD)
+	$(PY) tools/gen_pause_image.py $(BUILD)/pause_image.bin $(BUILD)/pause_card.bin
+
+$(BUILD)/gen/pause_image_bin.c: $(BUILD)/pause_image.bin tools/bin2c.py
+	@mkdir -p $(@D)
+	$(PY) tools/bin2c.py ng_pause_image_bin $< $@
+
+$(BUILD)/gen/pause_card_bin.c: $(BUILD)/pause_card.bin tools/bin2c.py
+	@mkdir -p $(@D)
+	$(PY) tools/bin2c.py ng_pause_card_bin $< $@
+
+# the texels decoded again by a decoder of the test's own: the format, the tiling, the art's place, the padding
+$(BUILD)/host/pause_image_test.ok: tests/host/pause_image_test.py $(BUILD)/pause_image.bin $(BUILD)/pause_card.bin \
+                                   games/gta6/gametab.py
+	@mkdir -p $(@D)
+	$(PY) tests/host/pause_image_test.py $(BUILD)/pause_image.bin $(BUILD)/pause_card.bin games/gta6
+	@touch $@
 
 # core/layout.h: the test builds as it is, and fails to build with each region moved into its neighbour, by a static
 # assert (not by any other error)
-LAYOUT_BREAKS := 1 2 3 4 5 6
+LAYOUT_BREAKS := 1 2 3 4 5 6 7 8
 $(BUILD)/host/layout_test.ok: tests/host/layout_test.c $(wildcard core/*.h common/*.h gpu/*.h)
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/layout_test.c
@@ -102,10 +125,12 @@ $(BUILD)/host/uiscan_test.ok: tests/host/uiscan_test.c loader/uiscan.c loader/ui
 	@touch $@
 
 # the text layer's grid, upload choice, stats lines, graph, banner and intro clocks (core/textgrid.c, core/textinfo.c)
-$(BUILD)/host/text_test.ok: tests/host/text_test.c core/textgrid.c core/textinfo.c core/text.h common/ng_text.h common/ng_stats.h
+# (and the sunset picture as the pass reads it)
+$(BUILD)/host/text_test.ok: tests/host/text_test.c core/textgrid.c core/textinfo.c core/text.h common/ng_text.h common/ng_stats.h \
+                            $(BUILD)/text_sunset.bin
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/text_test.c core/textgrid.c core/textinfo.c
-	$(@:.ok=)
+	$(@:.ok=) $(BUILD)/text_sunset.bin
 	@touch $@
 
 # Anti-Lag's pacer (core/antilag.c) against a fake clock, a fake GPU and a fake game
@@ -119,6 +144,11 @@ $(BUILD)/host/antilag_test.ok: tests/host/antilag_test.c core/antilag.c core/ant
 $(BUILD)/text_font.bin: tools/gen_font.py
 	@mkdir -p $(@D)
 	$(PY) tools/gen_font.py $@
+
+# the intro's sunset look (intro_style 1), drawn at build time from the mark's letters (no picture file)
+$(BUILD)/text_sunset.bin: tools/gen_sunset.py tools/gen_font.py
+	@mkdir -p $(@D)
+	$(PY) tools/gen_sunset.py $@
 
 $(BUILD)/host/place_test.ok: tests/host/place_test.c loader/place.c loader/place.h games/gta6/game.c common/ng_game.h
 	@mkdir -p $(@D)
@@ -156,10 +186,10 @@ $(foreach f,$(FLAVOURS),$(eval $(call PATCH_TEST,$(f))))
 # FGNG's rows in the game's Settings menu: the loader side against a stand-in game
 define GAMETAB_TEST
 $(BUILD)/$(1)/host/gametab_test.ok: tests/host/gametab_test.c $(GAMETAB_C) $(PATCH_C) loader/place.c games/gta6/game.c $(SWITCH_SRC) \
-                                    $(wildcard loader/*.h common/*.h)
+                                    $(wildcard loader/*.h common/*.h) $(PAUSE_IMAGE_C)
 	@mkdir -p $$(@D)
 	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/gametab_test.c $(GAMETAB_C) $(PATCH_C) loader/place.c \
-	    games/gta6/game.c $(COMMON_C)
+	    games/gta6/game.c $(COMMON_C) $(PAUSE_IMAGE_C)
 	$$(@:.ok=) $$(@D)/gametab_test.d
 	@touch $$@
 endef
@@ -335,7 +365,7 @@ $(BUILD)/$(1)/host/launch_test.ok: tests/host/launch_test.c $(BUILD)/$(1)/core/r
 	@touch $$@
 
 $(BUILD)/$(1)/core/core.img: $(CORE_C) core/blobs.S core/blobs_fsr3.S core/core.ld $(wildcard core/*.h common/*.h gpu/*.h) switches/switches.def \
-                             tools/check_blob.py $(BUILD)/$(1)/shaders/.ok $(BUILD)/text_font.bin
+                             tools/check_blob.py $(BUILD)/$(1)/shaders/.ok $(BUILD)/text_font.bin $(BUILD)/text_sunset.bin
 	@mkdir -p $$(@D)
 	for f in $(CORE_C); do $(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIE -fvisibility=hidden -c $$$$f \
 	    -o $$(@D)/$$$$(basename $$$$f .c).o || exit 1; done
@@ -353,7 +383,7 @@ $(BUILD)/$(1)/core/core.img: $(CORE_C) core/blobs.S core/blobs_fsr3.S core/core.
 	    -DNG_POST_SHARPEN_HDR='"$(BUILD)/$(1)/shaders/post/sharpen_hdr.ngs"' \
 	    -DNG_PROBE_OVERLAY_HDR='"$(BUILD)/$(1)/shaders/probe/overlay_hdr.ngs"' \
 	    -DNG_TEXT_TEXT='"$(BUILD)/$(1)/shaders/text/text.ngs"' -DNG_TEXT_TEXT_HDR='"$(BUILD)/$(1)/shaders/text/text_hdr.ngs"' \
-	    -DNG_TEXT_FONT='"$(BUILD)/text_font.bin"' -c core/blobs.S -o $$(@D)/blobs.o
+	    -DNG_TEXT_FONT='"$(BUILD)/text_font.bin"' -DNG_TEXT_PICTURE='"$(BUILD)/text_sunset.bin"' -c core/blobs.S -o $$(@D)/blobs.o
 	ld.lld -pie --no-dynamic-linker -z norelro -z notext --apply-dynamic-relocs -e ng_core_entry -T core/core.ld \
 	    -o $$(@D)/core.elf $$(patsubst %.c,$$(@D)/%.o,$$(notdir $(CORE_C))) $$(@D)/blobs.o
 	llvm-objcopy -O binary $$(@D)/core.elf $$(@D)/core.whole
@@ -380,7 +410,8 @@ loader: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/ps5-fg-ng.elf)
 define LOADER
 $(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(wildcard loader/*.h common/*.h) switches/switches.def \
                              $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/regstub.bin $(BUILD)/$(1)/core/applystub.bin \
-                             $(BUILD)/$(1)/core/sizestub.bin $(BUILD)/$(1)/core/padstub.bin $(BUILD)/$(1)/core/core.img tools/bin2c.py
+                             $(BUILD)/$(1)/core/sizestub.bin $(BUILD)/$(1)/core/padstub.bin $(BUILD)/$(1)/core/core.img tools/bin2c.py \
+                             $(PAUSE_IMAGE_C)
 	@test -n "$$(PS5_PAYLOAD_SDK)" || { echo "set PS5_PAYLOAD_SDK (ps5-payload-dev SDK)"; exit 1; }
 	@mkdir -p $$(@D)
 	$(PY) tools/bin2c.py ng_stub_bin $(BUILD)/$(1)/core/stub.bin $$(@D)/gen/stub_bin.c
@@ -391,7 +422,7 @@ $(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(wildcard loader/*.h common/*.h) switc
 	$(PY) tools/bin2c.py ng_core_img $(BUILD)/$(1)/core/core.img $$(@D)/gen/core_img.c
 	$$(PS5_PAYLOAD_SDK)/bin/prospero-clang $(WARN) -Os -ffunction-sections -fdata-sections -Wl,--gc-sections \
 	    $(DEF_$(1)) -DNG_SWITCH_TEXT -o $$@ $(LOADER_C) $$(@D)/gen/stub_bin.c $$(@D)/gen/regstub_bin.c $$(@D)/gen/applystub_bin.c $$(@D)/gen/sizestub_bin.c $$(@D)/gen/padstub_bin.c \
-	    $$(@D)/gen/core_img.c 2> $$@.log; rc=$$$$?; \
+	    $$(@D)/gen/core_img.c $(PAUSE_IMAGE_C) 2> $$@.log; rc=$$$$?; \
 	    grep -v 'no version information' $$@.log; rm -f $$@.log; exit $$$$rc
 	@test -s $$@ || { echo "BUILD FAILED: $$@"; exit 1; }
 	@echo "$$@ $$$$(stat -c %s $$@) bytes"

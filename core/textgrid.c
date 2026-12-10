@@ -43,6 +43,7 @@ void tg_clear(struct text_draft *d)
     d->grid.head.boxes = 0;
     d->grid.head.graph_n = 0;
     d->grid.head.logo_a = d->grid.head.logo_z = 0;
+    d->grid.head.pic_a = d->grid.head.pic_z = d->grid.head.pic_pal = 0;
     d->grid.head.mark_a = d->grid.head.mark_z = d->grid.head.mark_fa = d->grid.head.mark_fz = d->grid.head.mark_pal = 0;
     d->x0 = d->y0 = d->x1 = d->y1 = 0;
 }
@@ -102,6 +103,16 @@ void tg_logo(struct text_draft *d, uint32_t x0, uint32_t y0, uint32_t x1, uint32
         return;
     h->logo_a = x0 | y0 << 16, h->logo_z = x1 | y1 << 16;
     h->logo_pal = colour & 15u;
+    grow(d, x0, y0, x1, y1);
+}
+
+void tg_picture(struct text_draft *d, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t colour)
+{
+    struct text_head *h = &d->grid.head;
+    if (x1 <= x0 || y1 <= y0 || x1 > d->layout_w || y1 > d->layout_h)
+        return;
+    h->pic_a = x0 | y0 << 16, h->pic_z = x1 | y1 << 16;
+    h->pic_pal = colour & 15u;
     grow(d, x0, y0, x1, y1);
 }
 

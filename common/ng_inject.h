@@ -233,6 +233,14 @@ struct ng_shared {
      *    no generator memory. The loader writes 0 once its waits after the launch are over (10 s, and debugger_wait
      *    while a debugger payload runs) and the upscaler's and the controller's hooks are in */
     volatile uint32_t fg_hold;
+    /* the pause image (loader/gametab.c): the loader wrote NG's texture into NG's menu block through the system, which
+     * leaves the bytes in the CPU's cache, where the GPU does not see them. The loader writes flush_at and flush_bytes,
+     * then a new flush_req; at its next frame the core flushes those bytes when they lie inside the menu block the
+     * launch block names, and then writes flush_done = flush_req. Only then does the loader let the game use NG's
+     * texture */
+    volatile uint64_t flush_at, flush_bytes; /* L */
+    volatile uint32_t flush_req;             /* L */
+    volatile uint32_t flush_done;            /* C */
 };
 
 /* Anti-Lag's state (struct ng_shared al_state) */

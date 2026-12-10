@@ -1085,6 +1085,19 @@ static void live_note(const char *line)
     ng_bb("%s", line);
 }
 
+void ng_inject_image_out(pid_t pid, long long start)
+{
+    if (pid <= 0 || !ng_gametab_image_in() || gone(pid))
+        return;
+    ng_bb("about to stop pid %d to take the pause image's hook out (the loader ends without the core's stop)", (int)pid);
+    if (hold(pid, start) == 0) { /* any other answer: hold() resumed the game, or sent it no signal */
+        if (!gone(pid))
+            ng_gametab_image_out();
+        ng_bb_nosync("about to resume pid %d (the pause image's hook out)", (int)pid);
+        resume(pid);
+    }
+}
+
 int ng_inject_flip_linked(pid_t pid)
 {
     const struct ng_game *game = NULL;
@@ -1847,6 +1860,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     ng_bb("probe: about to stop pid %d to take the hook out (stopped clean %d)", (int)pid, r->stopped_clean);
     if (hold(pid, pid_start) == 0) { /* any other answer: hold() resumed the game, or sent it no signal */
         if (!gone(pid)) {
+            /* the pause image's hook (pause_image): its site gets the game's bytes; its piece stays in FGNG's code */
+            ng_gametab_image_out();
             live_free = ng_live_unhook(game, &live, apply_at);
             /* a slot is out only when it holds the game's value again; one that cannot be read, or that holds NG's
              * blob after a write that did not read back, keeps its blob (loader/undo.h) */

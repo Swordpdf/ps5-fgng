@@ -28,6 +28,12 @@
 #elif BREAK == 6 /* more ring places than POST's region holds */
 #undef FRAME_RING
 #define FRAME_RING 16u
+#elif BREAK == 7 /* the intro's picture and FSR3's places */
+#undef OFF_TEXT_PICTURE
+#define OFF_TEXT_PICTURE (FSR3_END - 0x1000u)
+#elif BREAK == 8 /* the intro's picture and LSFG's places */
+#undef TEXT_PICTURE_END
+#define TEXT_PICTURE_END (OFF_LSFG + 0x1000u)
 #else
 #error "no such BREAK"
 #endif

@@ -12,5 +12,6 @@ _Static_assert(OFF_POST + 0x100u + FRAME_RING * POST_RING_STEP <= OFF_TEXT_CODE,
 _Static_assert(OFF_UI_END <= OFF_GUARD && OFF_GUARD < GUARD_END && GUARD_END <= OFF_HDR_TABLE,
                "the LSFG Guard's places run into the UI layer's or HDR's");
 _Static_assert(OFF_HDR_END <= OFF_FSR3_CODE, "HDR's code runs into FSR3's");
-_Static_assert(FSR3_END <= OFF_LSFG, "FSR3's places run into LSFG's");
+_Static_assert(FSR3_END <= OFF_TEXT_PICTURE, "FSR3's places run into the intro's picture");
+_Static_assert(OFF_TEXT_PICTURE < TEXT_PICTURE_END && TEXT_PICTURE_END <= OFF_LSFG, "the intro's picture runs into LSFG's places");
 _Static_assert(LSFG_END <= GPU_BYTES_WANT, "LSFG's places run out of NG's GPU block");

@@ -61,10 +61,11 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   not run on 10-bit frames (MOTION runs then).
 - **Picture**: sharpening and colour presets (`sharpen`, `color`, `core/post.c`), the game's UI kept exactly by its
   own UI layer (`ui_masks`, `hud`), scene changes as REAL, BLEND or MIXED (`scenes`).
-- **Text layer** (`fps_counter`, `intro`): frame rates, stats (generator, sizes, frame time, NG's delay,
+- **Text layer** (`fps_counter`, `intro`, `intro_style`): frame rates, stats (generator, sizes, frame time, NG's delay,
   temperatures, fan, power), a graph of the game's last 120 frame times, banners (NG's version, why a generator did
   not run) and NG's logo in the middle of the game's black screen at its start (until the game's own picture comes,
-  2 s at least). It is drawn after the generator, never into a frame a generator reads.
+  2 s at least), as the pink outline or, with `intro_style=1`, as filled capitals with a sunset inside them (made at
+  build time by `tools/gen_sunset.py`). It is drawn after the generator, never into a frame a generator reads.
 - **Game patches** at the game's start, from the settings: PSSR scale and the PS5 graphics preset on a Pro
   (`upscaler`, `graphics`), lighter shadows (`shadows`), weather (`weather`), field of view (`fov`), the game's own FPS
   counter (`game_fps`), motion blur off (`no_blur`), skip intro (`skip_intro`), the close game fix, and on a base PS5

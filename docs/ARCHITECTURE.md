@@ -198,7 +198,8 @@ records' section key `ng_sec_<id>` with an order counting down from 0x7FFFFFFF i
 generator refuses a page of more rows and section headers than `PAGE_ROWS_MAX` (64; a header is counted as a row,
 since the console has not shown that it takes none). At the launch the loader writes
 code into the code padding and data into those places, checks every byte first, and hooks three sites: the text
-lookup, the tab list and the page register. While the game runs the loader writes the settings into the rows before
+lookup, the tab list and the page register. A fourth site, the game's texture lookup, is hooked only with
+`pause_image` 1 or 2 (route `NG_GT_IMAGE`, below under "The pause image"). While the game runs the loader writes the settings into the rows before
 the page is built and reads the rows back only after that, so nothing the game does while it builds reaches
 `settings.txt`. The game writes a row's value word as soon as the player steps the row, without X (seen on the console
 2026-12-09 on a number row and an on/off row); the loader takes a change after two equal reads, about a second.
@@ -332,9 +333,41 @@ shown`), how long after NG could draw the game's picture came while the logo was
 first (NG's first look), each per 1000.
 
 The font's place holds 32 KiB: the glyphs take 15 KiB and the field 16.6 KiB (416 bytes are left), so a larger field
-needs a new place. A
-logo of several colours needs a texture: an RGBA8 image in NG's GPU block, a sampled image binding of the text pass,
-and the shader reading it in place of the field.
+needs a new place.
+
+The sunset look (`intro_style=1`, the default: the owner chose it; 0 is the outline; a USER switch with no menu
+row): the same logo as bold filled capitals with a sunset inside them, in the same place, as high, with the same fade
+in and out and the same measurement of the black screen. The picture is made at build time by `tools/gen_sunset.py`
+(Python standard library only, no picture file; the Makefile makes `build/text_sunset.bin` as it makes the font): the
+mark's own letters (`tools/gen_font.py` mark_letters) set closer, 9 design units apart in place of 14.5; inside them a
+sky from deep violet through magenta and pink to orange and gold, a large pale sun low in the N, a low far shore with a
+few small hazy far palms, a sea from gold through peach and rose to deep violet with ripple lines and a broken trail of
+light under the sun, three near palms nearly black, each a little different in tone; a thin pale line round every
+letter. A part of a palm (a frond, or a trunk with its crown) shows only in the letter it grows from, and in another
+letter only when that letter holds 45 % of it: no lone frond tips across a gap. `gen_sunset.py --png out.png --size
+WxH` draws the same scene at any size for a person to look at.
+
+The picture is 564 x 180 texels of one byte, an index into 256 colours RGBA8 already multiplied by their alpha, with a
+head of four words: 102,560 bytes (`core/text.h` TEXT_PICTURE_*). Why so: the letters stand 160 texels high, as the
+outline's letters do in the intro on a 1080p frame (320 frame texels at 4K), so on a 1080p frame a picture texel is a
+frame texel and at 4K two, read bilinear by the pass (the edges then as soft as a 1080p picture on a 4K screen). RGBA8
+at that size would take 406 KiB, at the 4K size 1.6 MiB; 256 colours found by a median cut of the picture's own colours,
+the picture dithered onto them (Floyd-Steinberg), keep its gradients free of bands at a quarter of RGBA8's size. Index 0
+and 1 draw nothing; 0 also means nothing of the picture within 3 texels. Its place: NG's GPU block 0x1a0000 ..
+0x1bffff, the last 128 KiB of FSR3's region, which FSR3 never used (its places end at 0x17c800; `core/layout.h` asserts
+the borders, `tests/host/layout_test.c` BREAK 7 and 8). `core/text.c` ready copies it there once with the font, when
+the block is large enough, the file is as `core/text.h` says and the 8-bit pass has its binding 5; else the intro shows
+the outline whatever `intro_style` says. The core image and the loader carry the picture too (102,560 bytes more).
+The grid's words 242 and 243 hold its box (`core/textinfo.c` intro: as high as the outline's box, 1128 x 360 layout
+texels in the middle, on an even layout texel), word 244 the palette index whose alpha fades it, and the outline's
+words are 0 then. The pass (`shaders/text/text.comp` picture) reads the index of the nearest texel and the four around
+the point (five words and four colours a frame texel, only inside the box) and lays the colour over the frame with the
+fade: about 406,000 frame texels at 4K, 101,520 at 1080p, only while the intro is up. Its measurement of the frame is
+the outline's: one texel in 8 x 8, only where the nearest picture texel has index 0, so never under what the pass draws
+(`tests/host/text_test.c` reads the picture as the shader does: none of its samples lies under the picture; 2133
+samples at 4K, 515 at 1080p, about as many as the outline's 2072). Only on 8-bit frames: the 10-bit pass has no
+binding 5, and its colours would need their own mapping to the 10-bit encoding (as the text's paper white), not done;
+on 10-bit frames the intro shows the outline.
 
 ### The pause mark
 
@@ -383,6 +416,57 @@ left or down or by 1 each way passes, moved 2 up fails; the panel without the VI
 
 Not in 10-bit frames: the VI's colours there are not measured (`text_hdr` has no mark, and the CPU puts none in the
 grid). `status.txt` `text=` counts the frames that got the mark (`mark N`).
+
+### The pause image
+
+`pause_image` (a USER switch, 0 to 2, default 0, no menu row, read at the game's start) changes the VI at its source
+instead of painting over the frame (with it, leave `pause_mark=0`). The pause menu draws its VI from a texture of one
+of the game's texture dictionaries: key 0xF12C8D5E71C5119B, hash 0x8803478E (joaat of its name, "index_options_main").
+Every request for it goes through the game's texture lookup at 0x8CF0D10, which takes the dictionary key in rdx and
+the hash in ecx. With 1 or 2 the loader, in the launch stop after the rest and on its own, writes the code's word
+IMG_MODE and then a jump and 4 nops over the lookup's first 9 bytes into the piece `img_hook`, all or none, and only
+where those 9 bytes are `55 53 44 8b 15 27 17 aa 05`, as the game ships them. The piece passes every other request:
+it replays the 3 instructions it took (push rbp, push rbx, mov r10d from the texture store's count) and goes back to
+0x8CF0D19 with every register as it came.
+
+- `pause_image=1`, the proof: for the VI's request the piece sets ecx to 0x22160851, one of the same dictionary's row
+  icons, and goes on into the game's own lookup. The menu then shows that icon in the VI's place.
+- `pause_image=2`: once the loader has built NG's own texture object (IMG_OBJ not 0), the piece answers the VI's
+  request with it as the lookup's own end does (0x8CF0DF2): ecx the flags, xmm1 the rectangle turned, rsi the
+  object, edx and r9d 0, r8d 0x3FFFFF (no dictionary slot to hold), then into the game's image maker 0x8CF0E10. Before
+  it writes the hook the loader checks the bytes of that end and of the maker's two slot checks.
+
+The tick builds NG's object once the pause menu's dictionary is loaded (the first opening of the pause menu may still
+show the VI). It walks the texture store as the game does (the key's bucket, its chain of at most 64 entries, the
+slot, the dictionary, its sorted hashes) and reads the VI's live texture object. Every byte of it that
+`games/gta6/gametab.py` `IMG_OBJECT` marks must be as NG read it on the console, it must point at itself, its
+descriptor must be the game's 8 words with its texels' address, and its name entry must be 8 zero bytes and a name
+whose joaat is the hash. Then NG's texels (`tools/gen_pause_image.py`: FGNG in NG's outline letters, BC7 in the
+game's tiling, 260 x 256), the descriptor with their address, a copy of the name entry and NG's object go into the
+second half of NG's menu block (asked for at 256 KiB only with `pause_image=2`, else at the 128 KiB the rows need; the
+image's part must read all zero), each read back. These writes go through the system and stay in the CPU's cache,
+which the GPU does not see, so the loader asks NG's core to flush that part of the block (`struct ng_shared`
+`flush_req`; the core answers at its next frame, only for bytes inside the menu block, in `flush_done`), and only
+then writes IMG_OBJ, last. While the core does not answer, the game keeps its VI. NG's object holds no pointer into
+the game's dictionary, so it stays right when the dictionary is unloaded. A check of the live texture that fails is
+read again at the next tick (the dictionary is unloaded when the menu closes, and one tick can read it half taken
+down); the same failure on two ticks in a row, or anything else not as expected, refuses stage 2 for the game's life:
+IMG_OBJ stays 0 and the game shows its own VI. `pause_image_step` (debug builds) picks the picture: 0 the mark, 1 a copy of the game's own VI
+texels (the screen must look as before), 2 a test card (a frame round the whole texture and the VI's box filled).
+
+`status.txt` `pause_image=` says what the loader did (off; not in, and why; or the hook, with how often the VI was
+asked for and answered, and for 2 whether NG's image is waiting, refused and why, or ready). At NG's stop, with the
+game held, the loader writes IMG_MODE 0 and puts the game's 9 bytes back, only where the site holds NG's (read up to 3
+times, `loader/undo.h`; a write that went in part way is written again, up to 3 times). When the loader ends without
+that stop (it stopped before the core went in, or the stop could not hold the game), it holds the game once more for
+this alone. The piece and NG's object stay for the game's life. A later run of the loader writes no hook.
+
+Not proven, and not checkable on the live object: how the game's renderer uses the descriptor pointer at +0x78 of the
+texture object. If it copies the 8 words, NG's descriptor works. If it uses the pointer's address itself (an index
+into the game's own pool of descriptors, which lies apart from the objects), NG's descriptor in NG's block is read as
+something else, and the GPU may fault, which ends the game. The first console test of stage 2 therefore uses the
+game's own texels (`pause_image_step=1`), so such a crash shows before any art (work/reports/vi-replace/design-18.md
+2.6).
 
 ### Frame times
 

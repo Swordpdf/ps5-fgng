@@ -15,6 +15,9 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include <stddef.h>
+
+#include "../../common/ng_inject.h"
 #include "../../common/ng_launch.h"
 #include "../../common/ng_switch.h"
 #include "../../loader/gametab.h"
@@ -44,13 +47,16 @@ static const struct ng_game *const G = &ng_game_gta6;
 static uint8_t *mem, *pad_was;
 static uint32_t mem_bytes, fail_lo, fail_hi;
 static int fail_left; /* writes into [fail_lo, fail_hi) that fail */
+static unsigned fail_part; /* not 0: such a write puts its first fail_part bytes in before it fails (else it changes
+                            * the first byte) */
 static int empty_reads; /* a game whose memory is going: a read says done and leaves the buffer as it was */
 static unsigned empty_after; /* not 0: the reads come back empty from this many reads on (the game goes mid-poll) */
 static unsigned reads, writes; /* every read and every write that was done */
 
 /* NG's menu block, as the launch blob takes it: a region of its own outside the game's image */
 #define MB_AT 0x900000000ull
-#define MB_BYTES 0x20000u
+#define MB_BYTES 0x40000u
+#define ROWS_BYTES 0x20000u /* the block as asked for without stage 2 of the pause image: the rows' part alone */
 static uint8_t blk[MB_BYTES];
 static int blk_on;        /* the region exists */
 static int blk_lie;       /* once the block was written, its reads come back with a byte changed (a write that did not
@@ -109,7 +115,10 @@ static int wr(pid_t pid, uint64_t at, const void *buf, size_t n)
     const uint32_t off = (uint32_t)(at - GAME_BASE);
     if (fail_left && off < fail_hi && fail_lo < off + n) {
         fail_left--;
-        mem[off] ^= 0xff; /* half in */
+        if (fail_part)
+            memcpy(mem + off, buf, fail_part < n ? fail_part : n);
+        else
+            mem[off] ^= 0xff; /* half in */
         return -1;
     }
     memcpy(mem + off, buf, n);
@@ -157,6 +166,8 @@ static void fresh_game(void)
     for (unsigned i = 0; i < T->chunks; i++)
         if (T->chunk[i].was)
             game_bytes(&T->chunk[i], 0, mem + T->chunk[i].at);
+    for (unsigned i = 0; T->image && i < T->image->makers; i++) /* the game's code the pause image only reads */
+        memcpy(mem + T->image->maker[i].at, T->image->maker[i].was, T->image->maker[i].bytes);
     memset(mem + 0x8f69300, 0x55, 0x4c0); /* the launch piece (0x8f69300..0x8f697c0 in the dump) */
     memcpy(pad_was, mem + G->pad_lo, G->pad_hi - G->pad_lo);
     fail_lo = fail_hi = 0, fail_left = 0;
@@ -335,6 +346,10 @@ static void check_pieces(uint32_t at, uint32_t page, int tab)
             continue;
         }
         if (c->kind == NG_GT_HOOK) {
+            if (c->route == NG_GT_IMAGE) { /* pause_image = 0: the game's texture lookup stays the game's (pause_image()) */
+                EXPECT(!memcmp(mem + c->at, c->was, c->bytes));
+                continue;
+            }
             if (c->route == NG_GT_OWN_TAB && !tab) {
                 EXPECT(!memcmp(mem + c->at, c->was, c->bytes)); /* the tab site stays the game's */
                 continue;
@@ -462,8 +477,9 @@ static void happy_path(void)
     EXPECT(stub1 == stub0 && apply1 == apply0);
     EXPECT(at + T->code_bytes <= stub0 || at >= stub0 + STUB_BYTES);
     EXPECT(at + T->code_bytes <= apply0 || at >= apply0 + APPLY_BYTES);
-    /* the menu block asked for in the launch block; taken by the blob, filled and published */
-    EXPECT(launch_block()->menu_bytes == T->menu_bytes && menu_word() == 0);
+    /* the menu block asked for in the launch block (the rows' part alone: no pause image at this start); taken by the
+     * blob, filled and published */
+    EXPECT(launch_block()->menu_bytes == ROWS_BYTES && menu_word() == 0);
     menu_live();
 
     /* the texts are in before anything can ask: tabs, sections, every image row's title and description, as NG's
@@ -580,7 +596,7 @@ static void happy_path(void)
              "the game's memory, %u in NG's menu block)", T->rows, T->rows_base, T->rows - T->rows_base);
     EXPECT(strstr(status, want) && strstr(status, "page built 2 times") && strstr(status, "4 from the menu"));
     snprintf(want, sizeof want, "game_menu_block=live at %#llx: its rows show from the next opening of the Settings menu; "
-             "%u of its %#x bytes filled, %u rows on", MB_AT, T->menu_content, T->menu_bytes, T->rows - T->rows_base);
+             "%u of its %#x bytes filled, %u rows on", MB_AT, T->menu_content, ROWS_BYTES, T->rows - T->rows_base);
     EXPECT(strstr(status, want));
     EXPECT(strstr(status, "game_menu_refused=2 looks the game did not answer as a live one") &&
            strstr(status, " 0 ticks with more than 2 rows") && strstr(status, " 0 menu changes lost"));
@@ -816,12 +832,12 @@ static void menu_block(void)
     cfg.fov = 120, cfg.weather = 3, cfg.vi_ultrawide = 2;
     put_file(settings, "fov=120\nweather=3\nvi_ultrawide=2\n");
     EXPECT(T->rows_base == 20 && T->rows > T->rows_base && T->rows + T->sections <= T->page_rows_max &&
-           T->menu_bytes == 0x20000 && T->menu_content <= 0x10000 && T->mcalls_at == T->menu_word_at + 8);
+           T->menu_bytes == 0x40000 && T->menu_content <= 0x10000 && T->mcalls_at == T->menu_word_at + 8);
     EXPECT(row("fov")->space == 1 && row("vi_ultrawide")->space == 1 && row("intro")->space == 0 && row("preset")->space == 0);
 
     /* asked for, the blob not there yet: waiting, MENU 0, the image's rows work */
     menu_start(&cfg);
-    EXPECT(launch_block()->menu_bytes == T->menu_bytes);
+    EXPECT(launch_block()->menu_bytes == ROWS_BYTES);
     pool(80, 0, 0x90, 0x1ffff);
     EXPECT(ng_gametab_poll() == NG_GT_POLL_SETTINGS && menu_word() == 0);
     ng_gametab_status(status, sizeof status);
@@ -1458,6 +1474,438 @@ static void graphics_route(void)
     no_pool();
 }
 
+/* ---- the pause menu's image (pause_image) ---- */
+extern const unsigned char ng_pause_image_bin[];
+extern const unsigned ng_pause_image_bin_len;
+#ifdef NG_DEBUG_BUILD
+extern const unsigned char ng_pause_card_bin[];
+extern const unsigned ng_pause_card_bin_len;
+#endif
+
+/* the stand-in game's heap: the texture store's map, the dictionary, the VI's texture object, its descriptor, name
+ * and texels (offsets in the stand-in's memory; the game's pointers are GAME_BASE + these) */
+#define HEAP 0x0d000000u
+#define H_BUCKETS (HEAP + 0x0000u)
+#define H_ENTRIES (HEAP + 0x1000u)
+#define H_POOL (HEAP + 0x2000u)
+#define H_DICT (HEAP + 0x3000u)
+#define H_HASHES (HEAP + 0x3100u)
+#define H_OBJECTS (HEAP + 0x3200u)
+#define H_TEX (HEAP + 0x4000u) /* the VI's object (0x80 bytes), then an icon's */
+#define H_DESC (HEAP + 0x5000u)
+#define H_NAME (HEAP + 0x5100u)
+#define H_TEXELS (HEAP + 0x10000u)
+
+static void put64(uint32_t at, uint64_t v)
+{
+    memcpy(mem + at, &v, 8);
+}
+
+static void put32(uint32_t at, uint32_t v)
+{
+    memcpy(mem + at, &v, 4);
+}
+
+/* The pause menu's dictionary loaded, as the console's probe of 2026-12-09 read it: its VI object's 0x80 bytes (the
+ * words of work/reports/vi-replace/console-probe.md, its pointers moved to the stand-in), the descriptor words, the
+ * name entry "index_options_main". The map: 7 buckets, the key's chain of two entries, slot 2 of a pool of stride 8 */
+static void store_loaded(void)
+{
+    const struct ng_gametab_image *im = T->image;
+    static const uint32_t probe[32] = { 0x0a798c50, 0, 0x00001400, 0x00080010, 0x00000980, 0, 0x2e800000, 0x00000800,
+                                        0, 0, 0x45f9c2d0, 0x00000800, 0x45f9d9c0, 0x00000800, 0x01000104, 0x62010001,
+                                        0x00010005, 0x00020000, 0, 0x00000002, 0, 0x00014000, 0, 0,
+                                        0x0a798de0, 0, 0x45f9c270, 0x00000800, 0xffff0241, 0xffffffff, 0x043b5040, 0x00000010 };
+    static const uint32_t desc[8] = { 0x002e8000, 0xcb500008, 0x003fc040, 0x90500fac, 0, 0x00700000, 0, 0 };
+    const uint64_t B = GAME_BASE, tex = B + H_TEX, texels = B + H_TEXELS;
+    put32(im->txd_count, 7);
+    put64(im->txd_buckets, B + H_BUCKETS);
+    put64(im->txd_entries, B + H_ENTRIES);
+    put64(im->txd_pool, B + H_POOL);
+    put32(im->txd_stride, 8);
+    memset(mem + H_BUCKETS, 0xff, 4 * 7);
+    put32(H_BUCKETS + 4 * (uint32_t)(im->key % 7), 3);
+    put64(H_ENTRIES + 16 * 3, 0x1234567812345678ull); /* another dictionary first in the chain */
+    put32(H_ENTRIES + 16 * 3 + 8, 1);
+    put32(H_ENTRIES + 16 * 3 + 12, 5);
+    put64(H_ENTRIES + 16 * 5, im->key);
+    put32(H_ENTRIES + 16 * 5 + 8, (5u << 22) | 2); /* slot 2, the store's generation bits above */
+    put32(H_ENTRIES + 16 * 5 + 12, 0xffffffffu);
+    put64(H_POOL + 2 * 8, B + H_DICT);
+    put64(H_DICT + im->dict_hashes, B + H_HASHES);
+    memcpy(mem + H_DICT + im->dict_count, &(uint16_t){ 3 }, 2);
+    put64(H_DICT + im->dict_objects, B + H_OBJECTS);
+    put32(H_HASHES, im->icon), put32(H_HASHES + 4, im->hash), put32(H_HASHES + 8, 0xbc3f3895);
+    put64(H_OBJECTS, B + H_TEX + 0x80), put64(H_OBJECTS + 8, tex), put64(H_OBJECTS + 16, B + H_TEX + 0x100);
+    memcpy(mem + H_TEX, probe, sizeof probe);
+    put64(H_TEX + 0x00, B + 0x0a798c50 - 0x400000); /* the console's base is 0x400000 */
+    put64(H_TEX + 0x60, B + 0x0a798de0 - 0x400000);
+    put64(H_TEX + 0x18, texels);
+    put64(H_TEX + 0x28, tex + 0x60);
+    put64(H_TEX + 0x30, B + H_NAME);
+    put64(H_TEX + 0x68, tex);
+    put64(H_TEX + 0x78, B + H_DESC);
+    memcpy(mem + H_DESC, desc, sizeof desc);
+    put32(H_DESC, (uint32_t)(texels >> 8));
+    put32(H_DESC + 4, 0xcb500000u | (uint32_t)((texels >> 40) & 0xff));
+    memset(mem + H_NAME, 0, 0x40);
+    strcpy((char *)mem + H_NAME + 8, "index_options_main");
+    strcpy((char *)mem + H_NAME + 0x28, "index_progress_focus");
+    for (uint32_t i = 0; i < im->texel_bytes; i++)
+        mem[H_TEXELS + i] = (uint8_t)(i * 7 + 3);
+}
+
+/* a start with pause_image (and pause_image_step), the menu block taken by the blob; the game tab added */
+static void image_start(struct ng_cfg *cfg, int image, int step)
+{
+    cfg->pause_image = image;
+#ifdef NG_DEBUG_BUILD
+    cfg->pause_image_step = step;
+#else
+    (void)step;
+#endif
+    menu_start(cfg);
+}
+
+static uint32_t iword(unsigned off)
+{
+    return u32(T->image->words_at + off);
+}
+
+/* the hook's site holds NG's jump into img_hook where the code is, and 4 nops */
+static int image_hooked(void)
+{
+    const struct ng_gametab_chunk *c = chunk_at(0x8cf0d10);
+    int32_t rel;
+    if (!c || c->route != NG_GT_IMAGE)
+        return 0;
+    memcpy(&rel, mem + c->at + 1, 4);
+    return mem[c->at] == 0xe9 && c->at + 5 + (uint32_t)rel == ng_gametab_code_at() + T->image->hook &&
+           !memcmp(mem + c->at + 5, "\x90\x90\x90\x90", 4);
+}
+
+static int image_site_game(void)
+{
+    const struct ng_gametab_chunk *c = chunk_at(0x8cf0d10);
+    return c && !memcmp(mem + c->at, "\x55\x53\x44\x8b\x15\x27\x17\xaa\x05", 9) && !memcmp(c->was, mem + c->at, 9);
+}
+
+/* the shared block, where the loader asks NG's core for its flush */
+static struct ng_shared *shared(void)
+{
+    return (struct ng_shared *)(mem + G->shared_at);
+}
+
+/* NG's core at its next frame (core/entry.c menu_flush): the loader's request answered when it lies inside the block
+ * the launch block names. 1 = answered */
+static int core_flushes(void)
+{
+    struct ng_shared *sh = shared();
+    const struct ng_launch *l = launch_block();
+    if (sh->flush_req == sh->flush_done || !l->menu_at || !sh->flush_bytes || sh->flush_at < l->menu_at ||
+        sh->flush_at - l->menu_at > l->menu_bytes - sh->flush_bytes)
+        return 0;
+    sh->flush_done = sh->flush_req;
+    return 1;
+}
+
+static void pause_image(void)
+{
+    const struct ng_gametab_image *im = T->image;
+    struct ng_cfg cfg;
+    char status[4096];
+    EXPECT(im && im->key == 0xf12c8d5e71c5119bull && im->hash == 0x8803478e && im->icon == 0x22160851);
+    EXPECT(im->words_at % 8 == 0 && im->hook > 0 && im->hook < T->code_bytes && T->code_bytes <= 0x400);
+    EXPECT(im->block_texels >= T->menu_content && im->block_object + im->object_bytes <= T->menu_bytes);
+    EXPECT(ng_pause_image_bin_len == im->texel_bytes && im->texel_bytes == 0x14000);
+    ng_cfg_defaults(&cfg);
+    EXPECT(cfg.pause_image == 0 && NG_SW(&cfg, pause_image_step) == 0);
+    put_file(settings, "");
+
+    /* 0: nothing at the lookup, the words stay 0 */
+    image_start(&cfg, 0, 0);
+    EXPECT(image_site_game() && iword(8) == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "pause_image=off (pause_image=0): no hook\n"));
+    EXPECT(ng_gametab_image_out() == 0 && image_site_game());
+
+    /* 1, the proof: IMG_MODE 1, then the hook; the piece's counts reach the line; out at NG's stop: mode 0, the site
+     * the game's again (the piece stays in FGNG's code) */
+    image_start(&cfg, 1, 0);
+    EXPECT(image_hooked() && iword(8) == 1 && iword(12) == 0 && iword(16) == 0 && q(GAME_BASE + im->words_at) == 0);
+    EXPECT(launch_block()->menu_bytes == ROWS_BYTES && ng_gametab_image_in()); /* no memory for an image it never makes */
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "pause_image=1 (proof): hook at 0x8cf0d10; the pause menu's image 0x8803478e of dictionary "
+                          "0xf12c8d5e71c5119b asked 0 times, answered 0 times with the icon 0x22160851\n"));
+    put32(im->words_at + 12, 3), put32(im->words_at + 16, 3);
+    ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "asked 3 times, answered 3 times with the icon 0x22160851\n"));
+    put32(im->words_at + 12, 0); /* a read that comes back empty: the counts stay */
+    ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "asked 3 times"));
+    /* a later run of the loader: reads what is there, writes nothing */
+    writes = 0;
+    ng_gametab_attach(G, &io);
+    EXPECT(writes == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "pause_image=1 (proof): hook at 0x8cf0d10, put in by an earlier run of the loader"));
+    EXPECT(ng_gametab_image_out() == 1 && image_site_game() && iword(8) == 0 && !ng_gametab_image_in());
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "; taken out at NG's stop\n"));
+    EXPECT(ng_gametab_image_out() == 0);
+    /* the game's bytes go in part way, then the write fails: written again, the site the game's */
+    image_start(&cfg, 1, 0);
+    fail_lo = 0x8cf0d10, fail_hi = 0x8cf0d19, fail_left = 1, fail_part = 2;
+    EXPECT(ng_gametab_image_out() == 1 && image_site_game() && fail_left == 0);
+    /* ... and every time: left so, and the line says the site holds part of NG's bytes */
+    image_start(&cfg, 1, 0);
+    fail_lo = 0x8cf0d10, fail_hi = 0x8cf0d19, fail_left = 3, fail_part = 2;
+    EXPECT(ng_gametab_image_out() == -1 && !memcmp(mem + 0x8cf0d10, "\x55\x53", 2) && mem[0x8cf0d12] != 0x44);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "at NG's stop: the game's bytes could not be written back: the hook's site holds part of NG's bytes"));
+    fail_left = 0, fail_part = 0;
+    /* the site holding someone else's bytes at NG's stop: left as it is, mode 0 */
+    image_start(&cfg, 1, 0);
+    EXPECT(image_hooked());
+    mem[0x8cf0d10] = 0xcc;
+    EXPECT(ng_gametab_image_out() == -1 && mem[0x8cf0d10] == 0xcc && iword(8) == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "at NG's stop: the hook's site holds neither the game's bytes nor NG's"));
+
+    /* the lookup's bytes are not the game's: nothing written, the rows still in */
+    fresh_game();
+    no_pool();
+    mem[0x8cf0d12] = 0x90;
+    cfg.pause_image = 1;
+    ng_gametab_prepare(&cfg, settings);
+    ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
+    EXPECT(ng_gametab_added() && iword(8) == 0 && mem[0x8cf0d10] == 0x55 && mem[0x8cf0d12] == 0x90);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "pause_image=not in: the 9 bytes at 0x8cf0d10 are not the game's (another mod, or another "
+                          "version of the game): not written\n"));
+    /* the hook's write fails: all of it put back, mode 0 */
+    fresh_game();
+    no_pool();
+    fail_lo = 0x8cf0d10, fail_hi = 0x8cf0d19, fail_left = 1;
+    ng_gametab_prepare(&cfg, settings);
+    ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
+    EXPECT(ng_gametab_added() && iword(8) == 0 && image_site_game());
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "pause_image=not in: line 2 could not be written: all of it put back"));
+    fail_left = 0;
+    /* game_menu = 0: no code, so no hook */
+    fresh_game();
+    cfg.game_menu = 0;
+    ng_gametab_prepare(&cfg, settings);
+    ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
+    cfg.game_menu = 1;
+    ng_gametab_status(status, sizeof status);
+    EXPECT(image_site_game() && strstr(status, "pause_image=not in: its piece is in FGNG's code, which is not in the game"));
+
+    /* 2: the image maker's bytes as NG read them, or not in */
+    fresh_game();
+    no_pool();
+    mem[0x8cf10ea + 3] ^= 1;
+    cfg.pause_image = 2;
+    ng_gametab_prepare(&cfg, settings);
+    ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(image_site_game() && strstr(status, "pause_image=not in: the game's code at 0x8cf10ea is not as NG read it"));
+
+    /* 2: hooked, waiting for the block, then for the dictionary; then NG's object, IMG_OBJ last */
+    image_start(&cfg, 2, 0);
+    EXPECT(image_hooked() && iword(8) == 2 && launch_block()->menu_bytes == 0x40000);
+    ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "pause_image=2: hook at 0x8cf0d10; NG's image waiting: NG's menu block is not taken yet"));
+    blob_takes(0, MB_AT);
+    ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "NG's image waiting: the pause menu's dictionary 0xf12c8d5e71c5119b is not loaded (open the "
+                          "pause menu); asked 0 times, answered 0 times\n"));
+    EXPECT(q(GAME_BASE + im->words_at) == 0);
+    store_loaded();
+    uint8_t keep_live[0x80];
+    memcpy(keep_live, mem + H_TEX, 0x80);
+    ng_gametab_tick(&cfg);
+    const uint64_t obj = MB_AT + im->block_object, tex = MB_AT + im->block_texels;
+    /* written into the block; IMG_OBJ waits for NG's core to flush NG's part of the block */
+    EXPECT(q(GAME_BASE + im->words_at) == 0 && shared()->flush_at == tex &&
+           shared()->flush_bytes == im->block_object + im->object_bytes - im->block_texels &&
+           shared()->flush_req == 1 && shared()->flush_done == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "NG's image waiting: NG's object is written at 0x900034080; NG's core has not yet pushed it out "
+                          "of the CPU's cache"));
+    ng_gametab_tick(&cfg);
+    EXPECT(q(GAME_BASE + im->words_at) == 0);
+    /* the core's way in writes the whole shared block: asked again */
+    shared()->flush_at = 0, shared()->flush_bytes = 0, shared()->flush_req = 0;
+    ng_gametab_tick(&cfg);
+    EXPECT(q(GAME_BASE + im->words_at) == 0 && shared()->flush_at == tex && shared()->flush_req == 1);
+    EXPECT(core_flushes());
+    ng_gametab_tick(&cfg);
+    EXPECT(q(GAME_BASE + im->words_at) == obj);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "NG's image ready at 0x900034080 (NG's mark FGNG; the live texture 0x80d004000)"));
+    {
+        const uint8_t *o = blk + im->block_object;
+        uint64_t v;
+        uint16_t refs;
+        EXPECT(!memcmp(blk + im->block_texels, ng_pause_image_bin, im->texel_bytes));
+        /* every byte of NG's object is the live one's, but NG's own fields; none points into the game's dictionary */
+        for (unsigned i = 0; i < 0x80; i++)
+            if (!(i >= 0x18 && i < 0x20) && !(i >= 0x28 && i < 0x38) && i != 0x46 && i != 0x47 && !(i >= 0x68 && i < 0x70) && i < 0x78)
+                EXPECT(o[i] == keep_live[i]);
+        memcpy(&v, o + 0x18, 8);
+        EXPECT(v == tex);
+        memcpy(&v, o + 0x28, 8);
+        EXPECT(v == obj + 0x60);
+        memcpy(&v, o + 0x30, 8);
+        EXPECT(v == MB_AT + im->block_name);
+        memcpy(&refs, o + 0x46, 2);
+        EXPECT(refs == 0x4000);
+        memcpy(&v, o + 0x68, 8);
+        EXPECT(v == obj);
+        memcpy(&v, o + 0x78, 8);
+        EXPECT(v == MB_AT + im->block_desc);
+        uint32_t d[8];
+        memcpy(d, blk + im->block_desc, sizeof d);
+        EXPECT(d[0] == (uint32_t)(tex >> 8) && d[1] == (0xcb500000u | (uint32_t)(tex >> 40)) && d[2] == 0x003fc040 &&
+               d[3] == 0x90500fac && d[4] == 0 && d[5] == 0x00700000 && d[6] == 0 && d[7] == 0);
+        EXPECT(!memcmp(blk + im->block_name, mem + H_NAME, 0x20) && !strcmp((const char *)blk + im->block_name + 8, "index_options_main"));
+        EXPECT(!memcmp(mem + H_TEX, keep_live, 0x80)); /* nothing of the game's was written */
+    }
+    /* the counts; out at NG's stop: IMG_OBJ and NG's object stay */
+    put32(im->words_at + 12, 2), put32(im->words_at + 16, 1);
+    ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "asked 2 times, answered 1 time\n"));
+    EXPECT(ng_gametab_image_out() == 1 && image_site_game() && iword(8) == 0 && q(GAME_BASE + im->words_at) == obj);
+
+    /* every checked word of the live object differing in turn: refused, the word named, IMG_OBJ stays 0 */
+    for (unsigned w = 0; w < 0x80; w += 4) {
+        unsigned checked = 0;
+        for (unsigned i = w; i < w + 4; i++)
+            checked += im->checked[i];
+        if (!checked)
+            continue;
+        image_start(&cfg, 2, 0);
+        blob_takes(0, MB_AT);
+        store_loaded();
+        unsigned i = w;
+        while (!im->checked[i])
+            i++;
+        mem[H_TEX + i] ^= 0x10;
+        ng_gametab_tick(&cfg);
+        char want[140];
+        snprintf(want, sizeof want, "NG's image waiting: read again at the next tick: the live texture object at "
+                 "0x80d004000 differs at +%#x (read", w);
+        ng_gametab_status(status, sizeof status);
+        EXPECT(strstr(status, want) && blk[im->block_object] == 0);
+        ng_gametab_tick(&cfg);
+        snprintf(want, sizeof want, "NG's image refused: the live texture object at 0x80d004000 differs at +%#x (read", w);
+        ng_gametab_status(status, sizeof status);
+        EXPECT(strstr(status, want) && q(GAME_BASE + im->words_at) == 0 && blk[im->block_object] == 0);
+    }
+    /* its pointers to itself, the descriptor's words, the name; another texture in the dictionary; the block not zero */
+    struct {
+        uint32_t at;
+        uint8_t flip;
+        const char *why;
+    } bad[] = { { H_TEX + 0x68, 0x80, "does not point at itself" }, { H_TEX + 0x28, 0x80, "does not point at itself" },
+                { H_DESC + 8, 1, "descriptor word 2 is 0x003fc041" }, { H_DESC + 4, 0x80, "descriptor word 1" },
+                { H_DESC + 0, 1, "descriptor word 0" }, { H_NAME + 9, 1, "name entry is not one whose name hashes to 0x8803478e" },
+                { H_NAME + 0, 1, "name entry" }, { H_HASHES + 4, 1, "has no texture 0x8803478e" } };
+    for (unsigned k = 0; k < sizeof bad / sizeof bad[0]; k++) {
+        image_start(&cfg, 2, 0);
+        blob_takes(0, MB_AT);
+        store_loaded();
+        mem[bad[k].at] ^= bad[k].flip;
+        ng_gametab_tick(&cfg);
+        ng_gametab_status(status, sizeof status);
+        EXPECT(strstr(status, "NG's image waiting: read again at the next tick: ") && strstr(status, bad[k].why));
+        ng_gametab_tick(&cfg);
+        ng_gametab_status(status, sizeof status);
+        EXPECT(strstr(status, "NG's image refused: ") && strstr(status, bad[k].why) && q(GAME_BASE + im->words_at) == 0);
+    }
+    /* one tick reads the dictionary as the closing menu takes it down: the next tick reads it right and goes on */
+    image_start(&cfg, 2, 0);
+    blob_takes(0, MB_AT);
+    store_loaded();
+    mem[H_TEX + 0x08] ^= 0x10;
+    ng_gametab_tick(&cfg);
+    mem[H_TEX + 0x08] ^= 0x10;
+    ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "NG's image waiting: NG's object is written at 0x900034080"));
+    /* a doubt, then a tick that does not see the dictionary, then the same doubt: not two in a row, so waiting */
+    image_start(&cfg, 2, 0);
+    blob_takes(0, MB_AT);
+    store_loaded();
+    mem[H_TEX + 0x08] ^= 0x10;
+    ng_gametab_tick(&cfg);
+    put32(im->txd_count, 0);
+    ng_gametab_tick(&cfg);
+    put32(im->txd_count, 7);
+    ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "NG's image waiting: read again at the next tick: the live texture object"));
+    /* the core never answers (it is not in, or it failed): IMG_OBJ stays 0 */
+    image_start(&cfg, 2, 0);
+    blob_takes(0, MB_AT);
+    store_loaded();
+    for (int k = 0; k < 5; k++)
+        ng_gametab_tick(&cfg);
+    EXPECT(q(GAME_BASE + im->words_at) == 0 && blk[im->block_object] != 0);
+    image_start(&cfg, 2, 0);
+    blob_takes(0, MB_AT);
+    store_loaded();
+    blk[im->block_desc + 5] = 1;
+    ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "NG's image refused: NG's menu block at 0x900000000 is not all zero at +0x34000: nothing written") &&
+           q(GAME_BASE + im->words_at) == 0 && blk[im->block_texels] == 0);
+    /* the block refused by the system: stage 2 refused with its reason */
+    image_start(&cfg, 2, 0);
+    blob_takes(5, 0);
+    store_loaded();
+    ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "NG's image refused: NG's menu block: refused: the system did not give it (answer 0x5)"));
+    /* NG takes no memory at this start: no block, so stage 2 is not put in */
+    fresh_game();
+    no_pool();
+    launch_block()->blocks_want = 0;
+    ng_gametab_prepare(&cfg, settings);
+    ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(image_site_game() && strstr(status, "pause_image=not in: stage 2 needs NG's menu block, which was not asked for: "
+                                               "refused: NG takes no memory at this start"));
+#ifdef NG_DEBUG_BUILD
+    /* pause_image_step 1: a copy of the game's own texels; 2: the test card */
+    image_start(&cfg, 2, 1);
+    blob_takes(0, MB_AT);
+    store_loaded();
+    ng_gametab_tick(&cfg);
+    EXPECT(core_flushes());
+    ng_gametab_tick(&cfg);
+    EXPECT(q(GAME_BASE + im->words_at) == MB_AT + im->block_object && !memcmp(blk + im->block_texels, mem + H_TEXELS, im->texel_bytes));
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "(a copy of the game's own texels, pause_image_step=1;"));
+    image_start(&cfg, 2, 2);
+    blob_takes(0, MB_AT);
+    store_loaded();
+    ng_gametab_tick(&cfg);
+    EXPECT(ng_pause_card_bin_len == im->texel_bytes && !memcmp(blk + im->block_texels, ng_pause_card_bin, im->texel_bytes));
+#endif
+    cfg.pause_image = 0;
+#ifdef NG_DEBUG_BUILD
+    cfg.pause_image_step = 0;
+#endif
+}
+
 static void refusals(void)
 {
     struct ng_cfg cfg;
@@ -1558,6 +2006,7 @@ int main(int argc, char **argv)
     other_padding();
     display_route();
     graphics_route();
+    pause_image();
     refusals();
     free(mem);
     free(pad_was);

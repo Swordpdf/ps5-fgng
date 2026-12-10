@@ -39,9 +39,10 @@ BASE_ROWS = 20
 # pool row only after it, 0x52C0231..0x52C0278), but the console has not shown it: each header is counted as a row. The
 # loader publishes the block's rows only when the pool it reads holds rows + headers + GRAPHICS_MARGIN
 PAGE_ROWS_MAX = 64
-# NG's menu block: what the launch blob asks for (a multiple of the 0x20000 alignment of every block it takes,
-# core/regstub.c), and how much of it the generator may fill
-MENU_BYTES = 0x20000
+# NG's menu block: the most the launch blob asks for (a multiple of the 0x20000 alignment of every block it takes,
+# core/regstub.c), and how much of it the generator may fill. Its second half holds the pause image (IMG_BLOCK below):
+# without pause_image = 2 the loader asks only for the part before the image's texels (loader/gametab.c menu_size)
+MENU_BYTES = 0x40000
 MENU_CONTENT_MAX = 0x10000
 # The block rows' text keys are one run K0 .. K0 + 2 * rows - 1 (title, description, row by row), K0 = joaat of this:
 # the text piece checks the run with one compare. The generator refuses a run that wraps, holds 0 or one of the keys
@@ -166,3 +167,67 @@ LISTS_TAKEN = [0x471B54F1, 0x0D2A5170, 0xA24F3F28, 0x5921450D, 0x7355673D, 0x790
                0x87AFA8A7, 0x9151659D, 0x92C7E766, 0x98D9A5D9, 0x994AABE3, 0x9CCA8E4E, 0xA288166D, 0xA3D5AC32,
                0xA8A46EE8, 0xADEA1E1F, 0xC1277862, 0xC5D95202, 0xE03A1339, 0xE65683E1, 0xEC119C02, 0xECADC2AA,
                0xF1F19ADD, 0xF44FCCF6, 0xF68382E6, 0xFE143EC0, 0xFE894D58]
+
+# --- the pause menu's image (pause_image; loader/gametab.c, the piece img_hook in gametab_caves.S): the game's own
+# "VI" mark on the pause menu's front page is a texture of a dictionary of the game's texture store, and every request
+# for it comes through one lookup. NG's own reading of the dump (work/reports/vi-replace/plan.md, design-18.md) and of
+# the console's read-only probe of 2026-12-09 (console-probe.md) ---
+# The lookup 0x8CF0D10 (rdx = the dictionary's u64 key, ecx = the texture's u32 hash), its first 9 bytes as the game
+# ships them: push rbp; push rbx; mov r10d,[rip+0x5AA1727] (the store's bucket count). The hook: a jump and 4 nops
+IMG_SITE = (0x8CF0D10, bytes.fromhex("5553448b152717aa05"))
+IMG_FORM = (0xE9, bytes.fromhex("90909090"))
+# where the piece goes on in the game (the instruction after the 9 bytes), the image maker the game's tail jumps to,
+# the u32 bucket count the third instruction reads
+IMG_BACK, IMG_MAKE, TXD_COUNT = 0x8CF0D19, 0x8CF0E10, 0xE792440
+# The pause menu's dictionary (the key that came with the front page on the console), its 260 x 256 texture: the VI
+# (its texels decode to the VI, design-18.md 2.2; its name entry reads "index_options_main", whose joaat is this
+# hash), and the answer of stage 1: one of the six icons of the same dictionary the front page shows
+IMG_KEY, IMG_HASH, IMG_ICON = 0xF12C8D5E71C5119B, 0x8803478E, 0x22160851
+# Read only before stage 2 is armed: the game's tail (the same two instructions the piece makes first, then the
+# texture to rsi, edx 0, r9d 0, the two pops and the jump to the image maker) and the image maker's two places that
+# skip the store's slot reference for r8d = 0x3FFFFF (and r15d,0x3FFFFF; cmp r15d,0x3FFFFF)
+IMG_MAKER_BYTES = [(0x8CF0DF2, bytes.fromhex("89f1c5f9c6c8014889c631d24531c95b5de908000000")),
+                   (0x8CF10EA, bytes.fromhex("4181e7ffff3f00")), (0x8CF1155, bytes.fromhex("4181ffffff3f00"))]
+# The texture store as the lookup walks it (0x8CF0D19..0x8CF0DED): u64 entries {u64 key, u32 value, u32 next}, u64
+# buckets of u32 heads, the u32 bucket count; slot = value & 0x3FFFFF (0x3FFFFF none); u64 pool, u32 stride: the
+# dictionary is the u64 at pool + slot * stride. Dictionary: +0x20 u64 the sorted u32 hashes, +0x28 u16 how many, +0x30
+# u64 the texture objects
+TXD = dict(entries=0xE792428, buckets=0xE792438, count=0xE792440, pool=0xE7923E8, stride=0xE7923F0)
+TXD_DICT = dict(hashes=0x20, count=0x28, objects=0x30)
+# The VI's texture object as the console's probe read it (0x80 bytes): NG's object is made from this, not copied from
+# the live one, and the live one must hold every byte of it NG checks. (offset, bytes, what): "check" = the live object
+# holds the same (a pointer as an offset from the game's base: "gptr"); "ng" = NG's own value, written only in NG's
+# object. The texture's size and format are in it; the image maker reads +0x38 and counts references at +0x46
+IMG_OBJECT = [
+    (0x00, 0xA398C50, "gptr"),            # the class's table (the icon's the same)
+    (0x08, 0x00001400, "u32"),            # 0x14000 / 16: the texel blocks
+    (0x0C, 0x00080010, "u32"),
+    (0x10, 0x980, "u64"),
+    (0x18, "texels", "ng"),               # the texels (the descriptor's address)
+    (0x20, 0, "u64"),
+    (0x28, "self+0x60", "ng"),            # the object's own +0x60 (both dumped objects)
+    (0x30, "name", "ng"),                 # the name entry: 8 zero bytes, then the texture's name
+    (0x38, 0x01000104, "u32"),            # u16 width 260, u16 height 256
+    (0x3C, 0x62010001, "u32"),
+    (0x40, 0x00010005, "u32"),
+    (0x44, 0, "u16"),
+    (0x46, 0x4000, "ng16"),               # references: NG's object never reaches 0
+    (0x48, 0, "u32"),
+    (0x4C, 2, "u32"),
+    (0x50, 0, "u32"),
+    (0x54, 0x14000, "u32"),               # the texel bytes
+    (0x58, 0, "u64"),
+    (0x60, 0xA398DE0, "gptr"),            # a second table
+    (0x68, "self", "ng"),                 # the object itself
+    (0x70, 0xFFFFFFFFFFFF0241, "u64"),
+    (0x78, "desc", "ng"),                 # the 8 descriptor words
+]
+IMG_OBJECT_BYTES = 0x80
+# The descriptor's 8 words as the console read them (gpu/ng_gpu_words.c's layout): the address (word 0, word 1 bits
+# 0..7: the texels >> 8) is NG's; everything else is kept and checked: BC7 (181), width 260, height 256, 2D, RGBA, one
+# level, swizzle mode 5 (4 KiB tiles)
+IMG_DESC = [0x002E8000, 0xCB500008, 0x003FC040, 0x90500FAC, 0x00000000, 0x00700000, 0x00000000, 0x00000000]
+IMG_NAME_BYTES = 0x20             # the name entry NG copies (the next entry starts 0x20 on)
+IMG_WIDTH, IMG_HEIGHT, IMG_TEXEL_BYTES = 260, 256, 0x14000
+# Where the image lives in NG's menu block (offsets from its start): after the rows' content
+IMG_BLOCK = dict(texels=0x20000, desc=0x34000, name=0x34040, object=0x34080)

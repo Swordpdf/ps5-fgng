@@ -35,12 +35,49 @@ enum {
                      * (whole page or not): the Graphics rows that are of no use on a PS5 leave the page, and rows with
                      * no bound of the game's get one (games/<name>/graphics_titles.py). The DEBUG switch
                      * menu_graphics_all = 1 writes the game's bytes back */
+    NG_GT_IMAGE,    /* the hook at the game's texture lookup (pause_image, struct ng_gametab_image): not with the rest;
+                     * written in the launch stop on its own, only with pause_image = 1 or 2, after the code's word
+                     * IMG_MODE, and taken out at NG's stop */
+};
+
+/* bytes of the game's code that are only read: they must be as the game ships them */
+struct ng_gametab_check {
+    uint32_t at, bytes;
+    const uint8_t *was;
+};
+
+/* The pause menu's image (pause_image, loader/gametab.c): the game asks its texture lookup for a texture by a
+ * dictionary's u64 key and the texture's u32 hash; the piece img_hook answers the pause menu's VI. Stage 1 asks the
+ * game for another texture of the same dictionary (`icon`); stage 2 answers with NG's own texture object, built in NG's
+ * menu block from `object` and the live texture object, which must hold every byte `checked` marks */
+struct ng_gametab_image {
+    uint64_t key;                /* the dictionary's key */
+    uint32_t hash, icon;         /* the VI's hash; stage 1's answer */
+    uint32_t words_at;           /* the code's words: u64 IMG_OBJ, u32 IMG_MODE, IMG_SEEN, IMG_ANSWERED */
+    uint32_t hook;               /* img_hook's offset in the code (the hook chunk has route NG_GT_IMAGE) */
+    const struct ng_gametab_check *maker; /* read only before stage 2: the game's tail and the image maker */
+    unsigned makers;
+    /* the texture store's words (offsets from the base) and the dictionary's fields */
+    uint32_t txd_entries, txd_buckets, txd_count, txd_pool, txd_stride;
+    uint32_t dict_hashes, dict_count, dict_objects;
+    /* the texture object: NG's template (pointers to the game's as offsets from the base, at gptr), which bytes the
+     * live object must hold as the template has them, and where NG's own fields are */
+    uint32_t object_bytes;
+    const uint8_t *object, *checked;
+    const uint16_t *gptr;
+    unsigned gptrs;
+    uint16_t at_texels, at_self2, self2_to, at_name, at_refs, at_self, at_desc;
+    uint16_t refs;               /* NG's object's references */
+    const uint32_t *desc;        /* the game's 8 descriptor words (the address in word 0 and word 1 bits 0..7) */
+    uint32_t name_bytes, width, height, texel_bytes;
+    /* where NG's texels, descriptor, name and object are in the menu block */
+    uint32_t block_texels, block_desc, block_name, block_object;
 };
 
 struct ng_gametab_chunk {
     uint32_t at, bytes;    /* CODE: at = code_origin, the place the bytes are made for */
     uint8_t kind;          /* NG_GT_* */
-    uint8_t route;         /* NG_GT_ALWAYS, NG_GT_OWN_TAB, NG_GT_GRAPHICS or NG_GT_CAPACITY */
+    uint8_t route;         /* NG_GT_ALWAYS, NG_GT_OWN_TAB, NG_GT_GRAPHICS, NG_GT_CAPACITY, NG_GT_PRUNE or NG_GT_IMAGE */
     uint16_t ptr_count, cptr_count, rel_count;
     const uint8_t *was;    /* the game's bytes; NULL = all zero */
     const uint8_t *now;    /* NG's; a pointer holds an offset from the game's base */
@@ -106,6 +143,7 @@ struct ng_gametab {
     /* the game's row pool: the u64 that points at it, the row size and the mark word at +0x28 it must hold; how many
      * times larger the NG_GT_CAPACITY patch makes it */
     uint32_t pool_at, pool_row_bytes, pool_mark, pool_grow_times;
+    const struct ng_gametab_image *image; /* NULL = no pause image in this game */
 };
 
 extern const struct ng_gametab *const ng_gametabs[];

@@ -4,7 +4,8 @@
  * Included by inject_test.c before main(). The stand-in does not draw: it checks each text dispatch's table where a
  * mistake would show on the console as a GPU fault or text in a wrong frame (the frame's descriptor: address, display
  * layout, 8-bit or 10-bit; the grid and the font in NG's GPU block; the dispatch covering the grid's rectangle), notes
- * which frame it went into, and how many resolves ran before it in the same flip.
+ * which frame it went into, and how many resolves ran before it in the same flip. The 8-bit pass's picture (binding 5,
+ * the intro's sunset look) is NG's block's at 0x1a0000 and holds tools/gen_sunset.py's picture there.
  *
  * Sessions on a 1920 x 1080 display with MOTION:
  *   the intro over the game's black screen (no upscaler, black under the logo), the world (its upscaler each frame):
@@ -14,7 +15,9 @@
  *   resolves into each added frame and the game's;
  *   paused: into the game's frame alone, the GPU marked busy while a pass is out, the stop clean;
  *   the system refuses the added frames: the reason in the game's frames while the loader waits (hold);
- *   10-bit output (hdr = 1): the 10-bit variant with 10-bit descriptors.
+ *   10-bit output (hdr = 1): the 10-bit variant with 10-bit descriptors;
+ *   the sunset look (intro_style 1): the picture in place of the outline over the black screen, measured as the
+ *   outline is; on 10-bit frames the outline.
  * FSR3 sessions (fsr3_test.h) draw the rates too: text after its resolve, into its frames.
  *
  * The review's findings: the stand-in pass leaves a mark in each frame it draws into, and every generator's stand-in
@@ -74,10 +77,12 @@ static int text_logo_frames; /* passes with the logo laid out */
 static int text_game_vi;
 static uint64_t text_probe_pending; /* the frame the last probes' run read, until the pass into it */
 static int text_probe_runs, text_probe_order_bad, text_mark_frames_drawn;
+static int text_picture_frames, text_picture_bad; /* passes with the sunset picture laid out; 8-bit passes whose picture
+                                                   * binding or block was wrong */
 
 static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups, const uint32_t *threads)
 {
-    const struct { uint32_t ubo[4], dst[8], grid[4], font[4], seen[4]; } *t = (void *)(uintptr_t)(0x200000000ull | user[2]);
+    const struct { uint32_t ubo[4], dst[8], grid[4], font[4], seen[4], pic[4]; } *t = (void *)(uintptr_t)(0x200000000ull | user[2]);
     const int hdr = (code & 0x1fffff) == 0xb2000;
     const uint64_t ubo = t_buffer_at(t->ubo), grid = t_buffer_at(t->grid), font = t_buffer_at(t->font), to = t_image_at(t->dst);
     const uint64_t seen = t_buffer_at(t->seen);
@@ -94,6 +99,11 @@ static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
         return -65; /* the counts under the logo: this target's own, between the frame block and the tables */
     if ((t->dst[3] & 0x01f00000) != 0x01b00000 || format_of(t->dst) != (hdr ? 50u : 56u) || !to || t->dst[4])
         return -62; /* the display's tiled layout, the frame's format */
+    if (!hdr) { /* the picture: binding 5 of the 8-bit pass, its place in NG's block, tools/gen_sunset.py's head there */
+        const uint32_t *const pic = (const uint32_t *)(uintptr_t)(base + 0x1a0000);
+        text_picture_bad += t_buffer_at(t->pic) != base + 0x1a0000 || t->pic[2] != TEXT_PICTURE_BYTES ||
+                            pic[0] != TEXT_PICTURE_MAGIC || pic[1] != (TEXT_PICTURE_W | TEXT_PICTURE_H << 16);
+    }
     const int32_t *block = (const int32_t *)(uintptr_t)ubo;
     const uint32_t w = ((t->dst[2] & 0x3fff) << 2 | t->dst[1] >> 30) + 1, h = (t->dst[2] >> 14 & 0x3fff) + 1;
     if ((uint32_t)block[2] != w || (uint32_t)block[3] != h)
@@ -123,9 +133,11 @@ static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
     if (!sw || !sh || ox + sw > w || oy + sh > h || threads[0] != 8 || threads[1] != 8 || groups[0] * 8 < sw ||
         groups[1] * 8 < sh || groups[0] * 8 >= sw + 8 || groups[1] * 8 >= sh + 8 || groups[2] != 1)
         return -64;
-    if (head[221]) { /* the logo: 160 samples, black or the picture's 159 lit and 1 black, as the shader counts */
+    if (head[221] || head[243]) { /* the logo: 160 samples, black or the picture's 159 lit and 1 black, as the shader counts */
         n[0] += text_game_lit ? 1 : 160, n[1] += text_game_lit ? 159 : 0;
         text_logo_frames++;
+        text_picture_frames += head[243] != 0;
+        text_picture_bad += head[243] && (hdr || head[221]); /* the picture in the 8-bit pass only, in place of the outline */
     }
     text_mark(to, w, ox, oy);
     if (text_n < 4)
@@ -210,7 +222,9 @@ static void text_start(struct session *t, const char *stub, const char *core, st
     flip_rate = 1, rate_calls = queue_now = 0;
     text_game_lit = 0, text_logo_frames = 0, text_game_vi = 0;
     text_probe_runs = text_probe_order_bad = text_mark_frames_drawn = 0;
+    text_picture_frames = text_picture_bad = 0;
     t->s->cfg.pause_mark = 0; /* its own session below: elsewhere the passes are those of the text alone */
+    t->s->cfg.intro_style = 0; /* the outline; the sunset has its own session */
     struct ng_text *tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
     tx->magic = NG_TEXT_MAGIC;
     snprintf(tx->version, sizeof tx->version, "ng-test");
@@ -872,6 +886,66 @@ static void text_mark_session(struct session *t, const char *stub, const char *c
     text_stop(t, core);
 }
 
+/* the sunset look (intro_style 1): over the black screen the picture in place of the outline, laid out unseen first
+ * and measured as the outline is, faded out when the world runs; the 8-bit pass's picture binding right in every pass.
+ * 10-bit frames: the outline (the picture is drawn by the 8-bit pass only) */
+static void text_sunset_session(struct session *t, const char *stub, const char *core)
+{
+    struct scene_run r;
+    text_launch(0x8000000022000000ull);
+    text_start(t, stub, core, &r, 1, 0, 0);
+    struct ng_text *tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
+    t->s->cfg.intro_style = 1;
+    text_in_inputs = 0;
+    const int ten0 = text_hdr_passes;
+    int intro_frames = 0, bad = 0, looked = 0;
+    for (int i = 0; i < 800; i++) {
+        text_n = 0;
+        scene_step(&r, 0, 0, 0, -1);
+        if (t->s->copy == NG_COPY_SHOWING && text_n) {
+            intro_frames++;
+            looked += tx->intro == TI_INTRO_LOOK;
+            bad += text_n != 2 || !text_grid || !text_grid[243] || text_grid[221] || (tx->intro != TI_INTRO_SHOW && tx->intro != TI_INTRO_LOOK);
+        }
+    }
+    EXPECT(bad == 0 && intro_frames > 300 && tx->intro == TI_INTRO_SHOW && looked >= 4 && looked < 20);
+    EXPECT(text_picture_frames > 300 && text_picture_bad == 0 && tx->intro_lit == 0 && text_hdr_passes == ten0);
+    /* the box in the grid the GPU read: 1128 x 360 layout texels in the middle of the 1080p frame's 3840 x 2160 */
+    EXPECT(text_grid && text_grid[242] == (1356u | 900u << 16) && text_grid[243] == (2484u | 1260u << 16) &&
+           text_grid[0] == (678u | 450u << 16) && text_grid[1] == (564u | 180u << 16));
+    if (fails)
+        printf("  sunset: frames %d looked %d bad %d picture frames %d bad %d state %u\n", intro_frames, looked, bad,
+               text_picture_frames, text_picture_bad, tx->intro);
+    /* the world: it fades as the outline does, then nothing */
+    const double t0 = text_now();
+    int fading = 0;
+    while (text_now() - t0 < 20.0 && (tx->intro != TI_INTRO_DONE || tx->banner)) {
+        scene_step(&r, 1, 0, 1.0f, -1);
+        fading += tx->intro == TI_INTRO_FADE;
+    }
+    EXPECT(tx->intro == TI_INTRO_DONE && tx->intro_end == NG_INTRO_WORLD && fading > 0 && text_in_inputs == 0 &&
+           text_picture_bad == 0);
+    text_stop(t, core);
+
+    /* 10-bit frames, forced: the outline, in the 10-bit pass */
+    text_launch(0x8100000022000000ull);
+    text_start(t, stub, core, &r, 1, 0, 1);
+    tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
+    t->s->cfg.intro_style = 1;
+    const int hdr0 = text_hdr_passes;
+    int outline = 0, picture = 0;
+    for (int i = 0; i < 800; i++) {
+        text_n = 0;
+        scene_step(&r, 0, 0, 0, -1);
+        outline += text_n && text_grid && text_grid[221] != 0;
+        picture += text_n && text_grid && text_grid[243] != 0;
+    }
+    EXPECT(text_hdr_passes > hdr0 + 100 && outline > 100 && picture == 0 && text_picture_frames == 0 && text_picture_bad == 0);
+    if (fails)
+        printf("  sunset, 10-bit: passes %d outline %d picture %d intro %u\n", text_hdr_passes - hdr0, outline, picture, tx->intro);
+    text_stop(t, core);
+}
+
 static void text_tests(struct session *t, const char *stub, const char *core)
 {
     text_loader_tests();
@@ -888,6 +962,7 @@ static void text_tests(struct session *t, const char *stub, const char *core)
     text_unlocked_session(t, stub, core);
     text_held_session(t, stub, core);
     text_mark_session(t, stub, core);
+    text_sunset_session(t, stub, core);
     for (int i = 0; i < 8; i++)
         munmap(text_mem[i], text_l.block_bytes), text_mem[i] = 0;
 }

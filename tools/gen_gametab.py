@@ -16,7 +16,9 @@ gametab_caves.S (how the game takes rows and adds a tab: derived from VI-Patch, 
 with every piece the loader writes at the game's start (loader/gametab.c): the row records, the row blocks, the two
 tab definitions (FGNG's, and "FGNG Graphics" for the game's Graphics page, added only while the loader turns it on),
 the lookup tables, the texts, the code pieces and the three hooks, and the game's own words NG changes for the second
-tab. The texts in the game's image are FGNG's own and the titles of the second tab's rows (games/<game>/graphics_titles.py:
+tab. A fourth hook (route NG_GT_IMAGE) is written apart from the rest, only with pause_image = 1 or 2: a jump at the
+game's texture lookup into the piece img_hook, which answers the pause menu's VI texture (struct ng_gametab_image,
+with the texture store's words and the VI's texture object as NG read them on the console). The texts in the game's image are FGNG's own and the titles of the second tab's rows (games/<game>/graphics_titles.py:
 the game's PS5 text data has none for them); the text piece finds a key in one sorted key list by bisection. Pointers in the file are offsets from the game's base (the loader adds the base; in the menu block's pieces, the
 pointers listed as `mptrs` are offsets from the block's start, and the loader adds the block's address); pointers into the code, the
 code's rel32 fields to anything outside it and the hooks' rel32 are listed, because the loader puts the code where it
@@ -447,7 +449,17 @@ def tool(name):
 
 
 CONSTANTS = ("NKEYS", "NKEYS_P2", "TABDEF_BYTES", "TAB_LIST_CURRENT", "TAB_FRAME_REMEMBERED", "TAB_OBJECT_BYTES", "CTX_R12_WORD",
-             "NROWS", "BLOCK_BYTES", "GRAPHICS_PAGE", "MROWS", "MKEY0", "MKEYS", "M_BLOCKS", "M_OBJECTS")
+             "NROWS", "BLOCK_BYTES", "GRAPHICS_PAGE", "MROWS", "MKEY0", "MKEYS", "M_BLOCKS", "M_OBJECTS", "IMG_KEY", "IMG_HASH",
+             "IMG_ICON")
+# The most bytes the code may have: the size tests/host/patch_test.c gives the game tab's code when it proves that every
+# piece of NG at its largest size finds a place in the game's code padding (the same number there)
+GAMETAB_CODE_MAX = 0x400
+# the pause image's words (writable, zero at the start): IMG_OBJ (u64: 0, or NG's texture object once the loader built
+# it), IMG_MODE (u32: pause_image, written with the hook), IMG_SEEN and IMG_ANSWERED (u32: the piece's counts), 4 spare
+IWORDS_BYTES = 24
+# the texture object's template (games/<game>/gametab.py IMG_OBJECT): the bytes of each kind, and NG's own fields
+IMG_KINDS = dict(gptr=8, u64=8, u32=4, u16=2, ng=8, ng16=2)
+IMG_NG = ("texels", "self+0x60", "name", "self", "desc")
 # the menu block's two words (writable, zero at the start): MENU (u64: 0, or the block's address once the loader has
 # filled it; the code reads the block only through it) and MCALLS (u32: builds of FGNG's page that added the block's
 # rows)
@@ -514,6 +526,67 @@ def code_with_rels(src, syms, origin):
     return code, sym, rels
 
 
+def image_plan(game):
+    """the pause image (games/<game>/gametab.py IMG_*), checked: the hook's site and form, the lookup's key and hashes,
+    the store's words, the texture object's template as bytes (with which bytes the live object must hold, its game
+    pointers and NG's own fields), the descriptor words and where it all goes in NG's menu block"""
+    need = ("IMG_SITE", "IMG_FORM", "IMG_BACK", "IMG_MAKE", "TXD_COUNT", "IMG_KEY", "IMG_HASH", "IMG_ICON", "IMG_MAKER_BYTES",
+            "TXD", "TXD_DICT", "IMG_OBJECT", "IMG_OBJECT_BYTES", "IMG_DESC", "IMG_NAME_BYTES", "IMG_WIDTH", "IMG_HEIGHT",
+            "IMG_TEXEL_BYTES", "IMG_BLOCK")
+    if any(k not in game for k in need):
+        sys.exit(f"gametab.py: the pause image needs {[k for k in need if k not in game]} (the piece img_hook)")
+    site, stock = game["IMG_SITE"]
+    if len(stock) < 9 or stock[2:5] != bytes.fromhex("448b15"):
+        sys.exit("IMG_SITE: the game's bytes are not push rbp; push rbx; mov r10d,[rip+disp32]")
+    if site + len(stock) + struct.unpack_from("<i", stock, 5)[0] != game["TXD_COUNT"] or game["TXD"]["count"] != game["TXD_COUNT"]:
+        sys.exit("IMG_SITE: its mov does not read TXD_COUNT")
+    if game["IMG_BACK"] != site + len(stock):
+        sys.exit("IMG_BACK: the piece goes on right after the bytes the hook covers")
+    key, h, icon = game["IMG_KEY"], game["IMG_HASH"], game["IMG_ICON"]
+    if not 0 < key <= 0xFFFFFFFFFFFFFFFF or not 0 < h <= 0xFFFFFFFF or not 0 < icon <= 0xFFFFFFFF or icon == h:
+        sys.exit("IMG_KEY, IMG_HASH, IMG_ICON: a u64 key, two different u32 hashes")
+    n = game["IMG_OBJECT_BYTES"]
+    obj, checked, gptr, ng = bytearray(n), bytearray(n), [], {}
+    covered = set()
+    for at, v, kind in game["IMG_OBJECT"]:
+        size = IMG_KINDS.get(kind)
+        if size is None or at % size or at + size > n or covered & set(range(at, at + size)):
+            sys.exit(f"IMG_OBJECT +{at:#x}: kind {kind!r}, or it overlaps another field or runs past the object")
+        covered |= set(range(at, at + size))
+        if kind == "ng":
+            if v not in IMG_NG or v in ng:
+                sys.exit(f"IMG_OBJECT +{at:#x}: NG's field {v!r} unknown or twice")
+            ng[v] = at
+            continue
+        if kind == "ng16":
+            ng["refs"] = (at, v)
+            continue
+        obj[at:at + size] = (v & ((1 << 8 * size) - 1)).to_bytes(size, "little")
+        checked[at:at + size] = b"\1" * size
+        if kind == "gptr":
+            gptr.append(at)
+    if covered != set(range(n)) or set(ng) != set(IMG_NG) | {"refs"}:
+        sys.exit("IMG_OBJECT: every byte of the object once, and each of NG's fields")
+    w, hgt, tb = game["IMG_WIDTH"], game["IMG_HEIGHT"], game["IMG_TEXEL_BYTES"]
+    d = game["IMG_DESC"]
+    dw = (((d[2] & 0x3FFF) << 2) | (d[1] >> 30)) + 1
+    dh = ((d[2] >> 14) & 0x3FFF) + 1
+    if len(d) != 8 or (dw, dh) != (w, hgt) or (d[3] >> 28) != 9 or struct.unpack_from("<HH", obj, 0x38) != (w, hgt) or \
+            struct.unpack_from("<I", obj, 0x54)[0] != tb or tb != -(-w // 64) * -(-hgt // 64) * 4096:
+        sys.exit("IMG_DESC, IMG_OBJECT: the descriptor's size and type, the object's size and texel bytes (4 KiB tiles of "
+                 "16 x 16 blocks of 4 x 4 texels) disagree")
+    B = game["IMG_BLOCK"]
+    parts = sorted([(B["texels"], tb, 0x1000), (B["desc"], 32, 256), (B["name"], game["IMG_NAME_BYTES"], 16),
+                    (B["object"], n, 16)])
+    if parts[0][0] < game["MENU_CONTENT_MAX"] or parts[-1][0] + parts[-1][1] > game["MENU_BYTES"] or \
+            any(a % al for a, _, al in parts) or any(a + s > b for (a, s, _), (b, _, _) in zip(parts, parts[1:])):
+        sys.exit("IMG_BLOCK: the image's parts must lie after the rows' content, inside NG's menu block, aligned and apart")
+    T, D = game["TXD"], game["TXD_DICT"]
+    return dict(site=(site, stock), form=game["IMG_FORM"], back=game["IMG_BACK"], make=game["IMG_MAKE"], txd=T, dict=D,
+                key=key, hash=h, icon=icon, makers=game["IMG_MAKER_BYTES"], object=bytes(obj), checked=bytes(checked),
+                gptr=gptr, ng=ng, desc=d, name_bytes=game["IMG_NAME_BYTES"], width=w, height=hgt, texel_bytes=tb, block=B)
+
+
 def build(table, gamedir):
     switches, menus = read_table(table)
     game = runpy.run_path(os.path.join(gamedir, "gametab.py"))
@@ -558,9 +631,9 @@ def build(table, gamedir):
     stack = max(STACK_KEEP, game["STACK_MIN"], 8 * n)
     ctx_bytes = (vi["CTX_USED"] + stack + 15) // 16 * 16
     bss = place_data([("ctx", 16 + ctx_bytes, 16), ("values", 4 * n, 8), ("blocks", vi["BLOCK_BYTES"] * n, 8),
-                      ("gwords", 4 * len(GWORDS), 8), ("mwords", 16, 8)], game["BSS"])
+                      ("gwords", 4 * len(GWORDS), 8), ("mwords", 16, 8), ("iwords", IWORDS_BYTES, 8)], game["BSS"])
     calls, tabs, ctx = bss["ctx"], bss["ctx"] + 4, bss["ctx"] + 16
-    values, blocks, gwords, mwords = bss["values"], bss["blocks"], bss["gwords"], bss["mwords"]
+    values, blocks, gwords, mwords, iwords = bss["values"], bss["blocks"], bss["gwords"], bss["mwords"], bss["iwords"]
     for name, lo, hi in (("values", values, values + 4 * n), ("blocks", blocks, blocks + vi["BLOCK_BYTES"] * n)):
         if lo < ctx + ctx_bytes and ctx < hi:
             sys.exit(f"internal: {name} inside the context's {ctx_bytes:#x} bytes")
@@ -620,8 +693,16 @@ def build(table, gamedir):
     syms.update({w: gwords + 4 * i for i, w in enumerate(GWORDS)})
     syms.update({"MENU": mwords, "MCALLS": mwords + 8, "MROWS": m, "MKEY0": k0, "MKEYS": 2 * m, "M_BLOCKS": mblocks,
                  "M_OBJECTS": mobjects})
+    image = image_plan(game)
+    syms.update({"IMG_OBJ": iwords, "IMG_MODE": iwords + 8, "IMG_SEEN": iwords + 12, "IMG_ANSWERED": iwords + 16,
+                 "IMG_KEY": image["key"], "IMG_HASH": image["hash"], "IMG_ICON": image["icon"],
+                 "GAME_IMG_MAKE": image["make"], "GAME_IMG_BACK": image["back"], "GAME_TXD_COUNT": image["txd"]["count"]})
     origin = game["CODE_ORIGIN"]
     code, sym, rels = code_with_rels(os.path.join(gamedir, "gametab_caves.S"), syms, origin)
+    if len(code) > GAMETAB_CODE_MAX:
+        sys.exit(f"the code is {len(code)} bytes, more than the {GAMETAB_CODE_MAX:#x} tests/host/patch_test.c proves a place "
+                 f"for in the game's code padding (GAMETAB_CODE_MAX)")
+    image["words"], image["hook"] = iwords, sym["img_hook"]
 
     img = Image()
     pages = []
@@ -730,6 +811,7 @@ def build(table, gamedir):
         img.ptr(at["objects"] + 16 * j + 8, at["strings"] + offs[j])
     img.put(at["strings"], strings)
     img.put(mwords, bytes(16))
+    img.put(iwords, bytes(IWORDS_BYTES))
     # the menu block's head, values, texts (the row blocks and records are in above)
     if m:
         mimg.put(0, MENU_MAGIC + struct.pack("<9I", mcontent, m, k0, 2 * m, mvalues, mblocks, mrecs, mobjects, mstrings))
@@ -752,6 +834,12 @@ def build(table, gamedir):
         if len(now) != len(stock):
             sys.exit(f"internal: hook {name} size")
         hooks.append(dict(name=name, at=site, was=stock, now=now, vipatch=vi["VIPATCH_SITES"][name]))
+    # the pause image's hook (route IMAGE): not with the rest, the loader writes it on its own with pause_image = 1 or 2
+    site, stock = image["site"]
+    op, pad = image["form"]
+    image_hook = dict(at=site, was=stock, now=bytes([op]) + struct.pack("<i", origin + sym["img_hook"] - (site + 5)) + pad)
+    if len(image_hook["now"]) != len(stock):
+        sys.exit("IMG_FORM: the hook must be as long as IMG_SITE's bytes")
 
     # the pieces in the order the loader writes them: data, code, then the hooks (the register hook last)
     def runs(lo, hi):
@@ -774,10 +862,13 @@ def build(table, gamedir):
     chunks += runs(blocks, blocks + vi["BLOCK_BYTES"] * n)
     chunks += runs(gwords, gwords + 4 * len(GWORDS))
     chunks += runs(mwords, mwords + 16)
+    chunks += runs(iwords, iwords + IWORDS_BYTES)
     chunks.append(dict(kind="CODE", at=origin, now=code, ptrs=[], cptrs=[], rels=rels, was=None, route="ALWAYS"))
     for h in hooks:
         chunks.append(dict(kind="HOOK", at=h["at"], now=h["now"], ptrs=[], cptrs=[], rels=[1], was=h["was"],
                            name=h["name"], vipatch=h["vipatch"], route="OWN_TAB" if h["name"] == "tab" else "ALWAYS"))
+    chunks.append(dict(kind="HOOK", at=image_hook["at"], now=image_hook["now"], ptrs=[], cptrs=[], rels=[1],
+                       was=image_hook["was"], name="image", vipatch=None, route="IMAGE"))
     # the second tab (menu_graphics = 1): the game's words NG changes for it. GRAPHICS: data, written while the game
     # runs when the pool is too small for the whole Graphics page; CAPACITY: code, written at the launch stop only
     gpage = game["GRAPHICS_PAGE"]
@@ -825,8 +916,12 @@ def build(table, gamedir):
                                 ptrs=sorted(p - a0 for p in mimg.ptrs if a0 <= p < a1),
                                 mptrs=sorted(p - a0 for p in mimg.mptrs if a0 <= p < a1), cptrs=[], rels=[], was=None,
                                 route="OWN_TAB"))
+    a = image["site"][0]
+    if any(c["at"] < a + len(image["site"][1]) and a < c["at"] + len(c["now"]) for c in chunks
+           if c["kind"] != "CODE" and c["route"] != "IMAGE"):
+        sys.exit("IMG_SITE: inside another piece of NG's")
     return dict(rows=rows, texts=texts, gtexts=gtexts, table=table, keys_p2=keys_p2, chunks=chunks, game=game, page=page, plan=plan, values=values, calls=calls, tabs=tabs,
-                gwords=gwords, mwords=mwords, base=n, sections=sections, mtexts=mtexts, menu_chunks=menu_chunks,
+                gwords=gwords, mwords=mwords, image=image, base=n, sections=sections, mtexts=mtexts, menu_chunks=menu_chunks,
                 menu=dict(content=mcontent, rows=m, key0=k0, values=mvalues, blocks=mblocks, recs=mrecs, objects=mobjects,
                           strings=mstrings),
                 code=code, sym=sym, rels=rels, origin=origin, at=at, blocks=blocks, ctx=ctx, ctx_bytes=ctx_bytes,
@@ -930,6 +1025,45 @@ def emit(m, out, gamedir):
         for s, title, why in m["plan"]["hidden"]:
             L.append(f" *   slot {s:2d} {title}: {why}".replace("*/", "* /"))
         L.append(" */")
+    im = m["image"]
+    L.append("/* the pause menu's image (pause_image): the hook's words and piece, the read-only checks before stage 2, the")
+    L.append(" * texture store, NG's texture object's template (the bytes the live object must hold), the descriptor words")
+    L.append(" * and where NG's image lies in the menu block (games/gta6/gametab.py IMG_*) */")
+    for i, (a, b) in enumerate(im["makers"]):
+        L += c_bytes(f"img_mk{i}", b)
+    L.append("static const struct ng_gametab_check img_makers[] = {")
+    for i, (a, b) in enumerate(im["makers"]):
+        L.append(f"    {{ {a:#x}, {len(b)}, img_mk{i} }},")
+    L.append("};")
+    L += c_bytes("img_object", im["object"])
+    L += c_bytes("img_checked", im["checked"])
+    L.append(f"static const uint16_t img_gptr[{len(im['gptr'])}] = {{ " + ", ".join(str(p) for p in im["gptr"]) + " };")
+    L.append("static const uint32_t img_desc[8] = { " + ", ".join(f"{w:#010x}" for w in im["desc"]) + " };")
+    ng, B, T, D = im["ng"], im["block"], im["txd"], im["dict"]
+    L.append("static const struct ng_gametab_image image = {")
+    for name, v in (("key", im["key"]), ("hash", im["hash"]), ("icon", im["icon"]), ("words_at", im["words"]),
+                    ("hook", im["hook"])):
+        L.append(f"    .{name} = {v:#x},")
+    L.append("    .maker = img_makers,")
+    L.append("    .makers = sizeof img_makers / sizeof img_makers[0],")
+    for name, v in (("txd_entries", T["entries"]), ("txd_buckets", T["buckets"]), ("txd_count", T["count"]),
+                    ("txd_pool", T["pool"]), ("txd_stride", T["stride"]), ("dict_hashes", D["hashes"]),
+                    ("dict_count", D["count"]), ("dict_objects", D["objects"]), ("object_bytes", len(im["object"]))):
+        L.append(f"    .{name} = {v:#x},")
+    L.append("    .object = img_object,")
+    L.append("    .checked = img_checked,")
+    L.append("    .gptr = img_gptr,")
+    L.append("    .gptrs = sizeof img_gptr / sizeof img_gptr[0],")
+    for name, v in (("at_texels", ng["texels"]), ("at_self2", ng["self+0x60"]), ("self2_to", 0x60), ("at_name", ng["name"]),
+                    ("at_refs", ng["refs"][0]), ("at_self", ng["self"]), ("at_desc", ng["desc"]), ("refs", ng["refs"][1])):
+        L.append(f"    .{name} = {v:#x},")
+    L.append("    .desc = img_desc,")
+    for name, v in (("name_bytes", im["name_bytes"]), ("width", im["width"]), ("height", im["height"]),
+                    ("texel_bytes", im["texel_bytes"]), ("block_texels", B["texels"]), ("block_desc", B["desc"]),
+                    ("block_name", B["name"]), ("block_object", B["object"])):
+        L.append(f"    .{name} = {v:#x},")
+    L.append("};")
+    L.append("")
     L.append(f"const struct ng_gametab ng_gametab_{gid} = {{")
     L.append(f"    .title_id = {c_str(game['TITLE_ID'])},")
     L.append(f"    .version = {c_str(game['VERSION'])},")
@@ -975,6 +1109,7 @@ def emit(m, out, gamedir):
     L.append(f"    .pool_row_bytes = {game['POOL_ROW_BYTES']:#x},")
     L.append(f"    .pool_mark = {game['POOL_MARK']:#x},")
     L.append(f"    .pool_grow_times = {game['POOL_GROW_TIMES']},")
+    L.append("    .image = &image,")
     L.append("};")
     with open(out, "w") as f:
         f.write("\n".join(L) + "\n")

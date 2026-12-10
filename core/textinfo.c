@@ -329,12 +329,20 @@ static void banner(struct text_draft *d, const struct text_view *v)
  * takes the VI's place on the pause menu; version, state and patches are in status.txt and in the FGNG tab), in place
  * of the game's black screen at its start, about a third of the frame wide. The letters are the font file's field
  * (tools/gen_font.py), so the outline keeps sharp edges at this size; its stroke grows with the letters, as the VI's
- * would. A refusal still gets its line under it: the player must see that NG is not doing its job */
+ * would. A refusal still gets its line under it: the player must see that NG is not doing its job.
+ * intro_style 1 (v->intro_style): the sunset picture in its place (tools/gen_sunset.py), as high as the outline's box
+ * (its letters as high as the outline's letters) and as wide as its own shape makes it (1128 x 360 at 4K), on an even
+ * layout texel so its texels lie on a 1080p frame's; the same fade (PAL_LOGO's alpha) */
 static void intro(struct text_draft *d, const struct text_view *v)
 {
     const uint32_t w = d->layout_w / 3 / TEXT_LOGO_W * TEXT_LOGO_W, h = w * TEXT_LOGO_H / TEXT_LOGO_W;
     const uint32_t x0 = (d->layout_w - w) / 2, y0 = (d->layout_h - h) / 2;
-    tg_logo(d, x0, y0, x0 + w, y0 + h, PAL_LOGO);
+    if (v->intro_style) {
+        const uint32_t pw = h * TEXT_PICTURE_W / TEXT_PICTURE_H, px = (d->layout_w - pw) / 2 & ~1u;
+        tg_picture(d, px, y0, px + pw, y0 + h, PAL_LOGO);
+    } else {
+        tg_logo(d, x0, y0, x0 + w, y0 + h, PAL_LOGO);
+    }
     if (!v->refusal)
         return;
     const char *t = ti_banner_text(v->refusal);

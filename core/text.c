@@ -45,6 +45,11 @@
  * own word (TEXT_SEEN_BLACK, TEXT_SEEN_LIT), and the core reads the counts back when the ring place comes round again,
  * its frame done (seen_read: the samples are the two together).
  *
+ * The intro's sunset look (intro_style 1, 8-bit frames): the logo as tools/gen_sunset.py's picture (core/text.h
+ * TEXT_PICTURE_*), copied once into NG's block at OFF_TEXT_PICTURE and read by the 8-bit pass through binding 5, in
+ * the same place and with the same fade and measurement as the outline (samples only where the picture draws nothing).
+ * Without the picture in place (picture_ok 0) and on 10-bit frames the outline shows.
+ *
  * The block of the loader (struct ng_text) is written to only when the loader wrote it (its magic): else the game's
  * spare data there stays as it was.
  */
@@ -53,7 +58,7 @@
 #include "../common/ng_text.h"
 
 extern const uint8_t ng_text_text[], ng_text_text_end[], ng_text_text_hdr[], ng_text_text_hdr_end[], ng_text_font[],
-    ng_text_font_end[];
+    ng_text_font_end[], ng_text_picture[], ng_text_picture_end[];
 
 #define TEXT_RING 4u
 #define TARGETS   3u /* the frames one pass is drawn into: two added frames and the game's */
@@ -67,6 +72,7 @@ _Static_assert(sizeof(struct text_grid) <= TEXT_GRID_STEP, "a grid fits its plac
 _Static_assert(OFF_TEXT_RING + TEXT_RING * TEXT_RING_STEP <= OFF_TEXT_FONT, "the ring fits");
 _Static_assert(OFF_TEXT_FONT + TEXT_FONT_BYTES <= OFF_TEXT_GRID && OFF_TEXT_GRID + 2 * TEXT_GRID_STEP <= TEXT_END,
                "the font and the grids fit");
+_Static_assert(OFF_TEXT_PICTURE + TEXT_PICTURE_BYTES <= TEXT_PICTURE_END && TEXT_PICTURE_BYTES % 4 == 0, "the picture fits its place");
 _Static_assert(PROBE_TABLES + TARGETS * TABLE2_STEP <= TEXT_RING_STEP, "a ring place holds its tables, the copy's and the probes'");
 _Static_assert(UBO_BYTES <= PROBE_BLOCK && PROBE_BLOCK + UBO_BYTES <= SEEN && SEEN + TARGETS * 16 <= 0x100,
                "the counts lie between the frame blocks and the tables");
@@ -90,6 +96,7 @@ static uint32_t copy_of = NO_COPY; /* the game's buffer that has NG's text now a
 static uint64_t calls_seen;
 static int picture = -1;           /* ti_picture of the last frame done with the logo laid out; -1 = none new */
 static int others;                 /* 1 = the draft has more than the mark: the game's frame is copied first */
+static int picture_ok;             /* 1 = the intro's sunset picture is in NG's block and the 8-bit pass can read it */
 static struct ng_text none;        /* in place of the loader's block when it wrote none */
 
 static struct ng_text *block(void)
@@ -120,13 +127,15 @@ static uint32_t marker(void)
     return *(volatile uint32_t *)(gpu + OFF_TEXT + MARKER);
 }
 
-static int shader_fits(const uint8_t *file, const uint8_t *end, uint32_t room)
+/* bindings: 5, or 6 with the picture (binding 5: the 8-bit pass only, core/text.h TEXT_PICTURE_*) */
+static int shader_fits(const uint8_t *file, const uint8_t *end, uint32_t room, uint32_t bindings)
 {
     const struct ngs_header *s = (const struct ngs_header *)file;
     if (ng_shader_check(file, (uint32_t)(end - file)) != 0)
         return 0;
-    static const uint32_t stride[5] = { 16, 32, 16, 16, 16 }; /* the frame block, the frame, the grid, the font, the counts */
-    for (uint32_t i = 0; i < 5; i++) {
+    static const uint32_t stride[6] = { 16, 32, 16, 16, 16, 16 }; /* the frame block, the frame, the grid, the font, the
+                                                                   * counts, the picture */
+    for (uint32_t i = 0; i < bindings; i++) {
         const struct ngs_binding *b = ng_shader_binding(s, i);
         if (!b || b->stride != stride[i])
             return 0;
@@ -134,7 +143,9 @@ static int shader_fits(const uint8_t *file, const uint8_t *end, uint32_t room)
     return s->table_bytes <= TABLE2_STEP && s->code_bytes <= room && s->address32_hi == shader->address32_hi;
 }
 
-/* once, when the tile test has passed: the shaders and the font into NG's block. 1 = usable */
+/* once, when the tile test has passed: the shaders, the font and the picture into NG's block. 1 = usable. Without
+ * the picture (a block too small for its place, a file not as core/text.h says, an 8-bit pass without its binding)
+ * the intro shows the outline whatever intro_style says */
 static int ready(void)
 {
     if (state)
@@ -143,8 +154,8 @@ static int ready(void)
         return 0; /* the tile test has not passed (yet) */
     state = 2;
     if (!gpu || g->gpu_bytes < TEXT_END || (uint64_t)(ng_text_font_end - ng_text_font) != TEXT_FONT_BYTES ||
-        !shader_fits(ng_text_text, ng_text_text_end, OFF_TEXT_CODE_HDR - OFF_TEXT_CODE) ||
-        !shader_fits(ng_text_text_hdr, ng_text_text_hdr_end, OFF_TEXT - OFF_TEXT_CODE_HDR))
+        !shader_fits(ng_text_text, ng_text_text_end, OFF_TEXT_CODE_HDR - OFF_TEXT_CODE, 5) ||
+        !shader_fits(ng_text_text_hdr, ng_text_text_hdr_end, OFF_TEXT - OFF_TEXT_CODE_HDR, 5))
         return 0;
     sh[0] = (const struct ngs_header *)ng_text_text;
     sh[1] = (const struct ngs_header *)ng_text_text_hdr;
@@ -155,6 +166,14 @@ static int ready(void)
     }
     copy(gpu + OFF_TEXT_FONT, ng_text_font, TEXT_FONT_BYTES);
     flush(gpu + OFF_TEXT_FONT, TEXT_FONT_BYTES);
+    const uint32_t *const pic = (const uint32_t *)ng_text_picture;
+    picture_ok = (uint64_t)(ng_text_picture_end - ng_text_picture) == TEXT_PICTURE_BYTES && pic[0] == TEXT_PICTURE_MAGIC &&
+                 pic[1] == (TEXT_PICTURE_W | TEXT_PICTURE_H << 16) && g->gpu_bytes >= TEXT_PICTURE_END &&
+                 shader_fits(ng_text_text, ng_text_text_end, OFF_TEXT_CODE_HDR - OFF_TEXT_CODE, 6);
+    if (picture_ok) {
+        copy(gpu + OFF_TEXT_PICTURE, ng_text_picture, TEXT_PICTURE_BYTES);
+        flush(gpu + OFF_TEXT_PICTURE, TEXT_PICTURE_BYTES);
+    }
     *(volatile uint64_t *)(gpu + OFF_TEXT) = 0;
     *(volatile uint32_t *)(gpu + OFF_TEXT + MARKER) = 0;
     flush(gpu + OFF_TEXT, 0x80);
@@ -265,6 +284,8 @@ static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
     t->hold = !running && can_draw && !g->stop && (view.banner == NG_BANNER_REFUSED || view.banner == NG_BANNER_RATE);
     view.level = (uint32_t)NG_SW(&cfg, fps_counter);
     view.mark = NG_SW(&cfg, pause_mark) && k == 1; /* not in 10-bit frames: the VI's colours there are not measured */
+    /* the sunset look: 8-bit frames only (its colours are not made for the 10-bit pass's encoding), else the outline */
+    view.intro_style = NG_SW(&cfg, intro_style) == 1 && k == 1 && picture_ok;
     others = view.level || view.intro || view.banner;
     if (!can_draw || !g->tsc_hz || (!others && !view.mark))
         return 0;
@@ -321,6 +342,14 @@ static void table_write(uint8_t *table, const struct ngs_header *s, uint32_t fra
     copy(table + ng_shader_binding(s, 3)->offset, entry, 16);
     ng_desc_storage_buffer(entry, base + counts, 16);
     copy(table + ng_shader_binding(s, 4)->offset, entry, 16);
+    const struct ngs_binding *const pb = ng_shader_binding(s, 5); /* the 8-bit pass's picture; unread without it */
+    if (pb) {
+        if (picture_ok)
+            ng_desc_storage_buffer(entry, base + OFF_TEXT_PICTURE, TEXT_PICTURE_BYTES);
+        else
+            ng_desc_storage_buffer(entry, base + OFF_TEXT_FONT, TEXT_FONT_BYTES);
+        copy(table + pb->offset, entry, 16);
+    }
     flush(table, TABLE2_STEP);
 }
 

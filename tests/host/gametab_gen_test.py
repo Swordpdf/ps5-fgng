@@ -312,7 +312,7 @@ def main():
 
     # the hooks land in the code: text (jmp), tab (call, only with the own tab), register (call, last)
     hook = {}
-    hooks = [c for c in chunks if c["kind"] == "HOOK"]
+    hooks = [c for c in chunks if c["kind"] == "HOOK" and c["route"] != "IMAGE"]  # the pause image's: check_image
     expect([c["at"] for c in hooks] == [vi["SITES"][s][0] for s in ("text", "tab", "register")], "hooks: text, tab, register last")
     for c in hooks:
         name = [s for s, (a, _) in vi["SITES"].items() if a == c["at"]][0]
@@ -487,6 +487,7 @@ def main():
     check_borrowed(tool, toolpath, table, gamedir, game, vi)
     check_graphics(tool, table, gamedir, gt, want_texts, want_gtexts, want_rows, game)
     check_prune(tool, table, gamedir, gt, game, vi, chunks, mem, cave)
+    check_image(tool, gen, game, chunks, mem, at, cave, code)
 
     vdir = os.environ.get("VIPATCH_DIR")
     if vdir:
@@ -864,6 +865,226 @@ def check_prune(tool, table, gamedir, gt, game, vi, chunks, mem, cave):
             expect(refused(lambda: tool["build"](table, d)), "graphics rows: the build refuses two words in one place")
 
 
+IMG_HARNESS = r"""
+    .intel_syntax noprefix
+    .text
+h_entry:                          # rdi: the registers to enter with, rsi: where the stubs write what they saw
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rip + h_out], rsi
+    mov [rip + h_sp], rsp
+    movdqu xmm0, [rdi + 0x00]
+    movdqu xmm1, [rdi + 0x10]
+    mov rax, [rdi + 0x20]
+    mov rcx, [rdi + 0x28]
+    mov rdx, [rdi + 0x30]
+    mov rsi, [rdi + 0x38]
+    mov r8, [rdi + 0x48]
+    mov r9, [rdi + 0x50]
+    mov r10, [rdi + 0x58]
+    mov r11, [rdi + 0x60]
+    mov rbx, [rdi + 0x68]
+    mov rbp, [rdi + 0x70]
+    mov rdi, [rdi + 0x40]
+    call qword ptr [rip + h_piece]  # as the game calls its lookup
+h_ret:
+    mov rsp, [rip + h_sp]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+h_back:                           # the game's lookup after its first 9 bytes
+    mov [rip + h_rax], rax
+    mov rax, [rip + h_out]
+    mov qword ptr [rax], 1
+    jmp h_save
+h_make:                           # the game's image maker
+    mov [rip + h_rax], rax
+    mov rax, [rip + h_out]
+    mov qword ptr [rax], 2
+h_save:
+    mov [rax + 0x10], rcx
+    mov [rax + 0x18], rdx
+    mov [rax + 0x20], rsi
+    mov [rax + 0x28], rdi
+    mov [rax + 0x30], r8
+    mov [rax + 0x38], r9
+    mov [rax + 0x40], r10
+    mov [rax + 0x48], r11
+    mov [rax + 0x50], rbx
+    mov [rax + 0x58], rbp
+    mov [rax + 0x60], rsp
+    mov rcx, [rsp]
+    mov [rax + 0x68], rcx
+    mov rcx, [rsp + 8]
+    mov [rax + 0x70], rcx
+    mov rcx, [rsp + 16]
+    mov [rax + 0x78], rcx
+    movdqu [rax + 0x80], xmm0
+    movdqu [rax + 0x90], xmm1
+    mov rcx, [rip + h_sp]
+    mov [rax + 0xa0], rcx
+    lea rcx, [rip + h_ret]
+    mov [rax + 0xa8], rcx
+    mov rcx, [rip + h_rax]
+    mov [rax + 0x08], rcx
+    jmp h_ret
+    .p2align 4
+h_out:   .quad 0
+h_sp:    .quad 0
+h_rax:   .quad 0
+h_piece: .quad 0
+h_txd:   .long 0, 0
+h_words: .space 24
+    .p2align 4
+h_end:
+"""
+
+
+def image_consts(path):
+    s = open(path).read()
+    body = s[s.index("ng_gametab_image image = {"):]
+    body = body[:body.index("};")]
+    return {k: int(v, 0) for k, v in re.findall(r"^    \.(\w+) = (0x[0-9a-f]+|\d+),", body, re.M)}
+
+
+def check_image(tool, gen, game, chunks, mem, at, cave, code):
+    """the pause image: its hook's chunk (the game's 9 bytes, NG's jump and 4 nops), its three words in NG's zero place,
+    and its piece run on the PC"""
+    im = image_consts(gen)
+    expect((im["key"], im["hash"], im["icon"]) == (game["IMG_KEY"], game["IMG_HASH"], game["IMG_ICON"]) ==
+           (0xF12C8D5E71C5119B, 0x8803478E, 0x22160851), "the pause image: the VI's dictionary and hash, the icon")
+    expect(tool["joaat"]("index_options_main") == im["hash"], "the VI's hash is its name's (the name check the loader makes)")
+    hk = [c for c in chunks if c["route"] == "IMAGE"]
+    expect(len(hk) == 1 and hk[0]["kind"] == "HOOK" and (hk[0]["at"], hk[0]["was"]) == game["IMG_SITE"] ==
+           (0x8CF0D10, bytes.fromhex("5553448b152717aa05")) and hk[0]["rels"] == [1] and hk[0]["now"][0] == 0xE9 and
+           hk[0]["now"][5:] == bytes.fromhex("90909090"), "the pause image's hook: the game's 9 bytes, a jmp and 4 nops")
+    if len(hk) != 1:
+        return
+    to = hk[0]["at"] + 5 + struct.unpack("<i", mem.rd(hk[0]["at"] + 1, 4))[0]
+    expect(to == at + im["hook"] and cave[0] <= to < cave[1], "the pause image's hook: into its piece")
+    expect(game["IMG_BACK"] == hk[0]["at"] + 9, "the piece goes back after the 9 bytes")
+    words = [c for c in chunks if c["at"] == im["words_at"]]
+    expect(len(words) == 1 and words[0]["kind"] == "DATA" and words[0]["now"] == bytes(24) and words[0]["was"] is None and
+           any(a <= im["words_at"] and im["words_at"] + 24 <= b for a, b in game["BSS"]) and im["words_at"] % 8 == 0,
+           "the pause image's words: IMG_OBJ, IMG_MODE, the counts, zero in NG's writable place")
+    expect(code["bytes"] <= tool["GAMETAB_CODE_MAX"] == 0x400, "the code fits the place tests/host/patch_test.c gives it")
+    blk = game["IMG_BLOCK"]
+    expect(game["MENU_BYTES"] == 0x40000 and game["MENU_CONTENT_MAX"] <= blk["texels"] and
+           blk["texels"] + game["IMG_TEXEL_BYTES"] <= blk["desc"] and blk["object"] + game["IMG_OBJECT_BYTES"] <= game["MENU_BYTES"],
+           "the pause image in the second half of NG's menu block")
+    # the piece's own bytes: the game's three instructions replayed on the way back
+    piece = mem.rd(at + im["hook"], code["bytes"] - im["hook"])
+    tail = piece.rfind(bytes.fromhex("5553448b15"))
+    expect(tail > 0 and piece[tail + 9] == 0xE9 and tail + 14 == len(piece),
+           "the piece ends with push rbp; push rbx; mov r10d, [rip + TXD count]; jmp back")
+    run_image(piece, im, game, [r - im["hook"] for r in code["rels"] if r >= im["hook"]],
+              lambda r: at + im["hook"] + r + 4 + struct.unpack("<i", piece[r:r + 4])[0])
+
+
+def run_image(piece, im, game, rels, target):
+    """the piece run on the PC between stubs that stand for the game: on the way back every register as it came, the
+    game's two pushes and the store's count in r10; for the VI only, its counts, the icon (1) or NG's object through the
+    game's tail into the image maker (2). Only on an x86-64 PC with the assembler and a page that may run code"""
+    import ctypes
+    import mmap
+    import platform
+    if platform.machine() not in ("x86_64", "AMD64") or not all(shutil.which(t) for t in ("clang", "llvm-objcopy", "llvm-nm")):
+        print("note: not an x86-64 PC with clang: the pause image's piece is not run")
+        return
+    with tempfile.TemporaryDirectory() as d:
+        open(os.path.join(d, "h.S"), "w").write(IMG_HARNESS)
+        subprocess.run(["clang", "--target=x86_64-unknown-linux-gnu", "-c", "-o", os.path.join(d, "h.o"), os.path.join(d, "h.S")],
+                       check=True, capture_output=True)
+        subprocess.run(["llvm-objcopy", "-O", "binary", "-j", ".text", os.path.join(d, "h.o"), os.path.join(d, "h.bin")], check=True)
+        harness = open(os.path.join(d, "h.bin"), "rb").read()
+        nm = subprocess.run(["llvm-nm", os.path.join(d, "h.o")], check=True, capture_output=True, text=True).stdout
+        sym = {n: int(a, 16) for a, _, n in (x.split() for x in nm.splitlines() if len(x.split()) == 3)}
+    try:
+        buf = mmap.mmap(-1, 8192, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
+    except (OSError, ValueError, AttributeError):
+        print("note: no page that may run code: the pause image's piece is not run")
+        return
+    at = sym["h_end"]
+    p = bytearray(piece)
+    seen = set()
+    for r in rels:  # each reach out of the piece to the stub that stands for it
+        t = target(r)
+        if im["words_at"] <= t < im["words_at"] + 24:
+            to, k = sym["h_words"] + t - im["words_at"], "words"
+        elif t == game["TXD_COUNT"]:
+            to, k = sym["h_txd"], "count"
+        elif t == game["IMG_BACK"]:
+            to, k = sym["h_back"], "back"
+        elif t == game["IMG_MAKE"]:
+            to, k = sym["h_make"], "make"
+        else:
+            expect(False, f"the piece reaches {t:#x}, none of its words or the game's")
+            continue
+        seen.add(k)
+        struct.pack_into("<i", p, r, to - (at + r + 4))
+    expect(seen == {"words", "count", "back", "make"}, "the piece reaches its words, the store's count, back and the maker")
+    buf.write(harness[:at] + bytes(p))
+    base = ctypes.addressof(ctypes.c_char.from_buffer(buf))
+    struct.pack_into("<Q", buf, sym["h_piece"], base + at)
+    struct.pack_into("<I", buf, sym["h_txd"], 0x2468)
+    fn = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(base + sym["h_entry"])
+    avx = "avx" in open("/proc/cpuinfo").read() if os.path.exists("/proc/cpuinfo") else False
+    names = ("rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "rbx", "rbp")
+
+    def run(mode, obj, key, hash_):
+        struct.pack_into("<QIII", buf, sym["h_words"], obj, mode, 0, 0)
+        regs = dict(rax=0x1111, rcx=0xFFFFFFFF00000000 | hash_, rdx=key, rsi=0x7777000000000005, rdi=0xD1D1D1D1,
+                    r8=0x8888, r9=0x9999, r10=0xAAAA, r11=0xBBBB, rbx=0xB0B0, rbp=0xBEBE)
+        xmm = struct.pack("<dddd", 1.5, 2.5, 3.5, 4.5)
+        inp = (ctypes.c_uint8 * 0x80)(*(xmm + struct.pack("<11Q", *(regs[n] for n in
+                                       ("rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "rbx", "rbp")))))
+        out = (ctypes.c_uint64 * 22)()
+        fn(ctypes.addressof(inp), ctypes.addressof(out))
+        o = list(out)
+        got = dict(which=o[0], **{n: o[1 + i] for i, n in enumerate(names)}, rsp=o[12], s0=o[13], s8=o[14], s16=o[15],
+                   xmm0=struct.pack("<2Q", o[16], o[17]), xmm1=struct.pack("<2Q", o[18], o[19]), sp=o[20], ret=o[21])
+        _, _, cnt_seen, cnt_answered = struct.unpack_from("<QIII", buf, sym["h_words"])
+        return regs, xmm, got, cnt_seen, cnt_answered
+
+    K, Hh, OBJ = im["key"], im["hash"], 0x7_1234_4080
+    cases = [("mode 0", 0, OBJ, K, Hh, "back", 1, 0), ("mode 1", 1, 0, K, Hh, "icon", 1, 1),
+             ("mode 2, no object yet", 2, 0, K, Hh, "back", 1, 0), ("mode 2", 2, OBJ, K, Hh, "make", 1, 1),
+             ("mode 3", 3, OBJ, K, Hh, "back", 1, 0), ("the hash only", 1, OBJ, K ^ 1, Hh, "back", 0, 0),
+             ("the key only", 1, OBJ, K, Hh ^ 1, "back", 0, 0), ("the key's high half differing", 1, OBJ, K ^ (1 << 40), Hh, "back", 0, 0),
+             ("neither", 2, OBJ, 0x1234, 0x5678, "back", 0, 0)]
+    for what, mode, obj, key, hash_, way, want_seen, want_answered in cases:
+        if way == "make" and not avx:
+            print("note: no AVX on this PC: the piece's answer with NG's object is not run")
+            continue
+        regs, xmm, got, cs, ca = run(mode, obj, key, hash_)
+        expect((cs, ca) == (want_seen, want_answered), f"the piece, {what}: asked {cs}, answered {ca}")
+        if way in ("back", "icon"):
+            want = dict(regs, r10=0x2468)
+            if way == "icon":
+                want["rcx"] = im["icon"]  # mov ecx, icon: the high half zero, as the game's own 32-bit writes leave it
+            expect(got["which"] == 1 and all(got[n] == want[n] for n in names) and got["xmm0"] == xmm[:16] and
+                   got["xmm1"] == xmm[16:] and got["rsp"] == got["sp"] - 24 and (got["s0"], got["s8"], got["s16"]) ==
+                   (regs["rbx"], regs["rbp"], got["ret"]),
+                   f"the piece, {what}: back into the game's lookup after its pushes, r10 the store's count, the rest as it came"
+                   + ("" if way == "back" else ", ecx the icon"))
+        else:
+            want = dict(regs, rcx=regs["rsi"] & 0xFFFFFFFF, rsi=obj, rdx=0, r8=0x3FFFFF, r9=0, r10=obj)
+            expect(got["which"] == 2 and all(got[n] == want[n] for n in names if n != "r10") and got["rsp"] == got["sp"] - 8 and
+                   got["s0"] == got["ret"] and got["xmm0"] == xmm[:16] and got["xmm1"] == xmm[8:16] + xmm[:8],
+                   f"the piece, {what}: into the image maker as the game's tail goes (ecx the flags, xmm1 the rectangle "
+                   "turned, rsi NG's object, edx 0, r8d no slot, r9d 0), the stack as it came")
+    del fn
+    buf.close()
+
+
 def run_objects(code, entry):
     """NG's attribute objects (code ovr_has, ovr_get, ovr_count) run on the PC, on made-up objects: NG's answer only for
     its attribute (and, for an answer with a return address, only for a call that returns there); every other question
@@ -978,7 +1199,7 @@ def check_menu_block(tool, consts, menu_chunks, rows, want_rows, text_of, sectio
     RG = 0x2000_0000  # where the test's memory holds it (the image is at its offsets, past them nothing)
     D = MB - RG  # a real address in the block minus D is where the test holds it
     expect(MB % 0x20000 == 0, "made-up block aligned")
-    expect(consts["menu_bytes"] == game["MENU_BYTES"] == 0x20000 and consts["menu_content"] <= game["MENU_CONTENT_MAX"],
+    expect(consts["menu_bytes"] == game["MENU_BYTES"] == 0x40000 and consts["menu_content"] <= game["MENU_CONTENT_MAX"],
            "block size")
     expect(sum(c["bytes"] for c in menu_chunks) == consts["menu_content"] and
            [c["at"] for c in menu_chunks] == list(range(0, consts["menu_content"], 4096)), "block pieces cover its content")

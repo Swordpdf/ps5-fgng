@@ -93,17 +93,20 @@ int main(void)
     EXPECT(cfg.hdr == 0 && ng_cfg_set(&cfg, "hdr", 3, "2", 1) == 0 && cfg.hdr == 2 && ng_cfg_set(&cfg, "hdr", 3, "3", 1) == -3);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 65); /* with hud, ui_masks, menu_page, intro, pause_mark, lsfg_flow, lsfg_perf, pan_fix,
-                                    * fsr3_cost, fsr3_bits_off, preset, report, auto_launch, debugger_wait, menu_graphics,
-                                    * menu_graphics_all, limit_back,
+    EXPECT(ng_switch_count == 68); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_step,
+                                    * lsfg_flow, lsfg_perf, pan_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
+                                    * debugger_wait, menu_graphics, menu_graphics_all, limit_back,
                                     * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep,
                                     * haze_fix and the 14 vi_* of VI-Patch's patches */
+    /* pause_image_step: the picture of NG's pause image, debug build only; pause_image itself in both, off by default */
+    EXPECT(cfg.pause_image == 0 && cfg.pause_image_step == 0 && ng_cfg_set(&cfg, "pause_image_step", 16, "2", 1) == 0 &&
+           cfg.pause_image_step == 2 && ng_cfg_set(&cfg, "pause_image", 11, "3", 1) == -3);
     /* menu_page: where FGNG's rows go in the game's Settings menu, debug build only */
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 55); /* with hud, ui_masks, intro, pause_mark, lsfg_flow, lsfg_perf, pan_fix, fsr3_cost,
-                                    * preset, report, auto_launch, debugger_wait, limit_back, render, pair_drop, live_taa,
+    EXPECT(ng_switch_count == 57); /* with hud, ui_masks, intro, intro_style, pause_mark, pause_image, lsfg_flow, lsfg_perf, pan_fix,
+                                    * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, render, pair_drop, live_taa,
                                     * live_render, live_output, lod_bias, live_keep, haze_fix and the 14 vi_* */
     /* the live render's settings: settings.txt only, all off by default (ps5-mvfg's Upscaling page starts OFF) */
     EXPECT(NG_DEF_live_taa == 0 && NG_DEF_live_render == 0 && NG_DEF_live_output == 0 && NG_DEF_lod_bias == 0 &&
@@ -172,6 +175,11 @@ int main(void)
     EXPECT(ng_cfg_set(&cfg, "mode", 4, "3", 1) == 0 && NG_SW(&cfg, mode) == 3 && ng_cfg_set(&cfg, "mode", 4, "4", 1) == -3);
     EXPECT(ng_mode_lifts(3) && !ng_mode_asks_120hz(3) && ng_mode_lifts(1) && ng_mode_asks_120hz(1) && ng_mode_lifts(2) &&
            ng_mode_asks_120hz(2) && !ng_mode_lifts(0) && !ng_mode_asks_120hz(0));
+    /* intro_style: the start's logo as the pink outline (0) or the sunset (1, the default: the owner chose it); a
+     * USER switch in every build, CPU side only (the shader block above is as before), no menu row */
+    EXPECT(NG_DEF_intro_style == 1 && ng_cfg_set(&cfg, "intro_style", 11, "1", 1) == 0 && NG_SW(&cfg, intro_style) == 1 &&
+           ng_cfg_set(&cfg, "intro_style", 11, "2", 1) == -3 && NG_SW(&cfg, intro_style) == 1);
+    cfg.intro_style = 0;
     /* render (ps5-mvfg's launch render size): 0 as shipped, NN/60 of 4K up to 40 */
     EXPECT(NG_DEF_render == 0 && ng_cfg_set(&cfg, "render", 6, "35", 2) == 0 && NG_SW(&cfg, render) == 35 &&
            ng_cfg_set(&cfg, "render", 6, "41", 2) == -3);

@@ -57,7 +57,7 @@ _Static_assert(OFF_UI + 8 * UI_PLACE_STEP <= OFF_UI_STATE && OFF_UI_STATE + UI_S
                OFF_UI_DUMMY + 0x100 <= OFF_UI_CODE, "UI layout");
 _Static_assert(0x100 + UI_COUNT * TABLE2_STEP <= UI_PLACE_STEP, "UI tables");
 /* the region 0xd0000 .. 0xeffff against its neighbours in NG's GPU block: POST's ring (core/post.c: RING 4) below,
- * HDR's places (0x100000 .. 0x13ffff) and FSR3's (0x140000 .. 0x1bffff) above, MOTION's ring further below */
+ * HDR's places (0x100000 .. 0x13ffff) and FSR3's (0x140000 .. 0x19ffff) above, MOTION's ring further below */
 _Static_assert(OFF_POST + 0x100 + FRAME_RING * POST_RING_STEP <= OFF_UI, "POST's ring runs into the UI places");
 _Static_assert(OFF_UI_END <= OFF_HDR_TABLE && OFF_UI_END <= OFF_FSR3_CODE, "the UI region runs into HDR's or FSR3's places");
 _Static_assert(OFF_UI_END <= GPU_BYTES_WANT, "the UI region is outside NG's GPU block");

@@ -27,11 +27,29 @@ static void relocate(void)
             *(uint64_t *)(base + r->offset) = (uint64_t)(uintptr_t)(base + r->addend);
 }
 
+/* the loader's request (struct ng_shared flush_req): push the bytes it wrote into NG's menu block out of the CPU's
+ * cache, so the GPU reads them. Only bytes inside the menu block the launch block names; any other request is not
+ * answered, and the loader then never lets the game use what it wrote */
+static void menu_flush(void)
+{
+    const uint32_t req = g->flush_req;
+    if (req == g->flush_done)
+        return;
+    const struct ng_launch *l = (const struct ng_launch *)(uintptr_t)g->launch_at;
+    const uint64_t at = g->flush_at, n = g->flush_bytes;
+    if (!l || l->magic != NG_LAUNCH_MAGIC || !l->menu_at || !n || n > l->menu_bytes || at < l->menu_at ||
+        at - l->menu_at > l->menu_bytes - n)
+        return;
+    flush((const void *)(uintptr_t)at, n);
+    g->flush_done = req;
+}
+
 /* called by the stub on the game's thread before every flip of the game; a = the game's command buffer */
 static uint64_t core_flip(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 {
     if (g->state != NG_ST_RUNNING || !a)
         return 0;
+    menu_flush();
     const uint32_t now = (uint32_t)g->flips;
     if (g->probe == NG_PROBE_SENT) {
         const uint32_t run = g->probe_runs;

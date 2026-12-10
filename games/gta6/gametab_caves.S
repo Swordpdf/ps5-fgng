@@ -19,6 +19,9 @@
  * of blocks from M_BLOCKS; their texts one run of keys MKEY0 .. MKEY0 + MKEYS - 1, text objects from M_OBJECTS). The
  * code reaches the block only through the word MENU, which the loader sets last, after it filled the block and read it
  * back: while MENU is 0 the pieces do what they did without the block. The generator refuses a rip-relative M_ operand.
+ *
+ * Also NG's own: the piece img_hook at the end, for the pause menu's image (pause_image). It is reached only by a hook
+ * at the game's texture lookup that the loader writes apart from the others, and only with pause_image = 1 or 2.
  */
     .intel_syntax noprefix
     .text
@@ -272,3 +275,47 @@ reg_hook:
     pop     r14
     pop     rbx
     ret
+
+/* NG's own, not in VI-Patch's caves. The game's texture lookup 0x8CF0D10 (rdx = a dictionary's u64 key, ecx = a
+ * texture's u32 hash, esi = flags, rdi = the image maker's object, xmm0 = the rectangle), entered by a jump at its
+ * first byte that the loader writes only with pause_image = 1 or 2 (loader/gametab.c). Only the pause menu's VI (the
+ * key IMG_KEY with the hash IMG_HASH) is NG's; every other request goes on into the game's own code with every
+ * register as it came, but r10 (which the game's third instruction sets at once) and the flags (which the game sets
+ * before it reads them). IMG_SEEN counts NG's requests. IMG_MODE 1, the proof: the hash becomes IMG_ICON, one of the
+ * same dictionary's icons, and the game's own lookup goes on with it. IMG_MODE 2: NG's texture object (IMG_OBJ; 0 =
+ * not ready) goes to the game's image maker as the game's own tail at 0x8CF0DF2 sends a texture it found (the same
+ * two instructions first), with no store slot (0x3FFFFF), so no reference of the game's dictionary is taken. Any other
+ * IMG_MODE, or no object yet: the game's own lookup. IMG_ANSWERED counts the answers. The game's first three
+ * instructions are made again here: the mov names the store's bucket count by its address, so its displacement is
+ * made for the place the code is put (the same bytes elsewhere would read another word) */
+    .globl img_hook
+img_hook:
+    cmp     ecx, IMG_HASH
+    jne     8f
+    movabs  r10, IMG_KEY
+    cmp     rdx, r10
+    jne     8f
+    lock inc dword ptr [rip + IMG_SEEN]
+    mov     r10d, dword ptr [rip + IMG_MODE]
+    cmp     r10d, 1
+    jne     2f
+    mov     ecx, IMG_ICON
+    lock inc dword ptr [rip + IMG_ANSWERED]
+    jmp     8f
+2:  cmp     r10d, 2
+    jne     8f
+    mov     r10, qword ptr [rip + IMG_OBJ]
+    test    r10, r10
+    jz      8f
+    lock inc dword ptr [rip + IMG_ANSWERED]
+    mov     ecx, esi                        /* the game's tail from 0x8CF0DF2 */
+    vshufpd xmm1, xmm0, xmm0, 1
+    mov     rsi, r10
+    xor     edx, edx
+    xor     r9d, r9d
+    mov     r8d, 0x3FFFFF                   /* no store slot: NG's object is no dictionary's */
+    jmp     GAME_IMG_MAKE
+8:  push    rbp                             /* the game's first 9 bytes, then on in the game */
+    push    rbx
+    mov     r10d, dword ptr [rip + GAME_TXD_COUNT]
+    jmp     GAME_IMG_BACK

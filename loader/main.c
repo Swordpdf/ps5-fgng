@@ -690,6 +690,10 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     if (!r.game)
         r.game = lr.game;
     NG_LOG(1, &boot.cfg, "probe: code %d, %s", code, r.why);
+    /* NG does not run in this game from here on: the pause image's hook out, when the core's stop did not take it out
+     * (the loader stopped before the core went in, or that stop could not hold the game). A game left alone keeps it */
+    if (launch_code != NG_INJ_LEFT)
+        ng_inject_image_out(lr.pid, lr.pid_start);
 
     /* the skip marker (loader/life.c): kept for the next start when the core went in and this start went wrong, or
      * when the game ended before the core went in after NG's launch writes (a launch patch that brings the game down

@@ -167,26 +167,39 @@ def raster(strokes):
     return cov
 
 
+G_CX, G_CY = 43.0, 50.0  # the G's bowl: an ellipse that fills the letter's box, 86 x 100
+G_RX, G_RY = 43.0, 50.0
+G_IX, G_IY = 19.0, 29.0  # its counter: the sides 24 units thick (as the F's and N's stems), top and bottom 21
+G_CUT_OUT, G_CUT_IN = -42.0, -46.0  # the upper end: a straight cut from the outer ellipse at this angle to the counter's
+G_BAR_TOP, G_BAR_BOTTOM = 47.0, 68.0  # the bar, 21 thick
+G_BAR_LEFT = 45.0                     # where the bar ends inside the bowl
+G_STEM = 61.0                         # the stem under the bar: its inner edge
+
+
+def mark_g():
+    """the G as one closed polygon. Outside: the ellipse from the upper end round to the bar's top. Inside: the counter's
+    ellipse from the upper end round to its bottom, then a smaller quarter ellipse up to the stem's inner edge, which
+    meets the bar's underside square. Every corner of the counter is 90 degrees or more, so the stroke moved in from it
+    (inset) has no spur"""
+    def pt(rx, ry, a, cy=G_CY):
+        return (G_CX + rx * math.cos(math.radians(a)), cy + ry * math.sin(math.radians(a)))
+
+    def arc_pts(rx, ry, a0, a1, cy=G_CY):
+        n = max(2, int(abs(a1 - a0) / 3) + 1)
+        return [pt(rx, ry, a0 + (a1 - a0) * i / (n - 1), cy) for i in range(n)]
+
+    low = G_CY + G_IY - G_BAR_BOTTOM                                  # the quarter's height, under the bar
+    a_bar = math.degrees(math.asin((G_BAR_TOP - G_CY) / G_RY))         # the bar's top meets the outer edge
+    return (arc_pts(G_IX, G_IY, G_CUT_IN, -270) +                      # counter: upper end, top, left, bottom
+            arc_pts(G_STEM - G_CX, low, 90, 0, G_BAR_BOTTOM)[1:] +       # quarter up to the stem, under the bar
+            [(G_BAR_LEFT, G_BAR_BOTTOM), (G_BAR_LEFT, G_BAR_TOP)] +
+            arc_pts(G_RX, G_RY, a_bar, 360 + G_CUT_OUT))               # outside: right, bottom, left, top, upper end
+
+
 def mark_letters():
     """FGNG as closed polygons in design units: 100 high, y down, x from the F's left edge. Bars about 25 units"""
     f = [(0, 0), (60, 0), (60, 24), (26, 24), (26, 42), (52, 42), (52, 64), (26, 64), (26, 100), (0, 100)]
-    cx, cy, rx, ry, t = 43.0, 50.0, 43.0, 50.0, 25.0
-
-    def outer(a):
-        return (cx + rx * math.cos(math.radians(a)), cy + ry * math.sin(math.radians(a)))
-
-    def inner(a):
-        return (cx + (rx - t + 7) * math.cos(math.radians(a)), cy + (ry - t) * math.sin(math.radians(a)))
-
-    def arc_pts(fn, a0, a1):
-        n = max(2, int(abs(a1 - a0) / 3) + 1)
-        return [fn(a0 + (a1 - a0) * i / (n - 1)) for i in range(n)]
-
-    bar_top, bar_bottom, spur = 48.0, 72.0, 47.0
-    a_in = math.degrees(math.asin((bar_bottom - cy) / (ry - t)))    # the inner edge meets the bar's bottom
-    a_out = math.degrees(math.asin((bar_top - cy) / ry))            # the outer edge meets the bar's top
-    g = ([outer(-38), inner(-38)] + arc_pts(inner, -38, a_in - 360) + [(spur, bar_bottom), (spur, bar_top)] +
-         arc_pts(outer, a_out, 322))
+    g = mark_g()
     n = [(0, 100), (0, 0), (30, 0), (55, 50), (55, 0), (80, 0), (80, 100), (50, 100), (25, 50), (25, 100)]
     shapes, x = [], 0.0
     for poly, width in ((f, 60), (g, 86), (n, 80), (g, 86)):
