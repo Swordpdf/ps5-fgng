@@ -457,7 +457,7 @@ uint32_t ti_intro_step(struct ti_intro *s, uint32_t ms, int can_draw, uint32_t c
     if (s->state == TI_INTRO_SHOW) {
         const uint32_t up = ms - s->shown_at;
         s->lit_run = picture == 1 ? s->lit_run + 1 : picture == 0 ? 0 : s->lit_run;
-        const uint32_t end = world ? NG_INTRO_WORLD
+        const uint32_t end = world && up >= TI_INTRO_MIN_MS ? NG_INTRO_WORLD
                              : s->lit_run >= TI_LIT_RUNS && up >= TI_INTRO_MIN_MS ? NG_INTRO_PICTURE
                              : up >= (hooked ? TI_INTRO_MS : TI_INTRO_BLIND_MS) ? (hooked ? NG_INTRO_TIME : NG_INTRO_BLIND)
                                                                                : NG_INTRO_NOT_YET;

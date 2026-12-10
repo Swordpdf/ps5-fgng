@@ -192,7 +192,7 @@ const char *ti_banner_text(uint32_t banner);
  * cannot see the world: the intro ends after TI_INTRO_BLIND_MS (the banner saying so follows it) */
 #define TI_INTRO_MS       120000u
 #define TI_INTRO_BLIND_MS 10000u
-#define TI_INTRO_MIN_MS   2000u
+#define TI_INTRO_MIN_MS   5000u /* the owner: longer than 2 s; the world does not cut it short either */
 #define TI_LOOK_MS        1000u
 #define TI_LOOK_PICTURE_MS 90000u /* the game shows its black screen seconds after NG first looks (seen on the console: a picture in its buffer at 0.5 s, the black after it) */
 #define TI_LIT_RUNS       3u
