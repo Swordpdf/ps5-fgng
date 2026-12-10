@@ -8,8 +8,9 @@
  *                      is not its own and ends; a verified one that does not is ended); with a game running it refuses.
  *                      A loader built before int3 has neither: with no lock and no name found, the stop file is made
  *                      once and waited on (not ps5-mvfg's; life.c older_ended)
- *   left alone         auto_launch = 0 (ps5-mvfg's Auto-launch OFF), ps5-mvfg running (it hooks the same start),
- *                      and the one start after a start that went wrong (ps5-mvfg's GUARD): nothing is written
+ *   left alone         auto_launch = 0 (ps5-mvfg's Auto-launch OFF, here for one start: set back to 1 in settings.txt
+ *                      at that start), ps5-mvfg running (it hooks the same start), and the one start after a start
+ *                      that went wrong (ps5-mvfg's GUARD): nothing is written into the game
  *   skip marker        state/unhealthy: made before NG writes into a start, removed once NG_HEALTHY_FLIPS frames
  *                      were shown or the start ended well; still there at the next start (the loader or the console
  *                      went down meanwhile, or the start went wrong) = that start is left alone, the next one tries
@@ -59,8 +60,10 @@ struct ng_life_os {
     void (*rights)(void);
 };
 
-/* dir: NG's folder (it makes dir/state); mvfg_dir: ps5-mvfg's folder, for its lock files; version for the texts */
-void ng_life_init(const char *dir, const char *mvfg_dir, const struct ng_life_os *os, pid_t self, const char *version);
+/* dir: NG's folder (it makes dir/state); settings: NG's settings file (loader/preset.c), where ng_life_start sets
+ * auto_launch back to 1; mvfg_dir: ps5-mvfg's folder, for its lock files; version for the texts */
+void ng_life_init(const char *dir, const char *settings, const char *mvfg_dir, const struct ng_life_os *os, pid_t self,
+                  const char *version);
 
 /* --- one loader --- */
 /* At the loader's start: 1 = this loader is the one (an older one replaced, if any), 0 = refused (notified). With no
@@ -74,12 +77,16 @@ void ng_life_drop(void);
 /* --- game starts --- */
 enum ng_life_go {
     NG_LIFE_GO,           /* NG goes in; the skip marker is made */
-    NG_LIFE_LEFT_SETTING, /* auto_launch = 0 */
+    NG_LIFE_LEFT_SETTING, /* auto_launch = 0: for this start only (set back to 1) */
     NG_LIFE_LEFT_MVFG,    /* ps5-mvfg runs */
     NG_LIFE_LEFT_SKIP,    /* the start before went wrong: this one is left alone, the marker removed */
 };
-/* A game is starting and nothing is written yet: what to do. Each "left" is notified; `why` gets the sentence */
-int ng_life_start(const struct ng_cfg *cfg, char *why, size_t cap);
+/* A game is starting and nothing is written yet: what to do. Each "left" is notified; `why` gets the sentence.
+ * auto_launch = 0 leaves this start alone and is set back to 1 in settings.txt (ng_settings_once: when the file cannot
+ * be written, one start is left alone for that file and the next goes in, while this loader runs). taken_over: not a
+ * start but a game NG launched, found running by a loader sent again: auto_launch, which is for the next start, is not
+ * looked at (ps5-mvfg and the skip marker are) */
+int ng_life_start(const struct ng_cfg *cfg, int taken_over, char *why, size_t cap);
 /* The core goes into the game only after NG's own launch: a fresh start, or NG's launch block an earlier loader left
  * (launch_code NG_INJ_OK). A game past its start (NG_INJ_TOO_LATE), a start left alone or refused gets nothing
  * written: without NG's launch block the core cannot show a frame of its own anyway */
@@ -109,7 +116,8 @@ const char *ng_life_mark(const struct ng_game *game, pid_t pid, uint64_t base,
                          int (*rd)(pid_t pid, uint64_t at, void *buf, size_t n));
 
 /* --- notifications --- */
-enum { NG_NOTE_INFO, NG_NOTE_ALWAYS }; /* INFO: not shown with ng_life_quiet(1) (intro = 0); refusals are ALWAYS */
+enum { NG_NOTE_INFO, NG_NOTE_ALWAYS }; /* INFO: not shown with ng_life_quiet(1) (intro = 0, a debug build's switch);
+                                        * refusals are ALWAYS */
 void ng_note(int kind, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void ng_life_quiet(int quiet);
 

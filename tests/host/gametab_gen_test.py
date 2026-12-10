@@ -1457,7 +1457,7 @@ def check_order(table, rows, want_rows, consts, game):
     expect([r["name"] for r in want_rows] == [nm for nm, _ in lines], "rows in NG_MENU line order (no sort by class)")
     expect([tuple(r["section"]) for r in want_rows] == [sec for _, sec in lines], "each row under its NG_SECTION")
     nb = consts["rows_base"]
-    expect(nb == game["BASE_ROWS"] == 20 and len(rows) > nb, "the first 20 rows in the image, more in the block")
+    expect(nb == game["BASE_ROWS"] == 19 and len(rows) > nb, "the first 19 rows in the image, more in the block")
     expect([r["space"] for r in rows] == [0] * nb + [1] * (len(rows) - nb), "image rows first, then the block's")
     expect(consts["sections"] == len({sec for _, sec in lines}), "sections counted")
     expect(len(rows) + consts["sections"] <= consts["page_rows_max"] == game["PAGE_ROWS_MAX"], "the page cap")
@@ -1631,10 +1631,10 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     # as shipped: every row of the tab is a toggle, a true number or a Stepper with FGNG's names; no named row shows a
     # number. Each Stepper on the list BORROW_ROWS gives it, its range the switch's options from 0
     expect(game["BORROW_ROWS"] == {n: lid for n, (lid, _) in steppers.items()}, "BORROW_ROWS: the eighteen named rows")
-    expect(len(plain) == 40 and {r["name"] for r in plain if r["kind"] == "stepper"} == set(steppers) and
+    expect(len(plain) == 39 and {r["name"] for r in plain if r["kind"] == "stepper"} == set(steppers) and
            {r["name"] for r in plain if r["kind"] == "slider"} == set(NUMBER_ROWS) and
            all(r["kind"] == "toggle" for r in plain if r["name"] not in steppers and r["name"] not in NUMBER_ROWS),
-           "the 40 rows: 18 Steppers with names, 2 numbers, the rest toggles")
+           "the 39 rows: 18 Steppers with names, 2 numbers, the rest toggles")
     for name, (lo, hi) in NUMBER_ROWS.items():
         expect((byp[name]["min"], byp[name]["max"], byp[name]["list"]) == (lo, hi, 0), f"{name}: a number {lo} to {hi}")
     for name, (lid, names) in steppers.items():
@@ -1654,10 +1654,12 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
         bare = " ".join(x for x in (m["text"], tool["APPLY_NOTE"], tool["START_NOTE"] if r["restart"] else "") if x)
         expect(r["desc"] == bare and "0 = " not in r["desc"], f"{name}: the description leaves the names to the Stepper")
         expect("settings.txt" not in r["desc"], f"{name}: the description sends no player to settings.txt")
-    # every row's description: none sends a player to settings.txt (Auto-Launch's says there is no way back here)
+    # every row's description: none sends a player to settings.txt (Auto-Launch's says Off is for one start: the loader
+    # turns it On again, loader/life.c). The logos are always on in a release build: no row turns them off
     expect(not [r["name"] for r in plain if "settings.txt" in r["desc"]] and
-           byp["auto_launch"]["desc"].startswith("Off: the next starts run without FGNG, with no tab to undo it."),
+           byp["auto_launch"]["desc"].startswith("Off: only the next game start runs without FGNG, then this is On again."),
            "no row's description names settings.txt")
+    expect(not {"intro", "pause_image", "pause_image_style", "pad_hook"} & set(byp), "no row for the logos or the pad hook")
     # a value-mapped row shows option 0 for a value the menu does not offer (loader/gametab.c to_row); where that value
     # does something else, the description says so: Generator's 2 (LSFG) and Launch Render Size's 27..40 off the list
     expect("LSFG shows as MOTION." in byp["generator"]["desc"] and

@@ -15,9 +15,10 @@
 #include "blackbox.h"
 #include "inject.h"
 #include "life.h"
+#include "preset.h"
 
 static struct {
-    char dir[160], mvfg_dir[160];
+    char dir[160], mvfg_dir[160], settings[200];
     const struct ng_life_os *os;
     pid_t self;
     long long self_start;
@@ -27,6 +28,7 @@ static struct {
     char skip[260];     /* status: what the next start does */
     int quiet, good_said, healthy_now, debugger;
     int marker_unsynced; /* the skip marker is written but maybe not on the disk yet (ng_life_sync) */
+    struct ng_once auto_once; /* auto_launch=0 set back to 1 (ng_life_start): stuck while settings.txt cannot be written */
     unsigned sent, held;
     char last[200];
     struct {
@@ -110,10 +112,12 @@ void ng_life_reset(void)
     memset(&L, 0, sizeof L);
 }
 
-void ng_life_init(const char *dir, const char *mvfg_dir, const struct ng_life_os *os, pid_t self, const char *version)
+void ng_life_init(const char *dir, const char *settings, const char *mvfg_dir, const struct ng_life_os *os, pid_t self,
+                  const char *version)
 {
     ng_life_reset();
     snprintf(L.dir, sizeof L.dir, "%s", dir);
+    snprintf(L.settings, sizeof L.settings, "%s", settings);
     snprintf(L.mvfg_dir, sizeof L.mvfg_dir, "%s", mvfg_dir ? mvfg_dir : "");
     L.os = os, L.self = self, L.version = version ? version : "";
     os->rights(); /* first: every look at a process below and in ng_life_take needs them (life.h) */
@@ -261,15 +265,22 @@ int ng_life_mvfg_running(void)
     return n;
 }
 
-int ng_life_start(const struct ng_cfg *cfg, char *why, size_t cap)
+int ng_life_start(const struct ng_cfg *cfg, int taken_over, char *why, size_t cap)
 {
     char marker[200], was[200];
     path(marker, sizeof marker, NG_LIFE_UNHEALTHY);
     int go = NG_LIFE_GO;
     why[0] = 0;
-    if (!NG_SW(cfg, auto_launch)) {
+    /* auto_launch=0 is for one start: set back to 1 in the file at once (ng_settings_set: a .tmp file and a rename, as
+     * the loader's other settings writes), so the next start has NG and its tab again. A file that cannot be written
+     * gives one start left alone, not one at every start: the same file asks for nothing more (ng_settings_once) */
+    const int off = !taken_over && !NG_SW(cfg, auto_launch);
+    if (off && ng_settings_once(L.settings, "auto_launch", 1, &L.auto_once)) {
         go = NG_LIFE_LEFT_SETTING;
-        snprintf(why, cap, "auto_launch=0 in settings.txt: this game start runs without NG (1 again: the next start)");
+        snprintf(why, cap, "Auto-Launch is Off: FGNG is off for this start only%s",
+                 L.auto_once.stuck ? "; Auto-Launch could not be set On again (settings.txt cannot be written), FGNG "
+                                     "goes into the next start while this loader runs"
+                                   : ", and Auto-Launch is On again for the next start");
     } else if (ng_life_mvfg_running()) {
         go = NG_LIFE_LEFT_MVFG;
         snprintf(why, cap, "ps5-mvfg is running and hooks the same game start: this one runs without NG. Remove "
@@ -290,7 +301,8 @@ int ng_life_start(const struct ng_cfg *cfg, char *why, size_t cap)
      * the disk by ng_life_sync, inside the launch's stop: here the game races to its first register call */
     L.marker_unsynced = write_text(marker, "the loader or the console went down while NG was in the game") == 0;
     L.healthy_now = 0;
-    snprintf(L.start, sizeof L.start, "NG goes in");
+    snprintf(L.start, sizeof L.start, "NG goes in%s", off ? " although auto_launch=0: settings.txt cannot be written, "
+                                                            "and this loader left a start alone for it already" : "");
     return go;
 }
 

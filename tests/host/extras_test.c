@@ -375,7 +375,7 @@ static void test_presets(void)
     /* review finding 1: report=1 twice in the file. Every such line goes back to 0 (the parser takes the last) */
     struct ng_once once = { 0 };
     put_file("settings.txt", "report=0\nsharpen=7\n#report=1\nreport = 1\n");
-    EXPECT(ng_settings_once(path("settings.txt"), "report", &once) == 1 && !once.stuck);
+    EXPECT(ng_settings_once(path("settings.txt"), "report", 0, &once) == 1 && !once.stuck);
     EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, "report=0\nsharpen=7\n#report=1\nreport=0\n"));
     set(&cfg, out);
     EXPECT(cfg.report == 0);
@@ -386,15 +386,15 @@ static void test_presets(void)
         while (k < 8300)
             k += snprintf(big + k, sizeof big - (size_t)k, "# a long comment line of the player's own, to make the file big\n");
         put_file("settings.txt", big);
-        EXPECT(ng_settings_once(path("settings.txt"), "report", &once) == 1 && once.stuck);
-        EXPECT(ng_settings_once(path("settings.txt"), "report", &once) == 0 && once.stuck);
-        EXPECT(ng_settings_once(path("settings.txt"), "report", &once) == 0);
+        EXPECT(ng_settings_once(path("settings.txt"), "report", 0, &once) == 1 && once.stuck);
+        EXPECT(ng_settings_once(path("settings.txt"), "report", 0, &once) == 0 && once.stuck);
+        EXPECT(ng_settings_once(path("settings.txt"), "report", 0, &once) == 0);
         EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strncmp(out, "report=1\n", 9)); /* unchanged */
         big[k++] = '\n', big[k] = 0; /* the player edits it: a new request */
         put_file("settings.txt", big);
-        EXPECT(ng_settings_once(path("settings.txt"), "report", &once) == 1 && once.stuck);
+        EXPECT(ng_settings_once(path("settings.txt"), "report", 0, &once) == 1 && once.stuck);
         put_file("settings.txt", "report=1\n"); /* short again: set back, not stuck any more */
-        EXPECT(ng_settings_once(path("settings.txt"), "report", &once) == 1 && !once.stuck);
+        EXPECT(ng_settings_once(path("settings.txt"), "report", 0, &once) == 1 && !once.stuck);
         EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, "report=0\n"));
     }
 
@@ -515,7 +515,8 @@ static int beta1_debug(const char *name)
 
 /* beta1's first-run file as its loader wrote it (ng_preset_print with preset AUTO: the preset's settings behind a #,
  * every other line active at beta1's default), each line of `mine` in place of its setting's line. Returns the
- * active lines at beta1's default it has */
+ * active lines at beta1's default it has of settings this build knows (intro, beta1's USER switch, is a DEBUG one now:
+ * a release build keeps its line as written and skips it) */
 static int beta1_file(char *out, size_t cap, const char *const *mine, unsigned mines)
 {
     static const char *const preset_rows[] = { "mode", "generator", "sharpen", "color", "no_blur", "hud", "ui_masks",
@@ -524,10 +525,8 @@ static int beta1_file(char *out, size_t cap, const char *const *mine, unsigned m
                                           "or the default decides it. Take the # away to set it yourself.\n");
     int at_def = 0;
     for (unsigned b = 0; b < sizeof beta1 / sizeof beta1[0]; b++) {
-        if (!known(beta1[b].name)) /* the release build wrote no DEBUG switch */
-            continue;
 #ifndef NG_DEBUG_BUILD
-        if (beta1_debug(beta1[b].name)) /* nor did beta1's */
+        if (beta1_debug(beta1[b].name)) /* beta1's release build wrote no DEBUG switch */
             continue;
 #endif
         const char *own = NULL;
@@ -541,7 +540,7 @@ static int beta1_file(char *out, size_t cap, const char *const *mine, unsigned m
             o += (size_t)snprintf(out + o, cap - o, "%s\n", own);
         else
             o += (size_t)snprintf(out + o, cap - o, "%s%s=%d\n", hid ? "#" : "", beta1[b].name, (int)beta1[b].def);
-        at_def += !own && !hid;
+        at_def += !own && !hid && known(beta1[b].name);
     }
     return at_def;
 }
@@ -582,15 +581,22 @@ static void test_migrate(void)
      * default) */
     const char *const mine[] = { "fov=140", "vi_no_bloom=1", "vi_no_dark_edges=1", "mode=0" };
     const int at_def = beta1_file(text, sizeof text, mine, 4);
+#ifdef NG_DEBUG_BUILD
+    const int unknown = 0;
+#else
+    const int unknown = 1; /* intro=1: the logo is always on in a release build, which knows no such line */
+#endif
     put_file("settings.txt", text);
-    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.vi_no_vignette == 0 && cfg.vi_no_motion_blur == 0);
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == unknown && cfg.vi_no_vignette == 0 &&
+           cfg.vi_no_motion_blur == 0);
     EXPECT(ng_settings_migrate(path("settings.txt")) == at_def && at_def > 40);
     EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strncmp(out, NG_SETTINGS_MARK_LINE, sizeof NG_SETTINGS_MARK_LINE - 1));
     EXPECT(strstr(out, "\n#vi_no_vignette=0\n") && strstr(out, "\n#vi_no_motion_blur=0\n") && strstr(out, "\n#pan_fix=10\n") &&
            strstr(out, "\n#preset=1\n") && strstr(out, "\nvi_no_dark_edges=1\n") && strstr(out, "\nfov=140\n") &&
            strstr(out, "\nvi_no_bloom=1\n") && strstr(out, "\nmode=0\n") && strstr(out, "\n#sharpen=0\n") &&
            !strstr(out, "##") && count_lines(out, "#") == count_lines(text, "#") + at_def + 1);
-    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0);
+    EXPECT(strstr(out, unknown ? "\nintro=1\n" : "\n#intro=1\n")); /* a release build leaves it as written */
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == unknown);
     EXPECT(cfg.vi_no_vignette == 1 && cfg.vi_no_dark_edges == 1 && cfg.vi_no_motion_blur == 1 && cfg.fov == 140 &&
            cfg.vi_no_bloom == 1 && cfg.mode == 0 && cfg.preset == 1 && cfg.pan_fix == def.pan_fix && cfg.ui_masks == 1);
     EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "settings_file=version 2 since this loader's start") &&
@@ -609,7 +615,7 @@ static void test_migrate(void)
      * gametab_test), and wins */
     EXPECT(ng_settings_set(path("settings.txt"), "vi_no_vignette", 0) == 0 && file_text("settings.txt", out, sizeof out) > 0 &&
            strstr(out, "\n#vi_no_vignette=0\n") && strstr(out, "\nvi_no_vignette=0\n"));
-    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.vi_no_vignette == 0);
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == unknown && cfg.vi_no_vignette == 0);
 
     /* an older file with lines NG does not know, damaged lines, a setting twice, blanks and a comment after a value */
     put_file("settings.txt", "# mine\n"

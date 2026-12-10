@@ -626,8 +626,9 @@ static int decided(int now, int told)
     return screen.mode;
 }
 
-/* A game is starting (or runs with NG's launch block from an earlier loader), nothing is written yet: 1 = NG goes in
- * (loader/life.c ng_life_start: auto_launch, ps5-mvfg, the skip after a start that went wrong) */
+/* A game is starting (or runs with NG's launch block from an earlier loader: lr.already, which ng_inject_launch clears
+ * at its start), nothing is written yet: 1 = NG goes in (loader/life.c ng_life_start: auto_launch at a start, ps5-mvfg,
+ * the skip after a start that went wrong) */
 static char left_why[260];
 static int went_in; /* ng_life_start said go: the start's end decides the skip marker */
 
@@ -637,7 +638,7 @@ static int starting(void)
     load_settings(&now); /* auto_launch as it is at the start; the defaults without a file */
     ng_life_quiet(!NG_SW(&now, intro));
     ng_life_closing_check(now_ms(), 1); /* the game before still in the system's list while this one starts */
-    left_go = ng_life_start(&now, left_why, sizeof left_why);
+    left_go = ng_life_start(&now, lr.already, left_why, sizeof left_why);
     went_in = left_go == NG_LIFE_GO;
     return went_in;
 }
@@ -1009,7 +1010,7 @@ int main(void)
     ng_bb_init(NG_DIR); /* the log that survives a console crash (loader/blackbox.h) */
     ng_bb("loader start: version " NG_VERSION ", " NG_FLAVOUR " build, pid %d", (int)getpid());
     ng_inject_set_name(NG_PROC_NAME); /* listed (and endable) in a payload manager; how a newer loader finds this one */
-    ng_life_init(NG_DIR, NG_MVFG_DIR, &life_os, getpid(), NG_VERSION);
+    ng_life_init(NG_DIR, NG_SETTINGS, NG_MVFG_DIR, &life_os, getpid(), NG_VERSION);
     {
         struct ng_cfg cfg;
         load_settings(&cfg);

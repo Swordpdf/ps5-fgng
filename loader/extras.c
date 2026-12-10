@@ -149,7 +149,7 @@ void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s
     int by_setting = cfg && NG_SW(cfg, report);
     if (by_setting) {
         cfg->report = 0;
-        by_setting = ng_settings_once(NG_SETTINGS_PATH, "report", &report_once);
+        by_setting = ng_settings_once(NG_SETTINGS_PATH, "report", 0, &report_once);
     }
     if (!by_file && !by_setting)
         return;

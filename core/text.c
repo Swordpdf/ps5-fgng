@@ -26,7 +26,8 @@
  * a registration of another size than the tested one, or into 10-bit frames NG has not taken as 10-bit (then the
  * 10-bit variant shaders/text/text_hdr runs). With nothing to show (fps_counter 0, the intro and the banners over,
  * pause_mark 0 or 10-bit frames) nothing of this file runs on the GPU and the draft is not filled. The banners follow
- * the settings too: with fps_counter 0 and intro 0 there is no text of NG's at all, no banner either.
+ * the settings too: with fps_counter 0 and intro 0 (the debug build's switch; a release build reads the constant 1)
+ * there is no text of NG's at all, no banner either.
  *
  * The mark (pause_mark, 8-bit frames only): NG's FGNG in place of the game's VI on its pause menu's front page
  * (core/textinfo.c ti_mark). The core does not know when the game shows that page: in every frame the pass first runs
@@ -286,7 +287,7 @@ static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
     view.intro_alpha = ti_intro_step(&intro, ms, can_draw, calls, total, NG_SW(&cfg, intro), hooked || held, picture);
     picture = -1;
     view.intro = intro.state == TI_INTRO_LOOK || intro.state == TI_INTRO_SHOW || intro.state == TI_INTRO_FADE;
-    /* the banners follow the settings: with fps_counter 0 and intro 0 nothing of NG's is on screen */
+    /* the banners follow the settings: with fps_counter 0 and intro 0 (debug builds only) nothing of NG's is on screen */
     const int any = NG_SW(&cfg, fps_counter) != 0 || NG_SW(&cfg, intro) != 0;
     const uint32_t want = any && !held ? reasons(running, a) : 0; /* no banner before frame generation came */
     view.banner = ti_banner_step(&banner, ms, want, (int)view.intro, &view.banner_alpha);

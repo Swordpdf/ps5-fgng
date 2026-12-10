@@ -23,7 +23,8 @@
  * The review's findings: the stand-in pass leaves a mark in each frame it draws into, and every generator's stand-in
  * (MOTION's resolve, 8-bit and 10-bit, the mix, FSR3's resolve) counts a mark in either of its two frames: the older
  * frame's text carried into an added frame and drawn again there (text_in_inputs, 0 in every session). fps_counter 0
- * with intro 0: no text pass at all, no banner. No upscaler hook: the intro ends soon and the banner says why. No
+ * with intro 0 (the debug flavour's switch): no text pass at all, no banner; the release flavour reads the constant 1,
+ * the logo and the banners always on. No upscaler hook: the intro ends soon and the banner says why. No
  * loader block: the core leaves the game's spare data alone. The loader's helpers for the block and its status line.
  */
 #include <time.h>
@@ -555,7 +556,9 @@ static void text_hdr_session(struct session *t, const char *stub, const char *co
 }
 
 /* review: the banners follow the settings. fps_counter 0 and intro 0: no text pass at all, though there are reasons
- * for banners (the version at the start, FSR3 asked for on a display that is not 4K), showing and paused */
+ * for banners (the version at the start, FSR3 asked for on a display that is not 4K), showing and paused. intro is the
+ * debug flavour's switch: the release flavour reads the constant 1 whatever cfg holds, so the same run has its passes
+ * and its banner there (the owner's decision: the logo and the banners cannot be turned off) */
 static void text_off_session(struct session *t, const char *stub, const char *core)
 {
     struct scene_run r;
@@ -563,11 +566,12 @@ static void text_off_session(struct session *t, const char *stub, const char *co
     text_start(t, stub, core, &r, 1, 0, 0);
     struct ng_text *tx = (struct ng_text *)((uint8_t *)t->s + NG_TEXT_OFFSET);
     t->s->cfg.intro = 0, t->s->cfg.generator = 1;
-    int passes = 0;
+    int passes = 0, banners = 0;
     for (int i = 0; i < 600; i++) {
         text_n = 0;
         scene_step(&r, i > 100, 0, 1.0f, -1);
         passes += text_n;
+        banners += tx->banner != 0;
     }
     const uint32_t shown = t->s->warp_frames + t->s->mix_frames;
     t->s->cfg.enabled = 0;
@@ -576,10 +580,14 @@ static void text_off_session(struct session *t, const char *stub, const char *co
         scene_step(&r, 1, 0, 1.0f, -1);
         passes += text_n;
     }
-    EXPECT(passes == 0 && tx->frames == 0 && tx->banner == 0 && tx->hold == 0 && shown > 100 &&
-           t->s->copy == NG_COPY_PAUSED);
+    if (debug_flavour)
+        EXPECT(passes == 0 && banners == 0 && tx->frames == 0 && tx->banner == 0 && tx->hold == 0 && shown > 100 &&
+               t->s->copy == NG_COPY_PAUSED);
+    else
+        EXPECT(passes > 0 && banners > 0 && tx->frames > 0 && shown > 100 && t->s->copy == NG_COPY_PAUSED);
     if (fails)
-        printf("  off: passes %d frames %u banner %u shown %u copy %u\n", passes, tx->frames, tx->banner, shown, t->s->copy);
+        printf("  off: passes %d banners %d frames %u banner %u shown %u copy %u\n", passes, banners, tx->frames,
+               tx->banner, shown, t->s->copy);
     text_stop(t, core);
 }
 
@@ -842,6 +850,11 @@ static void text_mark_session(struct session *t, const char *stub, const char *c
     for (int i = 0; i < 3000 && t->s->warp_frames < 8; i++)
         scene_step(&r, 1, 0, 1.0f, -1);
     EXPECT(t->s->warp_frames >= 8);
+    /* the mark alone: the release flavour's logo and version banner (intro is the constant 1 there) over first */
+    const double t0 = text_now();
+    while (text_now() - t0 < 20.0 && (tx->intro != TI_INTRO_DONE || tx->banner))
+        scene_step(&r, 1, 0, 1.0f, -1);
+    EXPECT(tx->intro == TI_INTRO_DONE && tx->banner == 0);
     text_probe_runs = text_probe_order_bad = text_mark_frames_drawn = 0, text_in_inputs = 0;
     int ok = 0;
     for (int i = 0; i < 40; i++)

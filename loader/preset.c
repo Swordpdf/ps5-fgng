@@ -303,7 +303,7 @@ static void stamp(const char *path, struct ng_once *o)
         o->sec = (long long)st.st_mtim.tv_sec, o->nsec = (long long)st.st_mtim.tv_nsec, o->size = (long long)st.st_size;
 }
 
-int ng_settings_once(const char *path, const char *name, struct ng_once *o)
+int ng_settings_once(const char *path, const char *name, int value, struct ng_once *o)
 {
     if (o->stuck) {
         struct ng_once now = *o;
@@ -311,7 +311,7 @@ int ng_settings_once(const char *path, const char *name, struct ng_once *o)
         if (now.sec == o->sec && now.nsec == o->nsec && now.size == o->size)
             return 0; /* the same file: done for it already */
     }
-    if (ng_settings_set(path, name, 0) == 0)
+    if (ng_settings_set(path, name, value) == 0)
         o->stuck = 0;
     else {
         o->stuck = 1;
@@ -395,14 +395,15 @@ int ng_settings_load(const char *path, struct ng_cfg *cfg, int model)
 
 /* The defaults of 1.0.0-beta1, the tester builds 25cb2de and 207b5bf (switches/switches.def there; every switch both
  * have has the same default in both, and 25cb2de has no switch 207b5bf lacks). Kept as they were: a default changed
- * later must not change which lines of such a file were beta1's own. Its DEBUG switches only in the debug build: the
- * release build knows no such line, and carries no debug name */
+ * later must not change which lines of such a file were beta1's own. Its DEBUG switches (today's) only in the debug
+ * build: the release build knows no such line, and carries no debug name; such a line stays as written there, and the
+ * parser skips it as every line it does not know (status.txt settings_lines_skipped= counts it) */
 static const struct {
     const char *name;
     int32_t def;
 } beta1[] = {
     { "enabled", 1 }, { "generator", 0 }, { "lsfg_flow", 0 }, { "lsfg_perf", 1 }, { "mode", 0 }, { "fps_counter", 0 },
-    { "intro", 1 }, { "pause_mark", 0 }, { "sharpen", 0 }, { "color", 0 }, { "scenes", 0 }, { "hud", 0 },
+    { "pause_mark", 0 }, { "sharpen", 0 }, { "color", 0 }, { "scenes", 0 }, { "hud", 0 },
     { "ui_masks", 1 }, { "upscaler", 0 }, { "graphics", 0 }, { "shadows", 0 }, { "weather", 0 }, { "fov", 0 },
     { "game_fps", 0 }, { "no_blur", 1 }, { "skip_intro", 1 }, { "xml_patches", 0 }, { "vi_no_bloom", 0 },
     { "vi_no_lens_flare", 0 }, { "vi_no_camera_shake", 0 }, { "vi_no_vignette", 0 }, { "vi_no_dark_edges", 0 },
@@ -413,6 +414,7 @@ static const struct {
     { "anti_lag", 0 }, { "queue", 2 }, { "pair_drop", 0 }, { "hdr", 0 }, { "pan_fix", 10 }, { "fsr3_cost", 2 },
     { "debugger_wait", 25 }, { "limit_back", 0 },
 #ifdef NG_DEBUG_BUILD
+    { "intro", 1 }, /* a USER switch in beta1, the debug build's since the logo is always on in a release build */
     { "guard", 1 }, { "same_place", 0 }, { "fsr3_bits_off", 0 }, { "log_level", 1 }, { "debug_view", 0 }, { "capture", 0 },
     { "menu_page", 0 }, { "xml_unblock", 0 }, { "menu_graphics", 1 }, { "menu_graphics_all", 0 },
 #endif

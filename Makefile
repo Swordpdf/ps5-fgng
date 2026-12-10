@@ -6,7 +6,7 @@
 #   make core test-inject  the in-game stub and core, and their run on the PC against a stand-in game and GPU
 #   make shaders         every .comp -> SPIR-V -> PS5 GPU code (needs glslangValidator, spirv-opt, PSBC_DIR)
 #   make loader          the payload ELF, both flavours (needs PS5_PAYLOAD_SDK)
-#   make check-release   proves that no debug text is inside a release file
+#   make check-release   proves that no debug text, and none of the debug build's pause pictures, is inside a release file
 #   make all             everything above
 #
 # Two flavours of everything, in build/release and build/debug. The debug flavour defines NG_DEBUG_BUILD;
@@ -28,9 +28,9 @@ PATCH_C    := loader/patch.c loader/xml.c games/patch_sets.c games/gta6/patches.
 GAMETAB_C  := loader/gametab.c games/gametabs.c games/gta6/gametab_gen.c
 # NG's texels for the pause menu's image (pause_image = 2), made at build time: the one-line mark FGNG at the VI's top in
 # its two looks (pink outline, sunset), each laid out for path D's quad grown 2 times (the release's 200 %) and at the
-# VI's own size (a quad the scale was refused for), all four in every build; and the debug build's test card and the
-# same mark for a quad grown 3 times (pause_image_scale 250 and above). A release build never names the debug ones, so
-# the linker's --gc-sections leaves them out of its loader
+# VI's own size (a quad the scale was refused for), the pink ones in every build and the sunset ones (pause_image_style
+# = 1) in the debug build; and the debug build's test card and the same mark for a quad grown 3 times (pause_image_scale
+# 250 and above). A release build never names the debug ones, so the linker's --gc-sections leaves them out of its loader
 PAUSE_PICTURES := pause_pink_line pause_sunset_line pause_card \
                   pause_pink_x2 pause_pink_x3 pause_sunset_x2 pause_sunset_x3
 PAUSE_BINS     := $(foreach p,$(PAUSE_PICTURES),$(BUILD)/$(p).bin)
@@ -259,9 +259,10 @@ $(foreach f,$(FLAVOURS),$(eval $(call EXTRAS_TEST,$(f))))
 # stand-in system. The test writes its files into $(BUILD)/<flavour>/host/life and replaces them on each run
 define LIFE_TEST
 $(BUILD)/$(1)/host/life_test.ok: tests/host/life_test.c $(LIFE_C) loader/life.h loader/inject.h games/gta6/game.c \
-                                 $(wildcard common/*.h) $(SWITCH_SRC)
+                                 loader/preset.c loader/preset.h $(wildcard common/*.h) $(SWITCH_SRC)
 	@mkdir -p $$(@D)/life
-	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/life_test.c $(LIFE_C) games/gta6/game.c $(COMMON_C)
+	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/life_test.c $(LIFE_C) loader/preset.c games/gta6/game.c \
+	    $(COMMON_C)
 	$$(@:.ok=) $$(@D)/life
 	@touch $$@
 endef
@@ -467,6 +468,9 @@ check-release: loader
 	@if grep -c -a -E 'NGDBG|log_level|debug_view' $(BUILD)/release/ps5-fg-ng.elf >/dev/null; then \
 	    echo "check-release FAILED: debug text inside the release loader"; exit 1; fi
 	@grep -q -a NGDBG $(BUILD)/debug/ps5-fg-ng.elf || { echo "check-release FAILED: the debug loader has no debug text, the check is blind"; exit 1; }
+	@if llvm-nm $(BUILD)/release/ps5-fg-ng.elf | grep -q -E ' ng_pause_(sunset|card|pink_x3)_'; then \
+	    echo "check-release FAILED: the debug build's pause pictures inside the release loader (PAUSE_PICTURES)"; exit 1; fi
+	@llvm-nm $(BUILD)/debug/ps5-fg-ng.elf | grep -q ' ng_pause_sunset_' || { echo "check-release FAILED: the debug loader has no sunset pause picture, the check is blind"; exit 1; }
 	@echo "check-release ok"
 
 clean:

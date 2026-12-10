@@ -61,17 +61,21 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   not run on 10-bit frames (MOTION runs then).
 - **Picture**: sharpening and colour presets (`sharpen`, `color`, `core/post.c`), the game's UI kept exactly by its
   own UI layer (`ui_masks`, `hud`), scene changes as REAL, BLEND or MIXED (`scenes`).
-- **Text layer** (`fps_counter`, `intro`, `intro_style`): frame rates, stats (generator, sizes, frame time, NG's delay,
+- **Text layer** (`fps_counter`, `intro_style`): frame rates, stats (generator, sizes, frame time, NG's delay,
   temperatures, fan, power), a graph of the game's last 120 frame times, banners (NG's version, why a generator did
   not run) and NG's logo in the middle of the game's black screen at its start (until the game's own picture comes,
   2 s at least), as the pink outline or, with `intro_style=1`, as filled capitals with a sunset inside them (made at
-  build time by `tools/gen_sunset.py`). It is drawn after the generator, never into a frame a generator reads.
-- **Pause menu logo** (`pause_image=2`, `settings.txt` only, off by default, read at the game's start): NG's mark FGNG
-  in the place of the game's VI on the pause menu's front page, from the first opening, twice the VI's size, as the
-  pink outline or, with `pause_image_style=1`, the sunset. The game's own texture and quad are changed at their source
-  (its texture lookup and its quad maker), each only where the game's code is as NG read it; when the checks for the
-  larger quad fail, the mark shows at the VI's size and the quad maker is not touched. `status.txt` `pause_image=`
-  says what NG did and why.
+  build time by `tools/gen_sunset.py`). The logo and the banners are always on in the release build (the owner's
+  decision; no row, no setting); only the debug build has the switch `intro` to turn them off for tests. It is drawn
+  after the generator, never into a frame a generator reads.
+- **Pause menu logo**, always on in the release build (the owner's decision, as for the start's logo; no row, no
+  setting): NG's mark FGNG in the place of the game's VI on the pause menu's front page, from the first opening, twice
+  the VI's size, as the pink outline. The game's own texture and quad are changed at their source (its texture lookup
+  and its quad maker), each only where the game's code is as NG read it: when a check of the game's texture fails, the
+  game's own VI comes back, and when the checks for the larger quad fail, the mark shows at the VI's size and the quad
+  maker is not touched. `status.txt` `pause_image=` says what NG did and why. The debug build has the switches
+  `pause_image` (2 by default, as the release; 0 off, 1 the proof), `pause_image_style` (1 the sunset),
+  `pause_image_step` and `pause_image_scale` for tests.
 - **Game patches** at the game's start, from the settings: PSSR scale and the PS5 graphics preset on a Pro
   (`upscaler`, `graphics`), lighter shadows (`shadows`), weather (`weather`), field of view (`fov`), the game's own FPS
   counter (`game_fps`), motion blur off (`no_blur`), skip intro (`skip_intro`), the close game fix, and on a base PS5
@@ -137,15 +141,19 @@ The loader is sent once (or put in the payload manager's autoload) and stays, as
   file and wait for it to go, before you send the newer loader.**
 - **A game that already runs** gets nothing written into it (only NG's own launch block, left by an earlier loader
   in this game, is taken over). A notification says to close the game; NG goes in at its next start.
-- **Starts left alone**, nothing written into them, each with a notification: `auto_launch=0` in `settings.txt`
-  (ps5-mvfg's Auto-launch OFF); ps5-mvfg running (its processes or its live lock files): both would hook the same
-  start; and the one start after a start that went wrong. A start went wrong when NG's core went in and failed, was
-  not stopped cleanly, or the game ended before NG showed 300 frames (with `enabled=0`, NG shows none of its own:
-  then 300 of the game's frames passed by the core count, as ps5-mvfg does with generation off), and also when the
-  loader or the console went down with it (`state/unhealthy` stays then). A start also went wrong when NG's launch
-  writes went in (the launch hook, the game patches, the menu rows) and the game ended before NG's core went in. A
-  launch patch that brings the game down is then not written again at every start. The start after the skipped one
-  gets NG again.
+- **Starts left alone**, nothing written into them, each with a notification: the next start after the row
+  Auto-Launch was set to Off; ps5-mvfg running (its processes or its live lock files): both would hook the same
+  start; and the one start after a start that went wrong. Auto-Launch Off (`auto_launch=0`, ps5-mvfg's Auto-launch
+  OFF) is for one start: at that start the loader sets it back to On (`auto_launch=1` in `settings.txt`, a `.tmp` file
+  and a rename), so the start after it has FGNG and its tab again. When `settings.txt` cannot be written,
+  `status.txt` `loader_start=` says so, and the loader goes into the start after it all the same while it runs and the
+  file stays as it is. A game NG launched that a loader sent again takes over is no new start and keeps FGNG. A start
+  went wrong when NG's core went in and failed, was not stopped cleanly, or the game ended before NG showed 300
+  frames (with `enabled=0`, NG shows none of its own: then 300 of the game's frames passed by the core count, as
+  ps5-mvfg does with generation off), and also when the loader or the console went down with it (`state/unhealthy`
+  stays then). A start also went wrong when NG's launch writes went in (the launch hook, the game patches, the menu
+  rows) and the game ended before NG's core went in. A launch patch that brings the game down is then not written
+  again at every start. The start after the skipped one gets NG again.
 - **After a game ends** the loader waits until the game's process has left the system's list (up to 60 s) before
   it looks for the next start. It never takes a game that is closing (a zombie, or a process still exiting).
 - **Other mods in the game**: a start whose places hold ps5-mvfg's or VI-Patch's marks, or whose launch import
@@ -154,38 +162,38 @@ The loader is sent once (or put in the payload manager's autoload) and stays, as
   ps5-mvfg waits, so a tool that writes into the game as it starts has finished first.
 - **Notifications** (the system's pop-up, as ps5-mvfg sends them): ready, each refusal and start left alone, the
   first good start, the debugger wait. The same text is not shown again within 5 minutes, and at most 3 in 30 s.
-  `intro=0` silences the ones that only inform; refusals are always shown. `status.txt` counts them.
+  The debug build's `intro=0` silences the ones that only inform; refusals are always shown. `status.txt` counts them.
 
 ## Settings in the game's menu
 
 Pause menu > Settings > FGNG Settings: a row for each user and tuning setting that has an `NG_MENU` line in
-`switches/switches.def`, in the order of those lines, under the section headers of its `NG_SECTION` lines (the
-sections of ps5-mvfg's overlay: Frame Generation with the Preset row first, Tuning, LSFG, Upscaling, Overlay, Game
-Patches, More Game Patches with VI-Patch's patches, Tools; `docs/SWITCHES.md`, column "Pause menu", gives section and
-row). The rows are made at build time by `tools/gen_gametab.py` (the method of adding a tab and rows to the game's
-menu is VI-Patch's). The game memory proven free holds the first 20 rows (Frame Generation to Overlay). The rows
-after them live in NG's menu block, 128 KiB of the console's memory that the launch blob takes with NG's own blocks
-at the game's first register call and never gives back. The loader checks it, fills it, reads it back and only then,
-with the Settings menu closed and the game's row pool large enough for every row and section header and 16 rows to
-spare, turns those rows on; they show from the next opening of the Settings menu. If anything of that is not as
-expected (NG took no memory at this start, the system refused the block, a write did not read back, the pool is too
-small) the tab shows the first 20 rows as before and `status.txt` `game_menu_block=` says why. A later run of the
-loader takes the block's rows over only when they are as this build writes them. `game_menu`, `pair_drop`,
-`debugger_wait` and `limit_back` have no row: they are set in `settings.txt`, as are the XML entries' `xml_<id>`
-lines. So are the engineering switches `pan_fix` and `fsr3_cost`, which have no row by choice: they stay settable in
-the release build only until the console has proven each of their bits. Rows for ps5-mvfg overlay settings NG does
-not have yet (the Pro sharpener, scaling filter, HUD saver, frame-pacing overlay, image-quality options) wait for
-those features. A row that names its choices is a number with the names in its description.
-The build can instead give such a row the game's own Stepper, which shows the names ("MOTION 1 / 3"): it borrows an
-option list of the game's that no screen shows, and NG's text hook answers that list's texts with FGNG's names
-(`games/gta6/gametab.py` `BORROWED_LISTS`, filled from the console probe `listprobe.py`; `BORROW_ROWS` gives 18 rows
-a list, Preset, Generator, Upscaler and Field of View among them; `status.txt` `game_menu_lists=` says which rows have
-one). Two rows stay numbers: Sharpening (0 to 100) and Queue (1 to 4) are amounts. An on/off row is the game's
-own toggle with its Off and On names. A change in a row takes effect about a second after you step it; no button is needed. Rows marked "Takes effect at the next game start"
-are read when the game starts. The game never saves these rows: the loader keeps them in step with `settings.txt`
-both ways while it runs. `game_menu=0` leaves the game's menu as it is. The debug build's switch `menu_page=1` puts
-the first 20 rows at the top of the game's Display tab instead, with no tab of its own and no menu block (a console
-trial).
+`switches/switches.def`, in the order of those lines, under the section headers of its `NG_SECTION` lines (the sections
+of ps5-mvfg's overlay: Frame Generation with the Preset row first, Tuning, LSFG, Upscaling, Overlay, Game Patches, More
+Game Patches with VI-Patch's patches, Tools; `docs/SWITCHES.md`, column "Pause menu", gives section and row). The rows
+are made at build time by `tools/gen_gametab.py` (the method of adding a tab and rows to the game's menu is VI-Patch's).
+The game memory proven free holds the first 19 rows (Frame Generation to Game Start). The rows after them live in NG's
+menu block, 256 KiB of the console's memory (128 KiB for the rows, the rest for the pause menu's logo) that the launch
+blob takes with NG's own blocks at the game's first register call and never gives back. The loader checks it, fills it,
+reads it back and only then, with the Settings menu closed and the game's row pool large enough for every row and
+section header and 16 rows to spare, turns those rows on; they show from the next opening of the Settings menu. If
+anything of that is not as expected (NG took no memory at this start, the system refused the block, a write did not read
+back, the pool is too small) the tab shows the first 19 rows as before and `status.txt` `game_menu_block=` says why. A
+later run of the loader takes the block's rows over only when they are as this build writes them. `game_menu`,
+`pair_drop`, `debugger_wait` and `limit_back` have no row: they are set in `settings.txt`, as are the XML entries'
+`xml_<id>` lines. So are the engineering switches `pan_fix` and `fsr3_cost`, which have no row by choice: they stay
+settable in the release build only until the console has proven each of their bits. Rows for ps5-mvfg overlay settings
+NG does not have yet (the Pro sharpener, scaling filter, HUD saver, frame-pacing overlay, image-quality options) wait
+for those features. A row that names its choices is a number with the names in its description. The build can instead
+give such a row the game's own Stepper, which shows the names ("MOTION 1 / 3"): it borrows an option list of the game's
+that no screen shows, and NG's text hook answers that list's texts with FGNG's names (`games/gta6/gametab.py`
+`BORROWED_LISTS`, filled from the console probe `listprobe.py`; `BORROW_ROWS` gives 18 rows a list, Preset, Generator,
+Upscaler and Field of View among them; `status.txt` `game_menu_lists=` says which rows have one). Two rows stay numbers:
+Sharpening (0 to 100) and Queue (1 to 4) are amounts. An on/off row is the game's own toggle with its Off and On names.
+A change in a row takes effect about a second after you step it; no button is needed. Rows marked "Takes effect at the
+next game start" are read when the game starts. The game never saves these rows: the loader keeps them in step with
+`settings.txt` both ways while it runs. `game_menu=0` leaves the game's menu as it is. The debug build's switch
+`menu_page=1` puts the first 19 rows at the top of the game's Display tab instead, with no tab of its own and no menu
+block (a console trial).
 
 The second tab "FGNG Graphics" with the game's own Graphics settings is always there while NG runs (the owner's
 decision after its console run of 2026-12-09: 76 rows, a pool of 240 rows, no crash). `menu_graphics` is a debug

@@ -110,8 +110,9 @@ GPU:
    the launch stop.
 2. **Probe** (`core/probe.c`, `core/tests.c`): once the game draws, the core goes in on the flip slot
    (`core/stub.c` in the game's code padding, placed by `loader/place.c`): a probe shader 100 times, a copy test
-   compared word for word, a tiling test, the display's frame time measured. With `intro=1` it goes in earlier, for
-   the logo, and frame generation waits (`fg_hold`, see The intro).
+   compared word for word, a tiling test, the display's frame time measured. With the logo (always in a release
+   build; the debug build's `intro=0` leaves it out) it goes in earlier, for the logo, and frame generation waits
+   (`fg_hold`, see The intro).
 3. **Stage** (`core/show.c`): before each flip of the game the core plans NG's passes into the game's own command
    buffer, then flips one or two added frames and the game's frame. `gen_pick` hands work memory to one generator at
    a time (MOTION, FSR3, LSFG; the mix when none can run). Every ring of per-frame tables has `FRAME_RING` (4)
@@ -136,17 +137,23 @@ GPU:
    for the GPU's end of the frame in flight or for the next flip the flip queue lets go. NG has no thread that waits
    for the GPU: a frame's end is taken at the last look at the stage's end marker that did not see it yet (at the
    flip, the queue's waits, the read and the wait's naps), so NG waits less than ps5-mvfg would, never more.
-   `status.txt` `anti_lag=`, `game_pad=`.
+   `status.txt` `anti_lag=`, `game_pad=`. The hook goes in with the core whether Anti-Lag is on or not, since its row
+   turns it on in a running game. The debug build's `pad_hook=0` leaves that import slot alone at each game start while
+   it is 0, so the PC test kit, which puts its own input into the same slot, can press buttons; Anti-Lag cannot run
+   then, and `game_pad=` says why.
 4. **Resident loop** (`loader/main.c` tick, twice a second): settings read again (the preset applied,
    `loader/preset.c`), the pause-menu rows synced both ways, the core's blocks read, `status.txt` every 2 s, the
    hitch ring drained into `hitches.txt`, a report written when asked (`loader/extras.c`). The stop file, a game end
    or `enabled=0` end or pause the stage; the core gives its memory back, the loader waits for the next start.
-5. **Between games** (`loader/life.c`, ps5-mvfg's auto-launcher and locks): one loader at a time (lock and process
-   name; a newer send replaces an older one while no game runs). At each start, before anything is written:
-   `auto_launch=0`, ps5-mvfg running, or a start before that went wrong (the marker `state/unhealthy`, made before
-   the first write and removed after 300 shown frames, 300 of the game's frames with `enabled=0`, or a good end) leave the start alone. A game already running
-   gets nothing written (TOO_LATE) unless it holds NG's own launch block. Every refusal is a system notification,
-   rate-limited; `status-prev.txt` keeps the game before.
+5. **Between games** (`loader/life.c`, ps5-mvfg's auto-launcher and locks): one loader at a time (lock and process name;
+   a newer send replaces an older one while no game runs). At each start, before anything is written: `auto_launch=0`
+   (for one start: `ng_life_start` sets it back to 1 in `settings.txt` at the start it leaves alone, with
+   `ng_settings_once`, so a file that cannot be written does not leave every start alone; a take-over of a game NG
+   launched is no new start and does not read it), ps5-mvfg running, or a start before that went wrong (the marker
+   `state/unhealthy`, made before the first write and removed after 300 shown frames, 300 of the game's frames with
+   `enabled=0`, or a good end) leave the start alone. A game already running gets nothing written (TOO_LATE) unless it
+   holds NG's own launch block. Every refusal is a system notification, rate-limited; `status-prev.txt` keeps the game
+   before.
 
 ### The game's spare data (4 KiB, `shared_bytes` of the game profile)
 
@@ -237,17 +244,18 @@ settings from `struct ng_shared` at each frame. Settings marked "at the next sta
 `games/gta6/gametab_vipatch.py` (facts learnt from VI-Patch, the method's source). The tab is "FGNG Settings"; its rows
 come in the order of the `NG_MENU` lines, each under the header of the `NG_SECTION` line above it (a section is the
 records' section key `ng_sec_<id>` with an order counting down from 0x7FFFFFFF in line order). The first `BASE_ROWS`
-(20) rows go in game memory proven zero on the console, as before; the rest go in NG's menu block (below). The
-generator refuses a page of more rows and section headers than `PAGE_ROWS_MAX` (64; a header is counted as a row,
-since the console has not shown that it takes none). At the launch the loader writes
-code into the code padding and data into those places, checks every byte first, and hooks three sites: the text
-lookup, the tab list and the page register. A fourth site, the game's texture lookup, is hooked only with
-`pause_image` 1 or 2 (route `NG_GT_IMAGE`, below under "The pause image"). While the game runs the loader writes the settings into the rows before
-the page is built and reads the rows back only after that, so nothing the game does while it builds reaches
-`settings.txt`. The game writes a row's value word as soon as the player steps the row, without X (seen on the console
-2026-12-09 on a number row and an on/off row); the loader takes a change after two equal reads, about a second.
+(19, the sections Frame Generation to Game Start, whole) rows go in game memory proven zero on the console, as before;
+the rest go in NG's menu block (below). The generator refuses a page of more rows and section headers than
+`PAGE_ROWS_MAX` (64; a header is counted as a row, since the console has not shown that it takes none). At the launch
+the loader writes code into the code padding and data into those places, checks every byte first, and hooks three sites:
+the text lookup, the tab list and the page register. A fourth site, the game's texture lookup, is hooked only with
+`pause_image` 1 or 2, so at every release start (route `NG_GT_IMAGE`, below under "The pause image"). While the game
+runs the loader writes the settings into the rows before the page is built and reads the rows back only after that, so
+nothing the game does while it builds reaches `settings.txt`. The game writes a row's value word as soon as the player
+steps the row, without X (seen on the console 2026-12-09 on a number row and an on/off row); the loader takes a change
+after two equal reads, about a second.
 
-NG's menu block holds the rows past the first 20: their value words, row blocks, records, and the text objects and
+NG's menu block holds the rows past the first 19: their value words, row blocks, records, and the text objects and
 strings of their titles and descriptions (`common/ng_gametab.h`, the head at +0 with the magic "FGNGMEN1"). Their
 text keys are one run from K0 = joaat("fgng_menu_keys"), title and description of each row, so the text piece
 answers them with one range compare; the generator refuses a run that wraps, holds 0 or meets an image key. The
@@ -260,7 +268,7 @@ address the blob gives (not in the image or the shared block, aligned, the size 
 zero, writes its content with the settings' values, reads all of it back, and only then, with the Settings menu
 closed and the game's row pool holding every row, header and 16 rows to spare, writes MENU, last. The code reads the
 block only through MENU: while it is 0 the register piece adds the image's rows alone and the text piece answers no
-block key, so every refusal leaves the 20 rows working (`status.txt` `game_menu_block=` says taken or refused and
+block key, so every refusal leaves the 19 rows working (`status.txt` `game_menu_block=` says taken or refused and
 why, its size and how many rows are on). A later run of the loader never fills a block: it takes the block's rows
 over only when MENU is the block the launch block names and the block holds what this build would write, values
 aside. Not proven on the console yet: that a section header takes no pool row (hence the cap counts it), and the
@@ -325,23 +333,25 @@ only the list's own keys (at most 36 instructions for a key that is not NG's, th
 
 ### The intro
 
-With `intro=1` NG shows its logo, NG's mark FGNG, large in the middle of the screen while the game shows black at its
-start (the logo movie skipped by `skip_intro`), and fades it in and out (`core/textinfo.c` intro, ti_intro_step). It
-is the same mark that takes the place of the game's VI on its pause menu (see The pause mark): outline capitals in the
-VI's pink, RGB 255 131 185, with sharp corners. The letters are a distance field of 236 x 72 bytes after the glyphs in
-the font file (`tools/gen_font.py`, NG's own geometric capitals as polygons, nothing of the game's). Each letter's
-stroke is made there as a polygon too: the letter's shape less the same shape moved in by 2 field texels on every
-side, its corners mitred (each side's line moved in, the next side's line cut there; a short side of a round part
-that turns round when moved in is dropped). Each byte is the distance to the strokes' edges, 16 steps a field texel,
-below 128 inside a stroke, and the pass fills what is inside with a soft edge one frame texel wide. So the corners are
-sharp inside and out, as the VI's, at any size, only as soft as the field's bilinear reading (about one field texel).
-Here the logo is about a third of the frame wide (1180 x 360 texels at 4K: 5 texels a field texel, a stroke of 10).
+At every start of a release build (the owner's decision: no row, no setting; the debug build's switch `intro`, 1 by
+default, turns it off for tests) NG shows its logo, NG's mark FGNG, large in the middle of the screen while the game
+shows black at its start (the logo movie skipped by `skip_intro`), and fades it in and out (`core/textinfo.c` intro,
+ti_intro_step). It is the same mark that takes the place of the game's VI on its pause menu (see The pause mark):
+outline capitals in the VI's pink, RGB 255 131 185, with sharp corners. The letters are a distance field of 236 x 72
+bytes after the glyphs in the font file (`tools/gen_font.py`, NG's own geometric capitals as polygons, nothing of the
+game's). Each letter's stroke is made there as a polygon too: the letter's shape less the same shape moved in by 2 field
+texels on every side, its corners mitred (each side's line moved in, the next side's line cut there; a short side of a
+round part that turns round when moved in is dropped). Each byte is the distance to the strokes' edges, 16 steps a field
+texel, below 128 inside a stroke, and the pass fills what is inside with a soft edge one frame texel wide. So the
+corners are sharp inside and out, as the VI's, at any size, only as soft as the field's bilinear reading (about one
+field texel). Here the logo is about a third of the frame wide (1180 x 360 texels at 4K: 5 texels a field texel, a
+stroke of 10).
 
 When NG can first draw: without the logo the loader puts the core in 10 s after the game's first display
 registration (the launch; `debugger_wait` more while a debugger payload runs), the probe and the copy and tile tests
 take some seconds more (the console's blackbox of 2026-12-09: about 7 s from "the core is told to go" to "the core
 runs and stays"), then `MEASURE_FLIPS` frames of the game: on the console the logo came too late for the black
-screen. So with `intro=1`, at a start NG launched, the core goes in early: as soon as the game's flip import is linked
+screen. So with the logo, at a start NG launched, the core goes in early: as soon as the game's flip import is linked
 (the PLT links it at the game's first flip, of its black screen; before that the probe would take the slot for
 another tool's hook), within 10 s of the launch, else the usual way. It goes in with the flip's hook alone and
 `struct ng_shared` `fg_hold` 1: the probe and the two tests run, then the core stays in `NG_COPY_HELD`, where the text
@@ -475,15 +485,16 @@ grid). `status.txt` `text=` counts the frames that got the mark (`mark N`).
 
 ### The pause image
 
-`pause_image` (a USER switch, 0 to 2, default 0, no menu row, read at the game's start) changes the VI at its source
-instead of painting over the frame (with it, leave `pause_mark=0`). The pause menu draws its VI from a texture of one
-of the game's texture dictionaries: key 0xF12C8D5E71C5119B, hash 0x8803478E (joaat of its name, "index_options_main").
-Every request for it goes through the game's texture lookup at 0x8CF0D10, which takes the dictionary key in rdx and
-the hash in ecx. With 1 or 2 the loader, in the launch stop after the rest and on its own, writes the code's word
-IMG_MODE and then a jump and 4 nops over the lookup's first 9 bytes into the piece `img_hook`, all or none, and only
-where those 9 bytes are `55 53 44 8b 15 27 17 aa 05`, as the game ships them. The piece passes every other request:
-it replays the 3 instructions it took (push rbp, push rbx, mov r10d from the texture store's count) and goes back to
-0x8CF0D19 with every register as it came.
+`pause_image` changes the VI at its source instead of painting over the frame (with it, leave `pause_mark=0`). A
+release build always does 2 (the owner's decision, as for the start's logo: no row, no setting); only the debug build
+has the switch (DEBUG, 0 to 2, default 2, read at the game's start) for tests. The pause menu draws its VI from a
+texture of one of the game's texture dictionaries: key 0xF12C8D5E71C5119B, hash 0x8803478E (joaat of its name,
+"index_options_main"). Every request for it goes through the game's texture lookup at 0x8CF0D10, which takes the
+dictionary key in rdx and the hash in ecx. With 1 or 2 the loader, in the launch stop after the rest and on its own,
+writes the code's word IMG_MODE and then a jump and 4 nops over the lookup's first 9 bytes into the piece `img_hook`,
+all or none, and only where those 9 bytes are `55 53 44 8b 15 27 17 aa 05`, as the game ships them. The piece passes
+every other request: it replays the 3 instructions it took (push rbp, push rbx, mov r10d from the texture store's count)
+and goes back to 0x8CF0D19 with every register as it came.
 
 - `pause_image=1`, the proof: for the VI's request the piece sets ecx to 0x22160851, one of the same dictionary's row
   icons, and goes on into the game's own lookup. The menu then shows that icon in the VI's place.
@@ -498,11 +509,12 @@ NG's object is made from the table alone: `games/gta6/gametab.py` `IMG_OBJECT` (
 tick builds it as soon as NG's menu block is taken, before the pause menu's dictionary is loaded, and the first opening
 of the menu already shows NG's image. NG's texels, the descriptor with their address, NG's name entry (8 zero bytes
 and the name) and NG's object go into the second half of NG's menu block (asked for at 256 KiB only with
-`pause_image=2`, else at the 128 KiB the rows need; the image's part must read all zero), each read back. These writes
-go through the system and stay in the CPU's cache, which the GPU does not see, so the loader asks NG's core to flush
-that part of the block (`struct ng_shared` `flush_req`; the core answers at its next frame, only for bytes inside the
-menu block, in `flush_done`), and only then writes IMG_OBJ, last. While the core does not answer, the game keeps its
-VI. NG's object holds no pointer into the game's dictionary, so it stays right when the dictionary is unloaded.
+`pause_image=2`, so at every release start, else at the 128 KiB the rows need; the image's part must read all zero),
+each read back. These writes go through the system and stay in the CPU's cache, which the GPU does not see, so the
+loader asks NG's core to flush that part of the block (`struct ng_shared` `flush_req`; the core answers at its next
+frame, only for bytes inside the menu block, in `flush_done`), and only then writes IMG_OBJ, last. While the core does
+not answer, the game keeps its VI. NG's object holds no pointer into the game's dictionary, so it stays right when the
+dictionary is unloaded.
 
 The live texture is still checked, once the menu has opened and its dictionary is loaded. The tick walks the texture
 store as the game does (the key's bucket, its chain of at most 64 entries, the slot, the dictionary, its sorted
@@ -522,22 +534,21 @@ may still use them. Anything else not as expected refuses stage 2 for the game's
 The picture (`tools/gen_pause_image.py`, BC7 in the game's tiling, 260 x 256, straight alpha) is NG's mark FGNG on one
 line. In a release build it is drawn on the quad grown 2 times (below), so its top is at texel row 16, which the 2x quad
 puts where the VI's top is on screen; row 33, where the VI's top is in the texture, is the top of the 1x picture, used
-only when the scale was refused. `pause_image_style` (USER, read at the game's start) picks its
-look: 0, the default, the pink outline capitals of `tools/gen_font.py` in the VI's own colour RGB 255 132 176, x 1..249,
-letters 70 texels high, stroke 3.8 texels: the mark as it has always looked there, byte for byte the old mark's texels
-(the test checks their sha256), every block in BC7 mode 4 so that it decodes to that colour exactly; 1, the start
-screen's sunset look (`tools/gen_sunset.py`), as wide, letters about 73 texels high, encoded by the tool's full-colour
-BC7 encoder (modes 1 and 3 to 7; a block that would leave a texel's alpha off by more than 48, and a picture below 38 dB
-where it is opaque, are encoded again with every partition tried). Each look is in every build twice (80 KiB each): laid
-out for the quad grown 2 times (below), which is what a release build shows, and at the VI's own size, for a start where
-the larger quad was refused; these four are the only pictures a release build holds. The larger mark comes from a larger
-quad (below), not from larger letters in the texture. `pause_image_step` (debug builds, 0 to 2) picks the picture: 0 the
-mark, 1 a copy of the game's own VI texels (the screen looks as before only with `pause_image_scale=100`: the scale
-does not depend on the step, so at the default 200 the copied VI is drawn on the 2x quad, twice its size; these need
-the live texels, so with 1 the object is built only after the check passed, and the first opening still shows the
-game's VI), 2 a test card (a frame
-round the whole texture and the VI's box filled, encoded as the pink mark: every block in mode 4, the VI's colour
-exact).
+only when the scale was refused. `pause_image_style` (debug builds, read at the game's start; a release build shows 0)
+picks its look: 0, the default, the pink outline capitals of `tools/gen_font.py` in the VI's own colour RGB 255 132 176,
+x 1..249, letters 70 texels high, stroke 3.8 texels: the mark as it has always looked there, byte for byte the old
+mark's texels (the test checks their sha256), every block in BC7 mode 4 so that it decodes to that colour exactly; 1,
+the start screen's sunset look (`tools/gen_sunset.py`), as wide, letters about 73 texels high, encoded by the tool's
+full-colour BC7 encoder (modes 1 and 3 to 7; a block that would leave a texel's alpha off by more than 48, and a picture
+below 38 dB where it is opaque, are encoded again with every partition tried). Each look is built twice (80 KiB each):
+laid out for the quad grown 2 times (below), which is what a release build shows, and at the VI's own size, for a start
+where the larger quad was refused. The debug build holds all four; a release build links the two pink ones only
+(`loader/gametab.c` IMG_SUNSET). The larger mark comes from a larger quad (below), not from larger letters in the
+texture. `pause_image_step` (debug builds, 0 to 2) picks the picture: 0 the mark, 1 a copy of the game's own VI texels
+(the screen looks as before only with `pause_image_scale=100`: the scale does not depend on the step, so at the default
+200 the copied VI is drawn on the 2x quad, twice its size; these need the live texels, so with 1 the object is built
+only after the check passed, and the first opening still shows the game's VI), 2 a test card (a frame round the whole
+texture and the VI's box filled, encoded as the pink mark: every block in mode 4, the VI's colour exact).
 
 Who asks. The lookup has five calls in the dump (work/reports/pause-v2/quad-size.md 1.2; `IMG_CALLERS`): A and B in
 Scaleform's image creator (an `img://` image, an exported image), C and C' where the game resolves a shape's bitmap

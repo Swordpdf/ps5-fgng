@@ -106,16 +106,16 @@ static struct {
     int32_t menu_rc;
     uint32_t mcalls;
     char menu_why[240];
-    /* the pause image (pause_image, read at the game's start; NG_IM_*, stage 2's NG_I2_*): the hook's state, stage 2's
-     * state, the piece's counts at the last look, NG's object (a real address) once it is ready, the menu block once
-     * it was checked for the image (its address) */
+    /* the pause image (pause_image, read at the game's start: 2 in a release build; NG_IM_*, stage 2's NG_I2_*): the
+     * hook's state, stage 2's state, the piece's counts at the last look, NG's object (a real address) once it is
+     * ready, the menu block once it was checked for the image (its address) */
     int img, img_mode, img_step, img2;
     uint32_t img_seen, img_answered;
     uint64_t img_obj, img_block;
-    /* the mark's look (pause_image_style) and the quad's scale in percent (200 in a release build, pause_image_scale in
-     * the debug build, 100 = off), both read at the game's start; the scale armed (IMG_MODE 3) or why not; qm_hook's
-     * count of scaled builds and the return address of the last request for the VI (IMG_FROM, a real address; 0 = none
-     * yet) */
+    /* the mark's look (pause_image_style; read only as IMG_SUNSET) and the quad's scale in percent (200 in a release
+     * build, pause_image_scale in the debug build, 100 = off), both read at the game's start; the scale armed (IMG_MODE
+     * 3) or why not; qm_hook's count of scaled builds and the return address of the last request for the VI (IMG_FROM,
+     * a real address; 0 = none yet) */
     int img_style, img_scale, img_scaled_in;
     uint32_t img_scaled;
     uint64_t img_from;
@@ -188,10 +188,11 @@ enum { NG_I2_NONE, NG_I2_WAIT, NG_I2_FLUSH, NG_I2_READY, NG_I2_WITHDRAW, NG_I2_R
 #define NG_IMG_TEXELS_MAX 0x20000u
 
 /* NG's texels for the pause image, made at build time (tools/gen_pause_image.py, tools/bin2c.py): NG's mark FGNG on one
- * line in two looks (pause_image_style: 0 the pink outline, 1 the sunset), each twice in every build: laid out for path
- * D's quad grown 2 times (the release's 200 %), its top at texel row 16 so that the grown quad shows it where the VI's
- * top is and not over the menu's rows (work/reports/pause-v2/quad-size.md 3.1); and at the VI's own size, its top at
- * texel row 33 (the VI's top; the pink one the old mark's texels byte for byte), for a quad the scale was refused for */
+ * line in two looks (pause_image_style: 0 the pink outline, 1 the sunset; the sunset in the debug build only), each
+ * twice: laid out for path D's quad grown 2 times (the release's 200 %), its top at texel row 16 so that the grown quad
+ * shows it where the VI's top is and not over the menu's rows (work/reports/pause-v2/quad-size.md 3.1); and at the VI's
+ * own size, its top at texel row 33 (the VI's top; the pink one the old mark's texels byte for byte), for a quad the
+ * scale was refused for */
 extern const unsigned char ng_pause_pink_line_bin[], ng_pause_sunset_line_bin[], ng_pause_pink_x2_bin[],
     ng_pause_sunset_x2_bin[];
 extern const unsigned ng_pause_pink_line_bin_len, ng_pause_sunset_line_bin_len, ng_pause_pink_x2_bin_len,
@@ -631,6 +632,14 @@ static void menu_launch(const struct ng_game *game, const struct ng_gametab *t)
  * place). The debug build's pause_image_scale starts there too, for trials of other sizes */
 #define IMG_SCALE_RELEASE 200
 _Static_assert(NG_DEF_pause_image_scale == IMG_SCALE_RELEASE, "pause_image_scale's default is the release's size");
+
+/* the sunset look (pause_image_style 1, read at the game's start). A release build has the pink outline alone (no such
+ * switch): the constant leaves the sunset's texels unnamed there, so the linker's --gc-sections leaves them out */
+#ifdef NG_DEBUG_BUILD
+#define IMG_SUNSET (S.img_style == 1)
+#else
+#define IMG_SUNSET 0
+#endif
 
 /* pause_image, pause_image_style, pause_image_step and the quad's scale as read at the game's start; until the hook is
  * in, the line says why it is not */
@@ -1937,7 +1946,7 @@ static int image_line_for(void)
 static const char *image_picture(void)
 {
     static char said[200];
-    const char *look = S.img_style ? "the sunset (pause_image_style=1)" : "pink outline";
+    const char *look = IMG_SUNSET ? "the sunset (pause_image_style=1)" : "pink outline";
     if (S.img_step == 1)
         return "a copy of the game's own texels, pause_image_step=1";
     if (S.img_step == 2)
@@ -1956,11 +1965,11 @@ static const char *image_picture(void)
 static void image_source(const unsigned char **src, unsigned *len)
 {
     const int s = image_line_for();
-    if (s == 2 && S.img_style)
+    if (s == 2 && IMG_SUNSET)
         *src = ng_pause_sunset_x2_bin, *len = ng_pause_sunset_x2_bin_len;
     else if (s == 2)
         *src = ng_pause_pink_x2_bin, *len = ng_pause_pink_x2_bin_len;
-    else if (S.img_style)
+    else if (IMG_SUNSET)
         *src = ng_pause_sunset_line_bin, *len = ng_pause_sunset_line_bin_len;
     else
         *src = ng_pause_pink_line_bin, *len = ng_pause_pink_line_bin_len;
@@ -1968,8 +1977,8 @@ static void image_source(const unsigned char **src, unsigned *len)
     if (S.img_step == 2)
         *src = ng_pause_card_bin, *len = ng_pause_card_bin_len;
     else if (s == 3)
-        *src = S.img_style ? ng_pause_sunset_x3_bin : ng_pause_pink_x3_bin,
-        *len = S.img_style ? ng_pause_sunset_x3_bin_len : ng_pause_pink_x3_bin_len;
+        *src = IMG_SUNSET ? ng_pause_sunset_x3_bin : ng_pause_pink_x3_bin,
+        *len = IMG_SUNSET ? ng_pause_sunset_x3_bin_len : ng_pause_pink_x3_bin_len;
 #endif
 }
 

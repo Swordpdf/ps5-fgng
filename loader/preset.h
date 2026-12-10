@@ -40,15 +40,15 @@ int ng_preset_print(const struct ng_cfg *cfg, const char *text, unsigned len, ch
  * or cannot be written (then it is unchanged) */
 int ng_settings_set(const char *path, const char *name, int value);
 
-/* A setting that asks for one thing once (report=1), seen set: put back to 0 in the file. Returns 1 = do it, 0 = it
- * was done already for this very file: when the file could not be changed (8192 bytes or more, not writable), the
- * file's size and time are kept in `o` and the same file asks for nothing more, so one request gives one run, not one
- * every tick. o->stuck: 1 while that is so */
+/* A setting that asks for one thing once (report=1, auto_launch=0), seen set: put back to `value` in the file (report
+ * 0, auto_launch 1). Returns 1 = do it, 0 = it was done already for this very file: when the file could not be changed
+ * (8192 bytes or more, not writable), the file's size and time are kept in `o` and the same file asks for nothing more,
+ * so one request gives one run, not one every tick or every game start. o->stuck: 1 while that is so */
 struct ng_once {
     int stuck;
     long long sec, nsec, size;
 };
-int ng_settings_once(const char *path, const char *name, struct ng_once *o);
+int ng_settings_once(const char *path, const char *name, int value, struct ng_once *o);
 
 /* The settings file into cfg: the defaults, the file, the preset (ng_preset_apply). When the preset differs from the
  * one the last call of this run saw, the preset's lines of the file are put behind a # first, except those the same

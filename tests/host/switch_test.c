@@ -55,7 +55,7 @@ int main(void)
     EXPECT(cfg.queue == 3 && cfg.sharpen == 0 && cfg.enabled == 0 && cfg.generator == 0);
 
     /* print then parse gives the same settings */
-    char out[1024];
+    char out[2048]; /* every switch a line: the debug build's 80 take more than 1 KiB */
     int n = ng_cfg_print(&cfg, out, sizeof out);
     EXPECT(n > 0 && (unsigned)n == strlen(out));
     struct ng_cfg back;
@@ -92,21 +92,33 @@ int main(void)
     /* hdr: 0 auto, 1 always 10-bit, 2 always 8-bit; a CPU-side switch, so the shader block above is as before */
     EXPECT(cfg.hdr == 0 && ng_cfg_set(&cfg, "hdr", 3, "2", 1) == 0 && cfg.hdr == 2 && ng_cfg_set(&cfg, "hdr", 3, "3", 1) == -3);
 
-    /* pause_image_style: the look of NG's mark in the pause menu, both builds: 0 the pink outline (default), 1 the sunset */
-    EXPECT(cfg.pause_image_style == 0 && ng_cfg_set(&cfg, "pause_image_style", 17, "1", 1) == 0 && cfg.pause_image_style == 1 &&
-           ng_cfg_set(&cfg, "pause_image_style", 17, "2", 1) == -3 && cfg.pause_image_style == 1);
+    /* the start's logo and banners (intro) and the pause menu's logo (pause_image 2: FGNG's mark in place of the VI,
+     * pause_image_style 0, the pink outline) are always on in a release build (the owner's decision): DEBUG switches
+     * whose defaults are the release's constants. pad_hook: the controller read hooked for Anti-Lag (1) or left to the
+     * PC test kit (0), debug build only */
+    EXPECT(NG_DEF_intro == 1 && NG_DEF_pause_image == 2 && NG_DEF_pause_image_style == 0 && NG_DEF_pad_hook == 1);
+    EXPECT(cfg.intro == 1 && cfg.pause_image == 2 && cfg.pause_image_style == 0 && cfg.pad_hook == 1);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 79); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
-                                    * pause_image_step, pause_image_scale,
+    EXPECT(ng_switch_count == 80); /* with hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
+                                    * pause_image_step, pause_image_scale, pad_hook,
                                     * lsfg_flow, lsfg_perf, pan_fix, same_place, hold_fix, hud_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
                                     * debugger_wait, menu_graphics, menu_graphics_all, limit_back, force_120hz, output_read, closefix_left, pace_grid,
                                     * rate_again, scope_cut, snap_once,
                                     * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep,
                                     * haze_fix and the 14 vi_* of VI-Patch's patches */
+    /* the debug build sets them for tests: intro 0 (no logo, no banners), pause_image 0 to 2, pause_image_style 0 or 1,
+     * pad_hook 0 (the slot left alone) */
+    EXPECT(ng_cfg_set(&cfg, "intro", 5, "0", 1) == 0 && NG_SW(&cfg, intro) == 0 && ng_cfg_set(&cfg, "intro", 5, "2", 1) == -3);
+    EXPECT(ng_cfg_set(&cfg, "pause_image", 11, "0", 1) == 0 && NG_SW(&cfg, pause_image) == 0 &&
+           ng_cfg_set(&cfg, "pause_image", 11, "2", 1) == 0 && NG_SW(&cfg, pause_image) == 2);
+    EXPECT(ng_cfg_set(&cfg, "pause_image_style", 17, "1", 1) == 0 && NG_SW(&cfg, pause_image_style) == 1 &&
+           ng_cfg_set(&cfg, "pause_image_style", 17, "2", 1) == -3 && NG_SW(&cfg, pause_image_style) == 1);
+    EXPECT(ng_cfg_set(&cfg, "pad_hook", 8, "0", 1) == 0 && NG_SW(&cfg, pad_hook) == 0 && ng_cfg_set(&cfg, "pad_hook", 8, "2", 1) == -3);
+    cfg.intro = 1, cfg.pause_image_style = 0, cfg.pad_hook = 1;
     /* pause_image_step: the picture of NG's pause image, debug build only, 0 to 2 (the mark, a copy of the game's
-     * texels, the test card); pause_image itself in both, off by default */
-    EXPECT(cfg.pause_image == 0 && cfg.pause_image_step == 0 && ng_cfg_set(&cfg, "pause_image_step", 16, "1", 1) == 0 &&
+     * texels, the test card) */
+    EXPECT(cfg.pause_image == 2 && cfg.pause_image_step == 0 && ng_cfg_set(&cfg, "pause_image_step", 16, "1", 1) == 0 &&
            cfg.pause_image_step == 1 && ng_cfg_set(&cfg, "pause_image_step", 16, "2", 1) == 0 &&
            cfg.pause_image_step == 2 && ng_cfg_set(&cfg, "pause_image", 11, "3", 1) == -3 &&
            ng_cfg_set(&cfg, "pause_image_step", 16, "3", 1) == -3 && cfg.pause_image_step == 2 &&
@@ -122,7 +134,7 @@ int main(void)
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 68); /* with hud, ui_masks, intro, intro_style, pause_mark, pause_image, pause_image_style, lsfg_flow,
+    EXPECT(ng_switch_count == 65); /* with hud, ui_masks, intro_style, pause_mark, lsfg_flow,
                                     * lsfg_perf, pan_fix, same_place, hold_fix, hud_fix,
                                     * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, force_120hz, output_read,
                                     * closefix_left, pace_grid,
@@ -137,6 +149,17 @@ int main(void)
     cfg.pause_image_scale = 100;
     EXPECT(NG_SW(&cfg, pause_image_scale) == 200 && ng_cfg_set(&cfg, "pause_image_scale", 17, "100", 3) == -1);
     cfg.pause_image_scale = 200;
+    /* the logos: an older settings.txt (or a debug build's) that turns either off, or sets the slot free, is skipped
+     * line by line and counted (status.txt settings_lines_skipped=), every other line taken; the constants stay */
+    {
+        const char *old = "intro=0\npause_image=0\npause_image_style=1\npad_hook=0\nqueue=3\n";
+        struct ng_cfg c;
+        ng_cfg_defaults(&c);
+        EXPECT(ng_cfg_parse(&c, old, (unsigned)strlen(old)) == 4 && c.queue == 3);
+        c.intro = 0, c.pause_image = 0, c.pause_image_style = 1, c.pad_hook = 0; /* not even the struct counts */
+        EXPECT(NG_SW(&c, intro) == 1 && NG_SW(&c, pause_image) == 2 && NG_SW(&c, pause_image_style) == 0 &&
+               NG_SW(&c, pad_hook) == 1);
+    }
 #endif
     /* 120 Hz under VRR (common/ng_launch.h ng_display_check): the flip check (1) by default, 0 to 2; the output's own
      * status read (core/show.c output_look): off until the console shows it, changes nothing NG decides */

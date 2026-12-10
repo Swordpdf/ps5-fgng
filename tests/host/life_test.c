@@ -16,6 +16,7 @@
 #include "../../common/ng_switch.h"
 #include "../../loader/inject.h"
 #include "../../loader/life.h"
+#include "../../loader/preset.h"
 
 static int fails;
 #define EXPECT(cond) \
@@ -173,7 +174,7 @@ static void fresh(void)
     rights_on = 0, rights_calls = 0; /* a loader just sent: its rights are not raised yet (blind counts all along) */
     unlink(at(NG_LIFE_LOCK));
     unlink(at(NG_LIFE_UNHEALTHY));
-    ng_life_init(dir, mvfg, &os, 100, "ng-test");
+    ng_life_init(dir, at("settings.txt"), mvfg, &os, 100, "ng-test");
 }
 
 /* --- one loader --- */
@@ -298,31 +299,89 @@ static void test_starts(void)
     ng_cfg_defaults(&cfg);
     EXPECT(NG_SW(&cfg, auto_launch) == 1 && NG_SW(&cfg, debugger_wait) == 25);
 
-    /* auto_launch = 0: left alone, notified, the skip marker not touched */
+    /* auto_launch = 0 (the row Auto-Launch Off, written by the menu): this start left alone, notified, the skip marker
+     * not touched, and auto_launch set back to 1 in settings.txt, every other line as it was: the next start goes in */
+    static const char *const left_said = "PS5 FGNG: Auto-Launch is Off: FGNG is off for this start only, and Auto-Launch "
+                                         "is On again for the next start.";
+    char settings[400], file[400];
+    snprintf(settings, sizeof settings, "%s", at("settings.txt"));
     fresh();
     put(at(NG_LIFE_UNHEALTHY), "kept for the next start");
-    cfg.auto_launch = 0;
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_LEFT_SETTING && strstr(why, "auto_launch=0"));
-    EXPECT(exists(at(NG_LIFE_UNHEALTHY)) && nsent == 1 && strstr(sent[0], "auto_launch=0"));
-    cfg.auto_launch = 1;
+    put(settings, "# NG settings file version 2. mine\nsharpen=40\nauto_launch=0\n#color=0\n");
+    EXPECT(ng_settings_load(settings, &cfg, 0) == 0 && cfg.auto_launch == 0);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_SETTING &&
+           !strcmp(why, "Auto-Launch is Off: FGNG is off for this start only, and Auto-Launch is On again for the next "
+                        "start"));
+    EXPECT(exists(at(NG_LIFE_UNHEALTHY)) && nsent == 1 && !strcmp(sent[0], left_said));
+    EXPECT(text_of(settings, file, sizeof file) > 0 &&
+           !strcmp(file, "# NG settings file version 2. mine\nsharpen=40\nauto_launch=1\n#color=0\n"));
+    EXPECT(ng_life_status(st, sizeof st) > 0 && strstr(st, "\nloader_start=left as it is: Auto-Launch is Off: FGNG is off "
+                                                           "for this start only, and Auto-Launch is On again for the next start\n"));
+    EXPECT(ng_settings_load(settings, &cfg, 0) == 0 && cfg.auto_launch == 1 && cfg.sharpen == 40);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_SKIP); /* the marker kept above: its one start */
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO && why[0] == 0);
+    EXPECT(ng_life_status(st, sizeof st) > 0 && strstr(st, "\nloader_start=NG goes in\n"));
+    /* the write lost (the console went down before it reached the disk) or the loader sent again with Off in the file:
+     * the next start of that loader is left alone and the file set back then */
+    fresh();
+    put(settings, "auto_launch=0\n");
+    EXPECT(ng_settings_load(settings, &cfg, 0) == 0 && cfg.auto_launch == 0);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_SETTING && nsent == 1 && !strcmp(sent[0], left_said));
+    EXPECT(text_of(settings, file, sizeof file) > 0 && !strcmp(file, "auto_launch=1\n"));
+    /* a loader sent again while a game NG launched runs (taken over): no new start, Off stays for the next one */
+    fresh();
+    put(settings, "auto_launch=0\n");
+    EXPECT(ng_settings_load(settings, &cfg, 0) == 0 && cfg.auto_launch == 0);
+    EXPECT(ng_life_start(&cfg, 1, why, sizeof why) == NG_LIFE_GO && nsent == 0);
+    EXPECT(text_of(settings, file, sizeof file) > 0 && !strcmp(file, "auto_launch=0\n"));
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_SETTING); /* the next start */
+    /* settings.txt cannot be written (here its temporary file's name is taken by a folder): the start is left alone all
+     * the same and says so, and the same file leaves no further start alone: the next one goes in, status.txt says why.
+     * The file changed (the menu at that start, or the player): Off is taken again, for one start */
+    fresh();
+    put(settings, "auto_launch=0\n");
+    char tmp[420];
+    snprintf(tmp, sizeof tmp, "%s.tmp", settings);
+    EXPECT(mkdir(tmp, 0777) == 0);
+    EXPECT(ng_settings_load(settings, &cfg, 0) == 0 && cfg.auto_launch == 0);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_SETTING && nsent == 1 &&
+           !strcmp(sent[0], "PS5 FGNG: Auto-Launch is Off: FGNG is off for this start only; Auto-Launch could not be set "
+                            "On again (settings.txt cannot be written), FGNG goes into the next start while this loader runs."));
+    EXPECT(text_of(settings, file, sizeof file) > 0 && !strcmp(file, "auto_launch=0\n"));
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO && nsent == 1);
+    EXPECT(ng_life_status(st, sizeof st) > 0 &&
+           strstr(st, "\nloader_start=NG goes in although auto_launch=0: settings.txt cannot be written, and this loader "
+                      "left a start alone for it already\n"));
+    ng_life_end(0, ""); /* that start went well */
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO);
+    ng_life_end(0, "");
+    put(settings, "auto_launch=0\nsharpen=40\n");
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_SETTING);
+    rmdir(tmp);
+    /* no settings.txt: the defaults, Auto-Launch On; nothing is written */
+    fresh();
+    unlink(settings);
+    EXPECT(ng_settings_load(settings, &cfg, 0) == -1 && cfg.auto_launch == 1);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO && nsent == 0 && !exists(settings));
+    ng_cfg_defaults(&cfg);
 
     /* ps5-mvfg by its process name, then by a live lock of its own with its start time; a lock without one is not
      * enough (an older build's lock may name a pid in use again) */
     fresh();
     procs[nprocs++] = (struct proc){ 50, 300, NG_MVFG_AUTO_NAME, 1, 0 };
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_LEFT_MVFG && strstr(why, "ps5-mvfg is running"));
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_MVFG && strstr(why, "ps5-mvfg is running"));
     fresh();
     procs[nprocs++] = (struct proc){ 51, 301, "eboot.bin", 1, 0 };
     put(at("mvfg/state/auto.pid"), "51\n");
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_GO);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO);
     put(at("mvfg/state/auto.pid"), "51 301\n");
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_LEFT_MVFG);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_MVFG);
     unlink(at("mvfg/state/auto.pid"));
 
     /* a start NG goes into makes the marker before anything is written; at NG_HEALTHY_FLIPS it goes, and the first
      * good start of the loader's life is notified once */
     fresh();
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_GO && why[0] == 0 && exists(at(NG_LIFE_UNHEALTHY)));
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO && why[0] == 0 && exists(at(NG_LIFE_UNHEALTHY)));
     /* the launch puts the marker on the disk in its stop: once, and the marker stays as it was */
     EXPECT(ng_life_sync() == 1 && ng_life_sync() == 0 && exists(at(NG_LIFE_UNHEALTHY)));
     ng_life_shown(NG_HEALTHY_FLIPS - 1, 99999, &cfg);
@@ -332,13 +391,13 @@ static void test_starts(void)
     ng_life_end(ng_life_unhealthy(1, 0, NG_HEALTHY_FLIPS + 5, 0, 0, 0, 0), "x");
     EXPECT(!exists(at(NG_LIFE_UNHEALTHY)));
     clock_s += 1000;
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_GO);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO);
     ng_life_shown(NG_HEALTHY_FLIPS * 2, NG_HEALTHY_FLIPS * 2, &cfg);
     EXPECT(nsent == 1); /* once a life */
     /* Unlocked (mode 3): the game's frames NG passed make the start good; the note names no frame generation */
     fresh();
     cfg.mode = 3;
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_GO);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO);
     ng_life_shown(NG_HEALTHY_FLIPS, NG_HEALTHY_FLIPS, &cfg);
     EXPECT(!exists(at(NG_LIFE_UNHEALTHY)) && nsent == 1 && strstr(sent[0], "frame rate is unlocked (no added frames)") &&
            !strstr(sent[0], "frame generation is on"));
@@ -347,7 +406,7 @@ static void test_starts(void)
      * frames that passed the core count, as ps5-mvfg's launcher with gens0 (run_flips); the end is then no start that
      * went wrong. With it on, the game's frames alone do not make a start good (int3-verify) */
     fresh();
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_GO);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO);
     ng_life_shown(5, NG_HEALTHY_FLIPS * 10, &cfg);
     EXPECT(exists(at(NG_LIFE_UNHEALTHY)) && nsent == 0);
     cfg.enabled = 0;
@@ -359,7 +418,7 @@ static void test_starts(void)
     ng_life_end(ng_life_unhealthy(1, 0, 5, 0, 0, 0, 0), "x");
     EXPECT(!exists(at(NG_LIFE_UNHEALTHY)));
     cfg.enabled = 1;
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_GO); /* a new start: not good until it shows */
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO); /* a new start: not good until it shows */
     EXPECT(ng_life_unhealthy(1, 0, 5, 0, 0, 0, 0) == 1);
 
     /* a start that went wrong: the marker keeps why; the next start is left alone and says it, the one after goes */
@@ -367,16 +426,16 @@ static void test_starts(void)
     EXPECT(text_of(at(NG_LIFE_UNHEALTHY), t, sizeof t) > 0 && !strcmp(t, "the core stopped: reason 3"));
     EXPECT(ng_life_status(st, sizeof st) > 0 && strstr(st, "next_start=left alone: the core stopped: reason 3\n"));
     clock_s += 1000;
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_LEFT_SKIP && strstr(why, "did not run properly last time (the core stopped"));
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_SKIP && strstr(why, "did not run properly last time (the core stopped"));
     EXPECT(!exists(at(NG_LIFE_UNHEALTHY)) && strstr(sent[nsent - 1], "the next one tries again"));
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_GO);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO);
 
     /* a loader (or the console) that went down with its start leaves the marker: the next loader's first start skips */
     fresh();
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_GO);
-    ng_life_init(dir, mvfg, &os, 100, "ng-test"); /* a new loader */
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO);
+    ng_life_init(dir, at("settings.txt"), mvfg, &os, 100, "ng-test"); /* a new loader */
     EXPECT(ng_life_status(st, sizeof st) > 0 && strstr(st, "next_start=left alone: the loader or the console went down"));
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_LEFT_SKIP);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_SKIP);
 
     /* what counts as a start that went wrong */
     EXPECT(ng_life_unhealthy(0, 0, 0, 0, 0, 0, 0) == 0);                    /* the core never went in */
@@ -394,11 +453,11 @@ static void test_starts(void)
     /* with the core in, the rules above decide, whatever the launch wrote */
     EXPECT(ng_life_unhealthy(1, 0, NG_HEALTHY_FLIPS, 0, 0, 1, 1) == 0);
     fresh();
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_GO && exists(at(NG_LIFE_UNHEALTHY)));
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO && exists(at(NG_LIFE_UNHEALTHY)));
     ng_life_end(ng_life_unhealthy(0, 0, 0, 0, 0, 1, 1), "the game ended before NG's core went in, after NG's launch writes");
     EXPECT(text_of(at(NG_LIFE_UNHEALTHY), t, sizeof t) > 0 && strstr(t, "before NG's core went in"));
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_LEFT_SKIP && strstr(why, "before NG's core went in"));
-    EXPECT(ng_life_start(&cfg, why, sizeof why) == NG_LIFE_GO);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_SKIP && strstr(why, "before NG's core went in"));
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO);
     ng_life_end(ng_life_unhealthy(0, 0, 0, 0, 0, 0, 1), "x"); /* nothing written: the marker goes */
     EXPECT(!exists(at(NG_LIFE_UNHEALTHY)));
 

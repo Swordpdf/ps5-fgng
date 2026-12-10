@@ -619,12 +619,17 @@ static uint64_t symbol(pid_t pid, const char *const *libs, const char *name, con
 
 /* The game's import of the controller read (the profile's pad_stub, pad_slot), checked as the probe checks the flip's:
  * a "jmp through slot" where the profile says, through that slot, which holds an address outside the game. Returns the
- * slot's address and its value in *original, or 0 with r->pad_why saying why */
-static uint64_t pad_import(struct ng_inject_result *r, const struct ng_game *game, pid_t pid, uint64_t base,
+ * slot's address and its value in *original, or 0 with r->pad_why saying why. hook: the debug build's pad_hook as read
+ * when the core went in (1 in a release build); 0 = the slot is left alone, for the PC test kit's own input there */
+static uint64_t pad_import(struct ng_inject_result *r, const struct ng_game *game, pid_t pid, uint64_t base, int hook,
                            uint64_t *original)
 {
     uint8_t jump[6];
     int32_t rel = 0;
+    if (!hook) {
+        snprintf(r->pad_why, sizeof r->pad_why, "left alone at this start (pad_hook=0, for the PC test kit)");
+        return 0;
+    }
     snprintf(r->pad_why, sizeof r->pad_why, "%s", game->pad_stub ? "" : "not known for this game");
     if (!game->pad_stub)
         return 0;
@@ -1391,6 +1396,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
 {
     memset(r, 0, sizeof *r);
     r->told_now = -1;
+    const int pad_hook = NG_SW(cfg, pad_hook); /* as the core goes in, also for a hook put in later (held) */
 
     rights();
 
@@ -1430,7 +1436,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     /* 3b: the game's import of the controller read, for Anti-Lag (common/ng_pad.h), as the flip's above. Not as the
      * profile says: NG runs without Anti-Lag, and status.txt game_pad= says why */
     uint64_t pad_original = 0;
-    uint64_t pad_slot = held ? 0 : pad_import(r, game, pid, base, &pad_original); /* early: at frame generation's release */
+    /* early: at frame generation's release */
+    uint64_t pad_slot = held ? 0 : pad_import(r, game, pid, base, pad_hook, &pad_original);
 
     /* 4 */
     const uint64_t shared_at = base + game->shared_at;
@@ -1922,8 +1929,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             if (h == 0)
                 continue;
             upscaler_find(r, game, pid, base);
-            if (pad_room)
-                hk.pad_slot = pad_import(r, game, pid, base, &hk.pad_original);
+            if (pad_room || !pad_hook) /* pad_hook=0: pad_import says so, not the room */
+                hk.pad_slot = pad_import(r, game, pid, base, pad_hook, &hk.pad_original);
             else
                 snprintf(r->pad_why, sizeof r->pad_why, "no room for its blob in the game's code padding");
             ng_bb("probe: the loader's waits are over; about to stop pid %d to hook the upscaler (%s) and the controller "
