@@ -2610,23 +2610,31 @@ int ng_gametab_status(char *out, size_t cap)
             n += m;
         }
         if (n > 0 && (size_t)n < cap) {
-            /* rows that show the game's Stepper on a borrowed list, by name and list id (for the screen check) */
-            char lists[256] = "";
-            unsigned k = 0;
+            /* rows that show the game's Stepper on a borrowed list, by name and list id (for the screen check). The
+             * image's rows always; the menu block's only while the block is live (else those rows are not on the page) */
+            char lists[640] = "";
+            unsigned k = 0, off = 0;
             for (unsigned r = 0; r < S.tab->rows; r++) {
                 if (!S.tab->row[r].list)
                     continue;
+                if (!row_live(&S.tab->row[r])) {
+                    off++;
+                    continue;
+                }
                 if (strlen(lists) + 48 < sizeof lists)
                     snprintf(lists + strlen(lists), sizeof lists - strlen(lists), "%s%s %#x", k ? ", " : "",
                              S.tab->row[r].name, S.tab->row[r].list);
                 k++;
             }
+            char more[96] = "";
+            if (off)
+                snprintf(more, sizeof more, "; %u more in NG's menu block, not on (game_menu_block= says why)", off);
             if (k)
                 m = snprintf(out + n, cap - (size_t)n, "game_menu_lists=%u row%s show the game's Stepper with FGNG's "
-                             "names: %s\n", k, k == 1 ? "" : "s", lists);
+                             "names: %s%s\n", k, k == 1 ? "" : "s", lists, more);
             else
                 m = snprintf(out + n, cap - (size_t)n, "game_menu_lists=none: named rows show a number, the names in "
-                             "their description\n");
+                             "their description%s\n", more);
             if (m < 0 || (size_t)m >= cap - (size_t)n)
                 m = 0;
             n += m;

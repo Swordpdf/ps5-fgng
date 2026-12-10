@@ -278,6 +278,46 @@ static int file_has(const char *path, const char *line)
 }
 
 /* the text piece as the game meets it: the object for a key, or 0 when it goes on to the game's own lookup */
+/* The rows that show the game's Stepper with FGNG's names (games/gta6/gametab.py BORROW_ROWS): the list each borrows,
+ * the text keys of the options it uses (BORROWED_LISTS, as the console's probe read them) and FGNG's names
+ * (switches.def). `added`: named rows that showed a number before (the ten past the eight of the console's screen
+ * check of 2026-12-09) */
+static const struct {
+    const char *name;
+    uint32_t list;
+    unsigned n, added;
+    uint32_t key[5];
+    const char *opt[5];
+} steppers[] = {
+    { "generator", 0x2db6307e, 2, 0, { 0x57d214fa, 0x85ed33f1 }, { "MOTION", "FSR3" } },
+    { "mode", 0x047a381f, 4, 0, { 0x16d2d2a8, 0x5e35197b, 0xe36aa248, 0x86f0b991 }, { "30 to 60", "40 to 120", "60 to 120", "Unlocked" } },
+    { "color", 0x689e28e5, 4, 0, { 0x359d404f, 0x0e9fa605, 0xf6324477, 0xae440ed2 }, { "Off", "Subtle", "Vivid", "Cinema" } },
+    { "hud", 0x12ce3fa6, 3, 0, { 0x5b9b9e2d, 0xfd9b955d, 0x4522f370 }, { "By the game's UI mark", "Always", "None" } },
+    { "ui_masks", 0x483c77f4, 3, 0, { 0x64c5ae15, 0xf99540c8, 0xe50dd3d4 }, { "Off", "On", "On, UI magenta (debug build)" } },
+    { "scenes", 0x6c49eca4, 3, 0, { 0x5837d4e5, 0x0b86b9ba, 0x7b5d5314 }, { "REAL", "BLEND", "MIXED" } },
+    { "hdr", 0x84cbf115, 3, 0, { 0x980ef3b7, 0x7c99412f, 0x54a50bdc }, { "Found by itself", "Always 10-bit", "Always 8-bit" } },
+    { "fps_counter", 0x946b57e2, 4, 0, { 0x76e68ebc, 0xe0c4e0f3, 0x359e8bd4, 0x4e1fe4df }, { "Off", "Frame rates", "Also details", "Also a graph" } },
+    { "preset", 0x8b460a0e, 5, 1, { 0xb34d0700, 0x6a27e0dd, 0xfb836c24, 0xe0d1b48b, 0xaccee0e7 }, { "None", "Auto", "Quality", "Balanced", "Performance" } },
+    { "upscaler", 0x6959b361, 5, 1, { 0x4d9e65d0, 0x57242f20, 0x72934c22, 0x852572c6, 0xd3811004 }, { "Auto", "PSSR as shipped", "PSSR 35 %", "PSSR 50 %", "Game TAA" } },
+    { "graphics", 0x9596cb17, 3, 1, { 0xe0f54dd7, 0x86edef8f, 0xdce71386 }, { "Auto", "PS5", "PS5 Pro" } },
+    { "render", 0x3726cccf, 5, 1, { 0xca4db2f6, 0xf6b3594b, 0x993e1677, 0x288a1603, 0x0ae812bf }, { "As shipped", "1260p", "1188p", "1116p", "1080p" } },
+    { "shadows", 0xb3d8d3f0, 3, 1, { 0x21e7915e, 0x579cfcc8, 0x456b5865 }, { "Auto", "On", "The game's own" } },
+    { "weather", 0x03251294, 4, 1, { 0x76464362, 0xf4f62efa, 0xb201e8e5, 0xb5e3d8b2 }, { "As shipped", "Dynamic", "Story fix", "Classic fix" } },
+    { "fov", 0xba02916a, 5, 1, { 0xf452850b, 0x1f20daa7, 0x50eebe42, 0xc3c9a40a, 0x928bc18f }, { "The game's own", "110 %", "120 %", "130 %", "140 %" } },
+    { "xml_patches", 0x90ae5fa7, 3, 1, { 0xe1c78eb3, 0x14691d22, 0x7e7ab41a }, { "None", "All in the folder", "Also PS Patch System's" } },
+    { "vi_ultrawide", 0xf940df08, 3, 1, { 0x3e6cc7fc, 0x2ff6d43d, 0x83263d6d }, { "Off", "21:9", "32:9" } },
+    { "vi_dismember", 0x6d126853, 4, 1, { 0x3ee7fd18, 0x2c1d9043, 0xe15bd158, 0x3d5dfbcb }, { "Off", "25 %", "50 %", "100 %" } },
+};
+#define STEPPERS (sizeof steppers / sizeof steppers[0])
+
+static const struct ng_switch_row *switch_row(const char *name)
+{
+    for (unsigned i = 0; i < ng_switch_count; i++)
+        if (!strcmp(ng_switch_table[i].name, name))
+            return &ng_switch_table[i];
+    return NULL;
+}
+
 static uint64_t text_object(uint32_t key)
 {
     for (unsigned i = 0; i < T->texts; i++)
@@ -506,6 +546,36 @@ static void happy_path(void)
     for (unsigned i = 0; i < T->rows; i++)
         options += T->row[i].list ? (unsigned)(T->row[i].max - T->row[i].min + 1) : 0;
     EXPECT(T->list_texts == options && T->texts == 2 + T->sections + 2 * T->rows_base + options + T->graphics_texts);
+    /* every named row shows the game's Stepper (the menu block's too): on the list it borrows, its range 0 to its
+     * options less 1, as many options as the switch has values (each value of a value-mapped row), and each option's
+     * text under the list's key in the image's key list, there before anything can ask (the block's rows' too, whatever
+     * the block does). Every other row with a list is one of them; the true numbers have none */
+    {
+        unsigned listed = 0, added = 0, in_block = 0;
+        for (unsigned i = 0; i < T->rows; i++)
+            listed += T->row[i].list != 0;
+        for (unsigned k = 0; k < STEPPERS; k++) {
+            const struct ng_gametab_row *r = row(steppers[k].name);
+            const struct ng_switch_row *sw = switch_row(steppers[k].name);
+            const unsigned n = steppers[k].n;
+            EXPECT(r && sw && r->list == steppers[k].list && r->min == 0 && r->max == (int32_t)n - 1 && r->bytes == 4);
+            if (!r || !sw)
+                continue;
+            if (r->values)
+                for (unsigned v = 0; v < n; v++)
+                    EXPECT(r->values[v] >= sw->min && r->values[v] <= sw->max);
+            else
+                EXPECT(sw->min == 0 && sw->max == (int32_t)n - 1);
+            for (unsigned o = 0; o < n; o++) {
+                const uint64_t t = text_object(steppers[k].key[o]);
+                EXPECT(t && !strcmp((const char *)mem + (q(t + 8) - GAME_BASE), steppers[k].opt[o]));
+            }
+            added += steppers[k].added;
+            in_block += r->space;
+        }
+        EXPECT(listed == STEPPERS && STEPPERS == 18 && added == 10 && in_block == 6 && options == 66);
+        EXPECT(!row("sharpen")->list && !row("queue")->list && row("queue")->min == 1 && row("queue")->max == 4);
+    }
     /* the second tab's row titles (games/gta6/graphics_titles.py): the game's PS5 text data has none for them */
     const uint64_t g0 = text_object(0x6896DE76), g75 = text_object(0xFB0E70C2);
     EXPECT(T->graphics_texts == 69 && g0 && g75);
@@ -593,6 +663,23 @@ static void happy_path(void)
     EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.fov == 115);
     cfg.fov = 110;
     EXPECT(ng_gametab_tick(&cfg) == 0 && word("fov") == 1);
+    /* the same for a value-mapped row whose other values do something: the Stepper shows option 0's name and the
+     * setting stays until the player steps the row; the description says so (switches.def). Launch Render Size 32 (a
+     * real size, 32/60 of 4K) shows "As shipped", Generator 2 (LSFG) shows "MOTION" */
+    cfg.render = 32, cfg.generator = 2;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && word("render") == 0 && word("generator") == 0 && cfg.render == 32 &&
+           cfg.generator == 2);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.render == 32 && cfg.generator == 2 && !file_has(settings, "render=0") &&
+           !file_has(settings, "generator=0"));
+    {
+        const uint64_t t0 = text_object(0xca4db2f6), g0 = text_object(0x57d214fa); /* option 0 of each list */
+        EXPECT(row("render")->values && row("render")->values[0] == 0 && row("generator")->values &&
+               row("generator")->values[0] == 0);
+        EXPECT(t0 && !strcmp((const char *)mem + (q(t0 + 8) - GAME_BASE), "As shipped"));
+        EXPECT(g0 && !strcmp((const char *)mem + (q(g0 + 8) - GAME_BASE), "MOTION"));
+    }
+    cfg.render = 0, cfg.generator = 1;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && word("render") == 0 && word("generator") == 1);
 
     /* the page built again (another tab and back): what the game wrote then is not the player's */
     built(1);
@@ -613,6 +700,10 @@ static void happy_path(void)
            strstr(status, " 0 ticks with more than 2 rows") && strstr(status, " 0 menu changes lost"));
     EXPECT(options ? strstr(status, "game_menu_lists=") && !strstr(status, "game_menu_lists=none")
                    : strstr(status, "game_menu_lists=none: named rows show a number") != NULL);
+    /* the block is live: every Stepper row is on, by name and list id (the console's screen check reads this line) */
+    EXPECT(strstr(status, "game_menu_lists=18 rows show the game's Stepper with FGNG's names: preset 0x8b460a0e, mode 0x47a381f, "
+                          "generator 0x2db6307e, ") && strstr(status, ", render 0x3726cccf, fps_counter 0x946b57e2, shadows 0xb3d8d3f0, ") && strstr(status, ", vi_dismember 0x6d126853\n") &&
+           !strstr(status, "more in NG's menu block, not on"));
 
     /* the loader sent again while the game runs: it takes the rows over where they are, writes nothing new; the
      * block's rows too (MENU is the launch block's block and holds what this build writes, the values aside) */
@@ -1029,6 +1120,10 @@ static void menu_block(void)
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "game_menu_block=refused: the block at 0x900000000 could not be written at +0 (or did not read "
                           "back): MENU stays 0; 0 of its 20 rows on: FGNG Settings shows its first 20 rows"));
+    /* the image's Stepper rows stay on; the block's are not on the page, and the line says so */
+    EXPECT(strstr(status, "game_menu_lists=12 rows show the game's Stepper with FGNG's names: ") &&
+           strstr(status, "render 0x3726cccf, fps_counter 0x946b57e2; 6 more in NG's menu block, not on (game_menu_block= says why)\n") &&
+           !strstr(status, "shadows 0x"));
     no_pool();
     base_rows_work(&cfg);
     pool(80, 0, 0x90, 0x1ffff);
@@ -2685,6 +2780,20 @@ static void refusals(void)
     ng_gametab_status(status, sizeof status);
     EXPECT(!ng_gametab_added() && strstr(status, "frame generation keeps its place"));
     EXPECT(as_shipped());
+
+    /* Another version of the game (an update): NG has no rows for it, so no row borrows a list there. The lists are
+     * the game's run-time data and no check of them runs at play time; this, every write's byte check (above: another
+     * mod's bytes) and the console's screen check are what keeps a borrowed list to the version the probe read */
+    fresh_game();
+    {
+        struct ng_game other = *G;
+        other.version = "01.003.000";
+        ng_gametab_prepare(&cfg, settings);
+        ng_gametab_launch(&other, &io, STUB_BYTES, APPLY_BYTES);
+        ng_gametab_status(status, sizeof status);
+        EXPECT(!ng_gametab_added() && strstr(status, "NG has no rows for PPSA38500 01.003.000") && !strstr(status, "game_menu_lists=") &&
+               as_shipped());
+    }
 
     /* the game was already running and has no rows: none are put in */
     fresh_game();

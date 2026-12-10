@@ -138,14 +138,15 @@ it reads the game's bytes or NG's (`loader/gametab.c`).
   view with every row shows them named.
 - The generator refuses a title key twice, a key 0, and a key equal to any other key NG answers (FGNG's own, a
   borrowed list's, the menu block's run). It does not answer the rows' description keys: they were not seen blank.
-- The cost per text lookup of the game: the image's keys (FGNG's and these, 119) are one list, lowest key first,
-  padded to 128; the text piece finds a key by bisection in 7 steps. A key that is not NG's takes at most 34
-  instructions before the game's own lookup, one of NG's at most 30. Before this change the piece scanned FGNG's 50
+- The cost per text lookup of the game: the image's keys (FGNG's, the borrowed lists' and these, 185) are one list,
+  lowest key first, with no padding; the text piece picks a window of 128 keys (the first or the last ones) and finds
+  a key in it by bisection in 7 steps. A key that is not NG's takes at most 36 instructions before the game's own
+  lookup, one of NG's at most 32. Before this change the piece scanned FGNG's 50
   keys one at a time (5 instructions a key, about 264 for a key that is not NG's); a scan of all 119 would take
   about 610. The test `tests/host/gametab_gen_test.py` runs the piece on its own bytes and counts them.
-- Room: the image places keep 996 bytes free (all in the third place) after the second tab's attribute objects
-  and their answers (528 bytes) went in. More texts (option names) go into NG's menu block if they do
-  not fit.
+- Room: the image places keep 61 bytes free after the second tab's attribute objects and their answers
+  (528 bytes) and the 18 Stepper rows' option names went in. The texts are stored once each (a text that ends a longer
+  one points into it), in pieces of at most 512 bytes so they fill the gaps.
 
 ## Guessed titles
 

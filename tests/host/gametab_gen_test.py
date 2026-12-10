@@ -11,9 +11,13 @@
     text objects (8 entries each, all into the code), the row blocks, the row records, the attribute table, the
     tab definition and the register piece's page word decode to the rows and texts of the table; every place that
     holds the page id is listed for the Display layout; the context's stacks are clear of everything else
-  - named rows on borrowed game lists (games/<game>/gametab.py BORROWED_LISTS, filled from the console's probe): with
-    made-up lists, which row takes which list, descriptions without the names, the option texts under the lists' keys,
-    what the generator refuses, and the whole build read back (kind 2, the list id, the int range)
+  - named rows on borrowed game lists (games/<game>/gametab.py BORROWED_LISTS, filled from the console's probe, and
+    BORROW_ROWS): every named row of the tab a Stepper on the list it is given, its range the switch's options, its
+    names, the description without them, the option texts under the list's keys (the menu block's rows too); each row
+    a number again with its names in its description when its list's check fails (not there, another row's, too short,
+    one key for two options, taken out of BORROW_ROWS) and the others as shipped; what the generator refuses; the whole
+    build read back with and without the lists (kind 2, the list id, the int range); with LISTPROBE_JSON=<work/reports/
+    listprobe.json>: every borrowed list is the console's read of it and no list a game row shows holds a key used
   - the tab "FGNG Settings": rows in the order of switches.def's NG_MENU lines under their NG_SECTION headers, the
     first BASE_ROWS in the game's image; the rest in NG's menu block, read back as the game reads them once the block
     is at a made-up address (its head, values, row blocks, records, text objects on one run of keys); what the
@@ -33,6 +37,9 @@
 
 Only the PC: nothing is sent anywhere. Disassembly is checked when GNU objdump is found.
 """
+import contextlib
+import io
+import json
 import os
 import re
 import runpy
@@ -330,9 +337,7 @@ def main():
     keys = [mem.u32(keys_at + 4 * i) for i in range(k)]
     expect(keys == [key for key, _ in want_table] and keys == sorted(set(keys)),
            "text keys: joaat of NG's key names, a borrowed list's own, the second tab's titles; one list, lowest first")
-    p2 = 1 << (k - 1).bit_length()
-    expect(mem.rd(keys_at + 4 * k, 4 * (p2 - k)) == b"\xff" * (4 * (p2 - k)),
-           "the key list padded with 0xFFFFFFFF to a power of two")
+    # no padding after the keys: the text piece reads only the list's own keys (check_text_piece counts every read)
     expect(consts["texts"] == k and consts["graphics_texts"] == len(want_gtexts), "the texts counted")
     lea = mem.rd(th, 0x100).find(bytes.fromhex("488d05"))  # lea rax, [rip + objects]
     objects_at = rip(mem, th + lea, 7) if lea > 0 else 0
@@ -526,9 +531,10 @@ def text_piece_lines(code, at):
     return {a: (op, args, t, found[i + 1][0] if i + 1 < len(found) else None) for i, (a, op, args, t) in enumerate(found)}
 
 
-def run_text_piece(lines, mem, entry, key, back):
+def run_text_piece(lines, mem, entry, key, back, reads=None):
     """the text piece for esi = key, instruction by instruction (only what the piece uses): ("object", rax, count) when
-    it answers, ("game", registers, count) when it goes on to the game's code at `back`"""
+    it answers, ("game", registers, count) when it goes on to the game's code at `back`. `reads`: a list that gets the
+    address of every u32 the piece reads"""
     R = dict(rax=0x5A5A5A5A5A5A5A5A, rsi=key, rdi=0x1111, rdx=0x2222, rcx=0x3333, r8=0x4444, r9=0x5555, r10=0x6666,
              r11=0x7777, rbp=0x8888, rsp=0x9990)
     low = dict(eax="rax", esi="rsi", r10d="r10", r11d="r11")
@@ -551,6 +557,8 @@ def run_text_piece(lines, mem, entry, key, back):
         if o in low:
             return R[low[o]] & 0xFFFFFFFF
         if "DWORD PTR" in o:
+            if reads is not None:
+                reads.append(where(o, target))
             return mem.u32(where(o, target))
         if "QWORD PTR" in o:
             return mem.q(where(o, target))
@@ -612,8 +620,9 @@ def check_text_piece(mem, at, code, th, keys, consts, vi, want_table):
         return "not run (no objdump)"
     back = vi["GAME"]["text_back"]
     hit = gone = 0
+    reads = []
     for i, key in enumerate(keys):
-        what, rax, count = run_text_piece(lines, mem, th, key, back)
+        what, rax, count = run_text_piece(lines, mem, th, key, back, reads)
         expect(what == "object" and rax == consts["objects_at"] + 16 * i, f"text piece: key {key:#010x} gets object {i}")
         hit = max(hit, count)
     keyset = set(keys)
@@ -621,13 +630,17 @@ def check_text_piece(mem, at, code, th, keys, consts, vi, want_table):
     foreign = [0, 1, 0x12345678, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFE, 0xFFFFFFFF, k0, k0 + mk - 1]
     foreign += [x for key in keys for x in ((key - 1) & 0xFFFFFFFF, (key + 1) & 0xFFFFFFFF) if x not in keyset]
     for key in foreign:
-        what, regs, count = run_text_piece(lines, mem, th, key, back)
+        what, regs, count = run_text_piece(lines, mem, th, key, back, reads)
         expect(what == "game", f"text piece: a key not NG's ({key:#010x}) goes on to the game's code")
         if what == "game":
             same = {r: v for r, v in regs.items() if r not in ("r10", "r11", "rsp", "rbp")}
             expect(same == dict(rax=0x5A5A5A5A5A5A5A5A, rsi=key, rdi=0x1111, rdx=0x2222, rcx=0x3333, r8=0x4444, r9=0x5555)
                    and regs["rsp"] == 0x9990 - 8 * 3, f"text piece: {key:#010x}: the game's code gets its registers")
         gone = max(gone, count)
+    # the list has no padding: every key the piece read is one of the list's (the window and the bisection stay in it)
+    ka = consts["keys_at"]
+    expect(reads and all(ka <= a < ka + 4 * len(keys) and (a - ka) % 4 == 0 for a in reads),
+           "text piece: it reads only the list's own keys (no padding after them)")
     # the menu block's run, once MENU names a block
     MB = 0x7_1234_0000
     mem.put(consts["menu_word_at"], struct.pack("<Q", MB))
@@ -637,7 +650,7 @@ def check_text_piece(mem, at, code, th, keys, consts, vi, want_table):
     expect(run_text_piece(lines, mem, th, k0 + mk, back)[0] == "game", "text piece: the key after the run is not the block's")
     expect(run_text_piece(lines, mem, th, keys[0], back)[1] == consts["objects_at"], "text piece: the image's keys with MENU set")
     mem.put(consts["menu_word_at"], bytes(8))
-    # the bisection: 2 or 3 instructions per step, log2 of the padded list; then the compare, the block's run, the
+    # the bisection: 2 or 3 instructions per step, the window's step and log2 of the window; then the compare, the block's run, the
     # game's first bytes. A scan of the list one key at a time (as before) took 5 instructions a key
     steps = (len(keys) - 1).bit_length()
     expect(gone <= 2 + 3 * steps + 2 + 7 + 5 and hit <= 2 + 3 * steps + 4 + 4,
@@ -1450,8 +1463,8 @@ def check_order(table, rows, want_rows, consts, game):
     expect(len(rows) + consts["sections"] <= consts["page_rows_max"] == game["PAGE_ROWS_MAX"], "the page cap")
     # the owner's list: a Preset row first, the sections of ps5-mvfg's overlay
     expect(want_rows[0]["name"] == "preset" and (want_rows[0]["min"], want_rows[0]["max"]) == (0, 4) and
-           want_rows[0]["desc"].endswith("0 = None, 1 = Auto, 2 = Quality, 3 = Balanced, 4 = Performance."),
-           "Preset row first, with its five names")
+           [x for _, x in want_rows[0]["options"]] == ["None", "Auto", "Quality", "Balanced", "Performance"],
+           "Preset row first, with its five names (the game's Stepper shows them)")
     expect(want_rows[0]["section"] == ["fg", "Frame Generation"], "the first section")
     # the base rows are the ones a refused block leaves: every section of them whole
     base_secs = {r["section"][0] for r in want_rows[:nb]}
@@ -1498,6 +1511,13 @@ def check_menu_block(tool, consts, menu_chunks, rows, want_rows, text_of, sectio
         expect((r["title"], r["desc"]) == (k0 + 2 * j, k0 + 2 * j + 1), f"{row['name']}: its keys in the run")
         expect(r["section"] == joaat(f"ng_sec_{w['section'][0]}") and
                r["section_order"] == game["SECTION_ORDER_FIRST"] - sec_index[w["section"][0]], f"{row['name']}: section")
+        # a block row on a borrowed list: the game's Stepper on it (the list id in the block's record); its options' texts
+        # are in the image's key list, which the text piece answers whether MENU is set or not
+        expect((r["kind"] == game["KIND_STEPPER"]) == (w["kind"] == "stepper") and r["list"] == row["list"] == w["list"],
+               f"{row['name']}: a block row is a Stepper exactly when it borrows a list")
+        if w["kind"] == "stepper":
+            expect(len(w["options"]) == row["max"] - row["min"] + 1 and (r["min"], r["max"]) == (row["min"], row["max"]) and
+                   all(text_of.get(k) == name for k, name in w["options"]), f"{row['name']}: its options' names")
         # the text piece: key - K0 < 2m, object at MENU + M_OBJECTS + 16 (key - K0); entry 2 of its table hands over
         for key, want in ((r["title"], w["label"]), (r["desc"], w["desc"])):
             o = RG + mobjects + 16 * (key - k0)
@@ -1548,7 +1568,7 @@ def check_refusals(tool, table, gamedir, game):
         expect(refused(gen(base + 'NG_MENU(fov, "Again", "Z.", "", LIVE)\n')), "a row twice")
         nosec = re.sub(r"^NG_SECTION\(.*\n", "", base, flags=re.M)
         expect(refused(gen(nosec)), "a row with no section above it")
-        expect(refused(gen(base, "BORROW_ROWS = ['vi_ultrawide']")), "a block row on a borrowed list")
+        expect(not refused(gen(base, "BORROW_ROWS = {'vi_ultrawide': 0xF940DF08}")), "a block row on a borrowed list")
         expect(refused(gen(base, "BASE_ROWS = 0")), "no row in the image")
     with tempfile.TemporaryDirectory() as d:
         caves = open(os.path.join(gamedir, "gametab_caves.S")).read()
@@ -1561,12 +1581,6 @@ def check_refusals(tool, table, gamedir, game):
             expect(refused(lambda: tool["build"](table, gd)), "a block offset read rip-relative")
 
 
-# made-up game lists (BORROWED_LISTS is filled only from the console's probe): ids and keys no game has
-FAKE3, FAKE4, FAKE5A, FAKE5B, FAKE2 = 0x0BADC0D3, 0x0BADC0D4, 0x0BADC0D5, 0x0BADC0D6, 0x0BADC0D2
-FAKE_LISTS = {FAKE2: [0xC0DE0200 + i for i in range(2)], FAKE5B: [0xC0DE5B00 + i for i in range(5)], FAKE3: [0xC0DE0300 + i for i in range(3)],
-              FAKE4: [0xC0DE0400 + i for i in range(4)], FAKE5A: [0xC0DE5A00 + i for i in range(5)]}
-
-
 def refused(f):
     """True when the generator stops (sys.exit) on it"""
     try:
@@ -1576,118 +1590,267 @@ def refused(f):
     return False
 
 
+# The rows that show the game's Stepper with FGNG's names as shipped (games/gta6/gametab.py BORROW_ROWS): the list
+# each borrows and its option names (switches.def). The first eight passed the console's screen check of 2026-12-09;
+# the other ten are new and wait for it
+SHIPPED_STEPPERS = {
+    "generator": (0x2DB6307E, ["MOTION", "FSR3"]),
+    "mode": (0x047A381F, ["30 to 60", "40 to 120", "60 to 120", "Unlocked"]),
+    "color": (0x689E28E5, ["Off", "Subtle", "Vivid", "Cinema"]),
+    "hud": (0x12CE3FA6, ["By the game's UI mark", "Always", "None"]),
+    "ui_masks": (0x483C77F4, ["Off", "On", "On, UI magenta (debug build)"]),
+    "scenes": (0x6C49ECA4, ["REAL", "BLEND", "MIXED"]),
+    "hdr": (0x84CBF115, ["Found by itself", "Always 10-bit", "Always 8-bit"]),
+    "fps_counter": (0x946B57E2, ["Off", "Frame rates", "Also details", "Also a graph"]),
+}
+NEW_STEPPERS = {
+    "preset": (0x8B460A0E, ["None", "Auto", "Quality", "Balanced", "Performance"]),
+    "upscaler": (0x6959B361, ["Auto", "PSSR as shipped", "PSSR 35 %", "PSSR 50 %", "Game TAA"]),
+    "graphics": (0x9596CB17, ["Auto", "PS5", "PS5 Pro"]),
+    "render": (0x3726CCCF, ["As shipped", "1260p", "1188p", "1116p", "1080p"]),
+    "shadows": (0xB3D8D3F0, ["Auto", "On", "The game's own"]),
+    "weather": (0x03251294, ["As shipped", "Dynamic", "Story fix", "Classic fix"]),
+    "fov": (0xBA02916A, ["The game's own", "110 %", "120 %", "130 %", "140 %"]),
+    "xml_patches": (0x90AE5FA7, ["None", "All in the folder", "Also PS Patch System's"]),
+    "vi_ultrawide": (0xF940DF08, ["Off", "21:9", "32:9"]),
+    "vi_dismember": (0x6D126853, ["Off", "25 %", "50 %", "100 %"]),
+}
+# the rows that stay numbers: true amounts (Sharpening in percent, Frame Queue in frames)
+NUMBER_ROWS = {"sharpen": (0, 100), "queue": (1, 4)}
+
+
 def check_borrowed(tool, toolpath, table, gamedir, game, vi):
-    """named rows on borrowed lists: which row takes which list, the descriptions, the texts, the record words"""
+    """named rows on borrowed lists: which row takes which list, the descriptions, the texts, the record words, and
+    every named row falling back to its number when its list's check fails"""
     joaat = tool["joaat"]
     sw, menus = tool["read_table"](table)
+    by_switch = {s["name"]: s for s in sw}
     plain = tool["rows_of"](sw, menus, game)
-    expect(any(r["list"] or r["options"] for r in plain) == bool(game["BORROWED_LISTS"]),
-           "rows borrow lists only when BORROWED_LISTS holds some (it is filled from the console's probe)")
-    # the rows that take a list since the console probe of 2026-12-09 (the owner asked for every named row at once,
-    # not Generator alone first: lists-design.md 4.2 step 8 is checked on the console with all nine)
-    expect(game["BORROW_ROWS"] == ["generator", "mode", "color", "hud", "ui_masks", "scenes", "hdr", "fps_counter"],
-           "BORROW_ROWS: the nine named rows of the image that have a free list of their option count")
-    first = {r["name"]: r for r in tool["rows_of"](sw, menus, dict(game, BORROWED_LISTS=FAKE_LISTS))}
-    expect([n for n, r in first.items() if r["list"]] == ["mode", "generator", "hud"] and first["generator"]["list"] == FAKE2 and first["hud"]["list"] == FAKE3 and
-           first["mode"]["list"] == FAKE4, "made-up lists with BORROW_ROWS as shipped: only rows it names, one row a list")
-    # every list id the game's own row attributes name is refused (runs/listprobe.py STATIC: 59 with on/off)
-    expect(len(set(game["LISTS_TAKEN"])) == len(game["LISTS_TAKEN"]) == 59 and
-           {0x471B54F1, 0x0D2A5170, 0xC5D95202, 0x74E0EBE7, 0xA24F3F28, 0x5921450D} <= set(game["LISTS_TAKEN"]),
-           "LISTS_TAKEN: every list id the game's rows name, the toggle, slider and Graphics lists among them")
-    image = {r["name"] for r in plain[:game["BASE_ROWS"]]}  # a Stepper row is one of the image's
-    every = [s["name"] for s in sw if s["name"] in menus and menus[s["name"]]["values"] and s["name"] in image]
-    game = dict(game, BORROW_ROWS=every)  # from here on every named row of the image may take a list
-    g = dict(game, BORROWED_LISTS=FAKE_LISTS)
-    rows = tool["rows_of"](sw, menus, g)
-    by = {r["name"]: r for r in rows}
-    was = {r["name"]: r for r in tool["rows_of"](sw, menus, dict(game, BORROWED_LISTS={}))}
-    # each named row takes the lowest list of its exact count that no row before it took, in the page's order
-    want = {"preset": FAKE5A, "mode": FAKE4, "generator": FAKE2, "hud": FAKE3, "upscaler": FAKE5B}
-    for name, r in by.items():
-        lid = want.get(name, 0)
-        expect(r["list"] == lid and (r["kind"] == "stepper") == bool(lid), f"made-up lists: {name} on {lid:#x}")
-        if lid:
-            expect([k for k, _ in r["options"]] == FAKE_LISTS[lid] and (r["min"], r["max"]) == (0, len(FAKE_LISTS[lid]) - 1),
-                   f"made-up lists: {name}: option i is the list's key i, the row counts 0 to {len(FAKE_LISTS[lid]) - 1}")
-            bare = " ".join(x for x in (menus[name]["text"], tool["APPLY_NOTE"], tool["START_NOTE"] if r["restart"] else "") if x)
-            expect(r["desc"] == bare and was[name]["desc"] != bare and "0 = " in was[name]["desc"],
-                   f"made-up lists: {name}: the description no longer names the options, the rest stays")
+    byp = {r["name"]: r for r in plain}
+    steppers = dict(SHIPPED_STEPPERS, **NEW_STEPPERS)
+    # as shipped: every row of the tab is a toggle, a true number or a Stepper with FGNG's names; no named row shows a
+    # number. Each Stepper on the list BORROW_ROWS gives it, its range the switch's options from 0
+    expect(game["BORROW_ROWS"] == {n: lid for n, (lid, _) in steppers.items()}, "BORROW_ROWS: the eighteen named rows")
+    expect(len(plain) == 40 and {r["name"] for r in plain if r["kind"] == "stepper"} == set(steppers) and
+           {r["name"] for r in plain if r["kind"] == "slider"} == set(NUMBER_ROWS) and
+           all(r["kind"] == "toggle" for r in plain if r["name"] not in steppers and r["name"] not in NUMBER_ROWS),
+           "the 40 rows: 18 Steppers with names, 2 numbers, the rest toggles")
+    for name, (lo, hi) in NUMBER_ROWS.items():
+        expect((byp[name]["min"], byp[name]["max"], byp[name]["list"]) == (lo, hi, 0), f"{name}: a number {lo} to {hi}")
+    for name, (lid, names) in steppers.items():
+        r, s, m = byp[name], by_switch[name], menus[name]
+        keys = game["BORROWED_LISTS"][lid]
+        n = len(names)
+        expect(r["kind"] == "stepper" and r["list"] == lid and lid not in game["LISTS_TAKEN"], f"{name}: on list {lid:#010x}")
+        expect((r["min"], r["max"]) == (0, n - 1) and len(keys) >= n, f"{name}: range 0..{n - 1}, a list of {len(keys)}")
+        # the option count is the switch's: its whole range, or each value of a value-mapped row
+        if r["values"]:
+            expect(len(r["values"]) == n and all(s["min"] <= v <= s["max"] for v in r["values"]) and
+                   [int(v.split(":")[0]) for v in m["values"].split("|")] == r["values"], f"{name}: one option per value")
         else:
-            expect(r == was[name], f"made-up lists: {name} as without lists")
-    expect(by["generator"]["options"] == list(zip(FAKE_LISTS[FAKE2], ["MOTION", "FSR3"])), "made-up lists: generator's names")
-    expect(by["preset"]["options"] == list(zip(FAKE_LISTS[FAKE5A], ["None", "Auto", "Quality", "Balanced", "Performance"])),
-           "made-up lists: preset's names")
-    expect(by["fps_counter"]["kind"] == "slider" and by["scenes"]["kind"] == "slider", "made-up lists: one row per list")
-    texts = tool["texts_of"](rows, g)
-    for name in want:
-        i = [k for k, _ in texts].index(f"ng_{name}_desc")
-        expect(texts[i + 1:i + 1 + len(by[name]["options"])] == by[name]["options"], f"made-up lists: {name}'s option texts")
-    expect(len(texts) == len(tool["texts_of"](list(was.values()), dict(game, BORROWED_LISTS={}))) + 2 + 3 + 4 + 5 + 5,
-           "made-up lists: one text per option")
+            expect(s["max"] - s["min"] + 1 == n and s["min"] == 0, f"{name}: one option per value {s['min']}..{s['max']}")
+        expect(r["options"] == list(zip(keys[:n], names)) and len(set(keys[:n])) == n,
+               f"{name}: option i is the list's key i with FGNG's name i, keys apart")
+        bare = " ".join(x for x in (m["text"], tool["APPLY_NOTE"], tool["START_NOTE"] if r["restart"] else "") if x)
+        expect(r["desc"] == bare and "0 = " not in r["desc"], f"{name}: the description leaves the names to the Stepper")
+        expect("settings.txt" not in r["desc"], f"{name}: the description sends no player to settings.txt")
+    # every row's description: none sends a player to settings.txt (Auto-Launch's says there is no way back here)
+    expect(not [r["name"] for r in plain if "settings.txt" in r["desc"]] and
+           byp["auto_launch"]["desc"].startswith("Off: the next starts run without FGNG, with no tab to undo it."),
+           "no row's description names settings.txt")
+    # a value-mapped row shows option 0 for a value the menu does not offer (loader/gametab.c to_row); where that value
+    # does something else, the description says so: Generator's 2 (LSFG) and Launch Render Size's 27..40 off the list
+    expect("LSFG shows as MOTION." in byp["generator"]["desc"] and
+           "Other sizes show as As shipped." in byp["render"]["desc"], "the unoffered values said")
+    # no two rows share a list or a key
+    used = [k for r in plain for k, _ in r["options"]]
+    expect(len(set(r["list"] for r in plain if r["list"])) == 18 and len(set(used)) == len(used) == 66,
+           "one list per row, every option key once (66 options)")
+    # every list id the game's own row attributes name is refused (runs/listprobe.py STATIC: 59 with on/off), and the
+    # five more: four of the member constructor, one whose keys a game tab's rows show as titles
+    expect(len(set(game["LISTS_TAKEN"])) == len(game["LISTS_TAKEN"]) == 64 and
+           {0x471B54F1, 0x0D2A5170, 0xC5D95202, 0x74E0EBE7, 0xA24F3F28, 0x5921450D} <= set(game["LISTS_TAKEN"]) and
+           {0xFF1C2A78, 0x717DD03C, 0xE4FEA542, 0xE5F20A40, 0x5213FA19} <= set(game["LISTS_TAKEN"]),
+           "LISTS_TAKEN: every list id the game's rows name, the toggle, slider and Graphics lists among them")
+    # the member constructor's 19 lists (mov dword [rbx+r14+0x58], imm32 at 0x52C099F..0x52C23E4): each taken, or
+    # Colour's, which its screen check let through; no other row borrows one
+    ctor = set(game["LISTS_CTOR"])
+    expect(len(ctor) == len(game["LISTS_CTOR"]) == 19 and game["LISTS_CTOR_CHECKED"] == [0x689E28E5] and
+           ctor - set(game["LISTS_CTOR_CHECKED"]) <= set(game["LISTS_TAKEN"]) and
+           {lid for lid in game["BORROW_ROWS"].values() if lid in ctor} == {0x689E28E5} and
+           game["BORROW_ROWS"]["color"] == 0x689E28E5, "LISTS_CTOR: taken but Colour's")
+    # with LISTPROBE_JSON=<work/reports/listprobe.json>: every borrowed list is the console's registry read of it, of
+    # the list class, indices 0 up; no list a game row shows (the probe's census and the game's code) holds a key a row
+    # uses, and no other list holds one unless no game row shows that list either
+    jp = os.environ.get("LISTPROBE_JSON")
+    if jp:
+        probe = json.load(open(jp))
+        reg = {int(k, 16): v for k, v in probe["registry"]["lists"].items()}
+        taken = {int(k, 16) for k in probe["report"]["taken"]}
+        for lid, keys in game["BORROWED_LISTS"].items():
+            l = reg.get(lid)
+            expect(l is not None and l["vtable"] == "0xa3bb0f0" and not l["problems"] and lid not in taken and
+                   [l["map"].get(str(i)) for i in range(len(l["map"]))] == ["%#010x" % k for k in keys],
+                   f"probe: list {lid:#010x} as the console read it")
+        for name, (lid, names) in steppers.items():
+            for k in game["BORROWED_LISTS"][lid][:len(names)]:
+                holders = {o for o, l in reg.items() if l["vtable"] == "0xa3bb0f0" and "%#010x" % k in l["map"].values()}
+                expect(not holders & taken and not (holders - {lid}) & set(game["BORROWED_LISTS"]),
+                       f"probe: {name}'s key {k:#010x} is in no list a game row shows, nor in another borrowed list")
+        # no game row of the census holds a key a row uses, or a borrowed list's id, as one of its words (a row's
+        # title key is at +0x1C: Fov's list before, 0x5213FA19, had the titles of a game tab's eight rows)
+        words = set()
+        for tab in probe["tabs"].values():
+            for row in tab["rows"]:
+                if not row.get("ng"):
+                    b = bytes.fromhex(row["hex"])
+                    words |= {struct.unpack_from("<I", b, o)[0] for o in range(0, len(b) - 3, 4)}
+        for name, (lid, names) in steppers.items():
+            hit = [k for k in [lid] + game["BORROWED_LISTS"][lid][:len(names)] if k in words]
+            expect(not hit, f"probe: {name}: no game row of the census holds {', '.join(f'{k:#010x}' for k in hit)}")
+        expect(0x5D43E54A in words, "probe: the census holds the game tab whose titles are 0x5213FA19's keys")
+    else:
+        print("note: LISTPROBE_JSON not set: the borrowed lists are not compared with the console's registry read")
 
-    # what the generator refuses
-    one = lambda lists: lambda: tool["texts_of"](tool["rows_of"](sw, menus, dict(game, BORROWED_LISTS=lists)), game)
-    expect(not refused(one(FAKE_LISTS)), "made-up lists: taken")
-    expect(refused(one({game["LISTS_TAKEN"][0]: [1, 2, 3]})), "refused: a list the game's rows show")
-    expect(refused(one({0xC5D95202: [1, 2, 3]})), "refused: a list a game row's attribute names (not seen in a census)")
-    expect(refused(one({FAKE3: [5, 6, 7], FAKE4: [7, 8, 9, 10]})), "refused: a key in two lists")
-    expect(refused(one({FAKE3: [5, 0, 7]})), "refused: key 0")
-    expect(refused(one({FAKE3: [5]})), "refused: a list of one option")
-    expect(refused(one({FAKE3: [5, 6, 1 << 32]})), "refused: a key above u32")
-    expect(refused(one({0: [5, 6, 7]})), "refused: list id 0")
-    expect(refused(one({FAKE3: [joaat("ng_generator"), 6, 7]})), "refused: a key that is one of NG's own")
-    expect(refused(one({FAKE4: [joaat("ng_mode_desc"), 6, 7, 8]})), "refused: a key that is NG's own description key")
+    # Fallback: a row whose list fails its check is a number again, its names in its description; every other row as
+    # shipped. The list not there (not read on the console, or taken out after a failed screen check), another row's,
+    # too short, or one key for two of its options
+    said = []
+
+    def rows_with(**g):  # the generator's notes go to `said`
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            got = {r["name"]: r for r in tool["rows_of"](sw, menus, dict(game, **g))}
+        said[:] = out.getvalue().splitlines()
+        return got
+    was = rows_with(BORROW_ROWS={})  # no row on a list: every named row is a number with its names in its description
+    for name, (lid, names) in steppers.items():
+        r = was[name]
+        named = ", ".join(f"{i} = {x}" for i, x in enumerate(names))
+        expect(r["kind"] == "slider" and r["list"] == 0 and not r["options"] and (r["min"], r["max"]) == (0, len(names) - 1)
+               and named in r["desc"], f"no list: {name} is a number 0..{len(names) - 1}, the names in its description")
+    for name, (lid, names) in steppers.items():
+        lists = dict(game["BORROWED_LISTS"])
+        cases = [("its list not there", dict(BORROWED_LISTS={k: v for k, v in lists.items() if k != lid})),
+                 ("taken out of BORROW_ROWS", dict(BORROW_ROWS={k: v for k, v in game["BORROW_ROWS"].items() if k != name})),
+                 ("one key for two options", dict(BORROWED_LISTS={**lists, lid: [0xC0DE7800, 0xC0DE7800] +
+                                                                  [0xC0DE7810 + i for i in range(len(lists[lid]) - 2)]}))]
+        if len(names) > 2:  # a list of two keys is the shortest there is
+            cases.append(("a list one option short", dict(BORROWED_LISTS={**lists, lid: [0xC0DE7700 + i for i in range(len(names) - 1)]})))
+        for what, g in cases:
+            got = rows_with(**g)
+            expect(got[name] == was[name], f"fallback, {what}: {name} is its number again, names in its description")
+            expect(what == "taken out of BORROW_ROWS" and not said or
+                   said == [s_ for s_ in said if s_.startswith(f"gen_gametab: {name} stays a number")] and len(said) == 1,
+                   f"fallback, {what}: the generator says why, for {name} alone")
+            expect(all(got[o] == byp[o] for o in byp if o != name), f"fallback, {what}: the other rows as shipped")
+            texts = tool["texts_of"](list(got.values()), game)
+            image = name in [r["name"] for r in plain[:game["BASE_ROWS"]]]  # a block row's description is in the block
+            expect(not any(isinstance(k, int) and k in lists[lid][:len(names)] for k, _ in texts) and
+                   (not image or (f"ng_{name}_desc", was[name]["desc"]) in texts),
+                   f"fallback, {what}: no text under {name}'s list keys, its description with the names")
+    # a list another row has already: the second row (in the page's order) is the one that stays a number
+    expect(rows_with() and not said, "as shipped: no row falls back")
+    got = rows_with(BORROW_ROWS=dict(game["BORROW_ROWS"], graphics=game["BORROW_ROWS"]["preset"]))
+    expect(got["preset"] == byp["preset"] and got["graphics"] == was["graphics"], "fallback: a list given twice: the later row")
     # a named row that does not count from 0 keeps its number
     odd = dict(name="o", cls="USER", default=1, min=1, max=3)
-    r = tool["rows_of"]([odd], {"o": dict(label="O", text="Odd.", values="A|B|C", when="LIVE")}, g)
-    expect(r[0]["kind"] == "slider" and r[0]["list"] == 0 and "1 = A" in r[0]["desc"], "made-up lists: a row from 1 stays a number")
+    with contextlib.redirect_stderr(io.StringIO()):
+        r = tool["rows_of"]([odd], {"o": dict(label="O", text="Odd.", values="A|B|C", when="LIVE")},
+                            dict(game, BORROW_ROWS={"o": 0x9596CB17}))
+    expect(r[0]["kind"] == "slider" and r[0]["list"] == 0 and "1 = A" in r[0]["desc"], "a row from 1 stays a number")
 
-    # the whole build with the made-up lists: records, key list and texts as the game reads them
+    # what the generator refuses (the lists are wrong as data: nothing is built, no row shows a wrong name)
+    def one(lists):  # rows and texts with these lists (the notes of rows that lose theirs are not printed)
+        def f():
+            with contextlib.redirect_stderr(io.StringIO()):
+                return tool["texts_of"](tool["rows_of"](sw, menus, dict(game, BORROWED_LISTS=lists)), game)
+        return f
+    real = game["BORROWED_LISTS"]
+    expect(not refused(one(real)), "the shipped lists are taken")
+    expect(refused(one({game["LISTS_TAKEN"][0]: [1, 2, 3]})), "refused: a list the game's rows show")
+    expect(refused(one({0xC5D95202: [1, 2, 3]})), "refused: a list a game row's attribute names (not seen in a census)")
+    for lid in (0xE4FEA542, 0xE5F20A40, 0x5213FA19):  # the constructor's (Weather's list before), a tab's titles (Fov's)
+        expect(refused(one({**real, lid: [0xC0DE7900, 0xC0DE7901, 0xC0DE7902, 0xC0DE7903]})),
+               f"refused: list {lid:#010x}, taken")
+    expect(refused(lambda: tool["borrowed_lists"](dict(game, LISTS_CTOR_CHECKED=[]))),
+           "refused: Colour's constructor list once no screen check lets it through")
+    expect(refused(lambda: tool["borrowed_lists"](dict(game, LISTS_TAKEN=[], BORROWED_LISTS={0x717DD03C: [1, 2, 3]}))),
+           "refused: a constructor list that LISTS_TAKEN leaves out")
+    expect(refused(one({0x0BADC0D3: [5, 6, 7], 0x0BADC0D4: [7, 8, 9, 10]})), "refused: a key in two lists")
+    expect(not refused(one({0x0BADC0D3: [5, 6, 7, 5]})), "one key twice in one list (options past a row's) is the game's way")
+    expect(refused(one({0x0BADC0D3: [5, 0, 7]})), "refused: key 0")
+    expect(refused(one({0x0BADC0D3: [5]})), "refused: a list of one option")
+    expect(refused(one({0x0BADC0D3: [5, 6, 1 << 32]})), "refused: a key above u32")
+    expect(refused(one({0: [5, 6, 7]})), "refused: list id 0")
+    lid = game["BORROW_ROWS"]["graphics"]
+    expect(refused(one({**real, lid: [joaat("ng_generator"), 6, 7]})), "refused: a key that is one of NG's own")
+    expect(refused(one({**real, lid: [joaat("ng_mode_desc"), 6, 7]})), "refused: a key that is NG's own description key")
+    expect(refused(lambda: tool["rows_of"](sw, menus, dict(game, BORROW_ROWS=list(game["BORROW_ROWS"])))),
+           "refused: BORROW_ROWS that is not {row: list id}")
+
+    # the whole build: records, key list and texts as the game reads them (the block's rows in check_menu_block)
     if not all(shutil.which(t) for t in ("clang", "ld.lld", "llvm-objcopy", "llvm-nm")):
-        print("note: the generator's tools are not on PATH: the build with made-up lists is not made")
+        print("note: the generator's tools are not on PATH: the builds are not made")
         return
     with tempfile.TemporaryDirectory() as d:
-        for f in ("gametab.py", "gametab_vipatch.py", "gametab_caves.S"):
-            shutil.copy(os.path.join(gamedir, f), d)
-        with open(os.path.join(d, "gametab.py"), "a") as f:
-            f.write(f"\nBORROWED_LISTS = {FAKE_LISTS!r}\nBORROW_ROWS = {every!r}\n")
+        for f in ("gametab.py", "gametab_vipatch.py", "gametab_caves.S", "graphics_titles.py"):
+            if os.path.exists(os.path.join(gamedir, f)):
+                shutil.copy(os.path.join(gamedir, f), d)
         m = tool["build"](table, d)
         tool["emit"](m, os.path.join(d, "g.c"), d)
         _, crows, consts, _, _, _ = parse_c(os.path.join(d, "g.c"))
+        # without the lists: the same build with every named row a number (what a failed console check comes back to)
         with open(os.path.join(d, "gametab.py"), "a") as f:
-            f.write("\nBORROW_ROWS = ['generator', 'enabled']\n")
+            f.write("\nBORROW_ROWS = {}\n")
+        m0 = tool["build"](table, d)
+        with open(os.path.join(d, "gametab.py"), "a") as f:
+            f.write("\nBORROW_ROWS = {'generator': 0x2DB6307E, 'enabled': 0x40182176}\n")
         expect(refused(lambda: tool["build"](table, d)), "refused: BORROW_ROWS naming a row without named values")
-    mem = Mem()
-    for c in m["chunks"]:
-        if c["kind"] in ("DATA", "VALUES"):
-            mem.put(c["at"], c["now"])
-    # the game's reading of the image's rows (pointers here are offsets: base 0); the block's never take a list
-    nb = m["base"]
-    got = read_tab(mem, 0, [m["blocks"] + vi["BLOCK_BYTES"] * i for i in range(nb)], m["at"]["fields"], vi, game)
-    expect([r["list"] for r in got] == [want.get(r["name"], 0) for r in m["rows"][:nb]], "build with made-up lists: read as the game")
-    expect(not any(r["list"] for r in m["rows"][nb:]) and not any(r["list"] for r in crows[nb:]), "no block row on a list")
-    R = vi["ROWREC"]
-    keys = [mem.u32(m["at"]["keys"] + 4 * i) for i in range(len(m["table"]))]
-    text = {k: mem.cstr(mem.q(m["at"]["objects"] + 16 * i + 8)) for i, k in enumerate(keys)}
-    for i, r in enumerate(m["rows"][:nb]):
-        rec = m["at"][f"rec{i}"]
-        lid = want.get(r["name"], 0)
-        words = [mem.u32(rec + o) for o in (R["kind"], game["STEPPER_LIST"], R["min"], R["max"], R["step"],
-                                            game["STEPPER_IMIN"], game["STEPPER_IMAX"])]
-        if lid:
-            n = len(FAKE_LISTS[lid])
-            expect(words == [game["KIND_STEPPER"], lid, 0, n - 1, 1, 0, n - 1],
-                   f"build with made-up lists: {r['name']}: kind 2, the list at +0x1C, 0..{n - 1} at +0x28/+0x2C and +0x34/+0x38")
-            expect([text.get(k) for k in FAKE_LISTS[lid]] == [n_ for _, n_ in by[r["name"]]["options"]],
-                   f"build with made-up lists: {r['name']}: the text hook answers the list's keys with FGNG's names")
-            expect(crows[i]["list"] == lid, f"build with made-up lists: {r['name']}: the loader's row names the list")
+    for mm, on in ((m, True), (m0, False)):
+        mem = Mem()
+        for c in mm["chunks"]:
+            if c["kind"] in ("DATA", "VALUES"):
+                mem.put(c["at"], c["now"])
+        mb = {}  # the menu block's content at its offsets (pointers within it are offsets: block at 0)
+        for c in mm["menu_chunks"]:
+            for i, x in enumerate(c["now"]):
+                mb[c["at"] + i] = x
+        R = vi["ROWREC"]
+        keys = [mem.u32(mm["at"]["keys"] + 4 * i) for i in range(len(mm["table"]))]
+        text = {k: mem.cstr(mem.q(mm["at"]["objects"] + 16 * i + 8)) for i, k in enumerate(keys)}
+        nb = mm["base"]
+        for i, r in enumerate(mm["rows"]):
+            if i < nb:
+                rec, rd = mm["at"][f"rec{i}"], lambda a: mem.u32(a)
+            else:
+                rec = mm["menu"]["recs"] + vi["ROWREC_BYTES"] * (i - nb)
+                rd = lambda a: struct.unpack("<I", bytes(mb[a + j] for j in range(4)))[0]
+            words = [rd(rec + o) for o in (R["kind"], game["STEPPER_LIST"], R["min"], R["max"], R["step"],
+                                           game["STEPPER_IMIN"], game["STEPPER_IMAX"])]
+            where = "the menu block" if i >= nb else "the image"
+            if on and r["name"] in steppers:
+                lid, names = steppers[r["name"]]
+                n = len(names)
+                expect(words == [game["KIND_STEPPER"], lid, 0, n - 1, 1, 0, n - 1],
+                       f"build: {r['name']} ({where}): kind 2, list {lid:#x} at +0x1C, 0..{n - 1} at +0x28/+0x2C and +0x34/+0x38")
+                expect([text.get(k) for k in game["BORROWED_LISTS"][lid][:n]] == names,
+                       f"build: {r['name']}: the text piece's key list answers the list's keys with FGNG's names")
+                past = set(game["BORROWED_LISTS"][lid][n:]) - set(game["BORROWED_LISTS"][lid][:n])
+                expect(all(k not in text for k in past),
+                       f"build: {r['name']}: the list's options past the row's (keys of their own) are not answered")
+                expect(crows[i]["list"] == lid and (crows[i]["min"], crows[i]["max"]) == (0, n - 1),
+                       f"build: {r['name']}: the loader's row names the list and the range")
+            else:
+                expect(words[1] == words[5] == words[6] == 0 and words[0] != game["KIND_STEPPER"] and r["list"] == 0,
+                       f"build{'' if on else ' without lists'}: {r['name']} ({where}): no list, the game's number or toggle")
+        if on:
+            expect(consts["list_texts"] == 66 and consts["texts"] == len(mm["table"]) == len(mm["texts"]) + len(mm["gtexts"]),
+                   "build: the 66 option texts counted")
         else:
-            expect(words[1] == words[5] == words[6] == 0 and words[0] != game["KIND_STEPPER"] and crows[i]["list"] == 0,
-                   f"build with made-up lists: {r['name']}: no list")
-        expect(mem.u32(rec + R["desc"]) == joaat(f"ng_{r['name']}_desc") and text.get(joaat(f"ng_{r['name']}_desc")) == r["desc"],
-               f"build with made-up lists: {r['name']}: its description")
-    expect(consts["list_texts"] == 19 and consts["texts"] == len(m["table"]) == len(m["texts"]) + len(m["gtexts"]),
-           "build with made-up lists: the option texts counted")
+            expect(not any(isinstance(k, int) for k, _ in mm["texts"]) and len(mm["table"]) == len(m["table"]) - 66,
+                   "build without lists: no option text, the rest as with them")
+            expect(mm["code"] == m["code"] or len(mm["code"]) <= len(m["code"]), "build without lists: the code no larger")
 
 
 # DERIVED FROM VI-Patch by ZiZc3 (src/patches.h, array g_names; no licence file): the check below reads VI-Patch's own

@@ -9,9 +9,10 @@ the NG_SECTION header above it. The first BASE_ROWS rows (games/<game>/gametab.p
 proven free; the rows after them live in NG's menu block, which the launch blob takes at the game's first register
 call (core/regstub.c): the output holds that block's content as pieces the loader writes into it (menu_chunks), and
 the code reaches the block only through the word MENU the loader sets last. A row
-with named values is a number with the names in its description, or, when the game dir's BORROWED_LISTS has a list of
-the game's with as many options and BORROW_ROWS names the row, the game's Stepper on that list, which shows the names (NG's text hook answers the
-list's text keys). The game dir holds gametab.py (NG's choices and NG's own reading of the game) and gametab_vipatch.py with
+with named values is a number with the names in its description, or, when the game dir's BORROW_ROWS gives it a list
+of BORROWED_LISTS (a list of the game's with at least as many options), the game's Stepper on that list, which shows the
+names (NG's text hook answers the text keys of the list's options the row uses; they are in the image's key list, for
+the menu block's rows too). The game dir holds gametab.py (NG's choices and NG's own reading of the game) and gametab_vipatch.py with
 gametab_caves.S (how the game takes rows and adds a tab: derived from VI-Patch, see there). The output is one C file
 with every piece the loader writes at the game's start (loader/gametab.c): the row records, the row blocks, the two
 tab definitions (FGNG's, and "FGNG Graphics" for the game's Graphics page, added only while the loader turns it on),
@@ -101,27 +102,46 @@ def read_table(path):
 
 
 def borrowed_lists(game):
-    """games/<game>/gametab.py BORROWED_LISTS, checked: [(list id, [text keys])], lowest id first"""
+    """games/<game>/gametab.py BORROWED_LISTS, checked: {list id: [text keys, option 0 up]}. A key may come twice in one
+    list (the game's lists have that past the options a row uses: rows_of checks the options it uses), never in two"""
     lists = game.get("BORROWED_LISTS", {})
     taken = set(game.get("LISTS_TAKEN", []))
-    seen = set()
-    out = []
+    # the lists the game's member constructor writes into its rows: taken, but for those a screen check let through
+    ctor = set(game.get("LISTS_CTOR", [])) - set(game.get("LISTS_CTOR_CHECKED", []))
+    seen = {}
+    out = {}
     for lid in sorted(lists):
         keys = list(lists[lid])
         if not isinstance(lid, int) or not 0 < lid <= 0xFFFFFFFF:
             sys.exit(f"BORROWED_LISTS: list id {lid!r} is not a u32 above 0")
         if lid in taken:
             sys.exit(f"BORROWED_LISTS: list {lid:#010x} is one the game's rows show (LISTS_TAKEN)")
+        if lid in ctor:
+            sys.exit(f"BORROWED_LISTS: list {lid:#010x} is one the game's member constructor gives its rows (LISTS_CTOR)")
         if not 2 <= len(keys) <= 15:
             sys.exit(f"BORROWED_LISTS: list {lid:#010x} has {len(keys)} keys, 2 to 15 can be rows")
         for k in keys:
             if not isinstance(k, int) or not 0 < k <= 0xFFFFFFFF:
                 sys.exit(f"BORROWED_LISTS: list {lid:#010x}: text key {k!r} is not a u32 above 0")
-            if k in seen:
-                sys.exit(f"BORROWED_LISTS: text key {k:#010x} is in two places: NG would answer it with one name")
-            seen.add(k)
-        out.append((lid, keys))
+            if seen.get(k, lid) != lid:
+                sys.exit(f"BORROWED_LISTS: text key {k:#010x} is in two lists: NG would answer it with one name")
+            seen[k] = lid
+        out[lid] = keys
     return out
+
+
+def borrow_why_not(r, named, lid, lists, given):
+    """why the row r (its option names `named`) cannot show the game's Stepper on list lid, or "" when it can"""
+    if lid not in lists:
+        return f"list {lid:#010x} is not in BORROWED_LISTS"
+    if lid in given:
+        return f"list {lid:#010x} is {given[lid]}'s already"
+    keys = lists[lid][:len(named)]
+    if len(keys) < len(named):
+        return f"list {lid:#010x} has {len(lists[lid])} options, the row {len(named)}"
+    if len(set(keys)) != len(keys):
+        return f"list {lid:#010x} has one text key for two of the row's options"
+    return ""
 
 
 def rows_of(switches, menus, game):
@@ -163,23 +183,26 @@ def rows_of(switches, menus, game):
         r["said"] = said
         rows.append(r)
     # Named rows on a borrowed game list become Steppers: the list's option i is the row's value i, its key's text is
-    # NG's name i. The list must count exactly the row's options (what the Stepper counts to is not known), from 0.
-    # Only the rows BORROW_ROWS names take one (Generator alone until its screen check on the console)
+    # NG's name i. A row takes the list BORROW_ROWS gives it and uses its options 0 to n - 1 (n the row's options, its
+    # range 0 to n - 1; the list may hold more: games/<game>/gametab.py BORROW_ROWS). A row whose list is not there, is
+    # another row's, holds fewer options or one key for two of them stays a number with the names in its description
+    # (the generator says so); so does every named row BORROW_ROWS leaves out
     lists = borrowed_lists(game)
-    may = set(game.get("BORROW_ROWS", []))
-    first = base_rows(rows, game)
-    for i, r in enumerate(rows):
+    may = game.get("BORROW_ROWS", {})
+    if not isinstance(may, dict):
+        sys.exit("BORROW_ROWS: {row: list id}")
+    given = {}
+    for r in rows:
         named = r.pop("named", None)
         if not named or r["kind"] != "slider" or r["min"] != 0 or r["name"] not in may:
             continue
-        if i >= first:  # the menu block's rows have only their own run of text keys, not a list's
-            sys.exit(f"BORROW_ROWS: {r['name']} is a row of NG's menu block: a Stepper row must be one of the first "
-                     f"{first} (BASE_ROWS)")
-        for j, (lid, keys) in enumerate(lists):
-            if len(keys) == len(named):
-                r.update(kind="stepper", list=lid, options=list(zip(keys, named)))
-                del lists[j]
-                break
+        lid = may[r["name"]]
+        why = borrow_why_not(r, named, lid, lists, given)
+        if why:
+            print(f"gen_gametab: {r['name']} stays a number with its names in its description: {why}", file=sys.stderr)
+            continue
+        given[lid] = r["name"]
+        r.update(kind="stepper", list=lid, options=list(zip(lists[lid], named)))
     for r in rows:
         said = r.pop("said")
         if r["kind"] == "stepper":
@@ -218,6 +241,7 @@ def texts_of(rows, game):
     for r in rows[:base_rows(rows, game)]:
         t.append((f"ng_{r['name']}", r["label"]))
         t.append((f"ng_{r['name']}_desc", r["desc"]))
+    for r in rows:  # the option names of every Stepper row, the menu block's too: the block's run holds no list's key
         t += [(k, name) for k, name in r["options"]]
     own = set(joaat(k) for k, _ in t if not isinstance(k, int))
     raw = [k for k, _ in t if isinstance(k, int)]
@@ -425,6 +449,25 @@ class Image:
     def mptr(self, at, off):
         self.put(at, struct.pack("<Q", off))
         self.mptrs.add(at)
+
+
+def pack_strings(texts, most=512):
+    """the image's texts as NUL-ended UTF-8 in blobs of at most `most` bytes (so first fit can spread them over the free
+    pieces): a text that is another's, or the end of a longer one, is not stored again. Returns (blobs, [(blob, offset)
+    of each text])"""
+    raw = [t.encode("utf-8") + b"\0" for t in texts]
+    blobs, at = [], {}
+    for b in sorted(set(raw), key=lambda b: (-len(b), b)):  # the longest first: a shorter one may end one of them
+        for (j, o), have in ((v, raw_b) for raw_b, v in at.items()):
+            if have.endswith(b):
+                at[b] = (j, o + len(have) - len(b))
+                break
+        else:
+            if not blobs or len(blobs[-1]) + len(b) > most:
+                blobs.append(b"")
+            at[b] = (len(blobs) - 1, len(blobs[-1]))
+            blobs[-1] += b
+    return blobs, [at[b] for b in raw]
 
 
 def place_data(items, pieces):
@@ -656,7 +699,7 @@ def build(table, gamedir):
     table = key_table(texts, gtexts)
     sections = sections_of(rows)
     n, k = base_rows(rows, game), len(table)  # n: the rows in the game's image; k: the texts there
-    keys_p2 = 1 << max(0, k - 1).bit_length()  # the key list, padded with 0xFFFFFFFF to a power of two for the bisection
+    keys_p2 = 1 << (k.bit_length() - 1)  # the largest power of two not above k: the bisection's window (no padding)
     extra = rows[n:]
     m = len(extra)  # the rows in NG's menu block
     mtexts = menu_texts_of(rows, game, [x for x, _ in table])
@@ -695,15 +738,11 @@ def build(table, gamedir):
         sys.exit("internal: less than 8 bytes of the context's stacks per row")
 
     # --- read-only data ---
-    strings = b""
-    offs = []
-    for _, t in table:
-        offs.append(len(strings))
-        strings += t.encode("utf-8") + b"\0"
+    blobs, where = pack_strings([t for _, t in table])
     items = [("fields", 16 * len(vi["FIELDS"]) + 16, 8), ("tabdef", vi["TABDEF_BYTES"], 16),
              ("tabdef2", vi["TABDEF_BYTES"], 16), ("attr_vt", 24, 8),
-             ("text_vt", 8 * vi["TEXT_VTABLE_SLOTS"], 8), ("keys", 4 * keys_p2, 8), ("objects", 16 * k, 8),
-             ("strings", len(strings), 8), ("page", 4, 4)]
+             ("text_vt", 8 * vi["TEXT_VTABLE_SLOTS"], 8), ("keys", 4 * k, 8), ("objects", 16 * k, 8),
+             ("page", 4, 4)] + [(f"strings{j}", len(b), 1) for j, b in enumerate(blobs)]
     items += [(f"rec{i}", vi["ROWREC_BYTES"], 8) for i in range(n)]
     # the second tab's attribute objects, one per row NG hides or bounds: {NG's table, the game's object, NG's answers};
     # the answers {word, answer, return address or 0} end with a 0 word, each answer is 8 bytes. Rows with the same
@@ -872,11 +911,12 @@ def build(table, gamedir):
         else:
             img.put(o + 8, bytes(8))
         img.ptr(o + 16, at[answers_name(tuple(said))])
-    img.put(at["keys"], b"".join(struct.pack("<I", key) for key, _ in table) + b"\xff" * (4 * (keys_p2 - k)))
+    img.put(at["keys"], b"".join(struct.pack("<I", key) for key, _ in table))
     for j in range(k):
         img.ptr(at["objects"] + 16 * j, at["text_vt"])
-        img.ptr(at["objects"] + 16 * j + 8, at["strings"] + offs[j])
-    img.put(at["strings"], strings)
+        img.ptr(at["objects"] + 16 * j + 8, at[f"strings{where[j][0]}"] + where[j][1])
+    for j, b in enumerate(blobs):
+        img.put(at[f"strings{j}"], b)
     img.put(mwords, bytes(16))
     img.put(iwords, bytes(IWORDS_BYTES))
     # the menu block's head, values, texts (the row blocks and records are in above)

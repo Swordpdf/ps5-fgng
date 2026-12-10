@@ -25,9 +25,9 @@
  *   text     the row's description; the values and `when` are added to it
  *   values   ""                  ON/OFF for 0..1, else a number from min to max
  *            "Off|On"            for 0..1: the same ON/OFF row as "" (the game's own Off and On names)
- *            "A|B|C"             a number from min to max, named in the description; or, when the game's
- *                                BORROWED_LISTS (games/<name>/gametab.py) has a list of the game's with as many
- *                                options, its BORROW_ROWS names the row and min is 0, the game's Stepper showing the
+ *            "A|B|C"             a number from min to max, named in the description; or, when min is 0 and the
+ *                                game's BORROW_ROWS (games/<name>/gametab.py) gives the row one of its BORROWED_LISTS
+ *                                (a list of the game's with at least as many options), the game's Stepper showing the
  *                                names (the description then leaves them out)
  *            "0:A|110:B|..."     only these values; the row counts 0, 1, 2, ... and the description names them (or a
  *                                Stepper shows them, as for "A|B|C")
@@ -195,7 +195,7 @@ NG_SECTION(fg, "Frame Generation")
 NG_MENU(preset, "Preset", "Sets the rows below together: Auto, the settings for this console. A row changed afterwards wins.", "None|Auto|Quality|Balanced|Performance", LIVE)
 NG_MENU(enabled, "Frame Generation", "Adds a frame between two frames of the game.", "", LIVE)
 NG_MENU(mode, "Frame Rates", "40 and 60 need a 120 Hz screen. Unlocked: no added frames.", "30 to 60|40 to 120|60 to 120|Unlocked", START)
-NG_MENU(generator, "Generator", "How the added frames are made. FSR3 is the lightest.", "0:MOTION|1:FSR3", LIVE)
+NG_MENU(generator, "Generator", "How the added frames are made. FSR3 is the lightest. LSFG shows as MOTION.", "0:MOTION|1:FSR3", LIVE)
 NG_MENU(sharpen, "Sharpening", "In percent: 0 = off, 40 = low, 68 = medium, 92 = high.", "", LIVE)
 NG_MENU(color, "Colour", "Colour and contrast.", "Off|Subtle|Vivid|Cinema", LIVE)
 NG_SECTION(tuning, "Tuning")
@@ -208,20 +208,20 @@ NG_MENU(hdr, "HDR Output", "", "Found by itself|Always 10-bit|Always 8-bit", LIV
 NG_SECTION(upscaling, "Upscaling")
 NG_MENU(upscaler, "Upscaler (PS5 Pro)", "Auto: PSSR 35 % above 30 FPS.", "Auto|PSSR as shipped|PSSR 35 %|PSSR 50 %|Game TAA", START)
 NG_MENU(graphics, "Graphics (PS5 Pro)", "Auto: PS5 above 30 FPS.", "Auto|PS5|PS5 Pro", START)
-NG_MENU(render, "Launch Render Size", "The game's render size from its start. Less GPU time.", "0:As shipped|35:1260p|33:1188p|31:1116p|30:1080p", START)
+NG_MENU(render, "Launch Render Size", "The game's render size from its start. Less GPU time. Other sizes show as As shipped.", "0:As shipped|35:1260p|33:1188p|31:1116p|30:1080p", START)
 NG_SECTION(overlay, "Overlay")
 NG_MENU(fps_counter, "FPS Counter", "Top left. R = the game's frames, G = added frames, T = shown frames, per second.", "Off|Frame rates|Also details|Also a graph", LIVE)
 NG_MENU(game_fps, "Game FPS Counter", "The game's own FPS, CPU and GPU counter.", "", START)
 NG_MENU(intro, "FGNG Logo and Banners", "The FGNG logo at the start, and NG's notes. Off with FPS Counter off: no NG text.", "", LIVE)
 NG_SECTION(start, "Game Start")
 NG_MENU(skip_intro, "Skip Intro", "Skips the logo movie.", "", START)
-NG_MENU(auto_launch, "Auto-Launch", "Off: the next starts run without FGNG, and this tab goes too. Set it back in settings.txt.", "", START)
+NG_MENU(auto_launch, "Auto-Launch", "Off: the next starts run without FGNG, with no tab to undo it.", "", START)
 NG_SECTION(patches, "Game Patches")
 NG_MENU(no_blur, "No Motion Blur", "Blur smears what frame generation moves.", "", START)
 NG_MENU(shadows, "Lighter Shadows", "Shadows and volumetrics. Auto: on a base PS5.", "Auto|On|The game's own", START)
 NG_MENU(weather, "Weather", "One weather patch at a time.", "As shipped|Dynamic|Story fix|Classic fix", START)
 NG_MENU(fov, "Field of View", "Third person.", "0:The game's own|110:110 %|120:120 %|130:130 %|140:140 %", START)
-NG_MENU(xml_patches, "XML Patches", "Players' patches from /data/ps5-fg-ng/patches.", "None|All in the folder|Also the PS Patch System's", START)
+NG_MENU(xml_patches, "XML Patches", "Players' patches from /data/ps5-fg-ng/patches.", "None|All in the folder|Also PS Patch System's", START)
 NG_SECTION(more, "More Game Patches")
 NG_MENU(vi_no_bloom, "No Bloom", "Not with Game FPS Counter: the counter wins.", "", START)
 NG_MENU(vi_no_lens_flare, "No Lens Flare", "", "", START)

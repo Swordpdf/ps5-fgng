@@ -29,10 +29,12 @@
     .text
 
 /* The game's text lookup, entered by a jump at its first byte; esi = the key. NG's keys get NG's text object; every
- * other key goes to the game's own code. The image's keys are one list, lowest first, padded with 0xFFFFFFFF to
- * NKEYS_P2 (a power of two): a bisection in log2(NKEYS_P2) steps finds the first key not below esi (each step looks at
- * the last key of the lower half it may skip), then one compare. Only r10 and r11 change before the game's code. The
- * menu block's keys are one run: one compare, only while MENU is set */
+ * other key goes to the game's own code. The image's keys are one list of NKEYS, lowest first, with no padding. NKEYS_P2
+ * is the largest power of two not above NKEYS: a first step picks the window of NKEYS_P2 keys to search, the first ones
+ * (key NKEYS_P2 - 1 not below esi) or the last ones (start NKEYS - NKEYS_P2); then a bisection in log2(NKEYS_P2) steps
+ * finds in it the first key not below esi, or the window's last key (each step looks at the last key of the lower half
+ * it may skip), then one compare. Every key looked at is one of the list's. Only r10 and r11 change before the game's
+ * code. The menu block's keys are one run: one compare, only while MENU is set */
 .macro bisect step
 .if \step
     cmp     esi, dword ptr [r10 + r11 * 4 + (\step - 1) * 4]
@@ -46,11 +48,15 @@
 text_hook:
     lea     r10, [rip + TEXT_KEYS]
     xor     r11d, r11d
+.if NKEYS > NKEYS_P2
+    cmp     esi, dword ptr [r10 + (NKEYS_P2 - 1) * 4]
+    jbe     1f
+    add     r11d, NKEYS - NKEYS_P2          /* the window of the last NKEYS_P2 keys */
+1:
+.endif
     bisect  (NKEYS_P2 / 2)
     cmp     esi, dword ptr [r10 + r11 * 4]
-    jne     7f
-    cmp     r11d, NKEYS                     /* a pad's 0xFFFFFFFF is no key */
-    jb      2f
+    je      2f
 7:
 .if MROWS
     mov     r10, qword ptr [rip + MENU]     /* the menu block: 0 = not filled yet */

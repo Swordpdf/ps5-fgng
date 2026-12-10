@@ -128,12 +128,19 @@ STEPPER_IMIN, STEPPER_IMAX = 0x34, 0x38
 # text hook answers that list's keys with FGNG's names (and does so wherever the game asks for those keys).
 # The lists are heap data the game loads at run time: not in the dump. Fill this only from the console probe R1..R3
 # (runs/listprobe.py: the registry read, every tab's rows taken away, keys used by one list only), only with lists of
-# 2 to 5 options. {list id: [text key of option 0, option 1, ...]}: the option count is the number of keys. A named row
-# takes the first list (lowest id) of its exact option count no row before it took; USER rows choose first.
-# Filled from the console probe of 2026-12-09 (runs/listprobe.py, registry of 193 lists): lists of 2 to 4 options that
-# no row of the tabs read shows, that the game's code names nowhere (LISTS_TAKEN) and whose keys no other list holds.
-# Not every game tab was read in that probe, and whether a key is a text the game shows elsewhere could not be read:
-# a game row or text that shows one of FGNG's option names means its list must go from here.
+# 2 to 15 options. {list id: [text key of option 0, option 1, ...]}: every key of the list as the probe read it, index
+# 0 up. A row takes the list BORROW_ROWS gives it and uses its first options only (as many as the row has).
+# Filled from the console probe of 2026-12-09 (runs/listprobe.py, registry of 193 lists; work/reports/listprobe.json).
+# A list here: no row of the 25 tab reads shows it; it is not in LISTS_TAKEN (the attribute getters, the member
+# constructor, a list whose keys a game row shows); its indices run 0 up without a gap; no list a game row shows holds
+# one of its keys; and, for the options a row uses, no game row of the 25 tab reads has one of its keys as a word (the
+# row titles at pool row +0x1C among them), and neither the list id nor such a key is in any file of the dump as bytes
+# (code, data, the menu-open data and bss: an imm32 or a stored word). Two hits of that byte search are no use of the
+# list: 0xB3D8D3F0 at 0x6CB0D38 is the displacement of a lea (-0x4C272C10), and key 5 of 0xBA02916A is an option no row
+# uses. One exception, Colour's 0x689E28E5: see LISTS_CTOR_CHECKED. The first 12 (2 to 4 options) are the probe's free
+# lists: no other list holds one of their keys. Whether a key is a text the game shows outside the Settings pages could
+# not be read (the probe's text-map look found none of 205 keys, those of the lists the game's own rows show among
+# them): a game row or text that shows one of FGNG's option names means its list must go from here.
 BORROWED_LISTS = {
     0x047A381F: [0x16D2D2A8, 0x5E35197B, 0xE36AA248, 0x86F0B991],
     0x12CE3FA6: [0x5B9B9E2D, 0xFD9B955D, 0x4522F370],
@@ -146,19 +153,56 @@ BORROWED_LISTS = {
     0x946B57E2: [0x76E68EBC, 0xE0C4E0F3, 0x359E8BD4, 0x4E1FE4DF],
     0x9596CB17: [0xE0F54DD7, 0x86EDEF8F, 0xDCE71386],
     0xA47A3956: [0x55303E62, 0x5C2F607E],
-    0xE4FEA542: [0xD4DEE4A1, 0xE927B267, 0x57EAEEB5, 0xF7ACDE65],
     0xECDA51AD: [0x9FBECD41, 0xC0E774BA],
+    # The same probe, lists of more options (a row uses their first options; see BORROW_ROWS). No default key, no key
+    # in any other list:
+    0x6959B361: [0x4D9E65D0, 0x57242F20, 0x72934C22, 0x852572C6, 0xD3811004, 0xDF5D28DC],
+    # no default key; only its key 8 is in another list (0xCB0F7A05, no game row shows it), and no row uses option 8
+    0x6D126853: [0x3EE7FD18, 0x2C1D9043, 0xE15BD158, 0x3D5DFBCB, 0x1BB37A9B, 0x68292FDC, 0x4A995F1D, 0x7E01B79A,
+                 0x24403D9D, 0xF4C2B832],
+    # no default key; keys 1 to 4 are options 0 to 3 of 0x185812A5 and key 3 option 1 of 0xACA14CDA, free lists no
+    # game row shows (so neither of them may be borrowed beside it)
+    0x8B460A0E: [0xB34D0700, 0x6A27E0DD, 0xFB836C24, 0xE0D1B48B, 0xACCEE0E7],
+    # no default key; its six keys are options 1 to 6 of 0x235A4004 in another order (indices 1 to 7, no game row
+    # shows it)
+    0x3726CCCF: [0xCA4DB2F6, 0xF6B3594B, 0x993E1677, 0x288A1603, 0x0AE812BF, 0x26703812],
+    # With a default key (the game's converter gives it only for an index the list does not hold, 0x52F0985; every
+    # index a row asks for is in it). Keys in no other list. A key that comes again in the same list does so only past
+    # the options its row uses: the last two of 0x90AE5FA7 and 0xF940DF08 are their option 0 again, options 4 and 5 of
+    # 0x03251294 its options 1 and 0, options 6 and 7 of 0xBA02916A its option 5
+    0x03251294: [0x76464362, 0xF4F62EFA, 0xB201E8E5, 0xB5E3D8B2, 0xF4F62EFA, 0x76464362],
+    0x90AE5FA7: [0xE1C78EB3, 0x14691D22, 0x7E7AB41A, 0x7F237831, 0x45E6082B, 0x3DE37D27, 0xE1C78EB3, 0xE1C78EB3],
+    0xB3D8D3F0: [0x21E7915E, 0x579CFCC8, 0x456B5865, 0x772E3BDE, 0x8C65664C, 0x3493A44F],
+    0xBA02916A: [0xF452850B, 0x1F20DAA7, 0x50EEBE42, 0xC3C9A40A, 0x928BC18F, 0x45210A13, 0x45210A13, 0x45210A13],
+    0xF940DF08: [0x3E6CC7FC, 0x2FF6D43D, 0x83263D6D, 0x44EE83C8, 0xDDAEB7BA, 0xC1F20546, 0x3E6CC7FC, 0x3E6CC7FC],
 }
-# The rows that may take a list. The first console build borrows for Generator alone (lists-design.md 4.2 step 8: the
-# Stepper shows FGNG's names, stepping it writes the row's value word, no Stepper on the game's tabs shows a changed
-# text); the other named rows are added here only after that check passed
-BORROW_ROWS = ["generator", "mode", "color", "hud", "ui_masks", "scenes", "hdr", "fps_counter"]
+# The rows that show the game's Stepper, each on its own list: {row: list id of BORROWED_LISTS}. A row of n options
+# uses the list's options 0 to n - 1, its range 0 to n - 1; the list may hold more. The game does the same: the console's
+# pool census (listprobe.json, the rows of the 25 tab reads) holds game Steppers on list 0xFF1C2A78 (6 options) with
+# the range 0..2, 0..3 and 0..4, and on 0xFE143EC0 (3 options) with 0..1 (pool row +0x6C min, +0x70 max: NG's own rows
+# read there as written, Frame Queue 1..4); and the list class has no function that gives its size (lists-design.md
+# 1.5): the Stepper counts the row's range. A row of the menu block takes a list as an image row does: its record holds
+# the list id, its option texts are in the image's key list. The first eight passed the console's screen check of
+# 2026-12-09 ("MOTION 1 / 2", "Cinema 4 / 4"); the other ten wait for it (a row whose check fails leaves this map: it
+# shows its number again, the names in its description). No check of a list runs on the console at play time: the
+# rows go in only into the game version whose code NG read (every write's byte check; another version gets no tab at
+# all), and the lists of that version are the ones the probe read.
+BORROW_ROWS = {
+    "generator": 0x2DB6307E, "mode": 0x047A381F, "color": 0x689E28E5, "hud": 0x12CE3FA6, "ui_masks": 0x483C77F4,
+    "scenes": 0x6C49ECA4, "hdr": 0x84CBF115, "fps_counter": 0x946B57E2,
+    "preset": 0x8B460A0E, "upscaler": 0x6959B361, "graphics": 0x9596CB17, "render": 0x3726CCCF,
+    "shadows": 0xB3D8D3F0, "weather": 0x03251294, "fov": 0xBA02916A, "xml_patches": 0x90AE5FA7,
+    "vi_ultrawide": 0xF940DF08, "vi_dismember": 0x6D126853,
+}
 # Lists the generator refuses to borrow: the game's rows show them. On/off (0x471B54F1) and the slider default
 # (0x0D2A5170), which the game gives rows without a list of their own (0x52CA198..); the two lists of the Graphics page,
 # shown by the second tab "FGNG Graphics" (0xA24F3F28, 0x5921450D); the Steppers of the tab with Aim Response Curve
 # (console pool census of 2026-12-09, work/reports/menu-lists-probe.txt). Then every other list id the game's own row
 # attributes name (the dump's attribute getters, kinds 1..9; runs/listprobe.py STATIC, each id also found in the
-# dump's data). The probe takes away every list of every tab.
+# dump's data). Then the member constructor's lists the getters do not name (LISTS_CTOR, Colour's excepted), and
+# 0x5213FA19, whose eight keys are the titles of a game tab's eight rows (census walk37 and walk38, pool row +0x1C;
+# the game's code adds those rows through 0x52C8FF0 at 0x52BF20B..0x52BF2A8, the same keys as immediates). The probe
+# takes away every list of every tab.
 LISTS_TAKEN = [0x471B54F1, 0x0D2A5170, 0xA24F3F28, 0x5921450D, 0x7355673D, 0x79022C54, 0x387FF592, 0xAC589E61,
                0x2231D56F, 0xA3310B3A, 0x04030996, 0xEA2FC3CD, 0x74E0EBE7, 0xAD763201, 0x1E866758, 0x8459B1FD,
                0xCCFF35EE, 0x22B4796A, 0x7DA3AB3B, 0xDC45AAB6, 0xD614855D, 0x2A7224DB,
@@ -166,7 +210,28 @@ LISTS_TAKEN = [0x471B54F1, 0x0D2A5170, 0xA24F3F28, 0x5921450D, 0x7355673D, 0x790
                0x552216A9, 0x564FFABF, 0x56B259DD, 0x606AE898, 0x67C0FFBB, 0x67DD521E, 0x6BE9B038, 0x722F4266,
                0x87AFA8A7, 0x9151659D, 0x92C7E766, 0x98D9A5D9, 0x994AABE3, 0x9CCA8E4E, 0xA288166D, 0xA3D5AC32,
                0xA8A46EE8, 0xADEA1E1F, 0xC1277862, 0xC5D95202, 0xE03A1339, 0xE65683E1, 0xEC119C02, 0xECADC2AA,
-               0xF1F19ADD, 0xF44FCCF6, 0xF68382E6, 0xFE143EC0, 0xFE894D58]
+               0xF1F19ADD, 0xF44FCCF6, 0xF68382E6, 0xFE143EC0, 0xFE894D58,
+               0xFF1C2A78, 0x717DD03C, 0xE4FEA542, 0xE5F20A40, 0x5213FA19]
+# The game's member constructor (dispatch on the member's enum type from 0x52C06xx, each case ends in a jump to
+# 0x52C2292) builds the 0x90-byte pool row of a member and writes the list id into the row's list word: mov dword
+# [rbx+r14+0x58], imm32. Its 19 sites, a byte scan of code_0.bin 0x52BF000..0x52C2400 for that form:
+# 0x52C099F 0x98D9A5D9, 0x52C0F40 0xFF1C2A78, 0x52C1057 0x717DD03C, 0x52C116E 0xD614855D, 0x52C1285 0x2231D56F,
+# 0x52C139C 0xE4FEA542 (enum type 0xAB74F30, 0x52C06D6), 0x52C14B3 0xAD763201, 0x52C15CA 0x2A7224DB, 0x52C16E1 0x377A0956,
+# 0x52C17F8 0x04030996, 0x52C190F 0x56B259DD, 0x52C1A26 0xCCFF35EE, 0x52C1B3D 0x689E28E5 (enum type 0xAB74E70),
+# 0x52C1C4E 0xA3310B3A, 0x52C1D5F 0xEA2FC3CD, 0x52C1E70 0xE5F20A40, 0x52C1F81 0xEC119C02, 0x52C2092 0xDC45AAB6,
+# 0x52C23E4 0x74E0EBE7. The getters behind LISTS_TAKEN miss five of them: 0xFF1C2A78 and 0x717DD03C (game rows show
+# both in the census), 0xE4FEA542, 0xE5F20A40 and 0x689E28E5. The generator refuses every one of them but those in
+# LISTS_CTOR_CHECKED.
+LISTS_CTOR = [0x98D9A5D9, 0xFF1C2A78, 0x717DD03C, 0xD614855D, 0x2231D56F, 0xE4FEA542, 0xAD763201, 0x2A7224DB,
+              0x377A0956, 0x04030996, 0x56B259DD, 0xCCFF35EE, 0x689E28E5, 0xA3310B3A, 0xEA2FC3CD, 0xE5F20A40,
+              0xEC119C02, 0xDC45AAB6, 0x74E0EBE7]
+# Constructor lists a row may still borrow: Colour's 0x689E28E5 (borrowed since the first console build, its screen
+# check of 2026-12-09 passed: "Cinema 4 / 4", the game's tabs unchanged). The constructor gives it to members of the
+# enum type 0xAB74E70; in the menu-open dump (data_a990000_menu.bin, member descriptors 0xAB70000..0xAB77000) every
+# other enum type of the dispatch has a member and 0xAB74E70 has none (one more reference to the type, 0xA72DB1F, is
+# not read). A game screen that does build such a member would show FGNG's colour names (Off / Subtle / Vivid /
+# Cinema) in place of the game's: a wrong text, no wrong write. The console check looks for that.
+LISTS_CTOR_CHECKED = [0x689E28E5]
 
 # --- the pause menu's image (pause_image; loader/gametab.c, the piece img_hook in gametab_caves.S): the game's own
 # "VI" mark on the pause menu's front page is a texture of a dictionary of the game's texture store, and every request

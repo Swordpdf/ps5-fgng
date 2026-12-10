@@ -178,8 +178,9 @@ not have yet (the Pro sharpener, scaling filter, HUD saver, frame-pacing overlay
 those features. A row that names its choices is a number with the names in its description.
 The build can instead give such a row the game's own Stepper, which shows the names ("MOTION 1 / 3"): it borrows an
 option list of the game's that no screen shows, and NG's text hook answers that list's texts with FGNG's names
-(`games/gta6/gametab.py` `BORROWED_LISTS`; the lists are the game's run-time data, so it stays empty until the console
-probe `listprobe.py` has found free lists, and the first such build gives Generator alone a list (`BORROW_ROWS`); `status.txt` `game_menu_lists=` says which rows have one). An on/off row is the game's
+(`games/gta6/gametab.py` `BORROWED_LISTS`, filled from the console probe `listprobe.py`; `BORROW_ROWS` gives 18 rows
+a list, Preset, Generator, Upscaler and Field of View among them; `status.txt` `game_menu_lists=` says which rows have
+one). Two rows stay numbers: Sharpening (0 to 100) and Queue (1 to 4) are amounts. An on/off row is the game's
 own toggle with its Off and On names. A change in a row takes effect about a second after you step it; no button is needed. Rows marked "Takes effect at the next game start"
 are read when the game starts. The game never saves these rows: the loader keeps them in step with `settings.txt`
 both ways while it runs. `game_menu=0` leaves the game's menu as it is. The debug build's switch `menu_page=1` puts

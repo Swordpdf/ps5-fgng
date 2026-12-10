@@ -254,15 +254,28 @@ in the row's kind attribute (`work/reports/lists-design.md`, route C4). A list t
 borrowed: the row gets kind 2 (Stepper), the list id and its range, and NG's text hook answers the list's text keys
 with FGNG's option names, as it answers NG's own keys. Nothing more is written into the game. The lists are the game's
 run-time data, so `games/gta6/gametab.py` `BORROWED_LISTS` (list id: the text keys of options 0, 1, ...) is filled
-only from the read-only console probe `runs/listprobe.py` (the registry of lists, every tab's rows taken away, keys
-that only one list uses), with lists of 2 to 5 options; empty, every row is as before. A named row takes the first
-free list of exactly its option count, in the page's order, and only a row `BORROW_ROWS` names (one of the first 20:
-a block row never takes a list): Generator alone until its
-screen check on the console (`lists-design.md` 4.2 step 8). The generator refuses every list id the game's own row
-attributes name in its code and those the console's census saw (`LISTS_TAKEN`), and a key that two lists share or
-that is one of NG's own. NG answers a borrowed key wherever the game
-asks for it, so a key the game also uses outside the lists would show FGNG's name there: the probe cannot see such
-uses. `status.txt` `game_menu_lists=` names the rows that have a list.
+only from the read-only console probe `runs/listprobe.py` (the registry of lists, every tab's rows taken away), with
+lists of 2 to 15 options; empty, every row is as before. `BORROW_ROWS` gives a row its list ({row: list id}); the row
+uses the list's first options, so a list may be longer than the row's range, as the game's own Steppers do (rows of
+range 0..2, 0..3 and 0..4 on one list of 6 options in the console's census). 18 rows have one, in the image and in
+the menu block alike: a block row's option texts are in the image's key list with the others. A row whose list is not
+in `BORROWED_LISTS`, is given to another row, is too short, or names one key for two of the row's options stays a
+number with its names in its description, and the generator says why. The generator refuses every list id the game's
+own row attributes name in its code and those the console's census saw (`LISTS_TAKEN`), the lists the game's member
+constructor writes into its rows (`LISTS_CTOR`, `mov dword [rbx+r14+0x58], imm32` at 0x52C099F..0x52C23E4; Colour's
+0x689E28E5 alone is let through, `LISTS_CTOR_CHECKED`: no member of its type is in the menu-open dump and its screen
+check passed), a list whose keys a game row shows as its title (0x5213FA19), a key that two lists share, and a key
+that is one of NG's own (a key may repeat inside one list: the game's lists with default keys do so). A list is chosen
+only when neither its id nor a key a row uses is in the dump as bytes and no row of the console's census holds one of
+them. NG answers a borrowed key wherever the game asks for it, so a key the game also uses outside the lists would show
+FGNG's name there: the probe cannot see every such use, so each list's rows wait for their screen check on the console
+(`lists-design.md` 4.2 step 8). No list is checked at play time: the rows go only into the game version whose code NG
+read (every write's byte check; another version gets no tab), whose lists the probe read, and a row whose screen check
+fails is taken out of `BORROW_ROWS` (a number again). Read from the dump, not seen on the console: if the game's
+registry has no such list, its binding gets no converter and shows the plain number (0x1F69002). A value-mapped row
+(Launch Render Size, Field of View, Generator, Ultrawide) shows option 0 for a value its menu does not offer and leaves
+the setting as it is; where that value does something else the description says so. `status.txt` `game_menu_lists=`
+names the rows on a list, and the block rows that are not on because the block is not.
 
 The tab piece also adds a second tab "FGNG Graphics" with the game's own Graphics page (a page with no tab on PS5);
 FGNG's rows stay in the tab "FGNG Settings". It is always there while NG runs (the owner's decision after its console
@@ -288,9 +301,9 @@ the game's own object; a hidden row's object gives the page id no page has only 
 so the game's settings code sees the row as it ships. Each word is written only where the game's bytes or NG's are read; a write
 that fails puts the game's bytes back and refuses the tab. The DEBUG switch `menu_graphics_all` writes the game's
 bytes back (every row). The
-image's texts, FGNG's own and these, are one key list, lowest key first and padded with 0xFFFFFFFF to a power of
-two; the text piece finds a key by bisection (at most 34 instructions for a key that is not NG's, then the menu
-block's range compare). The generator refuses a title key twice or one that is any other key NG answers.
+image's texts, FGNG's own and these, are one key list, lowest key first, with no padding; the text piece picks a
+window of the largest power of two keys (the first ones or the last ones), finds a key in it by bisection and reads
+only the list's own keys (at most 36 instructions for a key that is not NG's, then the menu block's range compare). The generator refuses a title key twice or one that is any other key NG answers.
 
 ### The intro
 
