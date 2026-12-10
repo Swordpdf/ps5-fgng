@@ -140,6 +140,28 @@ int ng_cfg_patch_entry(const char *name, unsigned name_len, const char *value, u
     return value[0] - '0';
 }
 
+int ng_cfg_gfx_entry(const char *name, unsigned name_len, const char *value, unsigned value_len, uint32_t *word)
+{
+    if (name_len <= 4 || name_len - 4 >= NG_CFG_GFX_NAME || !name_is_prefix(name, "gfx_") || !value_len || value_len > 10)
+        return -1;
+    for (unsigned i = 4; i < name_len; i++) {
+        const char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+            return -1;
+    }
+    uint64_t v = 0;
+    for (unsigned i = 0; i < value_len; i++) {
+        if (value[i] < '0' || value[i] > '9')
+            return -1;
+        v = v * 10 + (uint64_t)(value[i] - '0');
+    }
+    if (v > 0xFFFFFFFFu)
+        return -1;
+    if (word)
+        *word = (uint32_t)v;
+    return 0;
+}
+
 /* every "name = value" line of a settings text, trimmed, a comment cut off: fn(name, value). Returns the lines with
  * text but no '=' */
 static int each_line(const char *text, unsigned len, int (*fn)(void *arg, const char *name, unsigned name_len,
@@ -188,7 +210,8 @@ static int parse_one(void *arg, const char *name, unsigned name_len, const char 
         return 0;
     /* read by the loader (loader/patch.c) */
     return ng_cfg_xml_entry(name, name_len, value, value_len, NULL) < 0 &&
-           ng_cfg_patch_entry(name, name_len, value, value_len, NULL, NULL) < 0;
+           ng_cfg_patch_entry(name, name_len, value, value_len, NULL, NULL) < 0 &&
+           ng_cfg_gfx_entry(name, name_len, value, value_len, NULL) < 0;
 }
 
 int ng_cfg_parse(struct ng_cfg *cfg, const char *text, unsigned len)
@@ -262,6 +285,34 @@ unsigned ng_cfg_patch_choices(const char *text, unsigned len, char (*id)[NG_CFG_
     struct patch_choices c = { id, on, cap, 0 };
     each_line(text, len, patch_choice_one, &c);
     return c.n;
+}
+
+struct gfx_find {
+    const char *name;
+    unsigned len;
+    int found;
+    uint32_t word;
+};
+
+static int gfx_one(void *arg, const char *name, unsigned name_len, const char *value, unsigned value_len)
+{
+    struct gfx_find *f = arg;
+    uint32_t w;
+    if (name_len == f->len + 4 && name_is(f->name, name + 4, name_len - 4) &&
+        ng_cfg_gfx_entry(name, name_len, value, value_len, &w) == 0)
+        f->found = 1, f->word = w; /* the last line wins, as for a switch */
+    return 0;
+}
+
+int ng_cfg_gfx_value(const char *text, unsigned len, const char *name, uint32_t *word)
+{
+    struct gfx_find f = { name, 0, 0, 0 };
+    while (name[f.len])
+        f.len++;
+    each_line(text, len, gfx_one, &f);
+    if (f.found)
+        *word = f.word;
+    return f.found;
 }
 
 int ng_cfg_print(const struct ng_cfg *cfg, char *out, unsigned cap)

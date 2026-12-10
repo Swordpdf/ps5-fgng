@@ -33,11 +33,24 @@ ROW_ORDER_FIRST = 0x3C8          # counting down: rows show in table order (a se
 # the selected row, 0x52CB4B0 for every row of every section of the page) call the game's reset of a member,
 # 0x8C42830 (its only callers 0x52CB543 and 0x52CB6C5), which calls 0x8D4B090 (0x8C4292F). That asks the member's
 # attribute object, get (call [rax + 8] at 0x8D4B0B8), for the attribute named by the word 0xE79938C and returns at
-# once, writing nothing, when the answer is not 0 (0x8D4B0BB, 0x8D4B0C0). NG's rows answer that word (FIELDS, 0x4C):
-# the game resets none of them. NG's get notes the question from that call (return address `back`) in a byte a row,
-# which the loader reads (menu_restore). 0x8D4B090 is also an entry of a table of functions (at 0xA3C05F0; most likely
-# the reset visitor's own, 0xA3C03B0 + 0x240), for members inside a struct a visit walks: NG's rows are in no game struct
+# once, writing nothing, when the answer is not 0 (0x8D4B0BB, 0x8D4B0C0); else, when the record's flags (+0x1E) have
+# no bit 4, the visit 0x19EA20 writes the record's default (+0x24, a double for a bool or u32: 0x84448D0, 0x8444FC0)
+# into the member. The row fill lights Restore Default (pool row +0x3A) the same way: no answer to that word, no flag
+# bit 4 (0x52CA0A9..0x52CA102), and the member not at its default (0x8C426B0, the compare visitor 0xA3C0150); Restore
+# All is lit while any row of the page is (handler +0x1AD9, set at 0x52BEB39 and 0x52CB781). NG's field table leaves
+# that word out (VI-Patch's answers it), so the game resets NG's rows to the default the loader keeps in each row's
+# record (the preset's, or NG's default), lights the buttons for a row away from it, and shows the value at once (its
+# own refresh after the reset, the row class's table +0x78). NG's get notes the question from that call (return
+# address `back`) in a byte a row, which the loader reads: such a row's line of settings.txt goes behind a #.
+# 0x8D4B090 is also an entry of a table of functions (at 0xA3C05F0; most likely the reset visitor's own, 0xA3C03B0 +
+# 0x240), for members inside a struct a visit walks: NG's rows are in no game struct
 RESET_ASK = dict(back=0x8D4B0BB, name=0xE79938C)
+# Rows the game never resets (record flag 0x4, tested at 0x52CA0C8 `f6 40 1e 04` and 0x8D4B0D9: Restore Default grey,
+# Restore All leaves them alone; struct ng_gametab_row keep): the Preset, which Restore All is to make the rows follow
+# again, not change (its default is the preset chosen, so the game would write it back and the loader would forget the
+# line); and the rows a change of mid-game is not what Restore All is for (a web page or a report turned on, a game
+# start without FGNG cancelled)
+RESTORE_KEEPS = ("preset", "auto_launch", "web", "web_qr", "report")
 # The first BASE_ROWS rows live in the game's own memory proven free (DATA, BSS above), as every row did before; the
 # rows after them live in NG's menu block (MENU_* below). The BSS holds 21 rows and no more ("no room for values" at
 # 22); 20 leave room for the code's two words of the block (MENU, MCALLS). 18: the sections Frame Generation to
@@ -122,17 +135,11 @@ POOL_MARK = 0x1FFFF              # pool +0x28: the word the pool's maker writes 
 # 0x2BAF356 takes the new count, one stopped after it keeps 80: the loader reads the count before it uses it.
 POOL_GROW = [(0x2BAF356, bytes.fromhex("0f45d8"), bytes.fromhex("8d1c5b"))]
 POOL_GROW_TIMES = 3
-# A row of the pool as the menu shows it (menu_follow, loader/gametab.c follow_rows): +0x00 its class's table (absolute),
-# +0x50 the member's value word (absolute), +0x68 the value it shows, kept by the row itself (runs/menuprobe.py;
-# work/reports/menu-lists-probe.txt). NG's number rows and Steppers are of the u32 class 0xA0E0C90, its toggles of the bool
-# class 0xA0E0F00. Each class's init (table +0x68: 0x52EAD30, 0x52EC880; the member constructor's tail calls it, `call
-# [rax+0x68]` at 0x52C2295) reads the member into +0x68 (0x1F69B50 at 0x52EAF00, 0x52ECA3E), then u32: +0x78 = +0x68 -
-# +0x6C, the shown value less the minimum (0x52EAF09..0x52EAF16); bool: byte +0x6C = byte +0x68 != byte +0x69, the
-# value against the off value (0x52ECA47..0x52ECA54). Only the refresh (table +0x78: 0x52EAF80, 0x52ECAC0) reads the
-# member again later, and only when the page's list is filled again (0x52E8180 at 0x52E88BE): a member changed from
-# outside shows after a tab switch. A step starts from +0x68 (the commit, table +0x80: 0x52EAA10, reads it at 0x52EAA32)
-POOL_ROW = dict(u32_class=0xA0E0C90, bool_class=0xA0E0F00, member=0x50, shown=0x68, u32_min=0x6C, u32_from_min=0x78,
-                bool_off=0x69, bool_on=0x6C)
+# A row of the pool keeps the value it shows itself (+0x68, read from the member by its class's init, table +0x68:
+# 0x52EAD30, 0x52ECA3E); only the class's refresh (table +0x78: 0x52EAF80, 0x52ECAC0) reads the member again, and the
+# game calls it only when the page's list is filled again (0x52E8180 at 0x52E88BE) and after its own Restore (the row
+# refresh 0x52E7CC0). A value written into a member from outside shows after a tab switch; NG writes none into the open
+# page's rows (console fact 19: such a write was drawn by nothing)
 
 # --- named options: a row shows the game's own Stepper widget, "MOTION 1 / 3", instead of a number (work/reports/
 # lists-design.md, route C4). Off until BORROWED_LISTS holds a list: rows without one stay numbers with the names in

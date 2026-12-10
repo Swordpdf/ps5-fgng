@@ -373,6 +373,31 @@ static void test_presets(void)
     EXPECT(ng_settings_set(path("settings.txt"), "color", 2) == 0 && file_text("settings.txt", out, sizeof out) > 0 &&
            !strcmp(out, "# mine\nauto_launchx=0\nauto_launch=1\npreset=3\nsharpen=7\ncolor=2\n"));
 
+    /* a gfx_ line of FGNG Graphics: set as a word, forgotten alone or as a family; nothing written without a match, nor
+     * into a file of 8 KiB or more */
+    put_file("settings.txt", "# mine\ngfx_pomquality=0\nsharpen=7\n#gfx_taa=1\ngfx_pomqualityx=2\ngfx_pomquality = 3\n");
+    EXPECT(ng_settings_set_word(path("settings.txt"), "gfx_grasslod", 0x3F800000u) == 0 &&
+           file_text("settings.txt", out, sizeof out) > 0 && strstr(out, "\ngfx_grasslod=1065353216\n"));
+    EXPECT(ng_settings_unset(path("settings.txt"), "gfx_pomquality", 0) == 0 && file_text("settings.txt", out, sizeof out) > 0 &&
+           !strcmp(out, "# mine\nsharpen=7\n#gfx_taa=1\ngfx_pomqualityx=2\ngfx_grasslod=1065353216\n"));
+    {
+        struct stat before, after;
+        EXPECT(stat(path("settings.txt"), &before) == 0);
+        EXPECT(ng_settings_unset(path("settings.txt"), "gfx_pomquality", 0) == 0 && stat(path("settings.txt"), &after) == 0 &&
+               before.st_ino == after.st_ino); /* no match: not written again */
+    }
+    EXPECT(ng_settings_unset(path("settings.txt"), "gfx_", 1) == 0 && file_text("settings.txt", out, sizeof out) > 0 &&
+           !strcmp(out, "# mine\nsharpen=7\n#gfx_taa=1\n"));
+    {
+        static char big[8300];
+        memset(big, '#', sizeof big - 1);
+        memcpy(big, "gfx_taa=1\n", 10);
+        put_file("settings.txt", big);
+        struct stat st;
+        EXPECT(ng_settings_unset(path("settings.txt"), "gfx_", 1) == -1 && stat(path("settings.txt"), &st) == 0 &&
+               st.st_size == (off_t)strlen(big));
+    }
+
     /* review finding 1: auto_launch=0 twice in the file. Every such line goes back to 1 (the parser takes the last) */
     struct ng_once once = { 0 };
     put_file("settings.txt", "auto_launch=1\nsharpen=7\n#auto_launch=0\nauto_launch = 0\n");

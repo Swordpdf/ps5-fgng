@@ -131,6 +131,38 @@ struct ng_gametab_row {
     uint32_t list;          /* 0: a number or ON/OFF row; else the game's option list its Stepper borrows (the names
                              * through NG's text hook, games/<name>/gametab.py BORROWED_LISTS) */
     uint8_t space;          /* where `word` is: 0 = an offset from the game's base, 1 = from the menu block's start */
+    uint32_t dflt;          /* where the row's default is, in the same space: a double the game's Restore Default and
+                             * Restore All write into the row (the loader keeps it at the preset's or NG's default) */
+    uint8_t keep;           /* 1 = the game never resets the row (its record's flag 4: Restore Default grey, Restore
+                             * All leaves it alone; games/<name>/gametab.py RESTORE_KEEPS) */
+};
+
+/* A row of FGNG Graphics NG keeps over a restart (setting graphics_keep, loader/gametab.c gfx_*): its line in
+ * settings.txt is gfx_<name>=<the raw word>. The game does not keep these values on the PS5 */
+struct ng_gametab_keep {
+    const char *name, *title;    /* the member's name in lower case; the row's title */
+    uint16_t off;                /* in the settings root */
+    uint8_t bytes;               /* 1 (bool) or 4 */
+    uint8_t type;                /* the member record's type: 0 bool, 6 u32, 7 float, 14 an enum of 4 bytes */
+    uint32_t lo, hi;             /* the raw words the row may hold (a float's bits: both bounds 0 or more) */
+    uint8_t deferred;            /* 1 = the game applies it only inside its device reset */
+    uint8_t reset;               /* 1 = the game's Restore Default and Restore All reset it (from the record's default) */
+    uint32_t record;             /* the member record (an offset from the base): its default at +0x24 */
+    const uint8_t *was;          /* the record's 8 default bytes as the game ships them */
+};
+
+/* The game's settings manager (games/<name>/graphics_titles.py ENGINE): offsets from the base (the holder, the tables)
+ * or from the manager M = q[q[base + holder] + 8]. The device reset's bytes are the game's (struct ng_game live) */
+struct ng_gametab_engine {
+    uint32_t holder, holder_vt, mgr_vt, container_vt, root_vt;
+    uint32_t c1, c2, c3, root, container_bytes, compare_from;
+    uint32_t state, bits, apply, deferred, header, text_from, text_to;
+    const struct ng_gametab_check *proof; /* the game's code the manager's use rests on */
+    unsigned proofs;
+    /* the 4 bytes that decide which values the game starts with: as the game ships them (its own) or as the PS5
+     * preset writes them (graphics_titles.py ENGINE_PRESET) */
+    uint32_t preset_at;
+    const uint8_t *preset_was, *preset_now;
 };
 
 struct ng_gametab {
@@ -166,18 +198,17 @@ struct ng_gametab {
      * whole, with the margin kept free in the row pool */
     uint32_t page_graphics, gwords_at;
     /* RESETS: a byte a row (row[i] at resets_at + i), which the code adds 1 to at each reset visit of the row: Restore
-     * Default (that row) and Restore All (every row) on the Settings screen (gametab_caves.S attr_note). The game itself
-     * resets none of NG's rows */
+     * Default (that row) and Restore All (every row) on the Settings screen (gametab_caves.S attr_note). The game's reset
+     * then writes the row's default (struct ng_gametab_row dflt) into it, but for the rows Restore All leaves alone */
     uint32_t resets_at;
     uint32_t graphics_rows, graphics_rows_full, graphics_margin;
     /* the game's row pool: the u64 that points at it, the row size and the mark word at +0x28 it must hold; how many
      * times larger the NG_GT_CAPACITY patch makes it */
     uint32_t pool_at, pool_row_bytes, pool_mark, pool_grow_times;
-    /* a row of the pool as the menu shows it (menu_follow): the u32 and bool classes' tables (offsets from the game's
-     * base), where the member's word is (absolute) and the value shown; u32: the minimum and the shown value less it;
-     * bool: the off value and the flag "not off" */
-    uint32_t row_u32_class, row_bool_class, row_member, row_shown, row_u32_min, row_u32_from_min, row_bool_off, row_bool_on;
     const struct ng_gametab_image *image; /* NULL = no pause image in this game */
+    const struct ng_gametab_keep *keep;   /* FGNG Graphics' rows NG keeps over a restart; NULL = none */
+    unsigned keeps;
+    const struct ng_gametab_engine *engine;
 };
 
 extern const struct ng_gametab *const ng_gametabs[];

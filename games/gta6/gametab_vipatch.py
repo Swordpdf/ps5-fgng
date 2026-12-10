@@ -78,6 +78,7 @@ BLOCK = {
     "type": 0x44,        # u8: 0 = bool (one byte), 6 = u32
     "flag46": 0x46,      # u16 = 1
     "flag48": 0x48,      # u16 = 0xffff
+    "default": 0x4C,     # f64: the member's default (record + 0x24), what the game's reset writes (NG's, not VI-Patch's)
     "attr_vtable": 0x58,  # u64 -> attribute table of functions
     "rowrec": 0x60,      # u64 -> the row record
 }

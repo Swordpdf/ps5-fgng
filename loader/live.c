@@ -50,6 +50,7 @@
 
 #include "live.h"
 #include "preset.h"
+#include "reset.h"
 
 #define TRIES_FAST 3   /* resets asked for one mode, one after another */
 #define TRIES_SLOW 12  /* then one every SLOW_TICKS, before giving up */
@@ -217,9 +218,8 @@ static int ask_reset(const struct ng_game *g, const struct ng_live_io *io, const
     if (io->hold() != 0)
         return 0;
     struct game_now n;
-    const uint8_t one = 1;
     const int ok = game_now(g, io, &n) == 0 && reset_allowed(g, &n) &&
-                   wr_at(io, io->base + g->live.reset_pending, &one, 1) == 0;
+                   ng_reset_request(io->pid, io->base, &g->live, io->rd, io->wr) == 1;
     io->resume();
     if (!ok)
         return 0;

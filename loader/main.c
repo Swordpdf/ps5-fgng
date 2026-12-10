@@ -731,6 +731,7 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
     struct ng_cfg fresh;
     if (load_settings(&fresh) >= 0)
         *cfg = fresh;
+    ng_gametab_model(ng_extras_model()); /* the rows' defaults: the preset on this console */
     ng_gametab_tick(cfg); /* FGNG's rows in the game's menu, both ways */
     web_tick(cfg);        /* the settings page: the setting web, and its address for the screen (web_qr) */
     if (res->captures != captures) { /* the picture is taken: the setting goes back to 0, in the file too */
@@ -1250,6 +1251,7 @@ static void wait_closed(int launch)
             struct ng_cfg fresh;
             if (load_settings(&fresh) >= 0) /* else the last settings read stay, as in tick() */
                 cfg = fresh;
+            ng_gametab_model(ng_extras_model());
             took = ng_gametab_rows_tick(&cfg); /* a row changed in the menu: in settings.txt now */
         }
         ng_extras_tick(NULL, NULL, NULL); /* after the rows: Write Report turned On now is written now */

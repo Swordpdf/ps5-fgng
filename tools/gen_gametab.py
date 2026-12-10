@@ -40,6 +40,8 @@ SECTION = re.compile(r'^NG_SECTION\(\s*(\w+)\s*,\s*"([^"]*)"\s*\)\s*$')
 SWITCH = re.compile(r'^NG_SWITCH\(\s*(\w+)\s*,\s*(USER|TUNE|DEBUG)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*[01]\s*,')
 MENU = re.compile(r'^NG_MENU\(\s*(\w+)\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*(LIVE|START)\s*\)\s*$')
 START_NOTE = "Takes effect at the next game start."
+# The game's description panel shows about 3 lines of about 45 characters: a longer description is cut
+DESC_MAX = 135
 # The game writes a row's value word as soon as the player steps the row, without X (seen on the console 2026-12-09:
 # a number row and an on/off row; NG took each within about a second). So no row needs an apply hint: empty.
 APPLY_NOTE = ""
@@ -203,12 +205,21 @@ def rows_of(switches, menus, game):
             continue
         given[lid] = r["name"]
         r.update(kind="stepper", list=lid, options=list(zip(lists[lid], named)))
+    for r in rows:  # NG's default as the row shows it (the record's default the game's reset writes)
+        d = by_name[r["name"]]["default"]
+        r["row_default"] = float(r["values"].index(d) if r["values"] and d in r["values"] else 0 if r["values"] else d)
     for r in rows:
         said = r.pop("said")
         if r["kind"] == "stepper":
             said = ""  # the Stepper shows the names
-        r["desc"] = " ".join(x for x in (r.pop("text"), said + "." if said else "", APPLY_NOTE,
-                                         START_NOTE if r["restart"] else "") if x)
+        text, note = r.pop("text"), START_NOTE if r["restart"] else ""
+        own = " ".join(x for x in (text, APPLY_NOTE, note) if x)
+        if len(own) > DESC_MAX:
+            sys.exit(f"NG_MENU {r['name']}: its description is {len(own)} characters with the start note, more than the "
+                     f"{DESC_MAX} the game's panel shows")
+        # the names of the values are counted only where they ship (rows_test: every shipped description fits); on a
+        # row that lost its Stepper (a failed list check) the panel may cut them
+        r["desc"] = " ".join(x for x in (text, said + "." if said else "", APPLY_NOTE, note) if x)
     return rows
 
 
@@ -388,6 +399,78 @@ def graphics_plan(gt, game, vi, ng_page):
     for w in W:  # an 8-byte pointer stays inside one cache line: the game never reads half of NG's write
         if w["now"] is None and w["at"] % 64 > 56:
             sys.exit(f"graphics rows: the pointer at {w['at']:#x} crosses a cache line")
+    return out
+
+
+KEEP_TYPES = {0: 1, 6: 4, 7: 4, 14: 4}  # record type -> bytes of the member: bool, u32, float, an enum of 4 bytes
+
+
+def graphics_keep_of(gt, plan, switch_names):
+    """the rows of FGNG Graphics NG keeps over a restart (graphics_titles.py GRAPHICS_KEEP, ENGINE): one per shown row,
+    dict(name (gfx_<name> in settings.txt), title, off (in the settings root), bytes, type, lo, hi (the raw words the
+    row may hold), deferred, record, was (the record's 8 default bytes), reset (the game resets the row)). Refused: a
+    shown row without a PROVEN member name or GRAPHICS_KEEP entry, a name that clashes in lower case, that is a switch
+    or has other characters than a-z, 0-9 and _, members that overlap, a 4-byte member not 4-aligned, a float bound
+    below 0, a member at or past the "video" structure (root + 0x1D0)"""
+    keep, no_reset = gt.get("GRAPHICS_KEEP", {}), gt.get("GRAPHICS_NO_RESET", {})
+    if not plan["shown"]:
+        return []
+    G = {r[1]: r for r in gt["GRAPHICS_TITLES"]}
+    deferred = set(gt["ENGINE_DEFERRED"])
+    out, names, spans = [], set(), []
+    for s, _, title, (widget, lo, hi, _, _) in plan["shown"]:
+        member, proven = G[s][5], G[s][4]
+        if not member or not proven or s not in keep:
+            sys.exit(f"graphics_keep: slot {s}: a shown row needs a PROVEN member name and a GRAPHICS_KEEP entry")
+        name = member.lower()
+        if not re.fullmatch(r"[a-z0-9_]+", name) or name in names or "gfx_" + name in switch_names or name in switch_names:
+            sys.exit(f"graphics_keep: slot {s}: the name {name!r} has other characters, comes twice or is a switch's")
+        names.add(name)
+        off, record, typ, was = keep[s]
+        if typ not in KEEP_TYPES or len(bytes.fromhex(was)) != 8:
+            sys.exit(f"graphics_keep: slot {s}: record type {typ} unknown, or the default is not 8 bytes")
+        n = KEEP_TYPES[typ]
+        if n == 4 and off % 4 or off + n > 0x1D0 or off < 0x10:
+            sys.exit(f"graphics_keep: slot {s}: root + {off:#x} is not 4-aligned, or outside graphics and advancedGraphics")
+        if (widget == "toggle") != (typ == 0) or (widget == "float") != (typ == 7):
+            sys.exit(f"graphics_keep: slot {s}: the widget {widget} and the record type {typ} do not agree")
+        if typ == 7:
+            if lo < 0 or hi < 0:
+                sys.exit(f"graphics_keep: slot {s}: a float bound below 0 (its bits would not keep the order)")
+            wlo, whi = (struct.unpack("<I", struct.pack("<f", x))[0] for x in (lo, hi))
+        else:
+            wlo, whi = lo, hi
+        spans.append((off, off + n, s))
+        out.append(dict(name=name, title=title, off=off, bytes=n, type=typ, lo=wlo, hi=whi, deferred=int(off in deferred),
+                        record=record, was=bytes.fromhex(was), reset=int(s not in no_reset)))
+    spans.sort()
+    if any(b0 < a1 for (_, a1, _), (b0, _, _) in zip(spans, spans[1:])):
+        sys.exit("graphics_keep: two members overlap")
+    if set(no_reset) - {s for s, _, _, _ in plan["shown"]}:
+        sys.exit("GRAPHICS_NO_RESET: a slot that is not shown")
+    return out
+
+
+def graphics_descs_of(gt, keep, plan):
+    """the shown rows' descriptions (graphics_titles.py GRAPHICS_DESCS): [(slot, description key or 0, the whole text)],
+    the common sentences added (the restore one only on a row the game resets). Refused: a shown row without one or a
+    text for a row not shown, a key above u32, an empty text, or a whole text longer than the panel shows (DESC_MAX).
+    Checked, not emitted yet: NG's text piece answers no such key (docs/GRAPHICS_TITLES.md, "Descriptions")"""
+    descs = gt.get("GRAPHICS_DESCS")
+    if descs is None or not plan["shown"]:
+        return []
+    shown = [s for s, _, _, _ in plan["shown"]]
+    if set(descs) != set(shown):
+        sys.exit("GRAPHICS_DESCS: one description a shown row, and none for another")
+    out = []
+    for (s, k) in zip(shown, keep):
+        key, text = descs[s]
+        if not isinstance(key, int) or not 0 <= key <= 0xFFFFFFFF or not isinstance(text, str) or not text.strip():
+            sys.exit(f"GRAPHICS_DESCS {s}: (u32 key or 0, a text)")
+        whole = " ".join([text, gt["GRAPHICS_DESC_KEPT"]] + ([gt["GRAPHICS_DESC_RESTORE"]] if k["reset"] else []))
+        if len(whole) > DESC_MAX:
+            sys.exit(f"GRAPHICS_DESCS {s}: {len(whole)} characters with the common sentences, more than {DESC_MAX}")
+        out.append((s, key, whole))
     return out
 
 
@@ -722,6 +805,17 @@ def build(table, gamedir):
     if (vi["PAGE_WORD"], R["page"]) not in vi["FIELDS"] or not page:
         sys.exit("internal: the rows' page is not in the field table")
     plan = graphics_plan(gt, game, vi, page)
+    keep = graphics_keep_of(gt, plan, {x["name"] for x in switches})
+    graphics_descs_of(gt, keep, plan)
+    proofs = [(a, bytes.fromhex(b)) for a, b in gt.get("ENGINE_PROOFS", [])]
+    if keep and (not proofs or any(not 0 < a < game["CODE_ORIGIN"] for a, _ in proofs)):
+        sys.exit("ENGINE_PROOFS: the game's code bytes the manager's use rests on")
+    preset = gt.get("ENGINE_PRESET")
+    if keep:
+        if not preset or not 0 < preset[0] < game["CODE_ORIGIN"] or \
+                not len(bytes.fromhex(preset[1])) == len(bytes.fromhex(preset[2])) == 4 or preset[1] == preset[2]:
+            sys.exit("ENGINE_PRESET: (where, the game's 4 bytes, the PS5 preset's 4 bytes) in the game's code")
+        preset = (preset[0], bytes.fromhex(preset[1]), bytes.fromhex(preset[2]))
 
     # --- the writable places: counters, then the context with its stacks; the values; the row blocks ---
     # the menu block's rows go through the same context; like the image's they carry a page, so the game pushes
@@ -739,7 +833,13 @@ def build(table, gamedir):
     resets = bss["resets"]
     ask = game["RESET_ASK"]
     if ask["name"] not in [w for w, _ in vi["FIELDS"]]:
-        sys.exit("RESET_ASK: its word must be one of FIELDS, so that NG's rows answer it and the game resets none of them")
+        sys.exit("RESET_ASK: its word must be one of VI-Patch's FIELDS (which NG's own table leaves out)")
+    # NG's field table: VI-Patch's less the reset's word. A row with no answer to it is one the game resets (from its
+    # record's default, which the loader keeps at the preset's or NG's default) and lights Restore Default for
+    ng_fields = [(w, o) for w, o in vi["FIELDS"] if w != ask["name"]]
+    keeps = game["RESTORE_KEEPS"]
+    if not set(keeps) <= {r["name"] for r in rows}:
+        sys.exit("RESTORE_KEEPS: a row that is not on the tab")
     if [r["order"] for r in rows] != [game["ROW_ORDER_FIRST"] - i for i in range(len(rows))]:
         sys.exit("internal: attr_note finds row i by its order ROW_ORDER_FIRST - i")
     for name, lo, hi in (("values", values, values + 4 * n), ("blocks", blocks, blocks + vi["BLOCK_BYTES"] * n)):
@@ -750,7 +850,7 @@ def build(table, gamedir):
 
     # --- read-only data ---
     blobs, where = pack_strings([t for _, t in table])
-    items = [("fields", 16 * len(vi["FIELDS"]) + 16, 8), ("tabdef", vi["TABDEF_BYTES"], 16),
+    items = [("fields", 16 * len(ng_fields) + 16, 8), ("tabdef", vi["TABDEF_BYTES"], 16),
              ("tabdef2", vi["TABDEF_BYTES"], 16), ("attr_vt", 24, 8),
              ("text_vt", 8 * vi["TEXT_VTABLE_SLOTS"], 8), ("keys", 4 * k, 8), ("objects", 16 * k, 8),
              ("page", 4, 4)] + [(f"strings{j}", len(b), 1) for j, b in enumerate(blobs)]
@@ -851,8 +951,15 @@ def build(table, gamedir):
         X.put(b + 0x30, bytes(16))
         X.u32(b + B["name"], joaat(f"ng_row_{r['name']}"))
         X.put(b + B["type"], bytes([vi["TYPE_BOOL"] if r["kind"] == "toggle" else vi["TYPE_U32"], 0]))
-        X.put(b + B["flag46"], struct.pack("<H", 1))
-        X.put(b + B["flag48"], struct.pack("<H", 0xFFFF) + bytes(B["attr_vtable"] - B["flag48"] - 2))
+        # flags: 1, and 4 (the game neither resets the row nor lights Restore Default for it: 0x52CA0C8, 0x8D4B0D9) on
+        # the rows the game never resets (RESTORE_KEEPS; the loader reads it as struct ng_gametab_row keep)
+        r["keep"] = r["name"] in keeps
+        X.put(b + B["flag46"], struct.pack("<H", 1 | (4 if r["keep"] else 0)))
+        # the record's default (a double, read by the game's reset and its compare): NG's default as the row shows it;
+        # the loader keeps it at the preset's or NG's default while the game runs
+        X.put(b + B["flag48"], struct.pack("<H", 0xFFFF) + bytes(B["default"] - B["flag48"] - 2) +
+              struct.pack("<d", r["row_default"]) + bytes(B["attr_vtable"] - B["default"] - 8))
+        r["dflt"] = b + B["default"]
         X.ptr(b + B["attr_vtable"], at["attr_vt"])
         own(b + B["rowrec"], rec_at)
         rec = bytearray(vi["ROWREC_BYTES"])
@@ -877,10 +984,10 @@ def build(table, gamedir):
         if i < n:  # the block's rows go only into FGNG's own tab: their page stays FGNG's
             pages += [rec_at + R["page"], rec_at + R["page2"]]
     # lookup tables, tab definition, page word, texts
-    for j, (word, off) in enumerate(vi["FIELDS"]):
+    for j, (word, off) in enumerate(ng_fields):
         img.ptr(at["fields"] + 16 * j, word)
         img.put(at["fields"] + 16 * j + 8, struct.pack("<Q", off))
-    img.put(at["fields"] + 16 * len(vi["FIELDS"]), bytes(16))
+    img.put(at["fields"] + 16 * len(ng_fields), bytes(16))
     T = vi["TABDEF"]
     for td, pg, name, title in ((at["tabdef"], page, game["TAB_NAME"], "ng_tab"),
                                 (at["tabdef2"], game["GRAPHICS_PAGE"], game["GRAPHICS_TAB_NAME"], "ng_tab_graphics")):
@@ -1048,7 +1155,7 @@ def build(table, gamedir):
         if any(c["at"] < a + len(b) and a < c["at"] + len(c["now"]) for c in chunks
                if c["kind"] != "CODE" and c["route"] != route):
             sys.exit(f"the {route.lower()} hook's site: inside another piece of NG's")
-    return dict(rows=rows, texts=texts, gtexts=gtexts, table=table, keys_p2=keys_p2, chunks=chunks, game=game, page=page, plan=plan, values=values, calls=calls, tabs=tabs,
+    return dict(keep=keep, proofs=proofs, preset=preset, engine=gt.get("ENGINE"), rows=rows, texts=texts, gtexts=gtexts, table=table, keys_p2=keys_p2, chunks=chunks, game=game, page=page, plan=plan, values=values, calls=calls, tabs=tabs,
                 gwords=gwords, mwords=mwords, resets=resets, image=image, base=n, sections=sections, mtexts=mtexts, menu_chunks=menu_chunks,
                 menu=dict(content=mcontent, rows=m, key0=k0, values=mvalues, blocks=mblocks, recs=mrecs, objects=mobjects,
                           strings=mstrings),
@@ -1127,7 +1234,7 @@ def emit(m, out, gamedir):
     for i, r in enumerate(m["rows"]):
         L.append(f"    {{ \"{r['name']}\", offsetof(struct ng_cfg, {r['name']}), {r['word']:#x}, "
                  f"{1 if r['kind'] == 'toggle' else 4}, {int(r['restart'])}, {r['min']}, {r['max']}, "
-                 f"{'values%d' % i if r['values'] else 'NULL'}, {r['list']:#x}, {r['space']} }}, /* {r['label']} */")
+                 f"{'values%d' % i if r['values'] else 'NULL'}, {r['list']:#x}, {r['space']}, {r['dflt']:#x}, {int(r['keep'])} }}, /* {r['label']} */")
     L.append("};")
     L.append("")
     L.append("/* every place that holds FGNG's page id: FGNG's own, or the Display tab's with menu_page = 1 */")
@@ -1221,6 +1328,33 @@ def emit(m, out, gamedir):
         L.append(f"    .{name} = {v:#x},")
     L.append("};")
     L.append("")
+    if m["keep"]:
+        for i, k in enumerate(m["keep"]):
+            L += c_bytes(f"keep_was{i}", k["was"])
+        L.append("static const struct ng_gametab_keep keep[] = {")
+        for i, k in enumerate(m["keep"]):
+            L.append(f"    {{ {c_str(k['name'])}, {c_str(k['title'])}, {k['off']:#x}, {k['bytes']}, {k['type']}, {k['lo']:#x}, "
+                     f"{k['hi']:#x}, {k['deferred']}, {k['reset']}, {k['record']:#x}, keep_was{i} }},")
+        L.append("};")
+        for i, (a, b) in enumerate(m["proofs"]):
+            L += c_bytes(f"engine_was{i}", b)
+        L.append("static const struct ng_gametab_check engine_proof[] = {")
+        L += [f"    {{ {a:#x}, {len(b)}, engine_was{i} }}," for i, (a, b) in enumerate(m["proofs"])]
+        L.append("};")
+        E = m["engine"]
+        L += c_bytes("engine_preset_was", m["preset"][1]) + c_bytes("engine_preset_now", m["preset"][2])
+        L.append("static const struct ng_gametab_engine engine = {")
+        for name in ("holder", "holder_vt", "mgr_vt", "container_vt", "root_vt", "c1", "c2", "c3", "root",
+                     "container_bytes", "compare_from", "state", "bits", "apply", "deferred", "header", "text_from",
+                     "text_to"):
+            L.append(f"    .{name} = {E[name]:#x},")
+        L.append("    .proof = engine_proof,")
+        L.append("    .proofs = sizeof engine_proof / sizeof engine_proof[0],")
+        L.append(f"    .preset_at = {m['preset'][0]:#x},")
+        L.append("    .preset_was = engine_preset_was,")
+        L.append("    .preset_now = engine_preset_now,")
+        L.append("};")
+        L.append("")
     L.append(f"const struct ng_gametab ng_gametab_{gid} = {{")
     L.append(f"    .title_id = {c_str(game['TITLE_ID'])},")
     L.append(f"    .version = {c_str(game['VERSION'])},")
@@ -1266,17 +1400,12 @@ def emit(m, out, gamedir):
     L.append(f"    .pool_at = {game['POOL_PTR']:#x},")
     L.append(f"    .pool_row_bytes = {game['POOL_ROW_BYTES']:#x},")
     L.append(f"    .pool_mark = {game['POOL_MARK']:#x},")
-    pr = game["POOL_ROW"]
-    spans = sorted([(pr["member"], 8), (pr["shown"], 4), (pr["u32_min"], 4), (pr["u32_from_min"], 4)])
-    bytes1 = {pr["member"] + k for k in range(8)} | {pr["shown"], pr["bool_off"], pr["bool_on"]}
-    if any(a + n > b for (a, n), (b, _) in zip(spans, spans[1:])) or spans[-1][0] + 4 > game["POOL_ROW_BYTES"] or \
-            len(bytes1) != 11 or max(bytes1) >= game["POOL_ROW_BYTES"] or pr["u32_class"] == pr["bool_class"] or \
-            pr["member"] < 8:
-        sys.exit("POOL_ROW: the row's words overlap, run past POOL_ROW_BYTES, or the two classes are one")
-    for name in ("u32_class", "bool_class", "member", "shown", "u32_min", "u32_from_min", "bool_off", "bool_on"):
-        L.append(f"    .row_{name} = {pr[name]:#x},")
     L.append(f"    .pool_grow_times = {game['POOL_GROW_TIMES']},")
     L.append("    .image = &image,")
+    if m["keep"]:
+        L.append("    .keep = keep,")
+        L.append("    .keeps = sizeof keep / sizeof keep[0],")
+        L.append("    .engine = &engine,")
     L.append("};")
     with open(out, "w") as f:
         f.write("\n".join(L) + "\n")

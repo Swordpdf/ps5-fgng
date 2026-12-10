@@ -92,6 +92,90 @@ it reads the game's bytes or NG's (`loader/gametab.c`).
 - The code grew by 95 bytes, to 699 (the three functions of NG's objects). It goes into the game's code padding, at a
   place the loader finds at each start, as before.
 
+## Kept over a restart
+
+The game reads these values at its start and does not save a change made on this page (console fact 1 of
+`work/reports/persist/console-facts.md`). NG keeps them (`loader/gametab.c` gx_step, switch `graphics_keep`, on by
+default; plan in `work/reports/engine/02.md` section 3):
+
+- The settings manager M is read from the holder q[base + 0xE76F510] (stored by 0x41EC17C `48 89 05 8d 33 58 0a`),
+  M = q[holder + 8]; the holder's, the manager's, the two containers' and the roots' class tables must be the ones
+  read from the dump (0xA3D84B8, 0xA3D8378, 0xA3B20E8, 0xA3B2128), and the game's code at the four proof places
+  (`graphics_titles.py` ENGINE_PROOFS: the update's test 0x17519DE `80 bb f0 22 00 00 01`, its copy source
+  0x1751A1A `48 8d b3 a8 0e 00 00`, the menu's request 0x6F772D5 `c6 83 f0 22 00 00 01`, the holder's store) as
+  read. Otherwise the status says refused and nothing is written.
+- The values the game starts with depend on the PS5 preset: the defaults fill 0x3F71D00 reads the console's Pro flag
+  at 0x3F71EDE (`8a 05` rel32 -> 0xE0E7650), and the preset (VI-Patch's, built in as ps5-preset and ps5-preset-taa)
+  moves that read to 0x9C96BD8 (`graphics_titles.py` ENGINE_PRESET: the rel32 at 0x3F71EE0, `6c 57 17 0a` as the game
+  ships it, `f4 4c d2 05` with the preset). The lines carry the one their start had (`gfx__ps5preset=0` or `1`); a
+  start with the other forgets every `gfx_` line before anything is applied. So a change of Graphics (PS5 Pro), or a
+  Preset or Frame Rates change that changes what Auto picks, forgets them at the next start. Other bytes there: the
+  status says refused and nothing is written.
+- This start's values are the live container's (C1 at M+0x808, root +0x410), read once the settings are loaded (M+0x800
+  = 2 and bit 3 of M+0x804) and nothing is being applied, before NG writes anything.
+- A row the player changes on the tab (seen only while the Settings menu is open or after a build of the Graphics
+  page, until the menu was seen closed on two looks and nothing is being applied; on two equal reads; only a value in
+  the row's range) becomes a line `gfx_<member in lower case>=<the value's raw word in decimal>` in `settings.txt`;
+  back at this start's value, the line is forgotten. A change the game makes without the page (a sign-out sets its
+  defaults back) is not taken.
+- At each start the kept values go into the pending container (C2 at M+0xEA8) and the request byte M+0x22F0 is set:
+  the game's own update 0x17519B0 copies C2 into C1 and applies it. Only while the manager is idle on two looks in a
+  row: M+0x22F0 and M+0x22F3 both 0, the Settings menu known closed (a row pool NG cannot read counts as open), and
+  C2 the same as C1 but for the container's header word (+0x1C) and the root's string (+0x210..+0x220) (the copy takes
+  all of C2). A row the game applies only in its device reset (`ENGINE_DEFERRED`, 23 rows: shadows, textures, water,
+  ray tracing ...) gets that reset asked for once the game took the apply, so the reset builds with the new value
+  (the game's own path commits such a row inside the reset); a reset already asked for or running then comes after
+  the apply too, as the game's update does not apply while a reset runs (console fact 17). The request goes through
+  the same helper as the TAA Live Sizes rows (`loader/reset.c`). A row the game does not take from NG's apply is not
+  applied again in that start (status: "not taken by the game"); when the game sets a kept row back later (a
+  sign-out), NG applies again, at most 3 times a start.
+- A player who never changed a row has no line: NG never writes into the manager then.
+- A later run of the loader in a running start (sent again) cannot tell a row at its line's value from an earlier
+  run's apply: for such a row this start's value is not known, its line is never forgotten in that run and its
+  record keeps the game's bytes.
+- `status.txt` `game_graphics_kept=` says how many rows are off this start's value, the applies and their result or
+  why one waits (the request bytes, the Settings menu, a change being read, the pending copy differing at an offset),
+  the device resets asked, what the game set back or did not take, the lines written and forgotten, the lines refused
+  (out of the row's range), a `settings.txt` of 8 KiB or more, and every refusal with its reason.
+
+## Restore Default and Restore All
+
+The game's reset of a member (0x8C42830, through the visitor 0x8D4B090) writes the member record's default
+(record + 0x24: a double for a toggle, a whole number or a float row; the raw u32 for an enum row, read at 0x84464DE
+`8b 40 24`). It skips a member whose attribute object answers the word 0xE79938C, or whose record flags (+0x1E) have
+the bit 0x4 (0x8D4B0D9 `f6 40 1e 04`). The same test lights Square on a row (pool row +0x3A, 0x52CA0C8 `f6 40 1e 04`
+and the question at 0x52CA0DD) and Triangle on the page (the OR of +0x3A, handler 0x1AD9).
+
+- 38 of the 55 shown rows are reset by the game. While the Settings menu is open with the tab on, NG writes this
+  start's value into each of their records' default, only where the record holds the dump's bytes or NG's own, and
+  puts the dump's bytes back when the menu closes (also when the tab or the keeping is off, or NG's core left the
+  game). The record's default is not only Restore's: the game's defaults fill 0x3F71D00, run at a sign-out
+  (0x6F72212 -> 0x3F72570) and in the load callback, reads it through the same readers (its visitor 0xA2B31B0, slots
+  +0x38 / +0x70 / +0x80 = 0x84448D0 / 0x8444FC0 / 0x8445300), so NG's values stay out of it while the menu is closed.
+  So Restore Default gives the value the game started with, and NG forgets the line.
+- 17 shown rows are never reset by the game: the first Graphics section (slots 0, 1, 3, 5, 7 to 18) and Alpha
+  Transmission (slot 20). Their attribute getters (0x8B162B0 ... 0x8B17070) answer 0xE79938C, so their Square stays
+  grey. Giving them a Restore needs an attribute object of NG's that answers 0xE79938C with nothing, a change of NG's
+  code. To go back on one of them, step it to the value it had at the game's start.
+- Square lights only when the row differs from the record's default (console fact 6: slot 45 was grey at its default,
+  slot 43 went back to record default 0), so with NG's defaults it lights exactly when the row differs from this
+  start's value.
+- Why the game's Restore All showed no effect on this page is not known yet: on the console, read the page's section
+  count at A_root + 0xD54 and the byte handler 0x1AD9 sets, with the tab open.
+
+## Descriptions
+
+The rows of this page show no description: the game's PS5 text data has none of their keys, and NG's text piece
+answers only the keys of its own sorted list plus the menu block's run. `graphics_titles.py` `GRAPHICS_DESCS` holds a
+description for each of the 55 shown rows, with the game's own description key where the member has one (50 rows;
+slots 20, 39, 40, 41 and 42 have none), and the generator checks them (each within the panel's 135 characters with the
+common sentences "A change is kept over restarts." and, on the 38 rows the game resets, "Restore Default: the value
+at game start."; and within 3 lines of 45 characters). Where the setting's nature says it (quality levels of shadows,
+volumetrics and reflections), a text adds "Higher: more GPU time." when the panel has room; a row whose effect NG
+does not know from the game says only "The game's own setting, as the game ships it." They are not emitted yet: the image's free data has about 188 bytes left and the code 28 bytes, so
+they need a second key list in the menu block and a second bisection in the text piece, or the keys of the 5 rows
+without one given by NG's attribute objects.
+
 ## What is not proven, and the console checks that would prove it
 
 1. Whether a kept row does anything on PS5. With the tab open, read each kept row's value pointer (pool row +0x50).
@@ -117,7 +201,11 @@ it reads the game's bytes or NG's (`loader/gametab.c`).
    PS5, so they show a blank value name at the PS5's own setting (the console saw "5 / 5" with no name). These stay
    until the list probe fills them (see "Option names").
 7. Values above the PS5's own (Texture Quality 3, Ray Tracing Quality 3, the level 4 rows) may go over the PS5's memory
-   or GPU budget: stutter, or a crash. The game saves these values itself, so a bad choice stays after a restart.
+   or GPU budget: stutter, or a crash. The game does not keep these values over a restart on the PS5; NG keeps a
+   changed row (see "Kept over a restart"), so a bad choice comes back at every start. On Texture Quality and the
+   level 4 rows (the first Graphics section, Square grey) the only ways back are stepping the row back to the value
+   it had at the game's start (NG then forgets the line) or a change of Graphics (PS5 Pro). On the 38 rows the game
+   resets, Restore Default does it too.
 8. The upscaler rows (FSR Quality, FSR Sharpening): the game's own visibility check lets FSR Quality pass on PS5, so
    the PS5 may use it. Only a console step test can say; then slots 4 and 26 may come back.
 9. The page words of the `video` structure and of slots 2, 4 and 6 change the page answer for every reader, not only

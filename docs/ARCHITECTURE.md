@@ -425,6 +425,32 @@ image's texts, FGNG's own and these, are one key list, lowest key first, with no
 window of the largest power of two keys (the first ones or the last ones), finds a key in it by bisection and reads
 only the list's own keys (at most 36 instructions for a key that is not NG's, then the menu block's range compare). The generator refuses a title key twice or one that is any other key NG answers.
 
+The game does not keep a change on this page over a restart; the loader does (`graphics_keep`, `loader/gametab.c`
+gx_step, `docs/GRAPHICS_TITLES.md` "Kept over a restart"). It finds the game's settings manager through its holder
+(every class table and four code places checked), takes this start's values from the live container before it writes
+anything, learns a row the player changed while the Settings menu is open or after a build of the page (a `gfx_` line
+in `settings.txt`, with `gfx__ps5preset` for the start values it belongs to; forgotten when the row is back at this
+start's value, and all of them at a start whose values differ: the PS5 preset's displacement at 0x3F71EE0 in or out),
+and sets the kept rows at each start through the game's own apply (pending container, then the request byte) only
+while the manager is idle on two looks in a row and the Settings menu is known closed. For a row the game applies only
+in a device reset, the reset is asked for through `loader/reset.c` (shared with the TAA Live Sizes rows) once the game
+took the apply; a row the game does not take is not applied again in that start. While the Settings menu is open with
+the tab on it writes this start's value as the member record's default of the 38 rows the game resets, so the game's
+Restore Default gives it; the game's bytes go back when the menu closes (the record default is also what the game's
+defaults fill 0x3F71D00 writes at a sign-out). Restore All on this page is not explained yet. `status.txt`
+`game_graphics_kept=`.
+
+The game's Restore Default and Restore All on FGNG Settings: NG's field table leaves out the attribute word 0xE79938C,
+so the game's reset (0x8D4B090) visits NG's rows and writes the record's default, which the generator sets to NG's
+default and the loader keeps at the preset's (`row_defaults`); the attribute getter notes the visit in RESETS, and the
+loader puts the row's own line of `settings.txt` behind a `#` and takes the value the game wrote at once. The game
+lights Square for a row whose value differs from that default (0x52CA0A9..0x52CA102: the compare 0x8C426B0, the record
+flag test 0x52CA0C8 `f6 40 1e 04`, the reset question 0x52CA0DD) and refreshes the row after its reset (the row class's
+table +0x78, 0x52E7CC0). The Preset, Auto-Launch, Web Settings Page, Phone Settings (QR Code) and Write Report carry
+record flag 0x4 (`games/gta6/gametab.py` RESTORE_KEEPS, struct ng_gametab_row keep): the game neither lights their
+Square nor resets them, and a count on them is never a reset. Read from the game's code, not yet run on a console:
+on FGNG Settings, change Sharpening; Square must light, and pressing it must show the preset's value at once.
+
 ### The intro
 
 At every start of a release build (the owner's decision: no row, no setting; the debug build's switch `intro`, 1 by

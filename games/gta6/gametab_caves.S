@@ -120,9 +120,10 @@ attr_get:
 /* NG's own, not in VI-Patch's caves: get of FGNG's rows, which notes the game's reset visit. Restore Default and Restore
  * All on the Settings screen reach the game's reset of a member (0x8C42830, then 0x8D4B090), which asks the member's
  * attribute object for the word GAME_RESET_NAME and writes nothing when the answer is not 0 (the call returns to
- * GAME_RESET_BACK). attr_get's answer is a field of the row record, never 0: so the game resets none of NG's rows, as
- * before. That question, from that call alone, adds 1 to the row's byte in RESETS (row i: its record's order is
- * ROW_ORDER_FIRST - i); the loader reads them (loader/gametab.c restores). Every question gets attr_get's answer */
+ * GAME_RESET_BACK). NG's field table leaves that word out, so attr_get answers 0 and the game resets the row to its
+ * record's default (but for a row whose record has flag bit 4). That question, from that call alone, adds 1 to the
+ * row's byte in RESETS (row i: its record's order is ROW_ORDER_FIRST - i); the loader reads them (loader/gametab.c
+ * restores). Every question gets attr_get's answer */
     .globl attr_note
 attr_note:
     cmp     esi, dword ptr [rip + GAME_RESET_NAME]

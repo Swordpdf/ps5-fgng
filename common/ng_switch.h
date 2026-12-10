@@ -84,6 +84,15 @@ int ng_cfg_patch_entry(const char *name, unsigned name_len, const char *value, u
  * Returns how many */
 unsigned ng_cfg_patch_choices(const char *text, unsigned len, char (*id)[NG_CFG_PATCH_ID], uint8_t *on, unsigned cap);
 
+/* A row of FGNG Graphics NG keeps over a restart (loader/gametab.c gfx_*): the line gfx_<name>=<word>, <name> 1 to
+ * NG_CFG_GFX_NAME - 1 of a-z, 0-9 and '_', <word> a decimal of 0 to 0xFFFFFFFF (a float row's bits). Not a switch:
+ * ng_cfg_parse does not count it as skipped. Returns 0 (*word set, may be NULL), or -1 when the line is no such row */
+#define NG_CFG_GFX_NAME 48
+int ng_cfg_gfx_entry(const char *name, unsigned name_len, const char *value, unsigned value_len, uint32_t *word);
+
+/* The word of the line gfx_<name> in a settings text, the last such line winning. Returns 1 (*word set) or 0 = none */
+int ng_cfg_gfx_value(const char *text, unsigned len, const char *name, uint32_t *word);
+
 /* Write the settings as text. Returns the length written (without the final 0), or -1 if it does not fit. */
 int ng_cfg_print(const struct ng_cfg *cfg, char *out, unsigned cap);
 

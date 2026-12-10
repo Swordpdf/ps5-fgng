@@ -47,6 +47,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import textwrap
 import tempfile
 
 fails = 0
@@ -88,11 +89,12 @@ def parse_c(path):
     rows = []
     body = s[s.index("ng_gametab_row rows[] = {"):]
     body = body[:body.index("};")]
-    for m in re.finditer(r'\{ "(\w+)", offsetof\(struct ng_cfg, (\w+)\), (0x[0-9a-f]+), (\d), (\d), (-?\d+), (-?\d+), (\w+), (0x[0-9a-f]+), ([01]) \}', body):
-        name, field, word, nb, restart, lo, hi, values, lid, space = m.groups()
+    for m in re.finditer(r'\{ "(\w+)", offsetof\(struct ng_cfg, (\w+)\), (0x[0-9a-f]+), (\d), (\d), (-?\d+), (-?\d+), (\w+), (0x[0-9a-f]+), ([01]), (0x[0-9a-f]+), ([01]) \}', body):
+        name, field, word, nb, restart, lo, hi, values, lid, space, dflt, keep = m.groups()
         expect(field == name, f"row {name}: its member is the switch's own field, not {field}")
         rows.append(dict(name=name, word=int(word, 16), bytes=int(nb), restart=int(restart), min=int(lo), max=int(hi),
-                         values=arrays.get(values), list=int(lid, 16), space=int(space)))
+                         values=arrays.get(values), list=int(lid, 16), space=int(space), dflt=int(dflt, 16),
+                         keep=int(keep)))
     expect(len(rows) == body.count('{ "'), "every row of the table read")
     consts = {k: int(v, 0) for k, v in re.findall(r"^    \.(\w+) = (0x[0-9a-f]+|\d+),", s, re.M)}
     strs = dict(re.findall(r'^    \.(\w+) = "([^"]*)",', s, re.M))
@@ -134,20 +136,27 @@ def read_tab(mem, base, blocks, fields_at, vi, game, gbase=None):
     A = lambda x: base + x
     out = []
     by_off = {}
-    for j in range(len(vi["FIELDS"]) + 1):
+    for j in range(len(vi["FIELDS"])):
         p, off = mem.q(fields_at + 16 * j), mem.q(fields_at + 16 * j + 8)
         if not p:
             break
         by_off[off] = p - gbase
-    expect([(w, o) for o, w in sorted(by_off.items())] == [(w, o) for w, o in vi["FIELDS"]], "field table words and offsets")
+    # NG's table: VI-Patch's less the reset's word (games/<game>/gametab.py RESET_ASK): the game resets NG's rows
+    ng_fields = [(w, o) for w, o in vi["FIELDS"] if w != game["RESET_ASK"]["name"]]
+    expect([(w, o) for o, w in sorted(by_off.items())] == ng_fields and len(ng_fields) == len(vi["FIELDS"]) - 1,
+           "field table words and offsets")
     B, R = vi["BLOCK"], vi["ROWREC"]
     for b in blocks:
         expect(mem.q(b + B["self18"]) == A(b + 0x18), f"block {b:#x} +0x00")
         expect(mem.q(b + B["self28"]) == A(b + 0x28), f"block {b:#x} +0x20")
         expect(mem.q(b + B["attr"]) == A(b + B["attr_vtable"]), f"block {b:#x} +0x28")
         expect(mem.q(b + B["vtable"]) == gbase + vi["GAME"]["member_vtable"], f"block {b:#x} member table")
-        expect(mem.u16(b + B["flag46"]) == 1 and mem.u16(b + B["flag48"]) == 0xFFFF, f"block {b:#x} flags")
-        expect(mem.q(b + 0x08) == 0 and mem.q(b + 0x30) == 0 and mem.q(b + 0x38) == 0, f"block {b:#x} zero words")
+        # flag bit 4 (no reset, Restore Default grey) only on the rows Restore All leaves alone, and the default a
+        # double: a whole number of the row's range
+        expect(mem.u16(b + B["flag46"]) in (1, 5) and mem.u16(b + B["flag48"]) == 0xFFFF, f"block {b:#x} flags")
+        expect(mem.q(b + 0x08) == 0 and mem.q(b + 0x30) == 0 and mem.q(b + 0x38) == 0 and mem.u16(b + 0x4A) == 0 and
+               mem.u32(b + 0x54) == 0, f"block {b:#x} zero words")
+        dflt = struct.unpack("<d", mem.rd(b + B["default"], 8))[0]
         typ = mem.rd(b + B["type"], 1)[0]
         attr_vt = mem.q(b + B["attr_vtable"]) - gbase
         rec = mem.q(b + B["rowrec"]) - base
@@ -155,6 +164,7 @@ def read_tab(mem, base, blocks, fields_at, vi, game, gbase=None):
         # the Stepper's words (games/<game>/gametab.py): the kind attribute's id (the list) and the int range
         S = dict(list=game["STEPPER_LIST"], imin=game["STEPPER_IMIN"], imax=game["STEPPER_IMAX"])
         r = dict(block=b, rec=rec, value=mem.q(b + B["value"]) - base, name=mem.u32(b + B["name"]), type=typ,
+                 no_reset=mem.u16(b + B["flag46"]) == 5, default=dflt,
                  attr_vt=attr_vt, **{f: get(o) for f, o in R.items()}, **{f: get(o) for f, o in S.items()})
         expect(r["page"] == r["page2"] and r["page"] != 0, f"block {b:#x} page copies")
         for o in range(0, vi["ROWREC_BYTES"], 4):  # every other word of the record is zero
@@ -223,6 +233,16 @@ def main():
         expect(len(got_rows) == 1 and got_rows[0]["kind"] == kind and (got_rows[0]["min"], got_rows[0]["max"]) == (0, 1),
                f"values {values!r}: a {kind} row")
         expect(kind == "slider" or got_rows[0]["desc"] == "A row.", f"values {values!r}: no names said")
+    # every description fits the game's panel (about 3 lines of 45 characters), the start note and the names counted
+    expect(all(len(w["desc"]) <= tool["DESC_MAX"] == 135 for w in want_rows), "descriptions within the panel")
+    expect(all(len(textwrap.wrap(w["desc"], 45)) <= 3 for w in want_rows), "descriptions: 3 lines of 45 at the most")
+    for n, cut in ((tool["DESC_MAX"], False), (tool["DESC_MAX"] + 1, True)):
+        long_row = {"t": dict(label="T", text="x" * (n - len(tool["START_NOTE"]) - 1), values="", when="START")}
+        expect(refused(lambda: tool["rows_of"]([plain], long_row, game)) == cut,
+               f"a description of {n} characters with the start note: {'refused' if cut else 'taken'}")
+    # player's words: no switch names, no internal names, no settings.txt
+    for w in want_rows:
+        expect(not re.search(r"settings\.txt|_[a-z]|loader|\bNG's\b|status\.txt", w["desc"]), f"row {w['name']}: player's words")
     expect(strs.get("tab_title") == "FGNG Settings" and "section_title" not in strs, "the name the owner chose")
     nb, k = consts["rows_base"], len(want_table)  # nb: the rows in the game's image; k: the texts there
     n = nb
@@ -384,6 +404,8 @@ def main():
     expect(consts["page_display"] == game["DISPLAY_PAGE"], "the Display page id")
     rec_pages = set()
     sec_index = {sid: i for i, (sid, _) in enumerate(sections)}
+    expect({row["name"] for row in rows if row["keep"]} == set(game["RESTORE_KEEPS"]),
+           "the rows the game never resets (struct ng_gametab_row keep): RESTORE_KEEPS, the Preset among them")
     for r, row, w in zip(got, rows[:nb], want_rows[:nb]):
         expect(r["value"] == row["word"] and row["space"] == 0, f"{row['name']}: block points at its value word")
         expect(r["name"] == joaat(f"ng_row_{row['name']}"), f"{row['name']}: member name")
@@ -399,6 +421,10 @@ def main():
         if w["kind"] == "stepper":
             expect(len(w["options"]) == row["max"] - row["min"] + 1 and
                    all(text_of.get(k) == name for k, name in w["options"]), f"{row['name']}: its options' names")
+        # the game's reset: grey and never on the rows Restore All leaves alone; elsewhere to NG's default as the row
+        # shows it (the loader keeps it at the preset's), at the place the table names
+        expect(r["no_reset"] == (row["name"] in game["RESTORE_KEEPS"]) == bool(row["keep"]) and r["default"] == w["row_default"] and
+               row["dflt"] == r["block"] + vi["BLOCK"]["default"], f"{row['name']}: reset flag and default")
         attr = r["attr_vt"]
         expect(cave[0] <= mem.q(attr) - BASE < cave[1] and cave[0] <= mem.q(attr + 8) - BASE < cave[1] and
                mem.q(attr + 16) == BASE + vi["GAME"]["attr_slot2"], f"{row['name']}: attribute table")
@@ -499,6 +525,7 @@ def main():
     check_borrowed(tool, toolpath, table, gamedir, game, vi)
     check_graphics(tool, table, gamedir, gt, want_texts, want_gtexts, want_rows, game)
     check_prune(tool, table, gamedir, gt, game, vi, chunks, mem, cave)
+    check_keep(tool, gt, game, vi, {x["name"] for x in sw})
     check_image(tool, gen, game, chunks, mem, at, cave, code)
 
     vdir = os.environ.get("VIPATCH_DIR")
@@ -771,6 +798,90 @@ ALLOWED_SHOWN = {
 # Rows that must never show on a PS5: PC only, upscaler choices, no bound of their own
 NEVER_SHOWN = {"adapterIndex", "outputIndex", "tripleBuffered", "vSync", "desiredFPS", "graphicsQualityPreset",
                "asyncComputeEnabled", "fsrQuality", "fsrSharpen", "scalingMode", "waterReflectionResX", "waterReflectionResY"}
+
+
+def check_keep(tool, gt, game, vi, sw_names):
+    """FGNG Graphics over a restart (graphics_titles.py GRAPHICS_KEEP, tools/gen_gametab.py graphics_keep_of): one entry a
+    shown row, its root offset the report's, the deferred rows the game's list, and every refusal"""
+    import copy
+    joaat = tool["joaat"]
+    plan = tool["graphics_plan"](gt, game, vi, joaat(game["PAGE_KEY"]))
+    keep = tool["graphics_keep_of"](gt, plan, sw_names)
+    G = {r[1]: r for r in gt["GRAPHICS_TITLES"]}
+    expect(len(keep) == 55 and [k["name"] for k in keep] == [G[s][5].lower() for s, _, _, _ in plan["shown"]],
+           "graphics_keep: one row a shown row, named by its member")
+    expect(sum(k["deferred"] for k in keep) == 23 and sum(k["reset"] for k in keep) == 38, "graphics_keep: 23 deferred, 38 reset")
+    pom = [k for k in keep if k["name"] == "pomquality"][0]
+    expect((pom["off"], pom["bytes"], pom["type"], pom["lo"], pom["hi"], pom["deferred"], pom["reset"]) ==
+           (0x130, 4, 14, 0, 3, 0, 1), "graphics_keep: POMQuality at root + 0x130, an enum 0..3, applied at once, reset")
+    expect(all(k["off"] < 0x1D0 and (k["bytes"] == 1 or k["off"] % 4 == 0) for k in keep), "graphics_keep: places")
+    expect(all(not (s in gt["GRAPHICS_NO_RESET"]) == bool(k["reset"]) for (s, _, _, _), k in zip(plan["shown"], keep)),
+           "graphics_keep: the rows the game never resets")
+
+    def with_(change):
+        g = copy.deepcopy(gt)
+        change(g)
+        return lambda: tool["graphics_keep_of"](g, plan, sw_names)
+
+    def title(slot, **kw):
+        def f(g):
+            r = list([x for x in g["GRAPHICS_TITLES"] if x[1] == slot][0])
+            i = g["GRAPHICS_TITLES"].index(tuple(r))
+            for k, v in kw.items():
+                r[dict(proven=4, member=5)[k]] = v
+            g["GRAPHICS_TITLES"][i] = tuple(r)
+        return f
+
+    def entry(slot, at, v):
+        def f(g):
+            e = list(g["GRAPHICS_KEEP"][slot])
+            e[at] = v
+            g["GRAPHICS_KEEP"][slot] = tuple(e)
+        return f
+    expect(not refused(with_(lambda g: None)), "graphics_keep: the table as shipped is taken")
+    for what, change in (("no entry", lambda g: g["GRAPHICS_KEEP"].pop(38)),
+                         ("a name not PROVEN", title(38, proven=False)),
+                         ("no member name", title(38, member=None)),
+                         ("a name clash in lower case", title(38, member="ParticleQuality")),
+                         ("a switch's name", title(38, member="Sharpen")),
+                         ("other characters", title(38, member="pom-quality")),
+                         ("an unaligned 4-byte member", entry(38, 0, 0x131)),
+                         ("overlapping members", entry(38, 0, 0x134)),
+                         ("a member of the video structure", entry(38, 0, 0x1D0)),
+                         ("a record type not known", entry(38, 2, 5)),
+                         ("a widget the type does not have", entry(22, 2, 14)),
+                         ("a default not 8 bytes", entry(38, 3, "00")),
+                         ("a negative float bound", lambda g: g["GRAPHICS_SHOWN"].__setitem__(28, ("float", -0.5, 1.4, 0.1, "game"))),
+                         ("a no-reset slot not shown", lambda g: g["GRAPHICS_NO_RESET"].__setitem__(2, 0x8B164D0))):
+        if what == "a negative float bound":
+            g = copy.deepcopy(gt)
+            change(g)
+            p2 = dict(plan, shown=[(s, n, t, (("float", -0.5, 1.4, 0.1, "game") if s == 28 else r)) for s, n, t, r in plan["shown"]])
+            expect(refused(lambda: tool["graphics_keep_of"](g, p2, sw_names)), f"graphics_keep refuses {what}")
+            continue
+        expect(refused(with_(change)), f"graphics_keep refuses {what}")
+    expect(refused(lambda: tool["graphics_keep_of"](gt, plan, sw_names | {"pomquality"})), "graphics_keep refuses a switch's name")
+    # the descriptions (D2, checked, not emitted yet): one a shown row, within the panel with the common sentences
+    descs = tool["graphics_descs_of"](gt, keep, plan)
+    expect(len(descs) == 55 and all(len(t) <= tool["DESC_MAX"] and len(textwrap.wrap(t, 45)) <= 3 for _, _, t in descs) and
+           sum(1 for _, k, _ in descs if not k) == 5 and
+           all(t.endswith(gt["GRAPHICS_DESC_RESTORE"]) == bool(k["reset"]) for (_, _, t), k in zip(descs, keep)),
+           "graphics descriptions: 55, within the panel, the restore sentence on the rows the game resets")
+    for what, change in (("a row without one", lambda g: g["GRAPHICS_DESCS"].pop(38)),
+                         ("one too long", lambda g: g["GRAPHICS_DESCS"].__setitem__(38, (0, "x" * 70))),
+                         ("one for a row not shown", lambda g: g["GRAPHICS_DESCS"].__setitem__(2, (0, "x")))):
+        g = copy.deepcopy(gt)
+        change(g)
+        expect(refused(lambda: tool["graphics_descs_of"](g, keep, plan)), f"graphics descriptions: {what} refused")
+    # the proofs the loader checks before it writes into the manager: the game's instructions as the plan read them
+    expect([a for a, _ in gt["ENGINE_PROOFS"]] == [0x17519DE, 0x1751A1A, 0x6F772D5, 0x41EC17C] and
+           gt["ENGINE_PROOFS"][3][1] == "4889058d33580a" and 0x41EC17C + 7 + 0x0A58338D == gt["ENGINE"]["holder"],
+           "graphics_keep: the engine's proofs, the holder's store")
+    # the place that decides the start values: the defaults fill's read of the Pro flag, the PS5 preset's rel32 there
+    at, was, now = gt["ENGINE_PRESET"]
+    expect(at == 0x3F71EE0 and at - 2 + 6 + struct.unpack("<i", bytes.fromhex(was))[0] == 0xE0E7650 and
+           at - 2 + 6 + struct.unpack("<i", bytes.fromhex(now))[0] == 0x9C96BD8,
+           "graphics_keep: ENGINE_PRESET moves the defaults fill's read of the Pro flag to the preset's byte")
 
 
 def check_prune(tool, table, gamedir, gt, game, vi, chunks, mem, cave):
@@ -1463,10 +1574,11 @@ def run_attr_note(mem, cave, attr_vt, fields_at, rels, game, vi, consts, nrows):
     get_at = mem.q(attr_vt + 8) - BASE - at
     expect(0 <= get_at < end - at and get_at != mem.q(attr_vt) - BASE - at, "attribute table: get is NG's own, not has")
     code = bytearray(mem.rd(at, end - at))
-    nf = len(vi["FIELDS"])
+    fields = [(w, o) for w, o in vi["FIELDS"] if w != game["RESET_ASK"]["name"]]  # NG's table
+    nf = len(fields)
     F_AT = (len(code) + 15) // 16 * 16  # the stand-ins after the code: fields, names, RESETS, the reset's return
     N_AT = F_AT + 16 * (nf + 1)
-    R_AT = N_AT + 4 * nf
+    R_AT = N_AT + 4 * nf + 4
     BACK = R_AT + 64
     THUNK = BACK + 16
     try:
@@ -1476,11 +1588,11 @@ def run_attr_note(mem, cave, attr_vt, fields_at, rels, game, vi, consts, nrows):
         return
     base = ctypes.addressof(ctypes.c_char.from_buffer(buf))
     ask = game["RESET_ASK"]
-    names = {w: 0x5000 + j for j, (w, _) in enumerate(vi["FIELDS"])}
+    names = {w: 0x5000 + j for j, (w, _) in enumerate(vi["FIELDS"])}  # every word's name, the reset's too
     reach = {}
     for r in rels:
         t = at + r + 4 + struct.unpack_from("<i", code, r)[0]
-        to = {fields_at: F_AT, ask["name"]: N_AT + 4 * [w for w, _ in vi["FIELDS"]].index(ask["name"]),
+        to = {fields_at: F_AT, ask["name"]: N_AT + 4 * nf,
               ask["back"]: BACK, consts["resets_at"]: R_AT}.get(t)
         if to is not None:
             reach[t] = reach.get(t, 0) + 1
@@ -1489,9 +1601,10 @@ def run_attr_note(mem, cave, attr_vt, fields_at, rels, game, vi, consts, nrows):
            "attr_note reaches the field table, the reset's name and return address, and RESETS")
     page = bytearray(THUNK + 32)
     page[:len(code)] = code
-    for j, (w, off) in enumerate(vi["FIELDS"]):
+    for j, (w, off) in enumerate(fields):
         struct.pack_into("<QQ", page, F_AT + 16 * j, base + N_AT + 4 * j, off)
         struct.pack_into("<I", page, N_AT + 4 * j, names[w])
+    struct.pack_into("<I", page, N_AT + 4 * nf, names[ask["name"]])  # the reset's word: not in NG's table
     page[BACK] = 0xC3  # ret: the reset's own way on
     th = bytes.fromhex("488d05") + struct.pack("<i", BACK - (THUNK + 7)) + b"\x50"  # lea rax, [rip + BACK]; push rax
     th += b"\xe9" + struct.pack("<i", get_at - (THUNK + len(th) + 5))                 # jmp get
@@ -1502,7 +1615,7 @@ def run_attr_note(mem, cave, attr_vt, fields_at, rels, game, vi, consts, nrows):
     rec = (ctypes.c_uint8 * vi["ROWREC_BYTES"])()
     obj = (ctypes.c_uint64 * 2)(0, ctypes.addressof(rec))
     first, order_at = game["ROW_ORDER_FIRST"], vi["ROWREC"]["order"]
-    field = dict(vi["FIELDS"])
+    field = dict(fields)
 
     def counts():
         return bytes(buf[R_AT:R_AT + nrows + 8])
@@ -1514,14 +1627,15 @@ def run_attr_note(mem, cave, attr_vt, fields_at, rels, game, vi, consts, nrows):
     for i in (0, 3, nrows - 1):
         got = ask_row(reset, first - i, names[ask["name"]])
         want[i] += 1
-        expect(got == ctypes.addressof(rec) + field[ask["name"]] and counts() == bytes(want),
-               f"attr_note: the reset's question on row {i}: get's answer, row {i} counted")
+        expect(got == 0 and counts() == bytes(want),
+               f"attr_note: the reset's question on row {i}: no answer (the game resets the row), row {i} counted")
     for fn, order, name, what in ((get, first - 3, names[ask["name"]], "from another call"),
                                   (reset, first - 3, names[vi["PAGE_WORD"]], "another attribute"),
                                   (reset, first - nrows, names[ask["name"]], "an order past the rows"),
                                   (reset, first + 1, names[ask["name"]], "an order above the first row's")):
         got = ask_row(fn, order, name)
-        expect(got == ctypes.addressof(rec) + field[[w for w, n in names.items() if n == name][0]] and counts() == bytes(want),
+        w = [w for w, n in names.items() if n == name][0]
+        expect(got == (ctypes.addressof(rec) + field[w] if w in field else 0) and counts() == bytes(want),
                f"attr_note: {what}: get's answer, nothing counted")
     expect(ask_row(reset, first - 3, 0x77777) == 0 and counts() == bytes(want), "attr_note: a name not in the table: 0")
     del get, reset
@@ -1745,7 +1859,7 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     # every row's description: none sends a player to settings.txt (Auto-Launch's says Off is for one start: the loader
     # turns it On again, loader/life.c). The logos are always on in a release build: no row turns them off
     expect(not [r["name"] for r in plain if "settings.txt" in r["desc"]] and
-           byp["auto_launch"]["desc"].startswith("Off: only the next game start runs without FGNG, then this is On again."),
+           byp["auto_launch"]["desc"].startswith("Off: the next game start runs without FGNG, once. Then this turns On again."),
            "no row's description names settings.txt")
     expect(not {"intro", "pause_image", "pause_image_style", "pad_hook"} & set(byp), "no row for the logos or the pad hook")
     # a value-mapped row shows option 0 for a value the menu does not offer (loader/gametab.c to_row); where that value

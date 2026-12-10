@@ -231,8 +231,8 @@ GRAPHICS_OWN_PAGE_SLOTS = range(0, 19)
 # at an object of its own (one per row, code ovr_get in gametab_caves.S) that passes every question on to the game's
 # object, except one: the member add's page question (its call returns to GRAPHICS_PAGE_ASK_RET) gets the page id no
 # page has, and the row leaves the page. Every other reader (the settings visitors, the descriptor at 0x2CA3820, the
-# menu's clamps) gets the game's own answers, so a hidden setting is saved, kept and reset as the game ships it. These
-# rows have no page word of their own (the "advancedGraphics" structure).
+# menu's clamps) gets the game's own answers, so a hidden setting keeps the game's own value and reset. These rows have
+# no page word of their own (the "advancedGraphics" structure).
 GRAPHICS_ATTR = {
     19: (0xAB7620B, 0xAB75C68), 25: (0xAB7636B, 0xAB75CA0), 26: (0xAB76397, 0xAB75CA8), 29: (0xAB76426, 0xAB75CC0),
     32: (0xAB76754, 0xAB75D50), 33: (0xAB7678B, 0xAB75D58), 36: (0xAB76872, 0xAB75D80), 37: (0xAB768A9, 0xAB75D88),
@@ -259,3 +259,153 @@ ATTRIBUTE_WORDS = {
     "page": 0xE799360, "section": 0xE79935C, "title": 0xE799380, "desc": 0xE799384, "kind": 0xE799350,
     "umin": 0xE5606E8, "umax": 0xE5606F8, "ustep": 0xE560708, "imin": 0xE5606C8, "imax": 0xE5606D8, "istep": 0xE560718,
 }
+
+# --- FGNG Graphics over a restart (graphics_keep; work/reports/engine/02.md) ---
+# The game does not keep these rows' values over a restart on the PS5; NG keeps a changed row in settings.txt as
+# gfx_<member name in lower case>=<raw word> and sets it again at each start (loader/gametab.c gfx_*).
+# Each shown slot: (offset in the settings root, its member record, the record's type, the record's default: 8 bytes at
+# record + 0x24 as the dump has them). Root offsets: the root records 0xAB77B83 (graphics +0x10), 0xAB77BDF
+# (advancedGraphics +0x90); member records: the name hash with the field offset 8 bytes before it (graphics-titles.md
+# section 2). Type at record + 0x1C: 0 bool (one byte), 6 u32, 7 float, 14 an enum of 4 bytes (subtype 1 at +0x1D).
+# The record's default is what the game's own reset of the row writes (0x8C42830 -> 0x19EA20, jump table 0x9D49860):
+# type 0 / 6 / 7 read a double at +0x24 (0x84448D0 `c5 fb 10 40 24`, 0x8444FC0 `c4 e1 fb 2c 40 24`), type 14 subtype 1
+# the raw u32 at +0x24 (0x84464DE `8b 40 24`, through visitor slot +0x120 0x84464C0). The same value decides whether
+# Restore Default is lit (0x8C426B0, the compare visitor 0xA3C0150).
+GRAPHICS_KEEP = {
+    0: (0x40, 0xAB757EF, 14, "0100000000000000"), 1: (0x44, 0xAB75826, 6, "0000000000000000"),
+    3: (0x4C, 0xAB7587E, 14, "0000000000000000"), 5: (0x54, 0xAB758E1, 14, "0000000000000000"),
+    7: (0x5C, 0xAB75944, 14, "0000000000000000"), 8: (0x60, 0xAB7597B, 14, "0000000000000000"),
+    9: (0x64, 0xAB759B2, 14, "0000000000000000"), 10: (0x68, 0xAB759E9, 14, "0000000000000000"),
+    11: (0x6C, 0xAB75A20, 14, "0000000000000000"), 12: (0x70, 0xAB75A57, 14, "0000000000000000"),
+    13: (0x74, 0xAB75A8E, 14, "0100000000000000"), 14: (0x78, 0xAB75AC5, 14, "0100000000000000"),
+    15: (0x7C, 0xAB75AFC, 14, "0000000000000000"), 16: (0x80, 0xAB75B33, 14, "0000000000000000"),
+    17: (0x84, 0xAB75B6A, 14, "0000000000000000"), 18: (0x88, 0xAB75BA1, 14, "0000000000000000"),
+    20: (0xA0, 0xAB76237, 14, "0200000000000000"), 21: (0xA4, 0xAB7626E, 14, "0000000000000000"),
+    22: (0xA8, 0xAB762A5, 0, "000000000000f03f"), 23: (0xAC, 0xAB762D1, 14, "0200000000000000"),
+    24: (0xB4, 0xAB76334, 14, "0200000000000000"), 27: (0xC0, 0xAB763C3, 14, "0100000000000000"),
+    28: (0xC4, 0xAB763FA, 7, "000000000000f03f"), 30: (0xCC, 0xAB7645D, 14, "0000000000000000"),
+    31: (0xD0, 0xAB76494, 7, "000000000000f03f"), 34: (0x118, 0xAB767B7, 0, "000000000000f03f"),
+    35: (0x124, 0xAB7683B, 14, "0000000000000000"), 38: (0x130, 0xAB768E0, 14, "0100000000000000"),
+    39: (0x134, 0xAB76917, 14, "0000000000000000"), 40: (0x138, 0xAB7694E, 14, "0000000000000000"),
+    41: (0x13C, 0xAB76985, 0, "0000000000000000"), 42: (0x13D, 0xAB769B1, 0, "000000000000f03f"),
+    44: (0x144, 0xAB76A14, 14, "0100000000000000"), 45: (0x148, 0xAB76A4B, 14, "0000000000000000"),
+    47: (0x150, 0xAB76AAE, 14, "0100000000000000"), 48: (0x154, 0xAB76AE5, 0, "0000000000000000"),
+    49: (0x155, 0xAB76B11, 0, "0000000000000000"), 50: (0x158, 0xAB76B3D, 14, "0000000000000000"),
+    52: (0x160, 0xAB76BA0, 7, "000000000000f03f"), 53: (0x168, 0xAB76BF8, 14, "0000000000000000"),
+    54: (0x16C, 0xAB76C2F, 14, "0100000000000000"), 55: (0x174, 0xAB76C92, 14, "0000000000000000"),
+    56: (0x178, 0xAB76CC9, 0, "0000000000000000"), 58: (0x180, 0xAB76D2C, 7, "0000000000000000"),
+    59: (0x18C, 0xAB76DBB, 14, "0100000000000000"), 60: (0x190, 0xAB76DF2, 14, "0100000000000000"),
+    62: (0x198, 0xAB76E55, 14, "0000000000000000"), 65: (0x1A4, 0xAB76EE4, 0, "000000000000f03f"),
+    66: (0x1A8, 0xAB76F10, 14, "0100000000000000"), 67: (0x1AC, 0xAB76F47, 14, "0100000000000000"),
+    68: (0x1B0, 0xAB76F7E, 14, "0200000000000000"), 69: (0x1B4, 0xAB76FB5, 14, "0200000000000000"),
+    70: (0x1B8, 0xAB76FEC, 14, "0200000000000000"), 71: (0x1C0, 0xAB7705A, 7, "0000000000000000"),
+    72: (0x1C4, 0xAB77086, 0, "0000000000000000"),
+}
+# The rows the game never resets and whose Restore Default stays grey: their member's attribute getter answers the
+# word 0xE79938C (the row fill asks it at 0x52CA0DD and lights Restore Default only on no answer; the reset 0x8D4B090
+# asks it, return 0x8D4B0BB, and writes nothing on an answer). {slot: the getter, its compare of 0xE79938C}. The other
+# shown rows' getters (0x8B17100 and on, the "advancedGraphics" structure) have no such compare.
+GRAPHICS_NO_RESET = {
+    0: 0x8B162B0, 1: 0x8B163B0, 3: 0x8B165D0, 5: 0x8B16790, 7: 0x8B16940, 8: 0x8B169D0, 9: 0x8B16A60,
+    10: 0x8B16AF0, 11: 0x8B16B80, 12: 0x8B16C10, 13: 0x8B16CA0, 14: 0x8B16D30, 15: 0x8B16DC0, 16: 0x8B16E50,
+    17: 0x8B16EE0, 18: 0x8B16F70, 20: 0x8B17070,
+}
+# Root offsets the game applies only inside its device reset (SetSettings 0x6F771C0 -> 0x6F71E00 compares exactly
+# these; a change of one goes to the third container and the reset request 0xE3BDD40)
+ENGINE_DEFERRED = (
+    0x1C, 0x40, 0x44, 0x4C, 0x50, 0x54, 0x5C, 0x64, 0x68, 0x70, 0x74, 0x78, 0xB0, 0xB4, 0x118, 0x124, 0x140, 0x144,
+    0x158, 0x168, 0x16C, 0x18C, 0x190, 0x194, 0x198, 0x1A8, 0x1AC, 0x1B0, 0x1EC, 0x1F0, 0x1F4, 0x1F8, 0x1FC, 0x200,
+    0x208,
+)
+# The settings manager M (0x22F8 bytes, constructor 0x3E51A50): the holder W = q[base + holder] (stored at 0x41EC17C),
+# M = q[W + 8]. Four containers of 0x6A0 bytes, each with its root at +0x410: C1 the applied one (E1), C2 the pending
+# one (E2: the update 0x17519B0 applies it when the request byte is 1 and the deferred byte 0), C3 the deferred one.
+# state: d[M + 0x800] == 2 and b[M + 0x804] & 8 = loaded (slot 18, 0x6F79060). Console facts 14 to 17 and 21
+# (work/reports/persist/console-facts.md) read all of it on the console.
+ENGINE = dict(
+    holder=0xE76F510, holder_vt=0xA3D84B8, mgr_vt=0xA3D8378, container_vt=0xA3B20E8, root_vt=0xA3B2128,
+    c1=0x808, c2=0xEA8, c3=0x1548, root=0x410, container_bytes=0x6A0, compare_from=0x10,
+    state=0x800, bits=0x804, apply=0x22F0, deferred=0x22F3,
+    header=0x1C,             # a container word C1 and C2 may differ in after the menu's own apply (console fact 15)
+    text_from=0x210, text_to=0x220,  # the root's string (assigned through 0x3B67E0, not copied)
+)
+# (the device reset's bytes 0xE3BDD40 / 0xE3BDD41 / 0xE38418C are games/gta6/game.c's live places: one owner)
+# The game's bytes these rest on, checked before NG writes anything into the manager
+ENGINE_PROOFS = [
+    (0x17519DE, "80bbf022000001"),   # cmp byte [rbx + 0x22F0], 1: the update reads the request byte
+    (0x1751A1A, "488db3a80e0000"),   # lea rsi, [rbx + 0xEA8]: and applies C2
+    (0x6F772D5, "c683f022000001"),   # mov byte [rbx + 0x22F0], 1: SetSettings' immediate path
+    (0x41EC17C, "4889058d33580a"),   # mov [rip -> 0xE76F510], rax: the holder
+]
+# Which values the game starts with: its defaults fill 0x3F71D00 reads the console's Pro flag at 0x3F71EDE
+# (`8a 05 <rel32>`: mov al, [rip -> 0xE0E7650]), and the PS5 preset (VI-Patch's, built in as ps5-preset and
+# ps5-preset-taa, games/gta6/patches_gen.c) moves that read to the byte 0x9C96BD8. (where, the game's rel32, the
+# preset's). The lines kept belong to the one the start had (gfx__ps5preset): a start with the other forgets them
+ENGINE_PRESET = (0x3F71EE0, "6c57170a", "f44cd205")
+
+# --- descriptions for the shown rows (D2; not emitted yet: see docs/GRAPHICS_TITLES.md "Descriptions") ---
+# {slot: (the row's description key, 0 = the member has none, its text)}. Keys: the attribute word 0xE799384 of each
+# member (row + 0x20, 0x52C9FAF..0x52C9FC2; work/reports/graphics-titles.md). The panel shows about 3 lines of 45
+# characters: each text, then GRAPHICS_DESC_KEPT, then GRAPHICS_DESC_RESTORE on the rows the game resets.
+# Plain sentences of what each row changes, and on the quality levels of shadows, ray tracing, volumetrics and
+# reflections that a higher one costs more GPU time, where the panel has room (by their nature; not measured on the
+# PS5). A row whose effect NG does not know from the game says only that it is the game's own.
+GRAPHICS_DESCS = {
+    0: (0x0651dd7e, 'Quality of indirect light in shaded areas.'),
+    1: (0xbc823ad0, 'Sharpness of textures seen at a slant.'),
+    3: (0x713dc7eb, 'Detail of shadows cast by the sun. Higher: more GPU time.'),
+    5: (0x1c34418e, 'Quality of light bouncing between surfaces.'),
+    7: (0x5c7bb3e9, 'Detail of hair.'),
+    8: (0x4c716b1d, "Quality of the scene's lighting."),
+    9: (0x2fe9195e, 'Detail of shadows from lamps and other local lights. Higher: more GPU time.'),
+    10: (0x104ac344, 'Detail of reflections in mirrors.'),
+    11: (0x965f44b5, 'Detail of smoke, sparks and other particles.'),
+    12: (0xe8f5471e, 'Detail of reflections on surfaces.'),
+    13: (0x4e4c6a04, 'How light passes into skin and similar materials.'),
+    14: (0x9016bdb5, 'Temporal anti-aliasing: smooths jagged edges over frames.'),
+    15: (0x9e79b35c, 'Extra surface detail on close objects.'),
+    16: (0xf3ad0f6f, 'Detail of textures.'),
+    17: (0x3591e44e, 'Quality of fog, mist and light shafts. Higher: more GPU time.'),
+    18: (0x0026e7f8, 'Detail of water.'),
+    20: (0x00000000, "Light passing through thin things such as leaves."),
+    21: (0xcb87dff1, 'Detail of the scene used for ray-traced effects.'),
+    22: (0xa16c8c72, 'Damage models on vehicles and objects.'),
+    23: (0xdbb50da8, 'Detail of decals such as marks, dirt and blood.'),
+    24: (0x0406ae28, "The game's own setting, as the game ships it."),
+    27: (0xbed60833, 'Detail of animal fur.'),
+    28: (0xee794b6c, 'How far grass is drawn in full detail.'),
+    30: (0x4cad0abe, 'How realistically hair moves.'),
+    31: (0x3a79f82a, 'How far objects keep their full detail.'),
+    34: (0xbe0d49f4, "The game's own motion blur."),
+    35: (0x17ff61df, 'Quality of lighting on smoke and other particles.'),
+    38: (0x58c6a7b7, 'Depth on flat surfaces such as stone and brick.'),
+    39: (0x00000000, 'Quality of ray-traced shadows from the sun.'),
+    40: (0x00000000, 'Quality of ray-traced shadows from local lights.'),
+    41: (0x00000000, 'Ray-traced shadows from distant lights.'),
+    42: (0x00000000, 'Ray-traced shadows of moving objects.'),
+    44: (0xd1968c6c, 'Quality of light scattering in fog and haze.'),
+    45: (0xaa793d00, 'Shadows of see-through things such as leaves and fences.'),
+    47: (0xaf06fc15, 'Shadows cast by grass.'),
+    48: (0x29c39892, 'Longer shadows when the sun is low.'),
+    49: (0x41f72f8c, 'Shadows cast by smoke and other particles.'),
+    50: (0xb5203db4, 'How soft shadow edges are.'),
+    52: (0xd8227d6b, 'Sharpening after temporal anti-aliasing.'),
+    53: (0x6abac474, 'Detail of the ground.'),
+    54: (0xdb358169, 'Detail of shadows on the ground.'),
+    55: (0xffeb863e, 'Detail of trees.'),
+    56: (0x24682e0b, 'Extra geometry detail on trees.'),
+    58: (0x4cc0bc67, 'How far vehicles keep their full detail.'),
+    59: (0x06127053, 'Quality of light in fog and mist.'),
+    60: (0xd68324f2, 'Precision of fog and light-shaft rendering.'),
+    62: (0x70a9f115, 'Quality of lighting on water.'),
+    65: (0xd51762c0, 'Reflections of what is on screen in water.'),
+    66: (0x4d14a412, 'Detail of reflections in water. Higher: more GPU time.'),
+    67: (0xcf769761, 'How water bends what is seen through it.'),
+    68: (0xa7f09a54, 'How realistically water moves.'),
+    69: (0x0e57fd01, 'Detail of waves on the water surface.'),
+    70: (0x8956da84, 'Extra detail on the water surface.'),
+    71: (0x7444526c, 'Quality of large-scale shadows across the world.'),
+    72: (0x8d01bf56, "The game's own setting, as the game ships it."),
+}
+GRAPHICS_DESC_KEPT = "A change is kept over restarts."
+GRAPHICS_DESC_RESTORE = "Restore Default: the value at game start."

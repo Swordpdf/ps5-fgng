@@ -25,7 +25,7 @@ SWITCH_SRC := switches/switches.def common/ng_switch.h common/ng_switch.c
 COMMON_C   := common/ng_switch.c
 PATCH_C    := loader/patch.c loader/xml.c games/patch_sets.c games/gta6/patches.c games/gta6/patches_gen.c \
               games/gta6/patches_vipatch.c
-GAMETAB_C  := loader/gametab.c games/gametabs.c games/gta6/gametab_gen.c
+GAMETAB_C  := loader/gametab.c loader/reset.c games/gametabs.c games/gta6/gametab_gen.c
 # NG's texels for the pause menu's image (pause_image = 2), made at build time: the one-line mark FGNG at the VI's top in
 # its two looks (pink outline, sunset), each laid out for path D's quad grown 2 times (the release's 200 %) and at the
 # VI's own size (a quad the scale was refused for), the pink ones in every build and the sunset ones (pause_image_style
@@ -259,7 +259,7 @@ define GAMETAB_TEST
 $(BUILD)/$(1)/host/gametab_test.ok: tests/host/gametab_test.c $(GAMETAB_C) $(PATCH_C) loader/place.c games/gta6/game.c $(SWITCH_SRC) \
                                     $(wildcard loader/*.h common/*.h) $(PAUSE_IMAGE_C)
 	@mkdir -p $$(@D)
-	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/gametab_test.c $(GAMETAB_C) $(PATCH_C) loader/place.c \
+	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/gametab_test.c $(GAMETAB_C) loader/preset.c $(PATCH_C) loader/place.c \
 	    games/gta6/game.c $(COMMON_C) $(PAUSE_IMAGE_C)
 	$$(@:.ok=) $$(@D)/gametab_test.d
 	@touch $$@
@@ -425,7 +425,7 @@ $(BUILD)/$(1)/host/apply_test.ok: tests/host/apply_test.c $(BUILD)/$(1)/core/app
 $(BUILD)/$(1)/host/live_test.ok: tests/host/live_test.c loader/live.c loader/live.h loader/preset.c $(BUILD)/$(1)/core/sizestub.bin \
                                  $(BUILD)/$(1)/core/applystub.bin games/gta6/game.c $(wildcard common/*.h) $(SWITCH_SRC)
 	@mkdir -p $$(@D)/live
-	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/live_test.c loader/live.c loader/preset.c games/gta6/game.c \
+	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/live_test.c loader/live.c loader/reset.c loader/preset.c games/gta6/game.c \
 	    $(COMMON_C)
 	$$(@:.ok=) $(BUILD)/$(1)/core/sizestub.bin $(BUILD)/$(1)/core/applystub.bin $$(@D)/live
 	@touch $$@

@@ -88,6 +88,11 @@ enum ng_gametab_poll_result {
 
 enum ng_gametab_poll_result ng_gametab_poll(void);
 
+/* The console's model (common/ng_patch.h NG_MODEL_*) for the rows' defaults: the game's Restore Default and Restore
+ * All put a row of FGNG Settings back to the preset's value on this model, or NG's default (loader/preset.c
+ * ng_preset_defaults). 0 = not known (as a base PS5) */
+void ng_gametab_model(int model);
+
 /* returns 1 when a row changed in the menu changed cfg */
 int ng_gametab_tick(struct ng_cfg *cfg);
 int ng_gametab_rows_tick(struct ng_cfg *cfg);

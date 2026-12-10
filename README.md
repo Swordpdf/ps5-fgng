@@ -106,8 +106,25 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   edit), so the new preset decides them; `status.txt` (`preset=`) says what the preset set and what the file sets
   itself. A row changed in the menu keeps its own line, also when it is stepped back to the preset's value. To hand
   the rows back to the preset, step the Preset row to another preset, wait a moment there (that preset applies
-  meanwhile), and step it back. The game's Restore Default (Square) and Restore All (Triangle) change nothing on FGNG's
-  tab yet; `status.txt` `game_menu_restore=` counts the presses.
+  meanwhile), and step it back, or press the game's Restore Default (Square) on a row or Restore All (Triangle) on
+  the tab: the row goes back to the preset's value (NG's default where the preset sets none) and shows it at once,
+  and its own line in `settings.txt` goes behind a `#` (read from the game's code; not yet run on a console). The
+  game never resets the Preset, Auto-Launch, Web Settings Page, Phone Settings (QR Code) and Write Report (their
+  Square stays grey, and Restore All leaves them as they are). `status.txt` `game_menu_restore=` counts the presses
+  and the rows set back.
+- **FGNG Graphics kept over a restart** (`graphics_keep`, on by default): the game does not keep a change made on
+  this tab after it starts again, so the loader does. A row changed there is a `gfx_<member>=<value>` line in
+  `settings.txt`; at each game start, once the game's settings are loaded and nothing else is pending, the loader
+  sets those values through the game's own apply (for a row the game applies only with a device reset, that reset is
+  asked for once the game took the value). A row the game does not take is not set again in that start. Restore
+  Default (Square) gives the value the game started with and forgets the line, on the 38 rows the game resets.
+  Restore All (Triangle) did nothing on this page in the console run of 2026-12-10, for a reason not found yet
+  (`docs/GRAPHICS_TITLES.md`). The 17 others (the first Graphics section and Alpha Transmission, the game's "no
+  reset" rows) keep their grey Square: to go back there, step the row back to the value it had when the game started
+  (the line is forgotten then too). The lines belong to the values the game started with: a start where the game
+  starts with other values (Graphics (PS5 Pro) changed, also through the Preset or through Frame Rates with Auto)
+  forgets every `gfx_` line. `status.txt` `game_graphics_kept=` says what was set, what the game set back or did not
+  take, why an apply waits, and every refusal.
 - **Hitch recorder**: each frame of the game that takes 1.5 times the frame time the stage aims at is a line of
   `hitches.txt` with what NG was doing then (generator, frames on the GPU, a held queue, a scene change, memory
   taken anew). `status.txt` (`hitches=`) sums them up: count, worst, 1 % low of the last minute, lowest FPS over one
@@ -145,7 +162,7 @@ of these passes its PC tests (`make all`); none of them has been seen working on
 - **Settings page for a phone or a PC** (`web`, on by default; `loader/web.c`): the loader serves every setting of
   this build as one web page at `http://<the console's address>:8111/` (`web_port`), for a browser on the same
   network. A change there is a line of `settings.txt`, as a row of the game's menu makes it, and shows in the menu's
-  row. **Phone Settings (QR Code)** in the FGNG tab (`web_qr`) shows a small card in the bottom right corner in the
+  row the next time the tab is built (switch to another tab and back, or open the Settings menu again). **Phone Settings (QR Code)** in the FGNG tab (`web_qr`) shows a small card in the bottom right corner in the
   game's menus (its Settings menu, the pause menu, the map; never over the game): "Settings on your phone", the page's
   address as a QR code, and the address and the page's key under it. On by default; the row stays as set, in the game
   too (Off: no card). In HDR too. Reading the settings needs no key; changing them,
@@ -269,6 +286,14 @@ Compute), Quality Preset Level, the seven rows with no title, the upscaler's row
 A hidden setting keeps the value the game gives it; only the page leaves it out. Anisotropic Filtering, Volumetrics
 Quality and Water Quality get a range of 0 to 4 from NG. `docs/GRAPHICS_TITLES.md` lists every row, shown or hidden,
 why, and its range. The debug build's switch `menu_graphics_all=1` brings every row back for console probes.
+The game does not keep these values over a restart; the loader does (`graphics_keep`, see the list above): it writes
+nothing into the game's settings for a player who never changed a row there, and it sets a kept row only while the
+game's settings manager is idle on two reads in a row (nothing being applied, nothing pending, the Settings menu
+closed, its edit copy the same as its live copy). Restore Default on the 38 rows the game resets gives the value the
+game started with: while the Settings menu is open with the tab on, the loader writes that value into the row's
+record as its default, and the game's own bytes go back when the menu closes. Restore All on this page did nothing in
+the console run of 2026-12-10, for a reason not found yet. The rows of the tab have no description yet (the game's keys for them need a second lookup in NG's text
+piece; `docs/GRAPHICS_TITLES.md`, "Descriptions").
 
 The loader adds the rows at the game's start, all or none. It adds nothing, and `status.txt` (`game_menu=`) says why,
 when a place is not as the game ships it: VI-Patch's "Unlock hidden settings" is in (it and NG cannot run together),

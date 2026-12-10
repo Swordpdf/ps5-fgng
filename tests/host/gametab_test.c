@@ -22,8 +22,11 @@
 #include "../../common/ng_switch.h"
 #include "../../loader/gametab.h"
 #include "../../loader/patch.h"
+#include "../../loader/preset.h"
+#include "../../common/ng_patch.h"
 #include "../../loader/place.h"
 #include "../../loader/preset.h"
+#include "../../games/gta6/patches_gen.h"
 
 static int fails;
 #define EXPECT(cond) \
@@ -36,6 +39,7 @@ static int fails;
 
 extern const struct ng_game ng_game_gta6;
 extern const struct ng_gametab ng_gametab_gta6;
+extern const struct ng_patch_def ng_gta6_patch[];
 static const struct ng_gametab *const T = &ng_gametab_gta6;
 static const struct ng_game *const G = &ng_game_gta6;
 
@@ -54,6 +58,7 @@ static int fail_keep; /* not 0: such a write fails with nothing of it in (before
 static int empty_reads; /* a game whose memory is going: a read says done and leaves the buffer as it was */
 static unsigned empty_after; /* not 0: the reads come back empty from this many reads on (the game goes mid-poll) */
 static unsigned reads, writes; /* every read and every write that was done */
+static uint64_t rd_fail_at; /* not 0: a read that takes in this address fails */
 static void (*on_write)(uint64_t at); /* not NULL: called after each write into NG's menu block's region */
 static void (*on_read)(uint64_t at, size_t n); /* not NULL: called after each read of NG's menu block's region */
 
@@ -89,6 +94,8 @@ static int rd(pid_t pid, uint64_t at, void *buf, size_t n)
     if (empty_after && !--empty_after)
         empty_reads = 1;
     note('r', at, n);
+    if (rd_fail_at && at <= rd_fail_at && rd_fail_at < at + n)
+        return -1;
     if (blk_on && at >= MB_AT && at - MB_AT + n <= MB_BYTES) {
         if (!empty_reads) {
             memcpy(buf, blk + (at - MB_AT), n);
@@ -2969,16 +2976,44 @@ static void press(const char *name, unsigned times)
     mem[T->resets_at + (unsigned)(row(name) - T->row)] += (uint8_t)times;
 }
 
-/* Restore Default (one row) and Restore All (every row) on FGNG's tab: counted always; with menu_restore=1 the rows'
- * lines go behind a # (all but the four Restore All keeps), and the next tick puts the preset's or default's value
- * into the row. Only a look the game answered as a live one counts; a later run of the loader takes the counts there
- * as they are */
+/* a row's default for the game's reset (struct ng_gametab_row dflt): the double in the game's image or NG's block */
+static double dflt_of(const char *name)
+{
+    const struct ng_gametab_row *r = row(name);
+    double d;
+    memcpy(&d, (r->space ? blk : mem) + r->dflt, 8);
+    return d;
+}
+
+/* every live row's default is the preset's value on the console, or NG's default, as the row shows it */
+static int defaults_are(const struct ng_cfg *cfg, int model)
+{
+    struct ng_cfg d;
+    ng_preset_defaults(&d, cfg->preset, model);
+    for (unsigned i = 0; i < T->rows; i++) {
+        const struct ng_gametab_row *r = &T->row[i];
+        const int32_t v = *(const int32_t *)((const char *)&d + r->offset);
+        uint32_t want = (uint32_t)v;
+        for (unsigned k = 0; r->values && k <= (unsigned)r->max; k++)
+            if (r->values[k] == v)
+                want = k;
+        if (!r->dflt || (r->space && menu_word() != MB_AT))
+            continue;
+        if (dflt_of(r->name) != (double)want)
+            return 0;
+    }
+    return 1;
+}
+
+/* Restore Default (one row) and Restore All (every row) on FGNG's tab: the game resets a row to the default the loader
+ * keeps in its record (the preset's on this console, or NG's); the loader counts the press and puts the row's lines
+ * behind a # (all but the four Restore All keeps), so the row follows the preset or default again. Only a look the
+ * game answered as a live one counts; a later run of the loader takes the counts there as they are */
 static void restore_rows(void)
 {
     struct ng_cfg cfg;
     char status[4096];
     ng_cfg_defaults(&cfg);
-    EXPECT(NG_DEF_menu_restore == 0 && cfg.menu_restore == 0);
     EXPECT(T->resets_at && !memcmp(mem + T->resets_at, (uint8_t[64]){ 0 }, T->rows));
     cfg.color = 1, cfg.sharpen = 40, cfg.auto_launch = 0, cfg.web = 0, cfg.vi_ultrawide = 2;
     const char *file = "color=0\nsharpen=40\n# a comment\ncolor=1\nauto_launch=0\nweb=0\nreport=1\nvi_ultrawide=2\nweb_port=8111\n";
@@ -2989,10 +3024,22 @@ static void restore_rows(void)
     ng_gametab_poll();
     EXPECT(menu_word() == MB_AT);
     built(1);
+    ng_gametab_model(NG_MODEL_PRO);
     EXPECT(ng_gametab_tick(&cfg) == 0);
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "game_menu_restore=Restore Default 0, Restore All 0 (presses seen on FGNG's tab); 0 rows back to "
-                          "the preset or default (menu_restore=0: counted, not taken)\n"));
+                          "the preset or default\n"));
+    /* the rows' defaults: the preset's on this console (AUTO by default), NG's default elsewhere; a preset chosen or
+     * another model moves them at the next tick, and they are written only when they change */
+    EXPECT(defaults_are(&cfg, NG_MODEL_PRO));
+    cfg.preset = 2;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && defaults_are(&cfg, NG_MODEL_PRO) && !defaults_are(&cfg, NG_MODEL_BASE));
+    ng_gametab_model(NG_MODEL_BASE);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && defaults_are(&cfg, NG_MODEL_BASE));
+    cfg.preset = NG_DEF_preset;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && defaults_are(&cfg, NG_MODEL_BASE));
+    writes = 0;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && writes == 0);
     /* a start the loader made: its patch wrote the counts as zeros, so a press before the first look counts */
     menu_start(&cfg);
     blob_takes(0, MB_AT);
@@ -3000,24 +3047,16 @@ static void restore_rows(void)
     ng_gametab_poll();
     press("sharpen", 3);
     built(1);
-    EXPECT(ng_gametab_tick(&cfg) == 0 && ng_gametab_tick(&cfg) == 0 && !strcmp(file_text(), file));
+    const char *file1 = "color=0\n#sharpen=40\n# a comment\ncolor=1\nauto_launch=0\nweb=0\nreport=1\nvi_ultrawide=2\n"
+                        "web_port=8111\n";
+    EXPECT(ng_gametab_tick(&cfg) == 0 && ng_gametab_tick(&cfg) == 0 && !strcmp(file_text(), file1));
     ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, "game_menu_restore=Restore Default 1, Restore All 0 ("));
-    /* menu_restore=0: counted, nothing else (the file byte for byte, the rows, no write into the game) */
-    press("color", 1);
-    writes = 0;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && writes == 0 && !strcmp(file_text(), file) && word("color") == 1);
-    press("color", 1), press("sharpen", 1); /* two rows within one tick: two Restore Default, not Restore All */
-    EXPECT(ng_gametab_tick(&cfg) == 0 && writes == 0 && !strcmp(file_text(), file));
-    ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, "game_menu_restore=Restore Default 4, Restore All 0 (") &&
-           strstr(status, "0 rows back to the preset or default (menu_restore=0: counted, not taken)"));
+    EXPECT(strstr(status, "game_menu_restore=Restore Default 1, Restore All 0 (presses seen on FGNG's tab); 1 rows back"));
     /* a game that is going (FGNG's hook gone): its counts are not looked at */
-    cfg.menu_restore = 1;
     const uint8_t site_was = mem[TEXT_SITE];
     mem[TEXT_SITE] = 0;
     press("vi_ultrawide", 1);
-    EXPECT(ng_gametab_tick(&cfg) == 0 && !strcmp(file_text(), file));
+    EXPECT(ng_gametab_tick(&cfg) == 0 && !strcmp(file_text(), file1));
     mem[TEXT_SITE] = site_was;
     /* ... or a row holding a value its widget cannot give, with every count moved (as Restore All would): the file byte
      * for byte, no press counted, and the press seen before is not used up */
@@ -3025,40 +3064,76 @@ static void restore_rows(void)
     set_word("sharpen", 1000);
     for (unsigned r = 0; r < T->rows; r++)
         mem[T->resets_at + r] += 2;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && !strcmp(file_text(), file));
+    EXPECT(ng_gametab_tick(&cfg) == 0 && !strcmp(file_text(), file1));
     for (unsigned r = 0; r < T->rows; r++)
         mem[T->resets_at + r] -= 2;
     set_word("sharpen", sharpen_was);
     ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, "game_menu_restore=Restore Default 4, Restore All 0 ("));
-    /* the game back: that press is seen now; Restore Default on Colour: both of its lines behind a #, nothing else
-     * changed; the next tick puts the settings' value (NG's default 0 here, the preset's in the loader) into the row */
-    EXPECT(ng_gametab_tick(&cfg) == 0 && !strcmp(file_text(), "color=0\nsharpen=40\n# a comment\ncolor=1\nauto_launch=0\n"
+    EXPECT(strstr(status, "game_menu_restore=Restore Default 1, Restore All 0 ("));
+    /* the game back: that press is seen now; then Restore Default on Colour, the game writing the row's default into it:
+     * both of its lines behind a #, nothing else changed, and the row's new value is no change of the player's */
+    EXPECT(ng_gametab_tick(&cfg) == 0 && !strcmp(file_text(), "color=0\n#sharpen=40\n# a comment\ncolor=1\nauto_launch=0\n"
                                                               "web=0\nreport=1\n#vi_ultrawide=2\nweb_port=8111\n"));
     press("color", 1);
-    EXPECT(ng_gametab_tick(&cfg) == 0 && !strcmp(file_text(), "#color=0\nsharpen=40\n# a comment\n#color=1\nauto_launch=0\n"
+    set_word("color", (uint32_t)dflt_of("color"));
+    char changes[160];
+    ng_gametab_status(status, sizeof status);
+    snprintf(changes, sizeof changes, "%.*s", (int)strcspn(strstr(status, "game_menu_changes="), "\n"),
+             strstr(status, "game_menu_changes="));
+    EXPECT(ng_gametab_tick(&cfg) == 0 && !strcmp(file_text(), "#color=0\n#sharpen=40\n# a comment\n#color=1\nauto_launch=0\n"
                                                               "web=0\nreport=1\n#vi_ultrawide=2\nweb_port=8111\n"));
+    /* the value the game wrote is taken at once: nothing written back into the row in that tick */
+    ng_gametab_status(status, sizeof status);
+    EXPECT(word("color") == (uint32_t)dflt_of("color") && cfg.color == (int32_t)dflt_of("color") &&
+           strstr(status, changes));
     cfg.color = 0, cfg.vi_ultrawide = 0; /* main's next read of the settings */
     EXPECT(ng_gametab_tick(&cfg) == 0 && word("color") == 0 && word("vi_ultrawide") == 0 && cfg.color == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_menu_changes=0 from the menu"));
+    /* ... also when the game's write comes between the loader's read of the counts and of the rows: the change is
+     * read first, the count at the next tick, and no line of the player's is written */
+    set_word("sharpen", 7);
+    EXPECT(ng_gametab_tick(&cfg) == 0);
+    press("sharpen", 1);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && !file_has(settings, "sharpen=7"));
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_menu_changes=0 from the menu"));
+    cfg.sharpen = 7;
     /* Restore All: every row's line, but Auto-Launch, Web Settings Page, Phone Settings and Write Report stay */
     for (unsigned r = 0; r < T->rows; r++)
         mem[T->resets_at + r]++;
     EXPECT(ng_gametab_tick(&cfg) == 0 && !strcmp(file_text(), "#color=0\n#sharpen=40\n# a comment\n#color=1\nauto_launch=0\n"
                                                               "web=0\nreport=1\n#vi_ultrawide=2\nweb_port=8111\n"));
-    /* one of those alone (Restore Default on it): taken; a count that wraps from 255 to 0 is a press too */
+    /* a count of one of those alone, also one that wraps from 255 to 0, or with another row's: the game never resets
+     * them (their records' flag 0x4), so it is no reset of theirs; the other row's is */
     mem[T->resets_at + (unsigned)(row("auto_launch") - T->row)] = 255;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && file_has(settings, "#auto_launch=0") && file_has(settings, "web=0"));
+    EXPECT(ng_gametab_tick(&cfg) == 0 && file_has(settings, "auto_launch=0") && !file_has(settings, "#auto_launch=0"));
     press("auto_launch", 1);
     EXPECT(mem[T->resets_at + (unsigned)(row("auto_launch") - T->row)] == 0 && ng_gametab_tick(&cfg) == 0);
+    put_file(settings, "#color=0\n#sharpen=40\n# a comment\n#color=1\nauto_launch=0\nweb=0\nreport=1\n#vi_ultrawide=2\n"
+                       "web_port=8111\nsharpen=40\n");
+    cfg.sharpen = 40;
+    for (unsigned r = 0; r < T->rows; r++)
+        if (T->row[r].keep)
+            press(T->row[r].name, 1);
+    press("sharpen", 1);
+    set_word("sharpen", (uint32_t)dflt_of("sharpen"));
+    EXPECT(ng_gametab_tick(&cfg) == 0 && !strcmp(file_text(), "#color=0\n#sharpen=40\n# a comment\n#color=1\nauto_launch=0\n"
+                                                              "web=0\nreport=1\n#vi_ultrawide=2\nweb_port=8111\n#sharpen=40\n"));
     ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, "game_menu_restore=Restore Default 8, Restore All 1 (") && !strstr(status, "menu_restore=0"));
-    /* each of the four kept names is a row of the tab (row() fails on a name that is none) */
-    EXPECT(!strcmp(row("auto_launch")->name, "auto_launch") && !strcmp(row("web")->name, "web") &&
-           !strcmp(row("web_qr")->name, "web_qr") && !strcmp(row("report")->name, "report"));
+    EXPECT(strstr(status, "game_menu_restore=Restore Default 5, Restore All 1 ("));
+    /* the rows the game never resets: the Preset and the four (row() fails on a name that is none) */
+    unsigned keeps = 0;
+    for (unsigned r = 0; r < T->rows; r++)
+        keeps += T->row[r].keep;
+    EXPECT(keeps == 5 && row("preset")->keep && row("auto_launch")->keep && row("web")->keep && row("web_qr")->keep &&
+           row("report")->keep && !row("color")->keep);
+    put_file(settings, "#color=0\n#sharpen=40\n# a comment\n#color=1\nauto_launch=0\nweb=0\nreport=1\n#vi_ultrawide=2\n"
+                       "web_port=8111\n");
     /* a later run of the loader while the counts are not 0 (an earlier run's presses): the rows are taken over (the
      * counts are the code's, not a difference of the code), and its first look takes them as they are */
     press("color", 2);
-    const char *before = "#color=0\n#sharpen=40\n# a comment\n#color=1\n#auto_launch=0\nweb=0\nreport=1\n#vi_ultrawide=2\n"
+    const char *before = "#color=0\n#sharpen=40\n# a comment\n#color=1\nauto_launch=0\nweb=0\nreport=1\n#vi_ultrawide=2\n"
                          "web_port=8111\n";
     EXPECT(!strcmp(file_text(), before) && mem[T->resets_at + (unsigned)(row("color") - T->row)] != 0);
     ng_gametab_attach(G, &io);
@@ -3073,155 +3148,514 @@ static void restore_rows(void)
     EXPECT(ng_gametab_tick(&cfg) == 0);
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "game_menu_restore=Restore Default 1, Restore All 0 ("));
-}
 
-/* the game's pool rows for follow_rows: in the menu block's region, past the rows' part */
-#define STORE_AT (MB_AT + 0x30000u)
-static uint8_t *slot(unsigned i)
-{
-    return blk + (STORE_AT - MB_AT) + i * T->pool_row_bytes;
-}
-
-static void slot_make(unsigned i, uint32_t cls, const struct ng_gametab_row *r, uint32_t shown, uint32_t lo)
-{
-    const uint64_t vt = GAME_BASE + cls, member = (r->space ? MB_AT : GAME_BASE) + r->word;
-    memset(slot(i), 0, T->pool_row_bytes);
-    memcpy(slot(i), &vt, 8);
-    memcpy(slot(i) + T->row_member, &member, 8);
-    memcpy(slot(i) + T->row_shown, &shown, r->bytes);
-    if (r->bytes == 4) {
-        memcpy(slot(i) + T->row_u32_min, &lo, 4);
-        shown -= lo;
-        memcpy(slot(i) + T->row_u32_from_min, &shown, 4);
-    } else {
-        slot(i)[T->row_bool_off] = (uint8_t)lo;
-        slot(i)[T->row_bool_on] = (uint8_t)(slot(i)[T->row_shown] != lo);
-    }
-}
-
-static uint32_t u32_at(const uint8_t *p)
-{
-    uint32_t v;
-    memcpy(&v, p, 4);
-    return v;
-}
-
-static void slot_taken(uint64_t at) /* a page built between follow_rows's write and its check: slot 0 another row's */
-{
-    if (at == STORE_AT + T->row_u32_from_min)
-        memset(slot(0) + T->row_member, 0x5A, 8);
-}
-
-static void slot_moved(uint64_t at, size_t n) /* ... between follow_rows's read of the pool and its write: another class */
-{
-    if (at == STORE_AT && n > T->pool_row_bytes) {
-        const uint64_t vt = GAME_BASE + T->row_bool_class;
-        memcpy(slot(0), &vt, 8);
-    }
-}
-
-static void page_again(uint64_t at, size_t n) /* ... the page built again then */
-{
-    if (at == STORE_AT && n > T->pool_row_bytes)
-        built(1);
-}
-
-/* menu_follow: a row changed from settings.txt while FGNG's page is open is also written into its row on screen, as the
- * row's own init writes it, and only there: the slot's class and member must be the row's, the member must hold the
- * value. Off by default: then the pool is not touched */
-static void follow_rows(void)
-{
-    struct ng_cfg cfg;
-    char status[4096];
+    /* Restore All with a preset chosen: the game writes every row's default into it, the Preset's own row aside (its
+     * default is the preset chosen, and the game never resets it): the Preset's line stays, the others go behind a #,
+     * and the rows take the preset's values at once */
     ng_cfg_defaults(&cfg);
-    EXPECT(NG_DEF_menu_follow == 0 && cfg.menu_follow == 0);
-    EXPECT(T->row_u32_class == 0xA0E0C90 && T->row_bool_class == 0xA0E0F00 && T->row_member == 0x50 &&
-           T->row_shown == 0x68 && T->row_u32_min == 0x6C && T->row_u32_from_min == 0x78 && T->row_bool_off == 0x69 &&
-           T->row_bool_on == 0x6C);
-    const struct ng_gametab_row *num = row("sharpen"), *tog = NULL;
-    for (unsigned r = 0; r < T->rows && !tog; r++)
-        if (T->row[r].bytes == 1 && T->row[r].space == 1)
-            tog = &T->row[r];
-    EXPECT(tog != NULL && num->bytes == 4 && num->space == 0);
-    if (!tog)
-        return;
-    const int32_t tog_was = *(const int32_t *)((const char *)&cfg + tog->offset);
-    cfg.sharpen = 40;
-    put_file(settings, "sharpen=40\n");
+    cfg.color = 3, cfg.preset = 3;
+    put_file(settings, "color=3\npreset=3\n");
     menu_start(&cfg);
     blob_takes(0, MB_AT);
     pool(80, 0, 0x90, 0x1ffff);
     ng_gametab_poll();
     built(1);
-    EXPECT(ng_gametab_tick(&cfg) == 0 && word("sharpen") == 40);
-    /* the page open: the pool's rows in use, the two rows on screen, a third slot of another class with sharpen's member,
-     * a fourth of the number class with another member */
-    pool(80, 4, 0x90, 0x1ffff);
-    const uint64_t store = STORE_AT;
-    memcpy(mem + POOL_AT, &store, 8);
-    slot_make(0, T->row_u32_class, num, 40, 3);
-    slot_make(1, T->row_bool_class, tog, (uint32_t)tog_was, 0);
-    slot_make(2, T->row_bool_class, num, 40, 0);
-    slot_make(3, T->row_u32_class, row("queue"), 40, 0);
-    uint8_t want_pool[4 * 0x90];
-    memcpy(want_pool, slot(0), sizeof want_pool);
-    /* menu_follow=0: the word follows settings.txt, the pool as it was */
-    cfg.sharpen = 60;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && word("sharpen") == 60 && !memcmp(slot(0), want_pool, sizeof want_pool));
+    ng_gametab_model(NG_MODEL_PRO);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && ng_gametab_tick(&cfg) == 0 && menu_word() == MB_AT);
+    EXPECT(dflt_of("preset") == 3.0 && dflt_of("color") != 3.0);
+    for (unsigned r = 0; r < T->rows; r++) {
+        press(T->row[r].name, 1);
+        if (!T->row[r].keep && T->row[r].dflt)
+            set_word(T->row[r].name, (uint32_t)dflt_of(T->row[r].name));
+    }
+    /* (more than 2 rows changed at once: that tick is left, the next takes the counts) */
+    EXPECT(ng_gametab_tick(&cfg) == 0 && ng_gametab_tick(&cfg) == 0 && !strcmp(file_text(), "#color=3\npreset=3\n"));
+    EXPECT(cfg.preset == 3 && word("preset") == 3 && cfg.color == (int32_t)dflt_of("color") &&
+           word("color") == (uint32_t)dflt_of("color"));
     ng_gametab_status(status, sizeof status);
-    EXPECT(!strstr(status, "menu_follow"));
-    /* menu_follow=1: the number row shows it and its value less its minimum; the toggle its value and "not off"; the
-     * other slots as they were */
-    cfg.menu_follow = 1;
-    cfg.sharpen = 70;
-    *(int32_t *)((char *)&cfg + tog->offset) = !tog_was;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && word("sharpen") == 70 && word(tog->name) == (uint32_t)!tog_was);
-    EXPECT(u32_at(slot(0) + 0x68) == 70 && u32_at(slot(0) + 0x78) == 67 && u32_at(slot(0) + 0x6C) == 3);
-    EXPECT(slot(1)[0x68] == !tog_was && slot(1)[0x6C] == !tog_was && slot(1)[0x69] == 0);
-    EXPECT(!memcmp(slot(2), want_pool + 2 * 0x90, 2 * 0x90));
-    ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, ", 2 written into the open page's rows and 0 into a row the game was making anew "
-                          "(menu_follow=1)"));
-    /* a row not changed from the file: not written (a step of the player's shows itself) */
-    slot(0)[0x68] = 1;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && slot(0)[0x68] == 1);
-    /* the toggle back: its value, and "not off" as that value against the off value */
-    *(int32_t *)((char *)&cfg + tog->offset) = tog_was;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && slot(1)[0x68] == tog_was && slot(1)[0x6C] == tog_was && slot(0)[0x68] == 1);
-    /* a toggle whose off value is 1: "not off" is its value against that, both ways */
-    slot_make(1, T->row_bool_class, tog, (uint32_t)tog_was, 1);
-    *(int32_t *)((char *)&cfg + tog->offset) = !tog_was;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && slot(1)[0x68] == !tog_was && slot(1)[0x69] == 1 && slot(1)[0x6C] == ((!tog_was) != 1));
-    *(int32_t *)((char *)&cfg + tog->offset) = tog_was;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && slot(1)[0x68] == tog_was && slot(1)[0x6C] == (tog_was != 1));
-    slot_make(1, T->row_bool_class, tog, (uint32_t)tog_was, 0);
-    /* the slot another class's by the time of its write (read again just before it): not written */
-    on_read = slot_moved;
-    cfg.sharpen = 75;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && word("sharpen") == 75 && u32_at(slot(0) + 0x68) == 1);
-    on_read = NULL;
-    slot_make(0, T->row_u32_class, num, 75, 3);
-    /* the page built again after the pool was read: nothing written, the build gives the rows the settings */
-    on_read = page_again;
-    cfg.sharpen = 77;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && word("sharpen") == 77 && u32_at(slot(0) + 0x68) == 75);
-    on_read = NULL;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && u32_at(slot(0) + 0x68) == 75);
-    ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, ", 5 written into the open page's rows and 0 into a row the game was making anew"));
-    /* the slot changed hands while it was written: counted */
-    on_write = slot_taken;
-    cfg.sharpen = 80;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && word("sharpen") == 80);
-    on_write = NULL;
-    ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, ", 5 written into the open page's rows and 1 into a row the game was making anew"));
-    /* the page closed (no row in use): nothing */
-    slot_make(0, T->row_u32_class, num, 80, 3);
+    EXPECT(strstr(status, "game_menu_restore=Restore Default 0, Restore All 1 ("));
+}
+
+/* --- FGNG Graphics over a restart (graphics_keep): a stand-in settings manager M ---
+ * The holder W at the game's word, M with its tables, four containers (C1 applied, C2 pending, C3 deferred), the state
+ * and the request bytes. game_update is the game's update 0x17519B0: C2 into C1 when the request byte is 1 and the
+ * deferred byte 0, the request byte cleared */
+#define W_AT 0xe7ca000u
+#define M_AT 0xe7cb000u
+static const struct ng_gametab_engine *E;
+static uint8_t *mgr(uint32_t off)
+{
+    return mem + M_AT + off;
+}
+static const struct ng_gametab_keep *keep_row(const char *name, unsigned *i)
+{
+    for (unsigned k = 0; k < T->keeps; k++)
+        if (!strcmp(T->keep[k].name, name)) {
+            if (i)
+                *i = k;
+            return &T->keep[k];
+        }
+    printf("FAIL: no kept row %s\n", name);
+    fails++;
+    return &T->keep[0];
+}
+static uint32_t e1(const char *name)
+{
+    const struct ng_gametab_keep *k = keep_row(name, NULL);
+    uint32_t w = 0;
+    memcpy(&w, mgr(E->c1 + E->root + k->off), k->bytes);
+    return w;
+}
+static void set_root(uint32_t container, const char *name, uint32_t w)
+{
+    const struct ng_gametab_keep *k = keep_row(name, NULL);
+    memcpy(mgr(container + E->root + k->off), &w, k->bytes);
+}
+static void put_q(uint32_t at, uint64_t v)
+{
+    memcpy(mem + at, &v, 8);
+}
+static void manager(void)
+{
+    E = T->engine;
+    for (unsigned i = 0; i < E->proofs; i++)
+        memcpy(mem + E->proof[i].at, E->proof[i].was, E->proof[i].bytes);
+    for (unsigned k = 0; k < T->keeps; k++)
+        memcpy(mem + T->keep[k].record + 0x24, T->keep[k].was, 8);
+    memcpy(mem + E->preset_at, E->preset_was, 4); /* the game's own start values (no PS5 preset) */
+    memset(mem + W_AT, 0, 0x10);
+    memset(mgr(0), 0, 0x22F8);
+    put_q(E->holder, GAME_BASE + W_AT);
+    put_q(W_AT, GAME_BASE + E->holder_vt);
+    put_q(W_AT + 8, GAME_BASE + M_AT);
+    put_q(M_AT, GAME_BASE + E->mgr_vt);
+    for (unsigned c = 0; c < 3; c++) {
+        const uint32_t at = c == 0 ? E->c1 : c == 1 ? E->c2 : E->c3;
+        put_q(M_AT + at, GAME_BASE + E->container_vt);
+        put_q(M_AT + at + E->root, GAME_BASE + E->root_vt);
+    }
+    *(int32_t *)mgr(E->state) = 2;
+    *mgr(E->bits) = 0x18;
+    set_root(E->c1, "pomquality", 1);
+    set_root(E->c1, "directionalshadowquality", 0);
+    set_root(E->c1, "grasslod", 0x3F800000u);
+    set_root(E->c1, "shadowlongshadows", 0);
+    memcpy(mgr(E->c2 + 0x10), mgr(E->c1 + 0x10), E->container_bytes - 0x10);
+    const uint32_t header = 0x00090112; /* C2's header word after a menu apply (console fact 15) */
+    memcpy(mgr(E->c2 + E->header), &header, 4);
+    memcpy(mgr(E->c2 + E->root + E->text_from), "another string", 14);
+    mem[G->live.renderer_up] = 1, mem[G->live.reset_pending] = 0, mem[G->live.in_reset] = 0;
+}
+static void game_update(void)
+{
+    if (*mgr(E->apply) == 1 && *mgr(E->deferred) == 0) {
+        memcpy(mgr(E->c1 + 0x10), mgr(E->c2 + 0x10), E->root + E->text_from - 0x10);
+        memcpy(mgr(E->c1 + E->root + E->text_to), mgr(E->c2 + E->root + E->text_to),
+               E->container_bytes - E->root - E->text_to);
+    }
+    *mgr(E->apply) = 0;
+}
+static uint8_t m_was[0x22F8];
+static void m_keep(void)
+{
+    memcpy(m_was, mgr(0), sizeof m_was);
+}
+static int m_same(void)
+{
+    return !memcmp(m_was, mgr(0), sizeof m_was);
+}
+static void keep_start(struct ng_cfg *cfg, const char *file)
+{
+    put_file(settings, file);
+    menu_start(cfg);
+    blob_takes(0, MB_AT);
     pool(80, 0, 0x90, 0x1ffff);
-    memcpy(mem + POOL_AT, &store, 8);
-    cfg.sharpen = 90;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && word("sharpen") == 90 && u32_at(slot(0) + 0x68) == 80);
+    manager();
+    ng_gametab_poll();
+    built(1);
+}
+
+static void keep_graphics(void)
+{
+    struct ng_cfg cfg;
+    char status[4096];
+    ng_cfg_defaults(&cfg);
+    EXPECT(NG_DEF_graphics_keep == 1 && T->keep && T->keeps == 55 && T->engine);
+    /* the table: lower-case names, a range each, deferred rows as the game's list, the records of the rows it resets */
+    unsigned i;
+    EXPECT(keep_row("pomquality", &i)->off == 0x130 && T->keep[i].bytes == 4 && !T->keep[i].deferred && T->keep[i].reset);
+    EXPECT(keep_row("directionalshadowquality", &i)->off == 0x4C && T->keep[i].deferred && !T->keep[i].reset &&
+           T->keep[i].lo == 0 && T->keep[i].hi == 3);
+    EXPECT(keep_row("grasslod", &i)->type == 7 && T->keep[i].lo == 0x3F000000u && T->keep[i].hi == 0x3FB33333u);
+    EXPECT(keep_row("shadowlongshadows", &i)->bytes == 1 && T->keep[i].record == 0xAB76AE5);
+    unsigned deferred = 0, reset = 0;
+    for (unsigned k = 0; k < T->keeps; k++)
+        deferred += T->keep[k].deferred, reset += T->keep[k].reset;
+    EXPECT(deferred == 23 && reset == 38);
+    /* the place that decides the start values is one of the PS5 preset's lines, with its bytes (both preset patches) */
+    {
+        unsigned found = 0;
+        for (unsigned p = 0; p < NG_GTA6_PATCH_COUNT; p++)
+            for (unsigned l = 0; l < ng_gta6_patch[p].lines; l++) {
+                const struct ng_patch_line *pl = &ng_gta6_patch[p].line[l];
+                if (pl->at == T->engine->preset_at)
+                    found += pl->bytes == 4 && !memcmp(pl->was, T->engine->preset_was, 4) &&
+                             !memcmp(pl->now, T->engine->preset_now, 4) &&
+                             (!strcmp(ng_gta6_patch[p].id, "ps5-preset") || !strcmp(ng_gta6_patch[p].id, "ps5-preset-taa"));
+            }
+        EXPECT(found == 2);
+    }
+#define MARK "gfx__ps5preset=0\n"
+
+    /* no line: nothing written into the game, ever, with the Settings menu closed */
+    keep_start(&cfg, "sharpen=40\n");
+    m_keep();
+    for (int k = 0; k < 4; k++)
+        EXPECT(ng_gametab_tick(&cfg) == 0);
+    EXPECT(m_same());
+    for (unsigned k = 0; k < T->keeps; k++)
+        EXPECT(!memcmp(mem + T->keep[k].record + 0x24, T->keep[k].was, 8));
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_graphics_kept=0 rows off this start's game value; apply 0 times (nothing to apply)"));
+    EXPECT(strstr(status, "game_menu_graphics=on"));
+    /* Restore on the tab gives this start's value: while the Settings menu is open the records of the rows the game
+     * resets hold it; the game's bytes again when it closes */
+    pool(80, 5, 0x90, 0x1ffff);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && m_same());
+    {
+        uint64_t raw;
+        memcpy(&raw, mem + keep_row("pomquality", NULL)->record + 0x24, 8);
+        EXPECT(raw == 1);
+        double d;
+        memcpy(&d, mem + keep_row("grasslod", NULL)->record + 0x24, 8);
+        EXPECT(d == 1.0);
+        EXPECT(!memcmp(mem + keep_row("directionalshadowquality", NULL)->record + 0x24,
+                       keep_row("directionalshadowquality", NULL)->was, 8)); /* the game never resets it */
+    }
+    pool(80, 0, 0x90, 0x1ffff);
+    EXPECT(ng_gametab_tick(&cfg) == 0);
+    for (unsigned k = 0; k < T->keeps; k++)
+        EXPECT(!memcmp(mem + T->keep[k].record + 0x24, T->keep[k].was, 8));
+    /* ... a record that holds another's bytes is left alone and said; with the tab off nothing is written */
+    const uint32_t pom_rec = keep_row("pomquality", NULL)->record + 0x24;
+    mem[pom_rec + 7] = 0x55;
+    pool(80, 5, 0x90, 0x1ffff);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && mem[pom_rec] == keep_row("pomquality", NULL)->was[0] && mem[pom_rec + 7] == 0x55);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "(a record not as NG read it was left alone)"));
+    mem[pom_rec + 7] = keep_row("pomquality", NULL)->was[7];
+#ifdef NG_DEBUG_BUILD /* menu_graphics is the debug build's switch */
+    keep_start(&cfg, "sharpen=40\n");
+    cfg.menu_graphics = 0;
+    ng_gametab_tick(&cfg);
+    pool(80, 5, 0x90, 0x1ffff);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_menu_graphics=off"));
+    for (unsigned k = 0; k < T->keeps; k++)
+        EXPECT(!memcmp(mem + T->keep[k].record + 0x24, T->keep[k].was, 8));
+    ng_cfg_defaults(&cfg);
+#endif
+
+    /* a kept line: applied once the manager is idle on two ticks: C2's word, then the request byte */
+    keep_start(&cfg, MARK "gfx_pomquality=0\nsharpen=40\n");
+    EXPECT(ng_gametab_tick(&cfg) == 0 && *mgr(E->apply) == 0); /* the values taken; idle once */
+    EXPECT(ng_gametab_tick(&cfg) == 0 && *mgr(E->apply) == 1 && mem[G->live.reset_pending] == 0);
+    uint32_t c2w;
+    memcpy(&c2w, mgr(E->c2 + E->root + 0x130), 4);
+    EXPECT(c2w == 0 && e1("pomquality") == 1);
+    EXPECT(ng_gametab_tick(&cfg) == 0); /* the game has not run its update yet: nothing more */
+    game_update();
+    EXPECT(ng_gametab_tick(&cfg) == 0 && e1("pomquality") == 0 && file_has(settings, "gfx_pomquality=0"));
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_graphics_kept=1 row off this start's game value: Parallax Occlusion Mapping Quality 0; "
+                          "apply 1 time (applied), 0 device resets asked"));
+    /* the game sets it back by itself (a sign-out): set again, at most 3 times */
+    for (int k = 0; k < 5; k++) {
+        set_root(E->c1, "pomquality", 1);
+        set_root(E->c2, "pomquality", 1);
+        ng_gametab_tick(&cfg), ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+        game_update();
+        ng_gametab_tick(&cfg);
+    }
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "apply 4 times") && strstr(status, "3 set back by the game and set again"));
+
+    /* not idle, each said in status.txt: a request byte set, C2 not C1, the Settings menu open, a row pool not as NG
+     * reads it (the menu may be open): no write */
+    keep_start(&cfg, MARK "gfx_pomquality=0\n");
+    ng_gametab_tick(&cfg); /* this start's values taken */
+    *mgr(E->deferred) = 1;
+    m_keep();
+    for (int k = 0; k < 3; k++)
+        ng_gametab_tick(&cfg);
+    EXPECT(m_same());
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "apply 0 times (waiting: the game is applying settings of its own)"));
+    *mgr(E->deferred) = 0;
+    mgr(E->c2 + 0x300)[0] ^= 1;
+    m_keep();
+    for (int k = 0; k < 3; k++)
+        ng_gametab_tick(&cfg);
+    EXPECT(m_same());
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "apply 0 times (waiting: the game's pending settings differ from its applied ones at container "
+                          "+0x300)"));
+    mgr(E->c2 + 0x300)[0] ^= 1;
+    pool(80, 5, 0x90, 0x1ffff);
+    m_keep();
+    for (int k = 0; k < 3; k++)
+        ng_gametab_tick(&cfg);
+    EXPECT(m_same());
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "apply 0 times (waiting: the Settings menu is open)"));
+    pool(80, 0, 0x90, 0x12345);
+    m_keep();
+    for (int k = 0; k < 3; k++)
+        ng_gametab_tick(&cfg);
+    EXPECT(m_same());
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "apply 0 times (waiting: the game's row pool is not as NG reads it"));
+    pool(80, 0, 0x90, 0x1ffff);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(*mgr(E->apply) == 1);
+    /* ... nor while the pool's pointer does not answer */
+    keep_start(&cfg, MARK "gfx_pomquality=0\n");
+    rd_fail_at = GAME_BASE + T->pool_at;
+    m_keep();
+    for (int k = 0; k < 3; k++)
+        ng_gametab_tick(&cfg);
+    rd_fail_at = 0;
+    EXPECT(m_same());
+    /* ... a pool not made yet is a closed menu */
+    keep_start(&cfg, MARK "gfx_pomquality=0\n");
+    no_pool();
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(*mgr(E->apply) == 1);
+
+    /* out of range: refused, said, not written */
+    keep_start(&cfg, MARK "gfx_pomquality=9\ngfx_grasslod=1073741824\n");
+    m_keep();
+    for (int k = 0; k < 3; k++)
+        ng_gametab_tick(&cfg);
+    EXPECT(m_same());
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "lines refused (out of the row's range): gfx_grasslod, gfx_pomquality") ||
+           strstr(status, "lines refused (out of the row's range): gfx_pomquality, gfx_grasslod"));
+
+    /* a settings.txt of 8 KiB or more: read up to its last whole line, as the settings are, and said */
+    {
+        static char big[10000];
+        snprintf(big, sizeof big, MARK "gfx_pomquality=0\n#");
+        memset(big + strlen(big), 'x', 9000);
+        strcat(big, "\n");
+        keep_start(&cfg, big);
+        ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+        ng_gametab_status(status, sizeof status);
+        EXPECT(*mgr(E->apply) == 1 && strstr(status, "; settings.txt is 8 KiB or more: new rows cannot be kept"));
+        /* ... and lines kept at other start values that cannot be forgotten there: never applied */
+        memcpy(big, "gfx__ps5preset=1", 16);
+        keep_start(&cfg, big);
+        m_keep();
+        ng_gametab_tick(&cfg), ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+        ng_gametab_status(status, sizeof status);
+        EXPECT(m_same() && strstr(status, "settings.txt could NOT be written"));
+    }
+
+    /* a deferred row: the device reset asked for once the game took the apply, so the reset builds with the new value;
+     * not in the tick of the request byte */
+    keep_start(&cfg, MARK "gfx_directionalshadowquality=2\n");
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(*mgr(E->apply) == 1 && mem[G->live.reset_pending] == 0);
+    ng_gametab_tick(&cfg);
+    EXPECT(mem[G->live.reset_pending] == 0);
+    game_update();
+    ng_gametab_tick(&cfg);
+    EXPECT(e1("directionalshadowquality") == 2 && mem[G->live.reset_pending] == 1);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "apply 1 time (applied), 1 device reset asked (0 more done by a reset of the game's)"));
+    /* ... with the renderer not up yet: asked once it is */
+    keep_start(&cfg, MARK "gfx_directionalshadowquality=2\n");
+    mem[G->live.renderer_up] = 0;
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    game_update();
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(mem[G->live.reset_pending] == 0);
+    mem[G->live.renderer_up] = 1;
+    ng_gametab_tick(&cfg);
+    EXPECT(mem[G->live.reset_pending] == 1);
+    /* ... a reset already running when the game took the apply: it comes after the apply, no other asked */
+    keep_start(&cfg, MARK "gfx_directionalshadowquality=2\n");
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    mem[G->live.in_reset] = 1;
+    game_update();
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(mem[G->live.reset_pending] == 0 && strstr(status, "0 device resets asked (1 more done by a reset of the game's)"));
+    mem[G->live.in_reset] = 0;
+    /* a row the game does not take from NG's apply: no reset for it, not applied again at this start, said */
+    keep_start(&cfg, MARK "gfx_directionalshadowquality=2\n");
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    game_update();
+    set_root(E->c1, "directionalshadowquality", 0);
+    set_root(E->c2, "directionalshadowquality", 0);
+    for (int k = 0; k < 6; k++)
+        ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(*mgr(E->apply) == 0 && mem[G->live.reset_pending] == 0 &&
+           strstr(status, "apply 1 time (applied, 1 row not taken by the game), 0 device resets asked") &&
+           strstr(status, "1 not taken by the game (not applied again at this start: Shadow Quality)") &&
+           file_has(settings, "gfx_directionalshadowquality=2"));
+
+    /* learning: only after a build of the Graphics page, on two equal reads; back at this start's value forgets */
+    keep_start(&cfg, "sharpen=40\n");
+    ng_gametab_tick(&cfg);
+    set_root(E->c1, "shadowlongshadows", 1); /* the game's own change, no page built: not taken */
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(!file_has(settings, "gfx_shadowlongshadows=1"));
+    set_root(E->c1, "shadowlongshadows", 0);
+    ng_gametab_tick(&cfg);
+    set_gword(1, gword(1) + 1); /* FGNG Graphics built: the player's */
+    set_root(E->c1, "shadowlongshadows", 1);
+    set_root(E->c2, "shadowlongshadows", 1);
+    ng_gametab_tick(&cfg);
+    EXPECT(!file_has(settings, "gfx_shadowlongshadows=1"));
+    ng_gametab_tick(&cfg);
+    EXPECT(!strcmp(file_text(), "sharpen=40\n" MARK "gfx_shadowlongshadows=1\n"));
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg); /* settled */
+    set_gword(1, gword(1) + 1);
+    set_root(E->c1, "shadowlongshadows", 0); /* Restore Default: this start's value */
+    set_root(E->c2, "shadowlongshadows", 0);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(!strcmp(file_text(), "sharpen=40\n" MARK));
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    /* ... a word out of the row's range, or the page's counter dropping (a game that is closing), is not the player's */
+    set_gword(1, gword(1) + 1);
+    set_root(E->c1, "pomquality", 9);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(!file_has(settings, "gfx_pomquality=9"));
+    set_root(E->c1, "pomquality", 1);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    set_gword(1, 0);
+    set_root(E->c1, "pomquality", 2);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(!file_has(settings, "gfx_pomquality=2"));
+    set_root(E->c1, "pomquality", 1);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    /* ... a change the game applies on the leave, read after the menu was seen closed once: still the player's */
+    set_gword(1, gword(1) + 1);
+    pool(80, 5, 0x90, 0x1ffff);
+    ng_gametab_tick(&cfg);
+    pool(80, 0, 0x90, 0x1ffff);
+    ng_gametab_tick(&cfg);
+    set_root(E->c1, "pomquality", 3);
+    set_root(E->c2, "pomquality", 3);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(file_has(settings, "gfx_pomquality=3"));
+    /* ... from the deferred container while a deferred change waits for the reset */
+    set_gword(1, gword(1) + 1);
+    *mgr(E->deferred) = 1;
+    memcpy(mgr(E->c3 + 0x10), mgr(E->c1 + 0x10), E->container_bytes - 0x10);
+    set_root(E->c3, "directionalshadowquality", 3);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(file_has(settings, "gfx_directionalshadowquality=3"));
+    *mgr(E->deferred) = 0;
+    set_root(E->c1, "directionalshadowquality", 3);
+    set_root(E->c2, "directionalshadowquality", 3);
+    ng_gametab_tick(&cfg);
+    /* ... a change of Graphics (PS5 Pro) within a start changes nothing of this start: the lines and the records stay */
+    cfg.graphics = cfg.graphics == 2 ? 1 : 2;
+    pool(80, 5, 0x90, 0x1ffff);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    {
+        uint64_t raw;
+        memcpy(&raw, mem + pom_rec, 8);
+        EXPECT(raw == 1 && file_has(settings, "gfx_directionalshadowquality=3") && file_has(settings, "gfx_pomquality=3"));
+    }
+    pool(80, 0, 0x90, 0x1ffff);
+    ng_gametab_tick(&cfg);
+    ng_cfg_defaults(&cfg);
+
+    /* the lines belong to the start values they were kept at: a start with the PS5 preset in, or out, where they were
+     * kept with the other (or with no mark) forgets them all, before anything is applied */
+    keep_start(&cfg, "gfx__ps5preset=1\ngfx_pomquality=0\nsharpen=40\n");
+    m_keep();
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(!strcmp(file_text(), "sharpen=40\n") && m_same());
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "1 times all forgotten (the game started with other graphics than when they were kept)"));
+    keep_start(&cfg, "gfx_pomquality=0\nsharpen=40\n");
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(!strcmp(file_text(), "sharpen=40\n") && m_same());
+    keep_start(&cfg, "gfx__ps5preset=1\ngfx_pomquality=0\nsharpen=40\n");
+    memcpy(mem + E->preset_at, E->preset_now, 4);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(*mgr(E->apply) == 1 && file_has(settings, "gfx_pomquality=0"));
+    /* ... and a line learned at such a start carries its mark */
+    keep_start(&cfg, "sharpen=40\n");
+    memcpy(mem + E->preset_at, E->preset_now, 4);
+    ng_gametab_tick(&cfg);
+    set_gword(1, gword(1) + 1);
+    set_root(E->c1, "pomquality", 2);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(!strcmp(file_text(), "sharpen=40\ngfx__ps5preset=1\ngfx_pomquality=2\n"));
+    /* ... bytes there that are neither: refused */
+    keep_start(&cfg, MARK "gfx_pomquality=0\n");
+    mem[E->preset_at] ^= 1;
+    m_keep();
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(m_same() && strstr(status, "game_graphics_kept=refused: the game's code at 0x3f71ee0 is neither as the game "
+                                      "ships it nor as the PS5 preset writes it"));
+    mem[E->preset_at] ^= 1;
+
+    /* a later run of the loader in a running start: a row at its line's value may be the earlier run's apply, so its
+     * start value is not known: its line is never forgotten in this run and its record keeps the game's bytes */
+    keep_start(&cfg, MARK "gfx_pomquality=0\n");
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    game_update();
+    ng_gametab_tick(&cfg);
+    EXPECT(e1("pomquality") == 0);
+    ng_gametab_attach(G, &io);
+    EXPECT(ng_gametab_added());
+    ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_graphics_kept=0 rows off this start's game value; taken over from an earlier run: this "
+                          "start's values not known for 1 row"));
+    pool(80, 5, 0x90, 0x1ffff);
+    set_root(E->c1, "pomquality", 1);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(file_has(settings, "gfx_pomquality=1") && !memcmp(mem + pom_rec, keep_row("pomquality", NULL)->was, 8));
+    set_root(E->c1, "pomquality", 0);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(file_has(settings, "gfx_pomquality=0"));
+    pool(80, 0, 0x90, 0x1ffff);
+    ng_gametab_tick(&cfg);
+
+    /* a table not as NG read it: refused, nothing written; graphics_keep=0: off */
+    keep_start(&cfg, MARK "gfx_pomquality=0\n");
+    put_q(M_AT, GAME_BASE + E->mgr_vt + 8);
+    m_keep();
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(m_same());
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_graphics_kept=refused: the holder at 0xe76f510 or its manager is not the class NG read; "
+                          "nothing written"));
+    keep_start(&cfg, MARK "gfx_pomquality=0\n");
+    mem[E->proof[0].at] ^= 1;
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_graphics_kept=refused: the game's code at 0x17519de is not as NG read it") &&
+           *mgr(E->apply) == 0);
+    keep_start(&cfg, MARK "gfx_pomquality=0\n");
+    cfg.graphics_keep = 0;
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_graphics_kept=off (graphics_keep=0)") && *mgr(E->apply) == 0);
+#undef MARK
+    memset(mem + W_AT, 0, 0x10);
+    memset(mem + E->holder, 0, 8);
+    memset(mem + E->preset_at, 0, 4);
 }
 
 int main(int argc, char **argv)
@@ -3229,7 +3663,7 @@ int main(int argc, char **argv)
     snprintf(dir, sizeof dir, "%s", argc > 1 ? argv[1] : "/tmp/ng_gametab_test");
     mkdir(dir, 0777);
     snprintf(settings, sizeof settings, "%s/settings.txt", dir);
-    mem_bytes = 0xe7c9000u;
+    mem_bytes = 0xe7d0000u;
     mem = calloc(1, mem_bytes);
     pad_was = malloc(G->pad_hi - G->pad_lo);
     if (!mem || !pad_was) {
@@ -3244,7 +3678,7 @@ int main(int argc, char **argv)
     menu_block();
     taa_rows();
     restore_rows();
-    follow_rows();
+    keep_graphics();
     other_padding();
     display_route();
     graphics_route();

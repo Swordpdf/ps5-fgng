@@ -3,6 +3,7 @@
 #define NG_LOADER_PRESET_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "../common/ng_switch.h"
 
@@ -16,6 +17,10 @@ int ng_preset_apply(struct ng_cfg *cfg, const char *text, unsigned len, int mode
 /* The output as the core last saw it (1 = 10-bit, HDR): the presets follow it from the next ng_preset_apply on (their
  * HUD is ALWAYS with HDR output, as ps5-mvfg's). 0 while no game runs */
 void ng_preset_output_hdr(int on);
+
+/* What each setting is when settings.txt does not set it: NG's default, or the value of `preset` on `model` where the
+ * preset sets it (the output as the core last saw it). Changes nothing else */
+void ng_preset_defaults(struct ng_cfg *cfg, int preset, int model);
 
 /* 1 = the last ng_preset_apply set the setting `name` (the file did not set it itself) */
 int ng_preset_sets(const char *name);
@@ -41,6 +46,14 @@ int ng_preset_print(const struct ng_cfg *cfg, const char *text, unsigned len, ch
  * line kept as it is (a line is added when the file has none). Returns 0, or -1 when the file is 8192 bytes or more
  * or cannot be written (then it is unchanged) */
 int ng_settings_set(const char *path, const char *name, int value);
+
+/* The same for a line of a word (a gfx_ line of FGNG Graphics, common/ng_switch.h ng_cfg_gfx_entry) */
+int ng_settings_set_word(const char *path, const char *name, uint32_t word);
+
+/* Every line that sets `name` left out of the settings file (family = 1: every line whose name begins with `name`,
+ * such as "gfx_"), every other line kept. Writes nothing when no line matches. Returns 0, or -1 when the file is 8192
+ * bytes or more or cannot be written (then it is unchanged) */
+int ng_settings_unset(const char *path, const char *name, int family);
 
 /* A setting that asks for one thing once (auto_launch=0), seen set: put back to `value` in the file (auto_launch 1).
  * Returns 1 = do it, 0 = it was done already for this very file: when the file could not be changed

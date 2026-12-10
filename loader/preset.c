@@ -130,6 +130,19 @@ int ng_preset_apply(struct ng_cfg *cfg, const char *text, unsigned len, int mode
     return count;
 }
 
+void ng_preset_defaults(struct ng_cfg *cfg, int preset, int model)
+{
+    ng_cfg_defaults(cfg);
+    cfg->preset = preset;
+    if (preset <= NG_PRESET_NONE || preset >= NG_PRESET_COUNT)
+        return;
+    for (unsigned i = 0; i < ROWS; i++) {
+        const int16_t value = value_of(i, preset, model, output_hdr);
+        if (value >= 0)
+            *at(cfg, &rows[i]) = value;
+    }
+}
+
 int ng_preset_sets(const char *name)
 {
     for (unsigned i = 0; i < ROWS; i++)
@@ -256,7 +269,10 @@ static int write_whole(const char *path, const char *out, size_t o)
     return 0;
 }
 
-int ng_settings_set(const char *path, const char *name, int value)
+/* Every line that sets `name` (family: every line whose name begins with it) written as name=value (set) or left out
+ * (unset), every other line kept. set: a line is added when the file has none. unset: nothing is written when no line
+ * matches. Returns 0, or -1 when the file is 8192 bytes or more or cannot be written */
+static int rewrite(const char *path, const char *name, int family, int set, const char *value)
 {
     static char text[8192], out[8192 + 256];
     int fd = open(path, O_RDONLY);
@@ -276,9 +292,11 @@ int ng_settings_set(const char *path, const char *name, int value)
             e++;
         const char *at_name;
         const unsigned len = line_name(text + i, text + e, &at_name);
-        int w;
-        if (len == name_len && !memcmp(at_name, name, name_len)) { /* every such line: the parser takes the last */
-            w = snprintf(out + o, sizeof out - o, "%s=%d\n", name, value);
+        int w = 0;
+        if ((family ? len >= name_len : len == name_len) && !memcmp(at_name, name, name_len)) {
+            /* every such line: the parser takes the last */
+            if (set)
+                w = snprintf(out + o, sizeof out - o, "%s=%s\n", name, value);
             done = 1;
         } else
             w = snprintf(out + o, sizeof out - o, "%.*s\n", (int)(e - i), text + i);
@@ -287,13 +305,34 @@ int ng_settings_set(const char *path, const char *name, int value)
         o += (size_t)w;
         i = e + 1;
     }
+    if (!set && !done)
+        return 0;
     if (!done) {
-        const int w = snprintf(out + o, sizeof out - o, "%s=%d\n", name, value);
+        const int w = snprintf(out + o, sizeof out - o, "%s=%s\n", name, value);
         if (w < 0 || (size_t)w >= sizeof out - o)
             return -1;
         o += (size_t)w;
     }
     return write_whole(path, out, o);
+}
+
+int ng_settings_set(const char *path, const char *name, int value)
+{
+    char v[16];
+    snprintf(v, sizeof v, "%d", value);
+    return rewrite(path, name, 0, 1, v);
+}
+
+int ng_settings_set_word(const char *path, const char *name, uint32_t word)
+{
+    char v[16];
+    snprintf(v, sizeof v, "%u", (unsigned)word);
+    return rewrite(path, name, 0, 1, v);
+}
+
+int ng_settings_unset(const char *path, const char *name, int family)
+{
+    return rewrite(path, name, family, 0, NULL);
 }
 
 static void stamp(const char *path, struct ng_once *o)
