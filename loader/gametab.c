@@ -112,12 +112,30 @@ static struct {
     int img, img_mode, img_step, img2;
     uint32_t img_seen, img_answered;
     uint64_t img_obj, img_block;
-    char img_why[240], img2_why[240];
-    /* stage 2: a check of the live texture that failed at the last tick (its object's address and why), refused only
+    /* the mark's look (pause_image_style) and the quad's scale in percent (pause_image_scale, 100 = off), both read at
+     * the game's start; the scale armed (IMG_MODE 3) or why not; qm_hook's count of scaled builds and the return
+     * address of the last request for the VI (IMG_FROM, a real address; 0 = none yet) */
+    int img_style, img_scale, img_scaled_in;
+    uint32_t img_scaled;
+    uint64_t img_from;
+    char img_scale_why[240];
+    /* the quad maker's hook (route NG_GT_QUAD, NG_IM_*: in only with the scale armed) and why it is not in or was left
+     * in at NG's stop; the trace (pause_image_trace=): path D's caller and frame at the last request img_hook answered
+     * there (IMG_CALLER, IMG_FRAME; 0 = none yet), the last build qm_hook scaled (QM_FROM, QM_WH; 0 = none yet) and
+     * the calls with NG's fill and another image (QM_MISS) */
+    int qm;
+    char qm_why[200];
+    uint64_t img_caller, qm_from;
+    uint8_t img_frame[48], qm_wh[8];
+    uint32_t qm_miss;
+    char img_why[240], img2_why[440];
+    /* stage 2: a check of the live texture that failed at the last tick (its object's address and why), counted only
      * when the next tick reads the same; NG's object written and waiting for the core's flush (its address, the
-     * request's number, 0 = not asked yet) */
+     * request's number, 0 = not asked yet); the live texture it was checked against (0 = not checked yet); IMG_OBJ's
+     * write at the publish failed, so IMG_OBJ may hold part of it */
     uint64_t img_doubt_at, img_ready_at, img_live;
     uint32_t img_flush_req;
+    int img_checked, img_torn;
     char img_doubt[200];
     /* the size of the menu block asked for at the launch (the rows' part alone unless pause_image = 2) */
     uint64_t menu_want;
@@ -127,24 +145,62 @@ static struct {
  * by an earlier run of the loader, taken out at NG's stop, left in at NG's stop (img_why says why) */
 enum { NG_IM_OFF, NG_IM_NOT_IN, NG_IM_IN, NG_IM_EARLIER, NG_IM_OUT, NG_IM_LEFT };
 /* stage 2 (pause_image = 2): not asked for; waiting (img2_why); NG's object written, waiting for the core to push it
- * out of the CPU's cache; NG's object ready (IMG_OBJ written); refused for the game's life (img2_why) */
-enum { NG_I2_NONE, NG_I2_WAIT, NG_I2_FLUSH, NG_I2_READY, NG_I2_REFUSED };
+ * out of the CPU's cache; NG's object ready (IMG_OBJ written; img_checked says whether the live texture was checked);
+ * the check failed, or IMG_OBJ's write failed, and the piece does not stop answering yet (IMG_MODE, and after a failed
+ * IMG_OBJ write IMG_OBJ too, written to 0 again each tick); refused or withdrawn for the game's life (img2_why) */
+enum { NG_I2_NONE, NG_I2_WAIT, NG_I2_FLUSH, NG_I2_READY, NG_I2_WITHDRAW, NG_I2_REFUSED };
 #define IM_WHY(...) snprintf(S.img_why, sizeof S.img_why, __VA_ARGS__)
 #define I2_WHY(...) snprintf(S.img2_why, sizeof S.img2_why, __VA_ARGS__)
-/* the code's words (struct ng_gametab_image words_at): u64 IMG_OBJ, u32 IMG_MODE, IMG_SEEN, IMG_ANSWERED */
+/* the code's words (struct ng_gametab_image words_at): u64 IMG_OBJ, u32 IMG_MODE, IMG_SEEN, IMG_ANSWERED, the
+ * loader's own u32 IMG_CHECKED (1 once the live texture was checked; for a later run's line, the piece never reads it),
+ * u64 IMG_FROM (the piece keeps the return address of the last request for the VI), f32 IMG_SCALE (the quad's factor,
+ * read by qm_hook only with IMG_MODE 3) and u32 IMG_SCALED (qm_hook's count of the builds it scaled) */
 #define IW_OBJ 0u
 #define IW_MODE 8u
 #define IW_SEEN 12u
 #define IW_ANSWERED 16u
+#define IW_CHECKED 20u
+#define IW_FROM 24u
+#define IW_SCALE 32u
+#define IW_SCALED 36u
+/* and with IMG_MODE 3 (pause_image_scale): u64 IMG_FILL (path D's fill style from the last request img_hook answered
+ * there, qm_hook's gate), u64 IMG_CALLER (path D's return address then), IMG_FRAME (0x30 bytes of path D's frame then,
+ * from [rbp-0x60]: IF_*), u64 QM_FROM and two f32 QM_WH (the return address and the width and height before the scale
+ * of the last build qm_hook scaled), u32 QM_MISS (calls of the quad maker with that fill and another image) */
+#define IW_FILL 40u
+#define IW_CALLER 48u
+#define IW_FRAME 56u
+#define IW_QM_FROM 104u
+#define IW_QM_WH 112u
+#define IW_QM_MISS 120u
+#define IW_BYTES 128u
+/* in the copy of path D's frame: the rect (4 f32, the record's +0x28), the flag (u32), the width and height (2 f32),
+ * the fill style (u64) */
+#define IF_RECT 0u
+#define IF_FLAG 0x14u
+#define IF_WH 0x18u
+#define IF_FILL 0x28u
+#define IF_BYTES 0x30u
+/* IMG_MODE with pause_image = 2: NG's object answers; and its quad on path D scaled by IMG_SCALE */
+#define IMG_MODE_ANSWER 2u
+#define IMG_MODE_SCALE 3u
 #define NG_IMG_TEXELS_MAX 0x20000u
 
-/* NG's texels for the pause image, made at build time (tools/gen_pause_image.py, tools/bin2c.py): NG's mark FGNG, and
- * in the debug build a test card (pause_image_step = 2) */
-extern const unsigned char ng_pause_image_bin[];
-extern const unsigned ng_pause_image_bin_len;
+/* NG's texels for the pause image, made at build time (tools/gen_pause_image.py, tools/bin2c.py): NG's mark FGNG on one
+ * line, its top at texel row 33 (the VI's top), in two looks (pause_image_style: 0 the pink outline, the old mark's
+ * texels byte for byte; 1 the sunset), both in every build; and in the debug build a test card (pause_image_step = 2) */
+extern const unsigned char ng_pause_pink_line_bin[], ng_pause_sunset_line_bin[];
+extern const unsigned ng_pause_pink_line_bin_len, ng_pause_sunset_line_bin_len;
 #ifdef NG_DEBUG_BUILD
 extern const unsigned char ng_pause_card_bin[];
 extern const unsigned ng_pause_card_bin_len;
+/* and for path D's quad grown 2 or 3 times (pause_image_scale): the same one-line mark in each look, its top at texel
+ * row 33 / s (16, 11) so that the grown quad shows it where the VI's top is and not over the menu's rows
+ * (work/reports/pause-v2/quad-size.md 3.1) */
+extern const unsigned char ng_pause_pink_x2_bin[], ng_pause_pink_x3_bin[], ng_pause_sunset_x2_bin[],
+    ng_pause_sunset_x3_bin[];
+extern const unsigned ng_pause_pink_x2_bin_len, ng_pause_pink_x3_bin_len, ng_pause_sunset_x2_bin_len,
+    ng_pause_sunset_x3_bin_len;
 #endif
 
 /* NG's menu block: no rows past the image's, or the table has none; asked for at the launch, the blob's answer not
@@ -271,10 +327,12 @@ const char *ng_gametab_other_mod(const struct ng_game *game, const struct ng_pat
 /* The layouts (S.route): 0 = FGNG's own tab (and with menu_graphics = 1 the second tab), 1 = a section of the game's
  * Display tab (menu_page = 1). A piece goes in with the rest at the launch unless it belongs to another layout; the
  * game's words for the second tab never do (the Graphics word is written while the game runs, the larger pool's patch
- * on its own), nor does the pause image's hook (on its own, only with pause_image = 1 or 2) */
+ * on its own), nor do the pause image's hooks (on their own, only with pause_image = 1 or 2, the quad maker's only with
+ * the scale) */
 static int at_launch(const struct ng_gametab_chunk *c, int route)
 {
-    if (c->route == NG_GT_GRAPHICS || c->route == NG_GT_CAPACITY || c->route == NG_GT_PRUNE || c->route == NG_GT_IMAGE)
+    if (c->route == NG_GT_GRAPHICS || c->route == NG_GT_CAPACITY || c->route == NG_GT_PRUNE || c->route == NG_GT_IMAGE ||
+        c->route == NG_GT_QUAD)
         return 0;
     return !(c->route == NG_GT_OWN_TAB && route == 1);
 }
@@ -528,11 +586,14 @@ static void menu_launch(const struct ng_game *game, const struct ng_gametab *t)
     MB_WHY("waiting: asked for at the launch; the launch blob takes it at the game's first register call");
 }
 
-/* pause_image and pause_image_step as read at the game's start; until the hook is in, the line says why it is not */
+/* pause_image, pause_image_style, pause_image_step and pause_image_scale as read at the game's start; until the hook is
+ * in, the line says why it is not */
 static void image_begin(const char *why)
 {
     S.img_mode = NG_SW(&S.cfg, pause_image);
+    S.img_style = NG_SW(&S.cfg, pause_image_style);
     S.img_step = NG_SW(&S.cfg, pause_image_step);
+    S.img_scale = NG_SW(&S.cfg, pause_image_scale);
     S.img = S.img_mode ? NG_IM_NOT_IN : NG_IM_OFF;
     IM_WHY("%s", why);
 }
@@ -1357,25 +1418,52 @@ static void graphics_step(const struct ng_gametab *t)
  * piece answers with NG's own texture object, once the loader has built it (IMG_OBJ). The hook is taken out at NG's
  * stop (ng_gametab_image_out); the piece and NG's object stay for the game's life.
  *
- * Stage 2's object is built once a tick until it is ready or refused: the dictionary is looked up as the game's own
- * lookup walks the texture store; the live texture object, its descriptor and its name entry must be as NG read them
- * on the console (every byte the table marks, its pointers to itself, its name's hash); then NG's texels, descriptor,
- * name entry and object go into NG's menu block (after the rows' content, which must read all zero there), each read
- * back. The system's writes stay in the CPU's cache, which the GPU does not see, so NG's core is asked to flush that
- * part of the block (struct ng_shared flush_req), and only after it says so is IMG_OBJ written, last. NG's object holds
- * no pointer into the game's dictionary: it stays right when the dictionary goes. A check of the live texture that
- * fails on two ticks in a row (one tick can read the dictionary while the closing menu takes it down), or anything
- * else not as expected, refuses stage 2 for the game's life (IMG_OBJ stays 0, the game shows its own VI) and the line
- * pause_image= says why. */
+ * Stage 2's object is made from the table alone (the template of the object, the game's descriptor words, the
+ * texture's name) and NG's own texels, so it is built as soon as NG's menu block is taken, before the pause menu's
+ * dictionary is loaded: the first opening of the menu already gets NG's image. NG's texels, descriptor, name entry and
+ * object go into NG's menu block (after the rows' content, which must read all zero there), each read back. The
+ * system's writes stay in the CPU's cache, which the GPU does not see, so NG's core is asked to flush that part of the
+ * block (struct ng_shared flush_req), and only after it says so is IMG_OBJ written, last. NG's object holds no pointer
+ * into the game's dictionary: it stays right when the dictionary goes.
+ *
+ * The live texture is still checked: once the dictionary is loaded (the menu opened) it is looked up as the game's own
+ * lookup walks the texture store, and the live texture object, its descriptor and its name entry must be as NG read
+ * them on the console (every byte the table marks, its pointers to itself, its name). A check that fails on two ticks
+ * in a row (one tick can read the dictionary while the closing menu takes it down) withdraws NG's object: IMG_MODE goes
+ * to 0 and the game shows its own VI from then on. The line pause_image= says whether NG's object is ready and not yet
+ * checked, ready and checked, or withdrawn or refused, and why. With pause_image_step = 1 (a copy of the game's own
+ * texels) the object needs the live texels, so it is built only after the check passed, and a failed check refuses it
+ * before anything answers. Anything else not as expected refuses stage 2 for the game's life (IMG_OBJ stays 0).
+ *
+ * The picture: NG's mark FGNG on one line at the VI's top, in the look pause_image_style picks (the pink outline, the
+ * mark as it has always been, or the sunset). The piece keeps the return address of the last request for the VI
+ * (IMG_FROM) and the line names the call it belongs to (the table's callers: which path of the game draws the VI).
+ *
+ * The scale (pause_image_scale above 100, debug builds): the quad NG's image is drawn on is built by the game's quad
+ * maker, first right after path D's request and again each time the draw command's size-only form rebuilds it at the
+ * element's own size, with no request for the texture (work/reports/pause-v2/quad-size-2.md). So the scale sits in a
+ * second hook, at the quad maker's first byte (route NG_GT_QUAD, the piece qm_hook), written with the lookup's in the
+ * same all-or-none write, after IMG_SCALE and IMG_MODE 3, only where path D's function, the quad maker, the resize
+ * handler and the image maker's image class are as NG read them and the quad maker's first 6 bytes are the game's;
+ * otherwise IMG_MODE is 2, no second hook, and the line says why. img_hook (mode 3) answers as with 2 and keeps path D's
+ * fill style (IMG_FILL); qm_hook scales the width and height of a call with that fill and NG's image (the caller's own
+ * copy, so each build once) by IMG_SCALE. Both pieces keep a trace for the line pause_image_trace=. The second hook is
+ * taken out with the first at NG's stop. The picture is then, with pause_image_step 0, the one-line mark laid out for
+ * the grown quad (for 2x or 3x, the nearest), whose top stays where the VI's is and which ends above the menu's rows. */
 
-/* the hook's chunk (route NG_GT_IMAGE) */
-static const struct ng_gametab_chunk *image_chunk(const struct ng_gametab *t)
+/* a hook's chunk of the pause image: route NG_GT_IMAGE (the texture lookup's) or NG_GT_QUAD (the quad maker's) */
+static const struct ng_gametab_chunk *hook_chunk(const struct ng_gametab *t, uint8_t route)
 {
     for (unsigned i = 0; t->image && i < t->chunks; i++)
-        if (t->chunk[i].kind == NG_GT_HOOK && t->chunk[i].route == NG_GT_IMAGE && t->chunk[i].bytes >= 5 &&
+        if (t->chunk[i].kind == NG_GT_HOOK && t->chunk[i].route == route && t->chunk[i].bytes >= 5 &&
             t->chunk[i].bytes <= 16 && t->chunk[i].rel_count == 1 && t->chunk[i].rels[0] == 1)
             return &t->chunk[i];
     return NULL;
+}
+
+static const struct ng_gametab_chunk *image_chunk(const struct ng_gametab *t)
+{
+    return hook_chunk(t, NG_GT_IMAGE);
 }
 
 /* NG's bytes at the hook's site for the code at code_at */
@@ -1388,16 +1476,89 @@ static void image_site_now(const struct ng_gametab *t, const struct ng_gametab_c
     memcpy(out + 1, &rel, 4);
 }
 
-/* the piece's counts; they only grow while the game runs, so a read that comes back empty changes nothing */
+/* the pieces' counts, the last request's return address and the scale's trace; the counts only grow while the game
+ * runs and the addresses are 0 only before their first write, so a read that comes back empty changes nothing */
 static void image_counts(const struct ng_gametab *t)
 {
-    uint32_t w[2] = { 0, 0 };
-    if (S.io.rd(S.io.pid, S.io.base + t->image->words_at + IW_SEEN, w, sizeof w) != 0)
+    uint8_t w[IW_BYTES] = { 0 };
+    if (S.io.rd(S.io.pid, S.io.base + t->image->words_at + IW_SEEN, w + IW_SEEN, IW_BYTES - IW_SEEN) != 0)
         return;
-    if (w[0] > S.img_seen)
-        S.img_seen = w[0];
-    if (w[1] > S.img_answered)
-        S.img_answered = w[1];
+    uint32_t seen, answered, scaled, miss;
+    uint64_t from, caller, qfrom;
+    memcpy(&seen, w + IW_SEEN, 4);
+    memcpy(&answered, w + IW_ANSWERED, 4);
+    memcpy(&scaled, w + IW_SCALED, 4);
+    memcpy(&miss, w + IW_QM_MISS, 4);
+    memcpy(&from, w + IW_FROM, 8);
+    memcpy(&caller, w + IW_CALLER, 8);
+    memcpy(&qfrom, w + IW_QM_FROM, 8);
+    if (seen > S.img_seen)
+        S.img_seen = seen;
+    if (answered > S.img_answered)
+        S.img_answered = answered;
+    if (scaled > S.img_scaled)
+        S.img_scaled = scaled;
+    if (miss > S.qm_miss)
+        S.qm_miss = miss;
+    if (from)
+        S.img_from = from;
+    if (caller) { /* written by img_hook with the frame, at path D's answer */
+        S.img_caller = caller;
+        memcpy(S.img_frame, w + IW_FRAME, IF_BYTES);
+    }
+    if (qfrom) { /* written by qm_hook with the size, at a scaled build */
+        S.qm_from = qfrom;
+        memcpy(S.qm_wh, w + IW_QM_WH, 8);
+    }
+}
+
+/* read only: every check's bytes as the table has them; else the first that differs (its address), 0 = all as read */
+static uint32_t image_code_differs(const struct ng_gametab_check *k, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++) {
+        if (k[i].bytes > sizeof have)
+            return k[i].at;
+        memset(have, 0, k[i].bytes);
+        if (S.io.rd(S.io.pid, S.io.base + k[i].at, have, k[i].bytes) != 0 || memcmp(have, k[i].was, k[i].bytes))
+            return k[i].at;
+    }
+    return 0;
+}
+
+/* pause_image_scale above 100 with pause_image = 2: IMG_MODE 3 and the quad maker's hook only where path D's
+ * function, the quad maker, the resize handler and the image maker's image class are as NG read them in the dump, and
+ * the quad maker's first bytes are the game's (or NG's hook already); else IMG_MODE 2, no second hook, and the line
+ * says why. 1 = armed */
+static int image_scale_ok(const struct ng_gametab *t, const uint8_t *qnow)
+{
+    const struct ng_gametab_image *im = t->image;
+    const struct ng_gametab_chunk *q = hook_chunk(t, NG_GT_QUAD);
+    if (S.img_mode != 2 || S.img_scale <= 100)
+        return 0;
+    if (!im->quad || !im->quads || !im->quad_back || !q) {
+        snprintf(S.img_scale_why, sizeof S.img_scale_why, "pause_image_scale=%d refused: this game's table has no quad "
+                 "to scale; the quad keeps its size", S.img_scale);
+        return 0;
+    }
+    const uint32_t at = image_code_differs(im->quad, im->quads);
+    if (at) {
+        snprintf(S.img_scale_why, sizeof S.img_scale_why, "pause_image_scale=%d refused: the game's code at %#x is not "
+                 "as NG read it (path D's quad); the quad keeps its size", S.img_scale, at);
+        return 0;
+    }
+    uint8_t site[16] = { 0 };
+    if (S.io.rd(S.io.pid, S.io.base + q->at, site, q->bytes) != 0) {
+        snprintf(S.img_scale_why, sizeof S.img_scale_why, "pause_image_scale=%d refused: the %u bytes at %#x (the quad "
+                 "maker's first) cannot be read; the quad keeps its size", S.img_scale, q->bytes, q->at);
+        return 0;
+    }
+    if (memcmp(site, q->was, q->bytes) && memcmp(site, qnow, q->bytes)) {
+        snprintf(S.img_scale_why, sizeof S.img_scale_why, "pause_image_scale=%d refused: the %u bytes at %#x (the quad "
+                 "maker's first) are not the game's (another mod, or another version of the game); the quad keeps its "
+                 "size", S.img_scale, q->bytes, q->at);
+        return 0;
+    }
+    return 1;
 }
 
 /* In the launch stop, after FGNG's pieces and the menu block's request: IMG_MODE, then the hook, all or none */
@@ -1412,15 +1573,11 @@ static void image_launch(const struct ng_gametab *t)
         return;
     }
     if (S.img_mode == 2) {
-        uint8_t got[64];
-        for (unsigned i = 0; i < im->makers; i++) {
-            const struct ng_gametab_check *k = &im->maker[i];
-            memset(got, 0, sizeof got);
-            if (k->bytes > sizeof got || S.io.rd(S.io.pid, S.io.base + k->at, got, k->bytes) != 0 || memcmp(got, k->was, k->bytes)) {
-                IM_WHY("the game's code at %#x is not as NG read it (stage 2 answers through the game's own tail and image "
-                       "maker): not written", k->at);
-                return;
-            }
+        const uint32_t at = image_code_differs(im->maker, im->makers);
+        if (at) {
+            IM_WHY("the game's code at %#x is not as NG read it (stage 2 answers through the game's own tail and image "
+                   "maker): not written", at);
+            return;
         }
         if (S.menu != NG_MB_ASKED) {
             IM_WHY("stage 2 needs NG's menu block, which was not asked for: %s", S.menu_why[0] ? S.menu_why : "no block");
@@ -1438,17 +1595,29 @@ static void image_launch(const struct ng_gametab *t)
                c->bytes, c->at);
         return;
     }
-    const uint32_t mode = (uint32_t)S.img_mode;
-    const struct ng_patch_line line[2] = { { im->words_at + IW_MODE, 4, zero, (const uint8_t *)&mode },
-                                           { c->at, c->bytes, c->was, now } };
+    /* the scale (IMG_MODE 3) only with its factor written before the mode that reads it, and the quad maker's hook
+     * last, in the same write: all or none */
+    const struct ng_gametab_chunk *q = hook_chunk(t, NG_GT_QUAD);
+    uint8_t qnow[16] = { 0 };
+    if (q)
+        image_site_now(t, q, S.code_at, qnow);
+    const int scaled = image_scale_ok(t, qnow);
+    const uint32_t mode = scaled ? IMG_MODE_SCALE : (uint32_t)S.img_mode;
+    const float factor = (float)S.img_scale / 100.0f;
+    const struct ng_patch_line line[4] = { { im->words_at + IW_SCALE, 4, zero, (const uint8_t *)&factor },
+                                           { im->words_at + IW_MODE, 4, zero, (const uint8_t *)&mode },
+                                           { c->at, c->bytes, c->was, now },
+                                           { q ? q->at : 0, q ? q->bytes : 0, q ? q->was : zero, qnow } };
     const struct ng_patch_def def = { "pause_image", "the pause menu's image: NG's hook at the game's texture lookup", "NG",
-                                      0, 1, 2, line };
+                                      0, 1, scaled ? 4 : 2, scaled ? line : line + 1 };
     char why[200];
     if (ng_patch_apply_def(&S.io, &def, why, sizeof why) == 3) {
         IM_WHY("%s", why);
         return;
     }
     S.img = NG_IM_IN;
+    S.img_scaled_in = scaled;
+    S.qm = scaled ? NG_IM_IN : NG_IM_OFF;
     if (S.img_mode == 2) {
         S.img2 = NG_I2_WAIT;
         I2_WHY("waiting: NG's menu block is not taken yet");
@@ -1468,21 +1637,48 @@ static void image_attach(const struct ng_gametab *t)
             IM_WHY("not in this game: a later run of the loader writes no hook (it comes at the game's next start)");
         return;
     }
-    uint8_t w[24] = { 0 };
+    uint8_t w[IW_BYTES] = { 0 };
     if (S.io.rd(S.io.pid, S.io.base + t->image->words_at, w, sizeof w) != 0)
         return;
-    uint32_t mode;
+    uint32_t mode, checked;
+    float factor;
     memcpy(&S.img_obj, w + IW_OBJ, 8);
     memcpy(&mode, w + IW_MODE, 4);
+    memcpy(&checked, w + IW_CHECKED, 4);
+    memcpy(&factor, w + IW_SCALE, 4);
     S.img = NG_IM_EARLIER;
+    S.img_scaled_in = mode == IMG_MODE_SCALE;
+    if (S.img_scaled_in) { /* stage 2 with NG's quad scaled: the earlier run's factor, and its quad maker's hook */
+        mode = 2;
+        S.img_scale = factor > 0.0f && factor < 10.0f ? (int)(factor * 100.0f + 0.5f) : 0;
+        const struct ng_gametab_chunk *q = hook_chunk(t, NG_GT_QUAD);
+        uint8_t qsite[16] = { 0 }, qnow[16];
+        if (q)
+            image_site_now(t, q, S.code_at, qnow);
+        if (q && S.io.rd(S.io.pid, S.io.base + q->at, qsite, q->bytes) == 0 && !memcmp(qsite, qnow, q->bytes))
+            S.qm = NG_IM_EARLIER;
+        else {
+            S.qm = NG_IM_NOT_IN;
+            snprintf(S.qm_why, sizeof S.qm_why, "the quad maker's hook is not in this game (its site does not hold NG's "
+                     "bytes): nothing scales the quad");
+        }
+    }
     S.img_mode = (int)mode;
     image_counts(t);
     if (mode == 2) {
         S.img2 = S.img_obj ? NG_I2_READY : NG_I2_REFUSED;
-        if (S.img_obj)
-            I2_WHY("ready at %#llx (built by an earlier run of the loader)", (unsigned long long)S.img_obj);
+        S.img_checked = checked == 1;
+        if (S.img_obj && S.img_checked)
+            I2_WHY("ready, checked: at %#llx (built and checked by an earlier run of the loader)", (unsigned long long)S.img_obj);
+        else if (S.img_obj)
+            I2_WHY("ready, not yet checked against the game's own: at %#llx (built by an earlier run of the loader; a "
+                   "later run does not check it)", (unsigned long long)S.img_obj);
         else
-            I2_WHY("refused: the earlier run did not build it, and a later run never builds it");
+            I2_WHY("refused: the earlier run did not build it, or withdrew it, and a later run never builds it");
+    } else if (mode == 0) {
+        S.img2 = NG_I2_REFUSED;
+        I2_WHY("not answering: IMG_MODE is 0, so the piece passes every request (an earlier run of the loader withdrew "
+               "or refused NG's image, or NG's stop began to take the hook out)");
     }
 }
 
@@ -1570,29 +1766,45 @@ static uint64_t q_at(const uint8_t *b, unsigned off)
         return; \
     } while (0)
 
+/* what a look at the live texture found (image_check): as NG read it on the console; its dictionary not loaded; the
+ * game did not answer as a live one (a later tick); a check failed once (read again at the next tick); the same check
+ * failed on two ticks in a row */
+enum { IC_OK, IC_ABSENT, IC_LATER, IC_DOUBT, IC_FAILED };
+
 /* A check of the live texture that failed. The pause menu's dictionary is loaded when the menu opens and unloaded
- * when it closes, so one tick can read it while it is being taken down: refused only when the tick before read the
- * same at the same place; otherwise the next tick reads again */
-#define I2_DOUBT(at_, ...) \
+ * when it closes, so one tick can read it while it is being taken down: it counts (IC_FAILED) only when the tick
+ * before read the same at the same place; otherwise the next tick reads again (IC_DOUBT). S.img_doubt says what */
+#define IC_DOUBT_(at_, ...) \
     do { \
-        char doubt_[sizeof S.img_doubt]; \
-        snprintf(doubt_, sizeof doubt_, __VA_ARGS__); \
-        if (had_doubt && doubt_at == (at_) && !strcmp(doubt, doubt_)) \
-            I2_REFUSE("refused: %s", doubt_); \
+        snprintf(S.img_doubt, sizeof S.img_doubt, __VA_ARGS__); \
         S.img_doubt_at = (at_); \
-        memcpy(S.img_doubt, doubt_, sizeof doubt_); \
-        I2_WHY("waiting: read again at the next tick: %s", doubt_); \
-        return; \
+        return had_doubt && doubt_at == (at_) && !strcmp(doubt, S.img_doubt) ? IC_FAILED : IC_DOUBT; \
     } while (0)
 
-static void image_publish(const struct ng_gametab *t);
+/* NG's object as the table has it: the template, its pointers to the game's moved to this start's base */
+static void image_template(const struct ng_gametab_image *im, uint8_t *obj)
+{
+    memcpy(obj, im->object, im->object_bytes);
+    for (unsigned k = 0; k < im->gptrs; k++) {
+        const uint64_t v = q_at(obj, im->gptr[k]) + S.io.base;
+        memcpy(obj + im->gptr[k], &v, 8);
+    }
+}
 
-/* stage 2, one step a tick: NG's object built and written, or why not yet, or refused */
-static void image_build(const struct ng_gametab *t)
+/* NG's name entry: 8 zero bytes, the texture's name, zeros to the entry's end (as the console read the live one) */
+static void image_name(const struct ng_gametab_image *im, uint8_t *name)
+{
+    memset(name, 0, im->name_bytes);
+    memcpy(name + 8, im->name, strlen(im->name));
+}
+
+/* The live texture, read as the game's own lookup reads it, against what NG read on the console: every byte of its
+ * object the table checks, its pointers to itself, its descriptor (the game's words with its texels' address) and its
+ * name entry (NG's own, up to the name's end). IC_OK sets *live_at and *texels_at (the object and its texels) */
+static int image_check(const struct ng_gametab *t, uint64_t *live_at, uint64_t *texels_at)
 {
     const struct ng_gametab_image *im = t->image;
-    static uint8_t tex[NG_IMG_TEXELS_MAX];
-    uint8_t live[256], obj[256], desc[32], name[64];
+    uint8_t live[256], obj[256], name[64], ours[64];
     /* the last tick's doubt, if any: a doubt counts only on two ticks in a row */
     char doubt[sizeof S.img_doubt];
     const int had_doubt = S.img_doubt[0] != 0;
@@ -1600,6 +1812,118 @@ static void image_build(const struct ng_gametab *t)
     memcpy(doubt, S.img_doubt, sizeof doubt);
     S.img_doubt[0] = 0;
     S.img_doubt_at = 0;
+    uint64_t T = 0;
+    const int found = image_find(im, &T);
+    if (found == 2)
+        IC_DOUBT_(0, "the pause menu's dictionary %#llx has no texture %#x", (unsigned long long)im->key, im->hash);
+    if (found)
+        return IC_ABSENT;
+    /* the live object as NG read it on the console: every byte the table checks, its pointers to itself */
+    memset(live, 0, sizeof live);
+    if (S.io.rd(S.io.pid, T, live, im->object_bytes) || !hook_answers(t))
+        return IC_LATER;
+    image_template(im, obj);
+    for (unsigned i = 0; i < im->object_bytes; i++)
+        if (im->checked[i] && live[i] != obj[i]) {
+            uint32_t r, e;
+            memcpy(&r, live + (i & ~3u), 4);
+            memcpy(&e, obj + (i & ~3u), 4);
+            IC_DOUBT_(T, "the live texture object at %#llx differs at +%#x (read %#010x, NG expects %#010x)",
+                      (unsigned long long)T, i & ~3u, r, e);
+        }
+    const uint64_t texels = q_at(live, im->at_texels), live_desc = q_at(live, im->at_desc), live_name = q_at(live, im->at_name);
+    if (q_at(live, im->at_self) != T || q_at(live, im->at_self2) != T + im->self2_to || !texels || texels % 256 ||
+        !live_desc || !live_name)
+        IC_DOUBT_(T, "the live texture object at %#llx does not point at itself, or has no texels, descriptor or name",
+                  (unsigned long long)T);
+    /* its descriptor: the game's words, the address its texels */
+    uint32_t w[8] = { 0 };
+    if (S.io.rd(S.io.pid, live_desc, w, sizeof w) || !hook_answers(t))
+        return IC_LATER;
+    for (unsigned k = 0; k < 8; k++) {
+        const uint32_t want = k == 0 ? (uint32_t)(texels >> 8) : k == 1 ? (im->desc[1] & ~0xffu) | (uint32_t)((texels >> 40) & 0xff)
+                                                                        : im->desc[k];
+        if (w[k] != want)
+            IC_DOUBT_(T, "the live texture's descriptor word %u is %#010x, NG expects %#010x", k, w[k], want);
+    }
+    /* its name entry: 8 zero bytes, then the table's name (whose joaat is the texture's hash) and its NUL */
+    memset(name, 0xa5, sizeof name);
+    if (S.io.rd(S.io.pid, live_name, name, im->name_bytes) || !hook_answers(t))
+        return IC_LATER;
+    image_name(im, ours);
+    if (memcmp(name, ours, 8 + strlen(im->name) + 1) || image_joaat(name + 8, im->name_bytes - 8) != im->hash)
+        IC_DOUBT_(T, "the live texture's name entry is not 8 zero bytes and \"%s\" (whose joaat is %#x)", im->name, im->hash);
+    *live_at = T;
+    *texels_at = texels;
+    return IC_OK;
+}
+
+#undef IC_DOUBT_
+
+static void image_publish(const struct ng_gametab *t);
+static void image_withdraw(const struct ng_gametab *t);
+
+/* the debug build's one-line mark for a grown quad: 2 or 3 (the picture laid out for that scale, the nearest to
+ * pause_image_scale), only with the scale armed (IMG_MODE 3) and pause_image_step 0; else 0 */
+static int image_line_for(void)
+{
+#ifdef NG_DEBUG_BUILD
+    if (S.img_scaled_in && S.img_step == 0)
+        return S.img_scale < 250 ? 2 : 3;
+#endif
+    return 0;
+}
+
+/* the picture NG's texels show, for the line */
+static const char *image_picture(void)
+{
+    static char said[200];
+    const char *look = S.img_style ? "the sunset (pause_image_style=1)" : "pink outline";
+    if (S.img_step == 1)
+        return "a copy of the game's own texels, pause_image_step=1";
+    if (S.img_step == 2)
+        return "the test card, pause_image_step=2";
+    if (image_line_for()) {
+        snprintf(said, sizeof said, "NG's mark FGNG on one line, %s, laid out for path D's quad at %dx (its top at texel "
+                 "row %d)", look, image_line_for(), image_line_for() == 2 ? 16 : 11);
+        return said;
+    }
+    snprintf(said, sizeof said, "NG's mark FGNG on one line, %s", look);
+    return said;
+}
+
+/* NG's texels for the mark (pause_image_style) or, in the debug build, the test card (pause_image_step 2) or the
+ * one-line mark laid out for the grown quad (pause_image_scale armed) */
+static void image_source(const unsigned char **src, unsigned *len)
+{
+    if (S.img_style)
+        *src = ng_pause_sunset_line_bin, *len = ng_pause_sunset_line_bin_len;
+    else
+        *src = ng_pause_pink_line_bin, *len = ng_pause_pink_line_bin_len;
+#ifdef NG_DEBUG_BUILD
+    if (S.img_step == 2)
+        *src = ng_pause_card_bin, *len = ng_pause_card_bin_len;
+    const int s = image_line_for();
+    if (s && S.img_style)
+        *src = s == 2 ? ng_pause_sunset_x2_bin : ng_pause_sunset_x3_bin,
+        *len = s == 2 ? ng_pause_sunset_x2_bin_len : ng_pause_sunset_x3_bin_len;
+    else if (s)
+        *src = s == 2 ? ng_pause_pink_x2_bin : ng_pause_pink_x3_bin,
+        *len = s == 2 ? ng_pause_pink_x2_bin_len : ng_pause_pink_x3_bin_len;
+#endif
+}
+
+/* stage 2, one step a tick: NG's object built and written, or why not yet, or refused. NG's object, descriptor and
+ * name entry come from the table alone, and the texels from the build (the mark, or the test card): with
+ * pause_image_step 0 or 2 they are built as soon as NG's menu block is taken, before the pause menu's dictionary is
+ * loaded, and the live texture is checked once it is (image_verify). With pause_image_step = 1 the texels are a copy
+ * of the game's own, so the object waits for the live texture and its check */
+static void image_build(const struct ng_gametab *t)
+{
+    const struct ng_gametab_image *im = t->image;
+    static uint8_t tex[NG_IMG_TEXELS_MAX];
+    uint8_t obj[256], name[64];
+    uint32_t w[8];
     if (!S.img_block) {
         if (S.menu == NG_MB_ASKED)
             I2_WHY("waiting: NG's menu block is not taken yet (the launch blob takes it at the game's first register call)");
@@ -1607,68 +1931,32 @@ static void image_build(const struct ng_gametab *t)
             I2_REFUSE("refused: NG's menu block: %s", S.menu_why[0] ? S.menu_why : "not taken");
         return;
     }
-    if (im->object_bytes > sizeof obj || im->name_bytes > sizeof name || im->name_bytes < 9 || im->texel_bytes > sizeof tex ||
-        im->block_object + im->object_bytes > S.menu_want)
+    if (im->object_bytes > sizeof obj || im->name_bytes > sizeof name || im->name_bytes < 9 || !im->name ||
+        8 + strlen(im->name) + 1 > im->name_bytes || im->texel_bytes > sizeof tex || im->block_object + im->object_bytes > S.menu_want)
         I2_REFUSE("refused: the table's image is larger than the loader takes");
-    uint64_t T = 0;
-    const int found = image_find(im, &T);
-    if (found == 2)
-        I2_DOUBT(0, "the pause menu's dictionary %#llx has no texture %#x", (unsigned long long)im->key, im->hash);
-    if (found) {
-        I2_WHY("waiting: the pause menu's dictionary %#llx is not loaded (open the pause menu)", (unsigned long long)im->key);
-        return;
-    }
-    /* the live object as NG read it on the console: every byte the table checks, its pointers to itself */
-    memset(live, 0, sizeof live);
-    if (S.io.rd(S.io.pid, T, live, im->object_bytes) || !hook_answers(t))
-        return; /* the game did not answer as a live one: a later tick */
-    memcpy(obj, im->object, im->object_bytes);
-    for (unsigned k = 0; k < im->gptrs; k++) {
-        const uint64_t v = q_at(obj, im->gptr[k]) + S.io.base;
-        memcpy(obj + im->gptr[k], &v, 8);
-    }
-    for (unsigned i = 0; i < im->object_bytes; i++)
-        if (im->checked[i] && live[i] != obj[i]) {
-            uint32_t r, e;
-            memcpy(&r, live + (i & ~3u), 4);
-            memcpy(&e, obj + (i & ~3u), 4);
-            I2_DOUBT(T, "the live texture object at %#llx differs at +%#x (read %#010x, NG expects %#010x)",
-                     (unsigned long long)T, i & ~3u, r, e);
-        }
-    const uint64_t texels = q_at(live, im->at_texels), live_desc = q_at(live, im->at_desc), live_name = q_at(live, im->at_name);
-    if (q_at(live, im->at_self) != T || q_at(live, im->at_self2) != T + im->self2_to || !texels || texels % 256 ||
-        !live_desc || !live_name)
-        I2_DOUBT(T, "the live texture object at %#llx does not point at itself, or has no texels, descriptor or name",
-                 (unsigned long long)T);
-    /* its descriptor: the game's words, the address its texels */
-    uint32_t w[8] = { 0 };
-    if (S.io.rd(S.io.pid, live_desc, w, sizeof w) || !hook_answers(t))
-        return; /* the game did not answer as a live one: a later tick */
-    for (unsigned k = 0; k < 8; k++) {
-        const uint32_t want = k == 0 ? (uint32_t)(texels >> 8) : k == 1 ? (im->desc[1] & ~0xffu) | (uint32_t)((texels >> 40) & 0xff)
-                                                                        : im->desc[k];
-        if (w[k] != want)
-            I2_DOUBT(T, "the live texture's descriptor word %u is %#010x, NG expects %#010x", k, w[k], want);
-    }
-    /* its name entry: 8 zero bytes, then the name, whose joaat is the texture's hash */
-    memset(name, 0xa5, sizeof name);
-    if (S.io.rd(S.io.pid, live_name, name, im->name_bytes) || !hook_answers(t))
-        return; /* the game did not answer as a live one: a later tick */
-    if (q_at(name, 0) != 0 || !memchr(name + 8, 0, im->name_bytes - 8) || image_joaat(name + 8, im->name_bytes - 8) != im->hash)
-        I2_DOUBT(T, "the live texture's name entry is not one whose name hashes to %#x", im->hash);
-    /* NG's texels: the mark, the game's own (pause_image_step = 1) or the test card (2) */
-    const unsigned char *src = ng_pause_image_bin;
-    unsigned src_len = ng_pause_image_bin_len;
-#ifdef NG_DEBUG_BUILD
-    if (S.img_step == 2)
-        src = ng_pause_card_bin, src_len = ng_pause_card_bin_len;
-#endif
+    uint64_t live = 0, texels = 0;
     if (S.img_step == 1) {
+        switch (image_check(t, &live, &texels)) {
+        case IC_ABSENT:
+            I2_WHY("waiting: the pause menu's dictionary %#llx is not loaded (open the pause menu)", (unsigned long long)im->key);
+            return;
+        case IC_LATER:
+            return; /* the game did not answer as a live one: a later tick */
+        case IC_DOUBT:
+            I2_WHY("waiting: read again at the next tick: %s", S.img_doubt);
+            return;
+        case IC_FAILED:
+            I2_REFUSE("refused: %s", S.img_doubt);
+        }
         memset(tex, 0, im->texel_bytes);
         for (uint32_t o = 0; o < im->texel_bytes; o += 4096)
             if (S.io.rd(S.io.pid, texels + o, tex + o, im->texel_bytes - o < 4096 ? im->texel_bytes - o : 4096))
                 return;
     } else {
+        /* NG's texels: the mark in its look, or in the debug build the test card or the mark for the grown quad */
+        const unsigned char *src;
+        unsigned src_len;
+        image_source(&src, &src_len);
         if (src_len != im->texel_bytes)
             I2_REFUSE("refused: this build's image has %u bytes, the texture %u", src_len, im->texel_bytes);
         memcpy(tex, src, src_len);
@@ -1686,9 +1974,13 @@ static void image_build(const struct ng_gametab *t)
     }
     const uint64_t at_tex = blk + im->block_texels, at_desc = blk + im->block_desc, at_name = blk + im->block_name,
                    at_obj = blk + im->block_object;
+    /* the descriptor: the game's words, the address NG's texels */
+    for (unsigned k = 0; k < 8; k++)
+        w[k] = im->desc[k];
     w[0] = (uint32_t)(at_tex >> 8);
     w[1] = (w[1] & ~0xffu) | (uint32_t)((at_tex >> 40) & 0xff);
-    memcpy(desc, w, sizeof desc);
+    image_name(im, name);
+    image_template(im, obj);
     for (unsigned i = 0; i < im->object_bytes; i++) /* NG's fields: what the template does not check */
         if (!im->checked[i])
             obj[i] = 0;
@@ -1699,16 +1991,29 @@ static void image_build(const struct ng_gametab *t)
     memcpy(obj + im->at_refs, &im->refs, 2);
     memcpy(obj + im->at_self, &at_obj, 8);
     memcpy(obj + im->at_desc, &at_desc, 8);
-    if (image_put(at_tex, tex, im->texel_bytes) || image_put(at_desc, desc, sizeof desc) ||
+    if (image_put(at_tex, tex, im->texel_bytes) || image_put(at_desc, (const uint8_t *)w, sizeof w) ||
         image_put(at_name, name, im->name_bytes) || image_put(at_obj, obj, im->object_bytes))
         I2_REFUSE("refused: NG's menu block at %#llx could not be written (or did not read back): IMG_OBJ stays 0",
                   (unsigned long long)blk);
     /* the system's writes stay in the CPU's cache: the core pushes them out before the game may use them */
     S.img_ready_at = at_obj;
-    S.img_live = T;
+    S.img_live = live;
+    S.img_checked = S.img_step == 1; /* pause_image_step = 1 was checked above */
     S.img_flush_req = 0;
     S.img2 = NG_I2_FLUSH;
     image_publish(t);
+}
+
+/* the line's word for a ready object */
+static void image_ready_why(void)
+{
+    if (S.img_checked)
+        I2_WHY("ready, checked: at %#llx (%s; the live texture %#llx)", (unsigned long long)S.img_obj, image_picture(),
+               (unsigned long long)S.img_live);
+    else
+        I2_WHY("ready, not yet checked against the game's own: at %#llx (%s); the check waits for the pause menu's "
+               "dictionary %#llx (it is loaded when the menu opens)", (unsigned long long)S.img_obj, image_picture(),
+               (unsigned long long)S.tab->image->key);
 }
 
 /* NG's object is in the block: the core is asked to flush NG's part of the block (struct ng_shared flush_req) and,
@@ -1748,19 +2053,91 @@ static void image_publish(const struct ng_gametab *t)
     uint64_t back = 0;
     const uint64_t word = S.io.base + im->words_at + IW_OBJ, at_obj = S.img_ready_at;
     if (S.io.wr(S.io.pid, word, &at_obj, 8) || S.io.rd(S.io.pid, word, &back, 8) || back != at_obj) {
-        const uint64_t none = 0;
-        S.io.wr(S.io.pid, word, &none, 8);
-        I2_REFUSE("refused: the code's word IMG_OBJ could not be written");
+        /* part of NG's address may have gone in: IMG_OBJ may point anywhere while IMG_MODE is 2 */
+        S.img_torn = 1;
+        image_withdraw(t);
+        return;
     }
     S.img_obj = at_obj;
     S.img2 = NG_I2_READY;
-    I2_WHY("ready at %#llx (%s; the live texture %#llx)", (unsigned long long)at_obj,
-           S.img_step == 1 ? "a copy of the game's own texels, pause_image_step=1"
-                           : S.img_step == 2 ? "the test card, pause_image_step=2" : "NG's mark FGNG",
-           (unsigned long long)S.img_live);
+    if (S.img_checked) { /* for a later run's line; nothing in the game reads it */
+        const uint32_t one = 1;
+        S.io.wr(S.io.pid, S.io.base + im->words_at + IW_CHECKED, &one, 4);
+    }
+    image_ready_why();
 }
 
-#undef I2_DOUBT
+/* The piece stops answering with NG's object: NG's object did not pass the check of the live texture, or IMG_OBJ's
+ * write at the publish failed (S.img_torn). IMG_MODE goes to 0 first and is read back: the piece then passes every
+ * request whatever IMG_OBJ holds, and between 2 (or 3, the scale) and 0 only the low byte differs, so a write that
+ * failed part way leaves the old value or 0 and never a third value. IMG_OBJ is written only when it may already hold part of a failed write:
+ * while IMG_MODE is 2 or 3 and IMG_OBJ holds NG's whole object, a write of 0 that failed part way could leave a pointer
+ * to anywhere, which the piece would hand to the game's image maker. So after a failed check IMG_OBJ keeps NG's object
+ * (whole, and no longer read once IMG_MODE is 0); after a torn publish it goes to 0 as well, and either word at 0
+ * stops the answers. When nothing that stops them goes in, the words are written again at the next tick. NG's object
+ * and texels stay for the game's life (an image the game made from them may still use them) */
+static void image_withdraw(const struct ng_gametab *t)
+{
+    const uint64_t words = S.io.base + t->image->words_at, none = 0;
+    const uint32_t off = 0;
+    uint64_t back = 1;
+    uint32_t mode = 2;
+    const int mode_off =
+        !S.io.wr(S.io.pid, words + IW_MODE, &off, 4) && !S.io.rd(S.io.pid, words + IW_MODE, &mode, 4) && mode == 0;
+    const int obj_off = S.img_torn && !S.io.wr(S.io.pid, words + IW_OBJ, &none, 8) &&
+                        !S.io.rd(S.io.pid, words + IW_OBJ, &back, 8) && back == 0;
+    if (S.img_torn) {
+        if (!mode_off && !obj_off) {
+            S.img2 = NG_I2_WITHDRAW;
+            I2_WHY("withdrawing: the code's word IMG_OBJ could not be written (part of it may have gone in); neither "
+                   "IMG_MODE nor IMG_OBJ could be written to 0 yet: both written again at the next tick");
+            return;
+        }
+        S.img_obj = 0;
+        S.img2 = NG_I2_REFUSED;
+        I2_WHY("refused: the code's word IMG_OBJ could not be written; %s: the piece passes every request",
+               mode_off ? "IMG_MODE is 0" : "IMG_OBJ is 0 again");
+        return;
+    }
+    if (!mode_off) {
+        S.img2 = NG_I2_WITHDRAW;
+        I2_WHY("withdrawing: the game's own texture is not as NG read it on the console (%s); IMG_MODE could not be "
+               "written to 0 yet: written again at the next tick (IMG_OBJ keeps NG's whole object until then)",
+               S.img_doubt);
+        return;
+    }
+    S.img_obj = 0;
+    S.img2 = NG_I2_REFUSED;
+    I2_WHY("withdrawn: the game's own texture is not as NG read it on the console (%s); IMG_MODE is 0: the piece "
+           "passes every request and the game shows its own VI", S.img_doubt);
+}
+
+/* NG's object answers, not yet checked: once the pause menu's dictionary is loaded the live texture is checked as
+ * before a build; the same failure on two ticks in a row withdraws NG's object */
+static void image_verify(const struct ng_gametab *t)
+{
+    uint64_t live = 0, texels = 0;
+    switch (image_check(t, &live, &texels)) {
+    case IC_ABSENT:
+        image_ready_why();
+        return;
+    case IC_LATER:
+        return; /* the game did not answer as a live one: a later tick */
+    case IC_DOUBT:
+        I2_WHY("ready, not yet checked against the game's own: at %#llx (%s); read again at the next tick: %s",
+               (unsigned long long)S.img_obj, image_picture(), S.img_doubt);
+        return;
+    case IC_FAILED:
+        image_withdraw(t);
+        return;
+    }
+    S.img_checked = 1;
+    S.img_live = live;
+    const uint32_t one = 1; /* for a later run's line; nothing in the game reads it */
+    S.io.wr(S.io.pid, S.io.base + t->image->words_at + IW_CHECKED, &one, 4);
+    image_ready_why();
+}
+
 #undef I2_REFUSE
 
 /* once a tick, after a poll that found the game alive */
@@ -1769,10 +2146,16 @@ static void image_tick(const struct ng_gametab *t)
     if (!t->image || (S.img != NG_IM_IN && S.img != NG_IM_EARLIER))
         return;
     image_counts(t);
-    if (S.img == NG_IM_IN && S.img_mode == 2 && S.img2 == NG_I2_WAIT)
+    if (S.img != NG_IM_IN || S.img_mode != 2)
+        return; /* a later run of the loader only reads */
+    if (S.img2 == NG_I2_WAIT)
         image_build(t);
-    else if (S.img == NG_IM_IN && S.img_mode == 2 && S.img2 == NG_I2_FLUSH)
+    else if (S.img2 == NG_I2_FLUSH)
         image_publish(t);
+    else if (S.img2 == NG_I2_READY && !S.img_checked)
+        image_verify(t);
+    else if (S.img2 == NG_I2_WITHDRAW)
+        image_withdraw(t);
 }
 
 /* every byte of the site is the game's or NG's (a write of the game's bytes that went in part way) */
@@ -1790,15 +2173,10 @@ int ng_gametab_image_in(void)
     return S.tab && image_chunk(S.tab) && (S.img == NG_IM_IN || S.img == NG_IM_EARLIER);
 }
 
-int ng_gametab_image_out(void)
+/* one hook's site back to the game's bytes, only where it holds NG's: 1 = the game's bytes there, -1 = left (why says
+ * why) */
+static int image_site_out(const struct ng_gametab *t, const struct ng_gametab_chunk *c, char *why, size_t cap)
 {
-    const struct ng_gametab *t = S.tab;
-    const struct ng_gametab_chunk *c = t ? image_chunk(t) : NULL;
-    if (!c || (S.img != NG_IM_IN && S.img != NG_IM_EARLIER))
-        return 0;
-    image_counts(t);
-    const uint32_t none = 0;
-    S.io.wr(S.io.pid, S.io.base + t->image->words_at + IW_MODE, &none, 4); /* from here on the piece passes everything */
     uint8_t now[16], site[16];
     image_site_now(t, c, S.code_at, now);
     int read = -1;
@@ -1820,17 +2198,63 @@ int ng_gametab_image_out(void)
                 break;
         }
     }
-    if (!read && !memcmp(site, c->was, c->bytes)) {
-        S.img = NG_IM_OUT;
+    if (!read && !memcmp(site, c->was, c->bytes))
         return 1;
-    }
-    S.img = NG_IM_LEFT;
-    IM_WHY("%s", read ? "the hook's site could not be read: left as it is (the piece passes every request)"
-                 : image_site_mix(site, c->was, now, c->bytes)
-                     ? "the game's bytes could not be written back: the hook's site holds part of NG's bytes"
-                     : "the hook's site holds neither the game's bytes nor NG's: left as it is (the piece passes every "
-                       "request)");
+    snprintf(why, cap, "%s", read ? "the hook's site could not be read: left as it is (the piece passes every request)"
+                         : image_site_mix(site, c->was, now, c->bytes)
+                             ? "the game's bytes could not be written back: the hook's site holds part of NG's bytes"
+                             : "the hook's site holds neither the game's bytes nor NG's: left as it is (the piece passes "
+                               "every request)");
     return -1;
+}
+
+int ng_gametab_image_out(void)
+{
+    const struct ng_gametab *t = S.tab;
+    const struct ng_gametab_chunk *c = t ? image_chunk(t) : NULL;
+    if (!c || (S.img != NG_IM_IN && S.img != NG_IM_EARLIER))
+        return 0;
+    image_counts(t);
+    const uint32_t none = 0;
+    /* from here on both pieces pass everything: img_hook answers nothing, qm_hook's gate wants IMG_MODE 3 */
+    S.io.wr(S.io.pid, S.io.base + t->image->words_at + IW_MODE, &none, 4);
+    const int out = image_site_out(t, c, S.img_why, sizeof S.img_why);
+    S.img = out == 1 ? NG_IM_OUT : NG_IM_LEFT;
+    const struct ng_gametab_chunk *q = hook_chunk(t, NG_GT_QUAD);
+    int qout = 1;
+    if (q && (S.qm == NG_IM_IN || S.qm == NG_IM_EARLIER)) {
+        qout = image_site_out(t, q, S.qm_why, sizeof S.qm_why);
+        S.qm = qout == 1 ? NG_IM_OUT : NG_IM_LEFT;
+    }
+    return out == 1 && qout == 1 ? 1 : -1;
+}
+
+/* the line's words on who asked last (IMG_FROM): the return address as an offset in the game's image, and the path's
+ * letter when it is one of the lookup's known calls; and the scale of NG's quad */
+static void image_from_text(const struct ng_gametab_image *im, char *out, size_t cap)
+{
+    size_t n = 0;
+    out[0] = 0;
+    if (S.img_from) {
+        const uint64_t off = S.img_from - S.io.base;
+        const struct ng_gametab_caller *k = NULL;
+        for (unsigned i = 0; S.img_from >= S.io.base && i < im->callers; i++)
+            if (im->caller[i].back == off)
+                k = &im->caller[i];
+        if (k)
+            n = (size_t)snprintf(out, cap, "; asked last from +%#llx (path %s: %s)", (unsigned long long)off, k->path, k->what);
+        else if (S.img_from >= S.io.base && off < 0x100000000ull)
+            n = (size_t)snprintf(out, cap, "; asked last from +%#llx (none of the known calls)", (unsigned long long)off);
+        else
+            n = (size_t)snprintf(out, cap, "; asked last from %#llx (outside the game's image)", (unsigned long long)S.img_from);
+    }
+    if (n >= cap)
+        return;
+    if (S.img_scaled_in)
+        snprintf(out + n, cap - n, "; NG's quad scaled to %d %% (pause_image_scale) at the quad maker: %u build%s", S.img_scale,
+                 S.img_scaled, S.img_scaled == 1 ? "" : "s");
+    else if (S.img_scale_why[0])
+        snprintf(out + n, cap - n, "; %s", S.img_scale_why);
 }
 
 /* the line pause_image= */
@@ -1843,7 +2267,7 @@ static int image_status(char *out, size_t cap)
     if (S.img == NG_IM_NOT_IN || !im)
         return snprintf(out, cap, "pause_image=not in: %s\n", S.img_why);
     const struct ng_gametab_chunk *c = image_chunk(t);
-    char head[120], what[300], tail[200];
+    char head[120], what[560], tail[200], from[320];
     snprintf(head, sizeof head, "pause_image=%d%s: hook at %#x%s", S.img_mode, S.img_mode == 1 ? " (proof)" : "",
              c ? c->at : 0, S.img == NG_IM_EARLIER ? ", put in by an earlier run of the loader" : "");
     if (S.img_mode == 1)
@@ -1854,12 +2278,73 @@ static int image_status(char *out, size_t cap)
         snprintf(what, sizeof what, "NG's image %s; asked %u time%s, answered %u time%s",
                  S.img2_why, S.img_seen, S.img_seen == 1 ? "" : "s",
                  S.img_answered, S.img_answered == 1 ? "" : "s");
+    image_from_text(im, from, sizeof from);
     tail[0] = 0;
     if (S.img == NG_IM_OUT)
         snprintf(tail, sizeof tail, "; taken out at NG's stop");
     else if (S.img == NG_IM_LEFT)
         snprintf(tail, sizeof tail, "; at NG's stop: %s", S.img_why);
-    return snprintf(out, cap, "%s; %s%s\n", head, what, tail);
+    return snprintf(out, cap, "%s; %s%s%s\n", head, what, from, tail);
+}
+
+/* a return address as an offset in the game's image, and its name when the list has it */
+static int image_back_text(char *out, size_t cap, uint64_t back, const struct ng_gametab_caller *k, unsigned n)
+{
+    if (back < S.io.base || back - S.io.base >= 0x100000000ull)
+        return snprintf(out, cap, "%#llx (outside the game's image)", (unsigned long long)back);
+    const uint64_t off = back - S.io.base;
+    for (unsigned i = 0; k && i < n; i++)
+        if (k[i].back == off)
+            return snprintf(out, cap, "+%#llx (%s, %s)", (unsigned long long)off, k[i].path, k[i].what);
+    return snprintf(out, cap, "+%#llx", (unsigned long long)off);
+}
+
+/* The line pause_image_trace= (only with the scale armed): what img_hook kept at the last request it answered on path D
+ * (path D's caller, the size before the scale, the rect, the flag, the fill style), and what qm_hook kept (its builds
+ * scaled, the last one's caller and size before the scale, the calls with NG's fill and another image); and the quad
+ * maker's hook at NG's stop */
+static int image_trace(char *out, size_t cap)
+{
+    const struct ng_gametab *t = S.tab;
+    const struct ng_gametab_image *im = t ? t->image : NULL;
+    const struct ng_gametab_chunk *q = t ? hook_chunk(t, NG_GT_QUAD) : NULL;
+    if (!im || !q || S.qm == NG_IM_OFF || (S.img != NG_IM_IN && S.img != NG_IM_EARLIER && S.img != NG_IM_OUT &&
+                                           S.img != NG_IM_LEFT))
+        return 0;
+    char d[400], m[400], who[160], tail[240];
+    if (S.img_caller) {
+        float r[4], wh[2];
+        uint32_t flag;
+        uint64_t fill;
+        memcpy(r, S.img_frame + IF_RECT, sizeof r);
+        memcpy(&flag, S.img_frame + IF_FLAG, 4);
+        memcpy(wh, S.img_frame + IF_WH, sizeof wh);
+        memcpy(&fill, S.img_frame + IF_FILL, 8);
+        image_back_text(who, sizeof who, S.img_caller, im->d_caller, im->d_callers);
+        snprintf(d, sizeof d, "path D's last answer: called from %s, size %.2f x %.2f before the scale, rect %.2f %.2f "
+                 "%.2f %.2f, flag %u, fill %#llx", who, (double)wh[0], (double)wh[1], (double)r[0], (double)r[1],
+                 (double)r[2], (double)r[3], flag, (unsigned long long)fill);
+    } else
+        snprintf(d, sizeof d, "path D's last answer: none yet");
+    if (S.qm == NG_IM_NOT_IN)
+        snprintf(m, sizeof m, "the quad maker's hook at %#x: %s", q->at, S.qm_why);
+    else if (S.qm_from) {
+        float wh[2];
+        memcpy(wh, S.qm_wh, sizeof wh);
+        image_back_text(who, sizeof who, S.qm_from, im->quad_caller, im->quad_callers);
+        snprintf(m, sizeof m, "the quad maker's hook at %#x%s: %u build%s scaled, the last from %s, size %.2f x %.2f before "
+                 "the scale", q->at, S.qm == NG_IM_EARLIER ? " (put in by an earlier run of the loader)" : "", S.img_scaled,
+                 S.img_scaled == 1 ? "" : "s", who, (double)wh[0], (double)wh[1]);
+    } else
+        snprintf(m, sizeof m, "the quad maker's hook at %#x%s: no build scaled yet", q->at,
+                 S.qm == NG_IM_EARLIER ? " (put in by an earlier run of the loader)" : "");
+    tail[0] = 0;
+    if (S.qm == NG_IM_OUT)
+        snprintf(tail, sizeof tail, "; the quad maker's hook taken out at NG's stop");
+    else if (S.qm == NG_IM_LEFT)
+        snprintf(tail, sizeof tail, "; the quad maker's hook at NG's stop: %s", S.qm_why);
+    return snprintf(out, cap, "pause_image_trace=%s; %s; %u call%s with NG's fill and another image%s\n", d, m, S.qm_miss,
+                    S.qm_miss == 1 ? "" : "s", tail);
 }
 
 int ng_gametab_tick(struct ng_cfg *cfg)
@@ -2089,6 +2574,11 @@ int ng_gametab_status(char *out, size_t cap)
     }
     if (S.ran && n > 0 && (size_t)n < cap) { /* the pause image's line */
         const int m = image_status(out + n, cap - (size_t)n);
+        if (m > 0 && (size_t)m < cap - (size_t)n)
+            n += m;
+    }
+    if (S.ran && n > 0 && (size_t)n < cap) { /* and with the scale, its trace */
+        const int m = image_trace(out + n, cap - (size_t)n);
         if (m > 0 && (size_t)m < cap - (size_t)n)
             n += m;
     }

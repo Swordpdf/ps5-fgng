@@ -38,6 +38,9 @@ enum {
     NG_GT_IMAGE,    /* the hook at the game's texture lookup (pause_image, struct ng_gametab_image): not with the rest;
                      * written in the launch stop on its own, only with pause_image = 1 or 2, after the code's word
                      * IMG_MODE, and taken out at NG's stop */
+    NG_GT_QUAD,     /* the hook at the game's quad maker (struct ng_gametab_image quad_hook): written only with the
+                     * image's, only with pause_image = 2 and pause_image_scale above 100 (IMG_MODE 3), and taken out
+                     * with it at NG's stop */
 };
 
 /* bytes of the game's code that are only read: they must be as the game ships them */
@@ -46,17 +49,38 @@ struct ng_gametab_check {
     const uint8_t *was;
 };
 
+/* a call of the game's texture lookup: the return address it leaves (an offset from the base), its path's letter and
+ * what it is (work/reports/pause-v2/quad-size.md 1.2) */
+struct ng_gametab_caller {
+    uint32_t back;
+    const char *path, *what;
+};
+
 /* The pause menu's image (pause_image, loader/gametab.c): the game asks its texture lookup for a texture by a
  * dictionary's u64 key and the texture's u32 hash; the piece img_hook answers the pause menu's VI. Stage 1 asks the
  * game for another texture of the same dictionary (`icon`); stage 2 answers with NG's own texture object, built in NG's
- * menu block from `object` and the live texture object, which must hold every byte `checked` marks */
+ * menu block from `object`, `desc` and `name` alone; the live texture object, once its dictionary is loaded, must hold
+ * every byte `checked` marks */
 struct ng_gametab_image {
     uint64_t key;                /* the dictionary's key */
     uint32_t hash, icon;         /* the VI's hash; stage 1's answer */
-    uint32_t words_at;           /* the code's words: u64 IMG_OBJ, u32 IMG_MODE, IMG_SEEN, IMG_ANSWERED */
+    uint32_t words_at;           /* the code's words: u64 IMG_OBJ, u32 IMG_MODE, IMG_SEEN, IMG_ANSWERED, IMG_CHECKED,
+                                  * u64 IMG_FROM, f32 IMG_SCALE, u32 IMG_SCALED, then the trace of the scale
+                                  * (loader/gametab.c IW_*) */
     uint32_t hook;               /* img_hook's offset in the code (the hook chunk has route NG_GT_IMAGE) */
     const struct ng_gametab_check *maker; /* read only before stage 2: the game's tail and the image maker */
     unsigned makers;
+    const struct ng_gametab_caller *caller; /* the lookup's known calls, by the return address IMG_FROM keeps */
+    unsigned callers;
+    uint32_t quad_back;          /* path D's return address: img_hook keeps its fill for qm_hook (IMG_MODE 3) */
+    const struct ng_gametab_check *quad; /* read only before the scale: path D's function, the quad maker, the resize
+                                          * handler and the image maker's image class */
+    unsigned quads;
+    uint32_t quad_hook;          /* qm_hook's offset in the code (the hook chunk has route NG_GT_QUAD) */
+    const struct ng_gametab_caller *quad_caller; /* the quad maker's calls that build NG's quad, by return address */
+    unsigned quad_callers;
+    const struct ng_gametab_caller *d_caller; /* path D's calls, by the return address IMG_CALLER keeps */
+    unsigned d_callers;
     /* the texture store's words (offsets from the base) and the dictionary's fields */
     uint32_t txd_entries, txd_buckets, txd_count, txd_pool, txd_stride;
     uint32_t dict_hashes, dict_count, dict_objects;
@@ -69,6 +93,7 @@ struct ng_gametab_image {
     uint16_t at_texels, at_self2, self2_to, at_name, at_refs, at_self, at_desc;
     uint16_t refs;               /* NG's object's references */
     const uint32_t *desc;        /* the game's 8 descriptor words (the address in word 0 and word 1 bits 0..7) */
+    const char *name;            /* the texture's name (its joaat is `hash`): NG's name entry is 8 zero bytes, the name */
     uint32_t name_bytes, width, height, texel_bytes;
     /* where NG's texels, descriptor, name and object are in the menu block */
     uint32_t block_texels, block_desc, block_name, block_object;
@@ -77,7 +102,8 @@ struct ng_gametab_image {
 struct ng_gametab_chunk {
     uint32_t at, bytes;    /* CODE: at = code_origin, the place the bytes are made for */
     uint8_t kind;          /* NG_GT_* */
-    uint8_t route;         /* NG_GT_ALWAYS, NG_GT_OWN_TAB, NG_GT_GRAPHICS, NG_GT_CAPACITY, NG_GT_PRUNE or NG_GT_IMAGE */
+    uint8_t route;         /* NG_GT_ALWAYS, NG_GT_OWN_TAB, NG_GT_GRAPHICS, NG_GT_CAPACITY, NG_GT_PRUNE, NG_GT_IMAGE or
+                            * NG_GT_QUAD */
     uint16_t ptr_count, cptr_count, rel_count;
     const uint8_t *was;    /* the game's bytes; NULL = all zero */
     const uint8_t *now;    /* NG's; a pointer holds an offset from the game's base */

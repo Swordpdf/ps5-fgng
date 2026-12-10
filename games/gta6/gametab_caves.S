@@ -20,8 +20,10 @@
  * code reaches the block only through the word MENU, which the loader sets last, after it filled the block and read it
  * back: while MENU is 0 the pieces do what they did without the block. The generator refuses a rip-relative M_ operand.
  *
- * Also NG's own: the piece img_hook at the end, for the pause menu's image (pause_image). It is reached only by a hook
- * at the game's texture lookup that the loader writes apart from the others, and only with pause_image = 1 or 2.
+ * Also NG's own: the pieces img_hook and qm_hook at the end, for the pause menu's image (pause_image). img_hook is
+ * reached only by a hook at the game's texture lookup that the loader writes apart from the others, and only with
+ * pause_image = 1 or 2; qm_hook only by a hook at the game's quad maker, written with img_hook's only with
+ * pause_image = 2 and pause_image_scale above 100 (debug builds).
  */
     .intel_syntax noprefix
     .text
@@ -281,13 +283,22 @@ reg_hook:
  * first byte that the loader writes only with pause_image = 1 or 2 (loader/gametab.c). Only the pause menu's VI (the
  * key IMG_KEY with the hash IMG_HASH) is NG's; every other request goes on into the game's own code with every
  * register as it came, but r10 (which the game's third instruction sets at once) and the flags (which the game sets
- * before it reads them). IMG_SEEN counts NG's requests. IMG_MODE 1, the proof: the hash becomes IMG_ICON, one of the
- * same dictionary's icons, and the game's own lookup goes on with it. IMG_MODE 2: NG's texture object (IMG_OBJ; 0 =
- * not ready) goes to the game's image maker as the game's own tail at 0x8CF0DF2 sends a texture it found (the same
- * two instructions first), with no store slot (0x3FFFFF), so no reference of the game's dictionary is taken. Any other
- * IMG_MODE, or no object yet: the game's own lookup. IMG_ANSWERED counts the answers. The game's first three
- * instructions are made again here: the mov names the store's bucket count by its address, so its displacement is
- * made for the place the code is put (the same bytes elsewhere would read another word) */
+ * before it reads them). IMG_SEEN counts NG's requests, and IMG_FROM keeps the return address of the last one (which
+ * of the lookup's calls asked). IMG_MODE 1, the proof: the hash becomes IMG_ICON, one of the same dictionary's icons,
+ * and the game's own lookup goes on with it. IMG_MODE 2: NG's texture object (IMG_OBJ; 0 = not ready) goes to the
+ * game's image maker as the game's own tail at 0x8CF0DF2 sends a texture it found (the same two instructions first),
+ * with no store slot (0x3FFFFF), so no reference of the game's dictionary is taken. IMG_MODE 3 (pause_image_scale,
+ * debug builds): the same answer, and every request for the VI first sets IMG_FILL to 0; when a request it answers
+ * returns to GAME_QUAD_BACK (the draw command's quad, path D) it keeps path D's fill style from that caller's own frame
+ * in IMG_FILL, the gate of qm_hook below, and for the line pause_image_trace= the caller's return address in IMG_CALLER
+ * and a copy of the frame's 0x30 bytes from [rbp - IMG_FRAME_UNDER] in IMG_FRAME (rbp is still the caller's: the
+ * jump at the lookup's first byte comes before its push rbp). It scales nothing itself: every build of the quad goes
+ * through the quad maker, where qm_hook scales it. That part uses r11 and ymm1 only: r11 the image maker never names,
+ * ymm1 the next instruction sets whole (a VEX instruction on xmm1 clears its upper half). Mode 2 runs the same
+ * instructions as before the scale was made. Any other IMG_MODE, or no object yet: the game's own
+ * lookup. IMG_ANSWERED counts the answers. The game's first three instructions are made again here: the mov names the
+ * store's bucket count by its address, so its displacement is made for the place the code is put (the same bytes
+ * elsewhere would read another word) */
     .globl img_hook
 img_hook:
     cmp     ecx, IMG_HASH
@@ -296,6 +307,8 @@ img_hook:
     cmp     rdx, r10
     jne     8f
     lock inc dword ptr [rip + IMG_SEEN]
+    mov     r10, qword ptr [rsp]            /* who asked: the return address */
+    mov     qword ptr [rip + IMG_FROM], r10
     mov     r10d, dword ptr [rip + IMG_MODE]
     cmp     r10d, 1
     jne     2f
@@ -303,11 +316,11 @@ img_hook:
     lock inc dword ptr [rip + IMG_ANSWERED]
     jmp     8f
 2:  cmp     r10d, 2
-    jne     8f
+    jne     3f
     mov     r10, qword ptr [rip + IMG_OBJ]
     test    r10, r10
     jz      8f
-    lock inc dword ptr [rip + IMG_ANSWERED]
+5:  lock inc dword ptr [rip + IMG_ANSWERED]
     mov     ecx, esi                        /* the game's tail from 0x8CF0DF2 */
     vshufpd xmm1, xmm0, xmm0, 1
     mov     rsi, r10
@@ -319,3 +332,64 @@ img_hook:
     push    rbx
     mov     r10d, dword ptr [rip + GAME_TXD_COUNT]
     jmp     GAME_IMG_BACK
+/* IMG_MODE 3, after the way back so that the jumps of modes 0 to 2 stay as short as they were */
+3:  cmp     r10d, 3
+    jne     8b
+    and     qword ptr [rip + IMG_FILL], 0   /* no fill for qm_hook until this request is answered on path D */
+    mov     r10, qword ptr [rip + IMG_OBJ]
+    test    r10, r10
+    jz      8b
+    lea     r11, [rip + GAME_QUAD_BACK]
+    cmp     qword ptr [rsp], r11
+    jne     5b                              /* another path: answered, nothing kept */
+    mov     r11, qword ptr [rbp + 8]        /* path D's caller */
+    mov     qword ptr [rip + IMG_CALLER], r11
+    vmovups ymm1, ymmword ptr [rbp - IMG_FRAME_UNDER]
+    vmovups ymmword ptr [rip + IMG_FRAME], ymm1
+    vmovups xmm1, xmmword ptr [rbp - IMG_FRAME_UNDER + 0x20]
+    vmovups xmmword ptr [rip + IMG_FRAME + 0x20], xmm1
+    mov     r11, qword ptr [rbp - IMG_FILL_UNDER]
+    mov     qword ptr [rip + IMG_FILL], r11
+    jmp     5b
+
+/* NG's own, not in VI-Patch's caves. The game's quad maker 0x137C420 (rdi the heap's owner, rsi = &{u32, fill style},
+ * rdx = &(width, height), two f32 the caller owns and reads no more), entered by a jump at its first byte that the
+ * loader writes only with pause_image = 2 and pause_image_scale armed (IMG_MODE 3). A call passes the gate when IMG_MODE
+ * is 3, its fill is the one img_hook kept from path D's answer (IMG_FILL), and that fill's image is of the class the
+ * image maker makes for a whole texture (GAME_IMG_VTABLE) with NG's texture's size (IMG_WH_TEXELS at +IMG_SIZE_AT): then
+ * the width and height are multiplied by IMG_SCALE in place, so the quad and the image fitted onto it grow together, and
+ * it is counted in IMG_SCALED with its return address (QM_FROM) and its size before the scale (QM_WH). A call with that
+ * fill and another image is counted in QM_MISS. The reads are the game's own next reads ([rsi + 8], the fill's +0x10, the
+ * image's table) and the image's size, which its class's slot 6 reads. Every call then goes on into the game's code
+ * with the game's first three instructions made here. Only rax, r11, xmm0, xmm1 and the flags change, which the game
+ * sets before it reads them (and the image's slot 7, which it calls first, reads no xmm register) */
+    .globl qm_hook
+qm_hook:
+    cmp     dword ptr [rip + IMG_MODE], 3
+    jne     9f
+    mov     rax, qword ptr [rsi + 8]
+    cmp     rax, qword ptr [rip + IMG_FILL]
+    jne     9f
+    mov     rax, qword ptr [rax + 0x10]
+    test    rax, rax
+    jz      9f
+    lea     r11, [rip + GAME_IMG_VTABLE]
+    cmp     qword ptr [rax], r11
+    jne     7f
+    movabs  r11, IMG_WH_TEXELS
+    cmp     qword ptr [rax + IMG_SIZE_AT], r11
+    jne     7f
+    lock inc dword ptr [rip + IMG_SCALED]
+    mov     r11, qword ptr [rsp]
+    mov     qword ptr [rip + QM_FROM], r11
+    vmovq   xmm0, qword ptr [rdx]
+    vmovq   qword ptr [rip + QM_WH], xmm0
+    vbroadcastss xmm1, dword ptr [rip + IMG_SCALE]
+    vmulps  xmm0, xmm0, xmm1
+    vmovq   qword ptr [rdx], xmm0
+    jmp     9f
+7:  lock inc dword ptr [rip + QM_MISS]
+9:  push    rbp                             /* the game's first 6 bytes, then on in the game */
+    mov     rbp, rsp
+    push    r15
+    jmp     GAME_QM_BACK

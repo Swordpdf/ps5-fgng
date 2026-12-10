@@ -444,40 +444,42 @@ def ramp(stops, t):
     return stops[-1][1]
 
 
-def render(w, h, unit, ox, oy):
+def render(w, h, unit, ox, oy, moves=None):
     """the picture: w * h colours (floats, 0..255, already multiplied by the alpha) and alphas (0..1); a design unit is
-    `unit` pixels, the letters' top left corner at (ox, oy)"""
+    `unit` pixels, the letters' top left corner at (ox, oy). moves: for each letter (F, G, N, G) a shift (dx, dy) in
+    design units that takes the letter with its part of the scene to another place (the pause image's two lines); none
+    leaves the mark on one line"""
     polys, lefts = letters()
+    moves = [tuple(m) for m in moves] if moves else [(0.0, 0.0)] * len(polys)
 
-    def px(ps):
-        return [[(ox + x * unit, oy + y * unit) for x, y in p] for p in ps]
+    def px(ps, m=(0.0, 0.0)):
+        return [[(ox + (x + m[0]) * unit, oy + (y + m[1]) * unit) for x, y in p] for p in ps]
 
     near, far = scene_parts(lefts)
     near_in, far_in = keep(near, polys), keep(far, polys)
-    fills = [raster(px([p]), w, h) for p in polys]
-    ring = raster([outset(p, LINE_W * unit) for p in px(polys)], w, h)
+    fills = [raster(px([p], m), w, h) for p, m in zip(polys, moves)]
+    ring = raster([outset(q, LINE_W * unit) for p, m in zip(polys, moves) for q in px([p], m)], w, h)
     layers = []  # per letter: the near palms' coverage per palm, the far ones'
     for i in range(len(polys)):
         by = [[part for layer, part in near_in[i] if layer == k] for k in range(3)]
-        layers.append(([raster(px([q for part in b for q in part]), w, h) if b else None for b in by],
-                       raster(px([q for _, part in far_in[i] for q in part]), w, h) if far_in[i] else None))
+        layers.append(([raster(px([q for part in b for q in part], moves[i]), w, h) if b else None for b in by],
+                       raster(px([q for _, part in far_in[i] for q in part], moves[i]), w, h) if far_in[i] else None))
     sun_x = lefts[2] + SUN_DX
-    light = raster(px(streaks(sun_x)), w, h)
     span = max(x for p in polys for x, _ in p)
     rip = ripples(-10, span + 10)
-    rip_up = raster(px([p for p, s in rip if s > 0]), w, h)
-    rip_dn = raster(px([p for p, s in rip if s < 0]), w, h)
+    water = {}  # the sun's trail and the ripples, drawn once for each different shift
+    for m in moves:
+        if m not in water:
+            water[m] = (raster(px(streaks(sun_x), m), w, h), raster(px([p for p, s in rip if s > 0], m), w, h),
+                        raster(px([p for p, s in rip if s < 0], m), w, h))
 
     sx, sy, sr = ox + sun_x * unit, oy + SUN_Y * unit, SUN_R * unit
     hz, bottom = oy + HORIZON * unit, oy + 100 * unit
+    haze = ramp(SKY, 0.9)  # the far things fade towards the sky at the horizon
+    far_c = lerp(FAR, haze, 0.22)
     colour, alpha = [None] * (w * h), [0.0] * (w * h)
+    rows = {}
     for y in range(h):
-        cy = y + 0.5
-        above = min(1.0, max(0.0, hz - cy + 0.5))  # the horizon, antialiased
-        depth = min(1.0, max(0.0, (cy - hz) / (bottom - hz)))
-        base = lerp(ramp(SEA, depth), ramp(SKY, (cy - oy) / (hz - oy)), above)
-        haze = ramp(SKY, 0.9)  # the far things fade towards the sky at the horizon
-        far_c = lerp(FAR, haze, 0.22)
         o = y * w
         for x in range(w):
             r = ring[o + x]
@@ -489,9 +491,20 @@ def render(w, h, unit, ox, oy):
                 if fl[k] > 0.0:
                     f, li = fl[k], i
                     break
-            c = base
+            c = LINE
             if li >= 0:
-                d = math.hypot(x + 0.5 - sx, cy - sy)
+                # the scene where the letter stood on the mark's one line: its pixel there, and that row's sky or sea
+                mx, my = moves[li][0] * unit, moves[li][1] * unit
+                cy = y + 0.5 - my
+                row = rows.get((y, my))
+                if row is None:
+                    above = min(1.0, max(0.0, hz - cy + 0.5))  # the horizon, antialiased
+                    depth = min(1.0, max(0.0, (cy - hz) / (bottom - hz)))
+                    row = rows[(y, my)] = (above, depth, lerp(ramp(SEA, depth), ramp(SKY, (cy - oy) / (hz - oy)), above))
+                above, depth, c = row
+                light, rip_up, rip_dn = water[moves[li]]
+                cx = x + 0.5 - mx
+                d = math.hypot(cx - sx, cy - sy)
                 if above > 0:
                     g = math.exp(-max(0.0, d - sr) / (sr * 0.55)) * 0.45 * above
                     if g > 0.002:
@@ -502,7 +515,7 @@ def render(w, h, unit, ox, oy):
                 if above < 1.0:
                     sea = 1.0 - above
                     # the glow of the sun on the water just under the horizon, then the ripples and the trail
-                    g = math.exp(-((x + 0.5 - sx) / (sr * 1.6)) ** 2 - ((cy - hz) / (unit * 6.0)) ** 2) * 0.35
+                    g = math.exp(-((cx - sx) / (sr * 1.6)) ** 2 - ((cy - hz) / (unit * 6.0)) ** 2) * 0.35
                     c = lerp(c, GLOW, g * sea)
                     if rip_up[k] > 0:
                         c = lerp(c, LIGHT, rip_up[k] * 0.28 * sea * (1.0 - 0.5 * depth))

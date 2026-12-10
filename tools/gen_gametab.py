@@ -18,7 +18,9 @@ tab definitions (FGNG's, and "FGNG Graphics" for the game's Graphics page, added
 the lookup tables, the texts, the code pieces and the three hooks, and the game's own words NG changes for the second
 tab. A fourth hook (route NG_GT_IMAGE) is written apart from the rest, only with pause_image = 1 or 2: a jump at the
 game's texture lookup into the piece img_hook, which answers the pause menu's VI texture (struct ng_gametab_image,
-with the texture store's words and the VI's texture object as NG read them on the console). The texts in the game's image are FGNG's own and the titles of the second tab's rows (games/<game>/graphics_titles.py:
+with the texture store's words and the VI's texture object as NG read them on the console). A fifth (route NG_GT_QUAD)
+goes in with it only with pause_image = 2 and pause_image_scale above 100 (debug builds): a jump at the game's quad
+maker into the piece qm_hook, which scales the quad of NG's image. The texts in the game's image are FGNG's own and the titles of the second tab's rows (games/<game>/graphics_titles.py:
 the game's PS5 text data has none for them); the text piece finds a key in one sorted key list by bisection. Pointers in the file are offsets from the game's base (the loader adds the base; in the menu block's pieces, the
 pointers listed as `mptrs` are offsets from the block's start, and the loader adds the block's address); pointers into the code, the
 code's rel32 fields to anything outside it and the hooks' rel32 are listed, because the loader puts the code where it
@@ -450,13 +452,23 @@ def tool(name):
 
 CONSTANTS = ("NKEYS", "NKEYS_P2", "TABDEF_BYTES", "TAB_LIST_CURRENT", "TAB_FRAME_REMEMBERED", "TAB_OBJECT_BYTES", "CTX_R12_WORD",
              "NROWS", "BLOCK_BYTES", "GRAPHICS_PAGE", "MROWS", "MKEY0", "MKEYS", "M_BLOCKS", "M_OBJECTS", "IMG_KEY", "IMG_HASH",
-             "IMG_ICON")
+             "IMG_ICON", "IMG_FRAME_UNDER", "IMG_FILL_UNDER", "IMG_WH_TEXELS", "IMG_SIZE_AT")
 # The most bytes the code may have: the size tests/host/patch_test.c gives the game tab's code when it proves that every
 # piece of NG at its largest size finds a place in the game's code padding (the same number there)
-GAMETAB_CODE_MAX = 0x400
+GAMETAB_CODE_MAX = 0x480
 # the pause image's words (writable, zero at the start): IMG_OBJ (u64: 0, or NG's texture object once the loader built
-# it), IMG_MODE (u32: pause_image, written with the hook), IMG_SEEN and IMG_ANSWERED (u32: the piece's counts), 4 spare
-IWORDS_BYTES = 24
+# it), IMG_MODE (u32: pause_image, written with the hook), IMG_SEEN and IMG_ANSWERED (u32: the piece's counts),
+# IMG_CHECKED (u32: the loader's own mark that it checked the live texture, for a later run; the piece never reads it),
+# IMG_FROM (u64: the return address of the last request for the VI, for the line), IMG_SCALE (f32: the factor of NG's
+# quad, read only with IMG_MODE 3), IMG_SCALED (u32: the quad maker's calls qm_hook scaled), and with IMG_MODE 3 only:
+# IMG_FILL (u64: path D's fill style from the last request img_hook answered there, 0 after any other request for the
+# VI; qm_hook's gate), IMG_CALLER (u64: path D's return address then), IMG_FRAME (0x30 bytes of path D's frame then:
+# games/<game>/gametab.py IMG_QUAD_FRAME), QM_FROM and QM_WH (the return address and the f32 width and height before
+# the scale of the last call qm_hook scaled), QM_MISS (u32: calls with that fill and another image). Each word's bytes
+IWORDS_BYTES = 128
+IWORDS = dict(IMG_OBJ=0, IMG_MODE=8, IMG_SEEN=12, IMG_ANSWERED=16, IMG_CHECKED=20, IMG_FROM=24, IMG_SCALE=32, IMG_SCALED=36,
+              IMG_FILL=40, IMG_CALLER=48, IMG_FRAME=56, QM_FROM=104, QM_WH=112, QM_MISS=120)
+IWORD_BYTES = dict(IMG_OBJ=8, IMG_FROM=8, IMG_FILL=8, IMG_CALLER=8, IMG_FRAME=0x30, QM_FROM=8, QM_WH=8)
 # the texture object's template (games/<game>/gametab.py IMG_OBJECT): the bytes of each kind, and NG's own fields
 IMG_KINDS = dict(gptr=8, u64=8, u32=4, u16=2, ng=8, ng16=2)
 IMG_NG = ("texels", "self+0x60", "name", "self", "desc")
@@ -531,8 +543,10 @@ def image_plan(game):
     the store's words, the texture object's template as bytes (with which bytes the live object must hold, its game
     pointers and NG's own fields), the descriptor words and where it all goes in NG's menu block"""
     need = ("IMG_SITE", "IMG_FORM", "IMG_BACK", "IMG_MAKE", "TXD_COUNT", "IMG_KEY", "IMG_HASH", "IMG_ICON", "IMG_MAKER_BYTES",
-            "TXD", "TXD_DICT", "IMG_OBJECT", "IMG_OBJECT_BYTES", "IMG_DESC", "IMG_NAME_BYTES", "IMG_WIDTH", "IMG_HEIGHT",
-            "IMG_TEXEL_BYTES", "IMG_BLOCK")
+            "TXD", "TXD_DICT", "IMG_OBJECT", "IMG_OBJECT_BYTES", "IMG_DESC", "IMG_NAME_BYTES", "IMG_NAME", "IMG_WIDTH", "IMG_HEIGHT",
+            "IMG_TEXEL_BYTES", "IMG_BLOCK", "IMG_CALLERS", "IMG_QUAD_BACK", "IMG_QUAD_WH", "IMG_QUAD_BYTES", "IMG_QUAD_FRAME",
+            "IMG_QUAD_FILL", "IMG_QUAD_FLAG", "QUAD_SITE", "QUAD_FORM", "QUAD_BACK", "QUAD_IMAGE_VTABLE", "QUAD_IMAGE_SIZE",
+            "QUAD_CALLERS", "IMG_D_CALLERS")
     if any(k not in game for k in need):
         sys.exit(f"gametab.py: the pause image needs {[k for k in need if k not in game]} (the piece img_hook)")
     site, stock = game["IMG_SITE"]
@@ -575,16 +589,56 @@ def image_plan(game):
             struct.unpack_from("<I", obj, 0x54)[0] != tb or tb != -(-w // 64) * -(-hgt // 64) * 4096:
         sys.exit("IMG_DESC, IMG_OBJECT: the descriptor's size and type, the object's size and texel bytes (4 KiB tiles of "
                  "16 x 16 blocks of 4 x 4 texels) disagree")
+    name = game["IMG_NAME"]
+    if not name or not name.isascii() or "\0" in name or 8 + len(name) + 1 > game["IMG_NAME_BYTES"] or joaat(name) != h:
+        sys.exit("IMG_NAME: a name whose joaat is IMG_HASH, its entry (8 zero bytes, the name, a NUL) inside IMG_NAME_BYTES")
     B = game["IMG_BLOCK"]
     parts = sorted([(B["texels"], tb, 0x1000), (B["desc"], 32, 256), (B["name"], game["IMG_NAME_BYTES"], 16),
                     (B["object"], n, 16)])
     if parts[0][0] < game["MENU_CONTENT_MAX"] or parts[-1][0] + parts[-1][1] > game["MENU_BYTES"] or \
             any(a % al for a, _, al in parts) or any(a + s > b for (a, s, _), (b, _, _) in zip(parts, parts[1:])):
         sys.exit("IMG_BLOCK: the image's parts must lie after the rows' content, inside NG's menu block, aligned and apart")
+    callers = game["IMG_CALLERS"]
+    if not callers or len({b for b, _, _ in callers}) != len(callers) or len({p for _, p, _ in callers}) != len(callers) or \
+            any(not p or not w for _, p, w in callers):
+        sys.exit("IMG_CALLERS: each return address and letter once, each with a letter and a name")
+    qb, qwh, quad = game["IMG_QUAD_BACK"], game["IMG_QUAD_WH"], game["IMG_QUAD_BYTES"]
+    if [p for b, p, _ in callers if b == qb] != ["D"] or not -0x80 <= qwh < 0 or qwh % 4:
+        sys.exit("IMG_QUAD_BACK, IMG_QUAD_WH: path D's return address among IMG_CALLERS, its two f32 at a negative rbp "
+                 "offset that fits a byte")
+    if not quad or any(not b or len(b) > 0x200 for _, b in quad) or \
+            not any(a < qb <= a + len(b) for a, b in quad):
+        sys.exit("IMG_QUAD_BYTES: read-only checks of at most 0x200 bytes each, one ending at or after path D's call")
+    # path D's frame as img_hook copies it (one 32-byte and one 16-byte move) and as the loader reads the copy
+    # (loader/gametab.c IF_*: the rect at +0, the flag at +0x14, the width and height at +0x18, the fill at +0x28)
+    (fr, frn), fill, flag = game["IMG_QUAD_FRAME"], game["IMG_QUAD_FILL"], game["IMG_QUAD_FLAG"]
+    if frn != IWORD_BYTES["IMG_FRAME"] or (flag - fr, qwh - fr, fill - fr) != (0x14, 0x18, 0x28) or not -0x80 <= fr < 0:
+        sys.exit("IMG_QUAD_FRAME, IMG_QUAD_FILL, IMG_QUAD_FLAG: 0x30 bytes of path D's frame, the rect first, the flag at "
+                 "+0x14, the width and height at +0x18, the fill at +0x28")
+    # the quad maker's hook: a 5-byte jmp and nops over whole instructions, which the piece makes again
+    qsite, qstock = game["QUAD_SITE"]
+    qop, qpad = game["QUAD_FORM"]
+    if qstock != bytes.fromhex("554889e54157") or qop != 0xE9 or 5 + len(qpad) != len(qstock) or \
+            game["QUAD_BACK"] != qsite + len(qstock) or not any(a <= game["QUAD_BACK"] and a + len(b) > game["QUAD_BACK"]
+                                                                for a, b in quad):
+        sys.exit("QUAD_SITE, QUAD_FORM, QUAD_BACK: push rbp; mov rbp,rsp; push r15 under a jmp and a nop, the piece goes on "
+                 "right after them, where the read-only checks start")
+    if any(a < qsite + len(qstock) and qsite < a + len(b) for a, b in quad):
+        sys.exit("IMG_QUAD_BYTES: the read-only checks must leave the quad maker's hook its bytes")
+    qcallers = game["QUAD_CALLERS"]
+    if [b for b, _, _ in qcallers] != [qb + 0x32, 0x1EF33FD] or any(not n or not w for _, n, w in qcallers):
+        sys.exit("QUAD_CALLERS: path D's call of the quad maker (0x32 after its lookup's return), then the resize handler's")
+    dcallers = game["IMG_D_CALLERS"]
+    if not dcallers or len({b for b, _, _ in dcallers}) != len(dcallers) or any(not n or not w for _, n, w in dcallers):
+        sys.exit("IMG_D_CALLERS: path D's calls, each return address once, with a name")
+    if game["QUAD_IMAGE_SIZE"] % 4 or not 0 < game["QUAD_IMAGE_SIZE"] < 0x80:
+        sys.exit("QUAD_IMAGE_SIZE: the image's u32 width and height, at a small aligned offset")
     T, D = game["TXD"], game["TXD_DICT"]
-    return dict(site=(site, stock), form=game["IMG_FORM"], back=game["IMG_BACK"], make=game["IMG_MAKE"], txd=T, dict=D,
+    return dict(callers=callers, quad_back=qb, quad_wh=qwh, quad=quad, frame=fr, fill=fill, qsite=(qsite, qstock),
+                qform=(qop, qpad), qback=game["QUAD_BACK"], qvtable=game["QUAD_IMAGE_VTABLE"], qsize=game["QUAD_IMAGE_SIZE"],
+                qcallers=qcallers, dcallers=dcallers, site=(site, stock), form=game["IMG_FORM"], back=game["IMG_BACK"], make=game["IMG_MAKE"], txd=T, dict=D,
                 key=key, hash=h, icon=icon, makers=game["IMG_MAKER_BYTES"], object=bytes(obj), checked=bytes(checked),
-                gptr=gptr, ng=ng, desc=d, name_bytes=game["IMG_NAME_BYTES"], width=w, height=hgt, texel_bytes=tb, block=B)
+                gptr=gptr, ng=ng, desc=d, name=name, name_bytes=game["IMG_NAME_BYTES"], width=w, height=hgt, texel_bytes=tb, block=B)
 
 
 def build(table, gamedir):
@@ -694,15 +748,28 @@ def build(table, gamedir):
     syms.update({"MENU": mwords, "MCALLS": mwords + 8, "MROWS": m, "MKEY0": k0, "MKEYS": 2 * m, "M_BLOCKS": mblocks,
                  "M_OBJECTS": mobjects})
     image = image_plan(game)
-    syms.update({"IMG_OBJ": iwords, "IMG_MODE": iwords + 8, "IMG_SEEN": iwords + 12, "IMG_ANSWERED": iwords + 16,
-                 "IMG_KEY": image["key"], "IMG_HASH": image["hash"], "IMG_ICON": image["icon"],
-                 "GAME_IMG_MAKE": image["make"], "GAME_IMG_BACK": image["back"], "GAME_TXD_COUNT": image["txd"]["count"]})
+    spans = sorted((v, v + IWORD_BYTES.get(k, 4)) for k, v in IWORDS.items())
+    if spans[-1][1] > IWORDS_BYTES or any(a1 > b0 for (_, a1), (b0, _) in zip(spans, spans[1:])) or \
+            any(IWORDS[k] % 8 for k, n in IWORD_BYTES.items() if n == 8):
+        sys.exit("internal: the pause image's words overlap or run past IWORDS_BYTES, or a u64 not 8-aligned")
+    syms.update({k: iwords + v for k, v in IWORDS.items() if k != "IMG_CHECKED"})  # the loader's own: not the piece's
+    syms.update({"IMG_KEY": image["key"], "IMG_HASH": image["hash"], "IMG_ICON": image["icon"],
+                 "GAME_IMG_MAKE": image["make"], "GAME_IMG_BACK": image["back"], "GAME_TXD_COUNT": image["txd"]["count"],
+                 "GAME_QUAD_BACK": image["quad_back"], "IMG_FRAME_UNDER": -image["frame"], "IMG_FILL_UNDER": -image["fill"],
+                 "GAME_QM_BACK": image["qback"], "GAME_IMG_VTABLE": image["qvtable"], "IMG_SIZE_AT": image["qsize"],
+                 "IMG_WH_TEXELS": image["height"] << 32 | image["width"]})  # [rbp - IMG_FRAME_UNDER], [rbp - IMG_FILL_UNDER]
     origin = game["CODE_ORIGIN"]
     code, sym, rels = code_with_rels(os.path.join(gamedir, "gametab_caves.S"), syms, origin)
     if len(code) > GAMETAB_CODE_MAX:
         sys.exit(f"the code is {len(code)} bytes, more than the {GAMETAB_CODE_MAX:#x} tests/host/patch_test.c proves a place "
                  f"for in the game's code padding (GAMETAB_CODE_MAX)")
-    image["words"], image["hook"] = iwords, sym["img_hook"]
+    image["words"], image["hook"], image["qhook"] = iwords, sym["img_hook"], sym["qm_hook"]
+    # qm_hook's way back: the game's bytes under the hook, then a jmp to QUAD_BACK, once in the piece
+    qs, qstock = image["qsite"]
+    qt = code.find(qstock + b"\xe9", sym["qm_hook"])
+    if qt < 0 or code[sym["qm_hook"]:].count(qstock) != 1 or \
+            origin + qt + len(qstock) + 5 + struct.unpack_from("<i", code, qt + len(qstock) + 1)[0] != image["qback"]:
+        sys.exit("qm_hook: its way back must make the game's bytes under the hook again and jump to QUAD_BACK")
 
     img = Image()
     pages = []
@@ -840,6 +907,10 @@ def build(table, gamedir):
     image_hook = dict(at=site, was=stock, now=bytes([op]) + struct.pack("<i", origin + sym["img_hook"] - (site + 5)) + pad)
     if len(image_hook["now"]) != len(stock):
         sys.exit("IMG_FORM: the hook must be as long as IMG_SITE's bytes")
+    # the quad maker's hook (route QUAD): only with the image's, with pause_image = 2 and the scale armed
+    qsite, qstock = image["qsite"]
+    op, pad = image["qform"]
+    quad_hook = dict(at=qsite, was=qstock, now=bytes([op]) + struct.pack("<i", origin + sym["qm_hook"] - (qsite + 5)) + pad)
 
     # the pieces in the order the loader writes them: data, code, then the hooks (the register hook last)
     def runs(lo, hi):
@@ -869,6 +940,8 @@ def build(table, gamedir):
                            name=h["name"], vipatch=h["vipatch"], route="OWN_TAB" if h["name"] == "tab" else "ALWAYS"))
     chunks.append(dict(kind="HOOK", at=image_hook["at"], now=image_hook["now"], ptrs=[], cptrs=[], rels=[1],
                        was=image_hook["was"], name="image", vipatch=None, route="IMAGE"))
+    chunks.append(dict(kind="HOOK", at=quad_hook["at"], now=quad_hook["now"], ptrs=[], cptrs=[], rels=[1],
+                       was=quad_hook["was"], name="quad", vipatch=None, route="QUAD"))
     # the second tab (menu_graphics = 1): the game's words NG changes for it. GRAPHICS: data, written while the game
     # runs when the pool is too small for the whole Graphics page; CAPACITY: code, written at the launch stop only
     gpage = game["GRAPHICS_PAGE"]
@@ -916,10 +989,10 @@ def build(table, gamedir):
                                 ptrs=sorted(p - a0 for p in mimg.ptrs if a0 <= p < a1),
                                 mptrs=sorted(p - a0 for p in mimg.mptrs if a0 <= p < a1), cptrs=[], rels=[], was=None,
                                 route="OWN_TAB"))
-    a = image["site"][0]
-    if any(c["at"] < a + len(image["site"][1]) and a < c["at"] + len(c["now"]) for c in chunks
-           if c["kind"] != "CODE" and c["route"] != "IMAGE"):
-        sys.exit("IMG_SITE: inside another piece of NG's")
+    for (a, b), route in ((image["site"], "IMAGE"), (image["qsite"], "QUAD")):
+        if any(c["at"] < a + len(b) and a < c["at"] + len(c["now"]) for c in chunks
+               if c["kind"] != "CODE" and c["route"] != route):
+            sys.exit(f"the {route.lower()} hook's site: inside another piece of NG's")
     return dict(rows=rows, texts=texts, gtexts=gtexts, table=table, keys_p2=keys_p2, chunks=chunks, game=game, page=page, plan=plan, values=values, calls=calls, tabs=tabs,
                 gwords=gwords, mwords=mwords, image=image, base=n, sections=sections, mtexts=mtexts, menu_chunks=menu_chunks,
                 menu=dict(content=mcontent, rows=m, key0=k0, values=mvalues, blocks=mblocks, recs=mrecs, objects=mobjects,
@@ -1035,6 +1108,24 @@ def emit(m, out, gamedir):
     for i, (a, b) in enumerate(im["makers"]):
         L.append(f"    {{ {a:#x}, {len(b)}, img_mk{i} }},")
     L.append("};")
+    for i, (a, b) in enumerate(im["quad"]):
+        L += c_bytes(f"img_qd{i}", b)
+    L.append("static const struct ng_gametab_check img_quad[] = {")
+    for i, (a, b) in enumerate(im["quad"]):
+        L.append(f"    {{ {a:#x}, {len(b)}, img_qd{i} }},")
+    L.append("};")
+    L.append("static const struct ng_gametab_caller img_callers[] = {")
+    for b, p, w in im["callers"]:
+        L.append(f"    {{ {b:#x}, {c_str(p)}, {c_str(w)} }},")
+    L.append("};")
+    L.append("static const struct ng_gametab_caller img_d_callers[] = {")
+    for b, p, w in im["dcallers"]:
+        L.append(f"    {{ {b:#x}, {c_str(p)}, {c_str(w)} }},")
+    L.append("};")
+    L.append("static const struct ng_gametab_caller img_quad_callers[] = {")
+    for b, p, w in im["qcallers"]:
+        L.append(f"    {{ {b:#x}, {c_str(p)}, {c_str(w)} }},")
+    L.append("};")
     L += c_bytes("img_object", im["object"])
     L += c_bytes("img_checked", im["checked"])
     L.append(f"static const uint16_t img_gptr[{len(im['gptr'])}] = {{ " + ", ".join(str(p) for p in im["gptr"]) + " };")
@@ -1046,6 +1137,16 @@ def emit(m, out, gamedir):
         L.append(f"    .{name} = {v:#x},")
     L.append("    .maker = img_makers,")
     L.append("    .makers = sizeof img_makers / sizeof img_makers[0],")
+    L.append("    .caller = img_callers,")
+    L.append("    .callers = sizeof img_callers / sizeof img_callers[0],")
+    L.append(f"    .quad_back = {im['quad_back']:#x},")
+    L.append("    .quad = img_quad,")
+    L.append("    .quads = sizeof img_quad / sizeof img_quad[0],")
+    L.append(f"    .quad_hook = {im['qhook']:#x},")
+    L.append("    .quad_caller = img_quad_callers,")
+    L.append("    .quad_callers = sizeof img_quad_callers / sizeof img_quad_callers[0],")
+    L.append("    .d_caller = img_d_callers,")
+    L.append("    .d_callers = sizeof img_d_callers / sizeof img_d_callers[0],")
     for name, v in (("txd_entries", T["entries"]), ("txd_buckets", T["buckets"]), ("txd_count", T["count"]),
                     ("txd_pool", T["pool"]), ("txd_stride", T["stride"]), ("dict_hashes", D["hashes"]),
                     ("dict_count", D["count"]), ("dict_objects", D["objects"]), ("object_bytes", len(im["object"]))):
@@ -1058,6 +1159,7 @@ def emit(m, out, gamedir):
                     ("at_refs", ng["refs"][0]), ("at_self", ng["self"]), ("at_desc", ng["desc"]), ("refs", ng["refs"][1])):
         L.append(f"    .{name} = {v:#x},")
     L.append("    .desc = img_desc,")
+    L.append(f"    .name = {c_str(im['name'])},")
     for name, v in (("name_bytes", im["name_bytes"]), ("width", im["width"]), ("height", im["height"]),
                     ("texel_bytes", im["texel_bytes"]), ("block_texels", B["texels"]), ("block_desc", B["desc"]),
                     ("block_name", B["name"]), ("block_object", B["object"])):

@@ -312,7 +312,7 @@ def main():
 
     # the hooks land in the code: text (jmp), tab (call, only with the own tab), register (call, last)
     hook = {}
-    hooks = [c for c in chunks if c["kind"] == "HOOK" and c["route"] != "IMAGE"]  # the pause image's: check_image
+    hooks = [c for c in chunks if c["kind"] == "HOOK" and c["route"] not in ("IMAGE", "QUAD")]  # the pause image's: check_image
     expect([c["at"] for c in hooks] == [vi["SITES"][s][0] for s in ("text", "tab", "register")], "hooks: text, tab, register last")
     for c in hooks:
         name = [s for s, (a, _) in vi["SITES"].items() if a == c["at"]][0]
@@ -868,15 +868,7 @@ def check_prune(tool, table, gamedir, gt, game, vi, chunks, mem, cave):
 IMG_HARNESS = r"""
     .intel_syntax noprefix
     .text
-h_entry:                          # rdi: the registers to enter with, rsi: where the stubs write what they saw
-    push rbx
-    push rbp
-    push r12
-    push r13
-    push r14
-    push r15
-    mov [rip + h_out], rsi
-    mov [rip + h_sp], rsp
+.macro h_load                     # the registers to enter with, from rdi
     movdqu xmm0, [rdi + 0x00]
     movdqu xmm1, [rdi + 0x10]
     mov rax, [rdi + 0x20]
@@ -890,6 +882,20 @@ h_entry:                          # rdi: the registers to enter with, rsi: where
     mov rbx, [rdi + 0x68]
     mov rbp, [rdi + 0x70]
     mov rdi, [rdi + 0x40]
+.endm
+h_entry:                          # rdi: the registers to enter with, rsi: where the stubs write what they saw
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rip + h_out], rsi
+    mov [rip + h_sp], rsp
+    cmp qword ptr [rdi + 0x78], 1   # 1: from path D's call (its return address is GAME_QUAD_BACK's stand-in)
+    je h_entry_d
+    ja h_entry_q                    # 2: a call of the quad maker
+    h_load
     call qword ptr [rip + h_piece]  # as the game calls its lookup
 h_ret:
     mov rsp, [rip + h_sp]
@@ -900,6 +906,21 @@ h_ret:
     pop rbp
     pop rbx
     ret
+h_entry_d:
+    h_load
+    call qword ptr [rip + h_piece]  # as path D's 0x240A343 calls it
+h_dret:
+    jmp h_ret
+h_entry_q:
+    h_load
+    call qword ptr [rip + h_qpiece] # as a caller of the quad maker 0x137C420 calls it
+h_qret:
+    jmp h_ret
+h_qback:                          # the quad maker after its first 6 bytes
+    mov [rip + h_rax], rax
+    mov rax, [rip + h_out]
+    mov qword ptr [rax], 3
+    jmp h_save
 h_back:                           # the game's lookup after its first 9 bytes
     mov [rip + h_rax], rax
     mov rax, [rip + h_out]
@@ -933,6 +954,7 @@ h_save:
     mov [rax + 0xa0], rcx
     lea rcx, [rip + h_ret]
     mov [rax + 0xa8], rcx
+    mov [rax + 0xb0], r15
     mov rcx, [rip + h_rax]
     mov [rax + 0x08], rcx
     jmp h_ret
@@ -941,8 +963,10 @@ h_out:   .quad 0
 h_sp:    .quad 0
 h_rax:   .quad 0
 h_piece: .quad 0
+h_qpiece: .quad 0
+h_vtable: .quad 0                 # stands for the image class's table GAME_IMG_VTABLE
 h_txd:   .long 0, 0
-h_words: .space 24
+h_words: .space 128
     .p2align 4
 h_end:
 """
@@ -972,52 +996,136 @@ def check_image(tool, gen, game, chunks, mem, at, cave, code):
     expect(to == at + im["hook"] and cave[0] <= to < cave[1], "the pause image's hook: into its piece")
     expect(game["IMG_BACK"] == hk[0]["at"] + 9, "the piece goes back after the 9 bytes")
     words = [c for c in chunks if c["at"] == im["words_at"]]
-    expect(len(words) == 1 and words[0]["kind"] == "DATA" and words[0]["now"] == bytes(24) and words[0]["was"] is None and
-           any(a <= im["words_at"] and im["words_at"] + 24 <= b for a, b in game["BSS"]) and im["words_at"] % 8 == 0,
-           "the pause image's words: IMG_OBJ, IMG_MODE, the counts, zero in NG's writable place")
-    expect(code["bytes"] <= tool["GAMETAB_CODE_MAX"] == 0x400, "the code fits the place tests/host/patch_test.c gives it")
+    nw = tool["IWORDS_BYTES"]
+    expect(nw == 128 and tool["IWORDS"] == dict(IMG_OBJ=0, IMG_MODE=8, IMG_SEEN=12, IMG_ANSWERED=16, IMG_CHECKED=20, IMG_FROM=24,
+                                                IMG_SCALE=32, IMG_SCALED=36, IMG_FILL=40, IMG_CALLER=48, IMG_FRAME=56,
+                                                QM_FROM=104, QM_WH=112, QM_MISS=120),
+           "the pause image's words: IMG_OBJ, IMG_MODE, the counts, IMG_CHECKED, IMG_FROM, IMG_SCALE, IMG_SCALED, then the "
+           "scale's gate and trace (loader/gametab.c IW_*)")
+    expect(len(words) == 1 and words[0]["kind"] == "DATA" and words[0]["now"] == bytes(nw) and words[0]["was"] is None and
+           any(a <= im["words_at"] and im["words_at"] + nw <= b for a, b in game["BSS"]) and im["words_at"] % 8 == 0,
+           "the pause image's words: zero in NG's writable place")
+    expect(code["bytes"] <= tool["GAMETAB_CODE_MAX"] == 0x480, "the code fits the place tests/host/patch_test.c gives it")
+    # the lookup's known calls and path D's quad, against the dump's bytes as quad-size.md read them
+    expect([(b, p) for b, p, _ in game["IMG_CALLERS"]] == [(0x8CF0CE7, "A"), (0x8CF14B4, "B"), (0x1EEC329, "C"),
+                                                          (0x1EEC3D1, "C'"), (0x240A348, "D")] and
+           im["quad_back"] == game["IMG_QUAD_BACK"] == 0x240A348 and game["IMG_QUAD_WH"] == -0x48,
+           "the pause image: the five calls of the lookup, path D's return address and the quad's floats at [rbp-0x48]")
+    qd = dict(game["IMG_QUAD_BYTES"])
+    f = qd.get(0x240A280, b"")
+    expect(f[:8] == bytes.fromhex("554889e541574156") and f[0x22:0x27] == bytes.fromhex("c5f81345b8") and
+           f[0xC3] == 0xE8 and 0x240A280 + 0xC8 + struct.unpack_from("<i", f, 0xC4)[0] == game["IMG_SITE"][0] and
+           0x240A280 + 0xC8 == game["IMG_QUAD_BACK"] and f[0xEE:0xF2] == bytes.fromhex("488d55b8") and
+           0x240A280 + len(f) + struct.unpack_from("<i", f, len(f) - 4)[0] == 0x137C420 and 0x137C426 in qd,
+           "path D's check: push rbp; mov rbp,rsp; the floats' store at [rbp-0x48]; the lookup's call returning to "
+           "IMG_QUAD_BACK; lea rdx,[rbp-0x48]; the call of the quad maker, whose bytes after the hook are checked too")
+    # nothing else in the checked function names the floats: an operand [rbp-0x48] or [rbp-0x44] is a ModRM byte of
+    # mod 1, rm 5 (0x45, 0x4D, .. 0x7D) and the disp8 0xB8 or 0xBC; the store (0x45) and the lea (0x55) only
+    names = [(i, f[i]) for i in range(len(f) - 1) if f[i] & 0xC7 == 0x45 and f[i + 1] in (0xB8, 0xBC)]
+    expect(names == [(0x25, 0x45), (0xF0, 0x55)], f"path D's function names [rbp-0x48] to store and to pass on only ({names})")
+    # path D's frame as img_hook copies it: the fill style stored at [rbp-0x38] (mov [rbp-0x38], r15 at +0xBB), the rect
+    # at [rbp-0x60] (vmovaps at +0x40), the flag at [rbp-0x4C] (mov at +0x3C), and rsi = &[rbp-0x40] for the quad maker
+    expect(f[0xBB:0xBF] == bytes.fromhex("4c897dc8") and f[0x40:0x45] == bytes.fromhex("c5f8294da0") and
+           f[0x3C:0x40] == bytes.fromhex("448945b4") and f[0xEA:0xEE] == bytes.fromhex("488d75c0") and
+           (game["IMG_QUAD_FRAME"], game["IMG_QUAD_FILL"], game["IMG_QUAD_FLAG"]) == ((-0x60, 0x30), -0x38, -0x4C),
+           "path D's frame: the fill at [rbp-0x38], the rect at [rbp-0x60], the flag at [rbp-0x4C], the pair at [rbp-0x40]")
+    # the quad maker's hook: the game's first 6 bytes (push rbp; mov rbp,rsp; push r15), a jmp into qm_hook and a nop
+    qk = [c for c in chunks if c["route"] == "QUAD"]
+    expect(len(qk) == 1 and qk[0]["kind"] == "HOOK" and (qk[0]["at"], qk[0]["was"]) == game["QUAD_SITE"] ==
+           (0x137C420, bytes.fromhex("554889e54157")) and qk[0]["rels"] == [1] and qk[0]["now"][0] == 0xE9 and
+           qk[0]["now"][5:] == b"\x90" and game["QUAD_BACK"] == 0x137C426,
+           "the quad maker's hook: the game's 6 bytes, a jmp and a nop, back at 0x137C426")
+    if len(qk) == 1:
+        to = qk[0]["at"] + 5 + struct.unpack("<i", mem.rd(qk[0]["at"] + 1, 4))[0]
+        expect(to == at + im["quad_hook"] and cave[0] <= to < cave[1] and im["quad_hook"] > im["hook"],
+               "the quad maker's hook: into qm_hook, after img_hook")
+    qm = qd.get(0x137C426, b"")
+    expect(qm[:2] == bytes.fromhex("4156") and qm[0x1C:0x24] == bytes.fromhex("488b4608488b7010") and
+           qm[0x37:0x3A] == bytes.fromhex("4989d7") and qm[0x76:0x7B] == bytes.fromhex("c4c17b100f"),
+           "the quad maker after the hook: push r14 first; the fill from [rsi+8] and its image from +0x10; rdx kept in r15 "
+           "and read as the size")
+    # the quad maker never writes through rdx (r15): no store with r15 as the base in the checked bytes but its pushes
+    expect(not re.search(r"(?:mov|movs[sd]|movup?s|movq?)\w*\s+%\w+,(?:0x[0-9a-f]+)?\(%r15\)",
+                         disasm(qm, 0x137C426) or ""), "the quad maker only reads the size it is given")
+    rs = qd.get(0x1EF3240, b"")
+    names = [(i, rs[i]) for i in range(len(rs) - 1) if rs[i] & 0xC7 == 0x45 and rs[i + 1] in (0xC8, 0xCC)]
+    expect(len(rs) == 0x1EC and rs[0xEC:0xF1] == bytes.fromhex("c5f81345c8") and rs[0x167:0x16B] == bytes.fromhex("488d55c8")
+           and rs[0x1B8] == 0xE8 and 0x1EF3240 + 0x1BD + struct.unpack_from("<i", rs, 0x1B9)[0] == 0x137C420 and
+           names == [(0xEF, 0x45), (0x169, 0x55)] and [b for b, _, _ in game["QUAD_CALLERS"]] == [0x240A37A, 0x1EF33FD],
+           f"the resize handler: its size from xmm0 into its own [rbp-0x38] on each call, passed to the quad maker, named by "
+           f"nothing else ({names}): a rebuild scales a fresh copy")
+    vt = qd.get(0x8CF121C, b"")
+    expect(vt[:3] == bytes.fromhex("488d05") and 0x8CF1223 + struct.unpack_from("<i", vt, 3)[0] == game["QUAD_IMAGE_VTABLE"]
+           and vt[-6:] == bytes.fromhex("c4c179d6462c") and game["QUAD_IMAGE_SIZE"] == 0x2C,
+           "the image maker: the image class's table (lea rax) and the size it stores at +0x2C")
     blk = game["IMG_BLOCK"]
     expect(game["MENU_BYTES"] == 0x40000 and game["MENU_CONTENT_MAX"] <= blk["texels"] and
            blk["texels"] + game["IMG_TEXEL_BYTES"] <= blk["desc"] and blk["object"] + game["IMG_OBJECT_BYTES"] <= game["MENU_BYTES"],
            "the pause image in the second half of NG's menu block")
-    # the piece's own bytes: the game's three instructions replayed on the way back
-    piece = mem.rd(at + im["hook"], code["bytes"] - im["hook"])
+    # img_hook's own bytes: the game's three instructions replayed on the way back
+    piece = mem.rd(at + im["hook"], im["quad_hook"] - im["hook"])
     tail = piece.rfind(bytes.fromhex("5553448b15"))
-    expect(tail > 0 and piece[tail + 9] == 0xE9 and tail + 14 == len(piece),
-           "the piece ends with push rbp; push rbx; mov r10d, [rip + TXD count]; jmp back")
-    run_image(piece, im, game, [r - im["hook"] for r in code["rels"] if r >= im["hook"]],
+    expect(tail > 0 and piece[tail + 9] == 0xE9 and piece.count(bytes.fromhex("5553448b15")) == 1,
+           "the piece's way back: push rbp; push rbx; mov r10d, [rip + TXD count]; jmp back")
+    # mode 2's answer as it was before the scale: the game's tail's two instructions; mode 3 after the way back, and no
+    # scale of its own (vmulss) any more: qm_hook scales
+    expect(bytes.fromhex("89f1c5f9c6c801") in piece[:tail] and bytes.fromhex("488325") not in piece[:tail] and
+           piece[tail + 14:].count(bytes.fromhex("488325")) == 1 and bytes.fromhex("c5f2590d") not in piece,
+           "the piece: mode 2's answer before the way back, mode 3 (the fill cleared, then kept) after it, no scale in it")
+    run_image(piece, im, game, [r - im["hook"] for r in code["rels"] if im["hook"] <= r < im["quad_hook"]],
               lambda r: at + im["hook"] + r + 4 + struct.unpack("<i", piece[r:r + 4])[0])
+    qpiece = mem.rd(at + im["quad_hook"], code["bytes"] - im["quad_hook"])
+    qt = qpiece.rfind(bytes.fromhex("554889e54157e9"))
+    expect(qt > 0 and qt + 11 == len(qpiece) and
+           at + im["quad_hook"] + len(qpiece) + struct.unpack_from("<i", qpiece, qt + 7)[0] == game["QUAD_BACK"],
+           "qm_hook's way back: push rbp; mov rbp,rsp; push r15; jmp 0x137C426, the piece's last bytes")
+    run_quad(qpiece, im, game, [r - im["quad_hook"] for r in code["rels"] if r >= im["quad_hook"]],
+             lambda r: at + im["quad_hook"] + r + 4 + struct.unpack("<i", qpiece[r:r + 4])[0])
 
 
-def run_image(piece, im, game, rels, target):
-    """the piece run on the PC between stubs that stand for the game: on the way back every register as it came, the
-    game's two pushes and the store's count in r10; for the VI only, its counts, the icon (1) or NG's object through the
-    game's tail into the image maker (2). Only on an x86-64 PC with the assembler and a page that may run code"""
-    import ctypes
+def harness():
+    """IMG_HARNESS made, on an x86-64 PC with the assembler and a page that may run code: (its bytes, its symbols, the
+    page), or None"""
     import mmap
     import platform
     if platform.machine() not in ("x86_64", "AMD64") or not all(shutil.which(t) for t in ("clang", "llvm-objcopy", "llvm-nm")):
-        print("note: not an x86-64 PC with clang: the pause image's piece is not run")
-        return
+        print("note: not an x86-64 PC with clang: the pause image's pieces are not run")
+        return None
     with tempfile.TemporaryDirectory() as d:
         open(os.path.join(d, "h.S"), "w").write(IMG_HARNESS)
         subprocess.run(["clang", "--target=x86_64-unknown-linux-gnu", "-c", "-o", os.path.join(d, "h.o"), os.path.join(d, "h.S")],
                        check=True, capture_output=True)
         subprocess.run(["llvm-objcopy", "-O", "binary", "-j", ".text", os.path.join(d, "h.o"), os.path.join(d, "h.bin")], check=True)
-        harness = open(os.path.join(d, "h.bin"), "rb").read()
+        code = open(os.path.join(d, "h.bin"), "rb").read()
         nm = subprocess.run(["llvm-nm", os.path.join(d, "h.o")], check=True, capture_output=True, text=True).stdout
         sym = {n: int(a, 16) for a, _, n in (x.split() for x in nm.splitlines() if len(x.split()) == 3)}
     try:
         buf = mmap.mmap(-1, 8192, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
     except (OSError, ValueError, AttributeError):
-        print("note: no page that may run code: the pause image's piece is not run")
+        print("note: no page that may run code: the pause image's pieces are not run")
+        return None
+    return code, sym, buf
+
+
+WORDS = "<QIIIIQfIQQ48sQQI4x"  # the pause image's words (tools/gen_gametab.py IWORDS), 128 bytes
+
+
+def run_image(piece, im, game, rels, target):
+    """img_hook run on the PC between stubs that stand for the game: on the way back every register as it came, the
+    game's two pushes and the store's count in r10; for the VI only, its counts, the icon (1) or NG's object through the
+    game's tail into the image maker (2); with 3 the same answer, and on path D its fill, its caller and its frame kept,
+    the frame left as it was. Only on an x86-64 PC with the assembler and a page that may run code"""
+    import ctypes
+    h = harness()
+    if not h:
         return
+    harness_code, sym, buf = h
     at = sym["h_end"]
     p = bytearray(piece)
     seen = set()
     for r in rels:  # each reach out of the piece to the stub that stands for it
         t = target(r)
-        if im["words_at"] <= t < im["words_at"] + 24:
+        if im["words_at"] <= t < im["words_at"] + 128:
             to, k = sym["h_words"] + t - im["words_at"], "words"
         elif t == game["TXD_COUNT"]:
             to, k = sym["h_txd"], "count"
@@ -1025,47 +1133,80 @@ def run_image(piece, im, game, rels, target):
             to, k = sym["h_back"], "back"
         elif t == game["IMG_MAKE"]:
             to, k = sym["h_make"], "make"
+        elif t == game["IMG_QUAD_BACK"]:
+            to, k = sym["h_dret"], "quad"
         else:
             expect(False, f"the piece reaches {t:#x}, none of its words or the game's")
             continue
         seen.add(k)
         struct.pack_into("<i", p, r, to - (at + r + 4))
-    expect(seen == {"words", "count", "back", "make"}, "the piece reaches its words, the store's count, back and the maker")
-    buf.write(harness[:at] + bytes(p))
+    expect(seen == {"words", "count", "back", "make", "quad"},
+           "the piece reaches its words, the store's count, back, the maker and path D's return address")
+    buf.write(harness_code[:at] + bytes(p))
     base = ctypes.addressof(ctypes.c_char.from_buffer(buf))
     struct.pack_into("<Q", buf, sym["h_piece"], base + at)
     struct.pack_into("<I", buf, sym["h_txd"], 0x2468)
     fn = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(base + sym["h_entry"])
     avx = "avx" in open("/proc/cpuinfo").read() if os.path.exists("/proc/cpuinfo") else False
     names = ("rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "rbx", "rbp")
+    # path D's frame from [rbp-0x68] to [rbp+0x18): the rect at [rbp-0x60], the flag at [rbp-0x4C], the quad's width and
+    # height at [rbp-0x48], the fill at [rbp-0x38], the caller's return address at [rbp+8]; every byte must stay
+    frame = (ctypes.c_uint8 * 0x80)(*[(0x5A + k) & 0xFF for k in range(0x80)])
+    fp = ctypes.addressof(frame) + 0x68
+    wh = struct.pack("<ff", 122.0, 92.5)
+    FILL0 = 0xF111F111  # IMG_FILL before the request: cleared by every request for the VI in mode 3 only
 
-    def run(mode, obj, key, hash_):
-        struct.pack_into("<QIII", buf, sym["h_words"], obj, mode, 0, 0)
+    def run(mode, obj, key, hash_, d=False, scale=2.0):
+        struct.pack_into(WORDS, buf, sym["h_words"], obj, mode, 0, 0, 0, 0, scale, 0, FILL0, 0, bytes(48), 0, 0, 0)
+        ctypes.memmove(fp - 0x48, wh, 8)
+        before = bytes(frame)
         regs = dict(rax=0x1111, rcx=0xFFFFFFFF00000000 | hash_, rdx=key, rsi=0x7777000000000005, rdi=0xD1D1D1D1,
-                    r8=0x8888, r9=0x9999, r10=0xAAAA, r11=0xBBBB, rbx=0xB0B0, rbp=0xBEBE)
+                    r8=0x8888, r9=0x9999, r10=0xAAAA, r11=0xBBBB, rbx=0xB0B0, rbp=fp)
         xmm = struct.pack("<dddd", 1.5, 2.5, 3.5, 4.5)
-        inp = (ctypes.c_uint8 * 0x80)(*(xmm + struct.pack("<11Q", *(regs[n] for n in
-                                       ("rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "rbx", "rbp")))))
-        out = (ctypes.c_uint64 * 22)()
+        inp = (ctypes.c_uint8 * 0x80)(*(xmm + struct.pack("<12Q", *(regs[n] for n in
+                                       ("rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "rbx", "rbp")), int(d))))
+        out = (ctypes.c_uint64 * 23)()
         fn(ctypes.addressof(inp), ctypes.addressof(out))
         o = list(out)
         got = dict(which=o[0], **{n: o[1 + i] for i, n in enumerate(names)}, rsp=o[12], s0=o[13], s8=o[14], s16=o[15],
-                   xmm0=struct.pack("<2Q", o[16], o[17]), xmm1=struct.pack("<2Q", o[18], o[19]), sp=o[20], ret=o[21])
-        _, _, cnt_seen, cnt_answered = struct.unpack_from("<QIII", buf, sym["h_words"])
-        return regs, xmm, got, cnt_seen, cnt_answered
+                   xmm0=struct.pack("<2Q", o[16], o[17]), xmm1=struct.pack("<2Q", o[18], o[19]), sp=o[20],
+                   ret=base + sym["h_dret"] if d else o[21])
+        w = struct.unpack_from(WORDS, buf, sym["h_words"])
+        after = bytes(frame)
+        return regs, xmm, got, dict(seen=w[2], answered=w[3], frm=w[5], scaled=w[7], fill=w[8], caller=w[9], frame=w[10],
+                                    qfrom=w[11], qwh=w[12], miss=w[13]), before, after
 
     K, Hh, OBJ = im["key"], im["hash"], 0x7_1234_4080
-    cases = [("mode 0", 0, OBJ, K, Hh, "back", 1, 0), ("mode 1", 1, 0, K, Hh, "icon", 1, 1),
-             ("mode 2, no object yet", 2, 0, K, Hh, "back", 1, 0), ("mode 2", 2, OBJ, K, Hh, "make", 1, 1),
-             ("mode 3", 3, OBJ, K, Hh, "back", 1, 0), ("the hash only", 1, OBJ, K ^ 1, Hh, "back", 0, 0),
-             ("the key only", 1, OBJ, K, Hh ^ 1, "back", 0, 0), ("the key's high half differing", 1, OBJ, K ^ (1 << 40), Hh, "back", 0, 0),
-             ("neither", 2, OBJ, 0x1234, 0x5678, "back", 0, 0)]
-    for what, mode, obj, key, hash_, way, want_seen, want_answered in cases:
-        if way == "make" and not avx:
+    # (what, mode, IMG_OBJ, key, hash, way, asked, answered, from path D, path D's trace kept)
+    cases = [("mode 0", 0, OBJ, K, Hh, "back", 1, 0, False, 0), ("mode 1", 1, 0, K, Hh, "icon", 1, 1, False, 0),
+             ("mode 2, no object yet", 2, 0, K, Hh, "back", 1, 0, False, 0), ("mode 2", 2, OBJ, K, Hh, "make", 1, 1, False, 0),
+             ("mode 2 from path D (no trace)", 2, OBJ, K, Hh, "make", 1, 1, True, 0),
+             ("mode 3 from path D", 3, OBJ, K, Hh, "make", 1, 1, True, 1),
+             ("mode 3 from another call", 3, OBJ, K, Hh, "make", 1, 1, False, 0),
+             ("mode 3 from path D, no object yet", 3, 0, K, Hh, "back", 1, 0, True, 0),
+             ("mode 4", 4, OBJ, K, Hh, "back", 1, 0, True, 0), ("the hash only", 1, OBJ, K ^ 1, Hh, "back", 0, 0, False, 0),
+             ("the key only", 1, OBJ, K, Hh ^ 1, "back", 0, 0, False, 0),
+             ("the key's high half differing", 1, OBJ, K ^ (1 << 40), Hh, "back", 0, 0, False, 0),
+             ("neither", 2, OBJ, 0x1234, 0x5678, "back", 0, 0, False, 0),
+             ("neither, mode 3 from path D", 3, OBJ, 0x1234, 0x5678, "back", 0, 0, True, 0)]
+    for what, mode, obj, key, hash_, way, want_seen, want_answered, d, kept in cases:
+        if (way == "make" or (mode == 3 and want_seen)) and not avx:
             print("note: no AVX on this PC: the piece's answer with NG's object is not run")
             continue
-        regs, xmm, got, cs, ca = run(mode, obj, key, hash_)
-        expect((cs, ca) == (want_seen, want_answered), f"the piece, {what}: asked {cs}, answered {ca}")
+        regs, xmm, got, cnt, before, after = run(mode, obj, key, hash_, d)
+        expect((cnt["seen"], cnt["answered"], cnt["scaled"], cnt["qfrom"], cnt["qwh"], cnt["miss"]) ==
+               (want_seen, want_answered, 0, 0, 0, 0),
+               f"the piece, {what}: asked {cnt['seen']}, answered {cnt['answered']}, nothing scaled, qm_hook's words as they were")
+        expect(cnt["frm"] == (got["ret"] if want_seen else 0),
+               f"the piece, {what}: IMG_FROM {cnt['frm']:#x}, the request's return address only for the VI's requests")
+        expect(after == before, f"the piece, {what}: the caller's frame as it was")
+        fill = struct.unpack_from("<Q", before, 0x68 - 0x38)[0]
+        want_fill = fill if kept else 0 if mode == 3 and want_seen else FILL0
+        expect(cnt["fill"] == want_fill, f"the piece, {what}: IMG_FILL {cnt['fill']:#x}, path D's fill only when kept, 0 after "
+                                          "any other request for the VI in mode 3, else as it was")
+        expect((cnt["caller"], cnt["frame"]) == ((struct.unpack_from("<Q", before, 0x68 + 8)[0], before[0x08:0x38]) if kept
+                                                 else (0, bytes(48))),
+               f"the piece, {what}: path D's caller [rbp+8] and its frame [rbp-0x60, rbp-0x30) kept only on path D in mode 3")
         if way in ("back", "icon"):
             want = dict(regs, r10=0x2468)
             if way == "icon":
@@ -1077,10 +1218,136 @@ def run_image(piece, im, game, rels, target):
                    + ("" if way == "back" else ", ecx the icon"))
         else:
             want = dict(regs, rcx=regs["rsi"] & 0xFFFFFFFF, rsi=obj, rdx=0, r8=0x3FFFFF, r9=0, r10=obj)
+            if mode == 3:  # r11 the scratch: path D's return address compared, or path D's fill kept
+                want["r11"] = fill if kept else base + sym["h_dret"]
             expect(got["which"] == 2 and all(got[n] == want[n] for n in names if n != "r10") and got["rsp"] == got["sp"] - 8 and
                    got["s0"] == got["ret"] and got["xmm0"] == xmm[:16] and got["xmm1"] == xmm[8:16] + xmm[:8],
                    f"the piece, {what}: into the image maker as the game's tail goes (ecx the flags, xmm1 the rectangle "
                    "turned, rsi NG's object, edx 0, r8d no slot, r9d 0), the stack as it came")
+    del fn
+    buf.close()
+
+
+def run_quad(piece, im, game, rels, target):
+    """qm_hook run on the PC: called as the game calls its quad maker (rdi, rsi = &{u32, fill}, rdx = &(w, h)), into a
+    stub that stands for the quad maker after its first 6 bytes. Every call: the game's three instructions made (rbp's
+    push, rbp = rsp, r15's push) and every register but rax, r11 (and, for a call it scales, xmm0 and xmm1) as it came.
+    Only a call in mode 3 whose fill is IMG_FILL and whose image has the class's table and NG's size is scaled (in place,
+    the width and height times IMG_SCALE, counted, its caller and size kept); the same fill with another image is counted
+    as such; nothing else is touched. A rebuild from the element's size (the resize handler's fresh copy) gives the
+    scale once, not twice"""
+    import ctypes
+    h = harness()
+    if not h:
+        return
+    harness_code, sym, buf = h
+    if not ("avx" in open("/proc/cpuinfo").read() if os.path.exists("/proc/cpuinfo") else False):
+        print("note: no AVX on this PC: qm_hook is not run")
+        buf.close()
+        return
+    at = sym["h_end"]
+    p = bytearray(piece)
+    seen = set()
+    for r in rels:
+        t = target(r)
+        if im["words_at"] <= t < im["words_at"] + 128:
+            to, k = sym["h_words"] + t - im["words_at"], "words"
+        elif t == game["QUAD_BACK"]:
+            to, k = sym["h_qback"], "back"
+        elif t == game["QUAD_IMAGE_VTABLE"]:
+            to, k = sym["h_vtable"], "class"
+        else:
+            expect(False, f"qm_hook reaches {t:#x}, none of its words or the game's")
+            continue
+        seen.add(k)
+        struct.pack_into("<i", p, r, to - (at + r + 4))
+    expect(seen == {"words", "back", "class"}, "qm_hook reaches its words, the quad maker's way on and the image class")
+    buf.write(harness_code[:at] + bytes(p))
+    base = ctypes.addressof(ctypes.c_char.from_buffer(buf))
+    struct.pack_into("<Q", buf, sym["h_qpiece"], base + at)
+    fn = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(base + sym["h_entry"])
+    names = ("rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "rbx", "rbp")
+    # the game's objects: {u32, fill*} at rsi, the fill style (0x50 bytes, its image at +0x10), the image (0x38 bytes:
+    # its class's table, its width and height at +0x2C); the size (w, h) in a caller's frame, guarded on both sides
+    mem = (ctypes.c_uint8 * 0x200)()
+    m0 = ctypes.addressof(mem)
+    pair, fill, image, size = m0 + 0x00, m0 + 0x40, m0 + 0xA0, m0 + 0x100
+    vt = base + sym["h_vtable"]
+    SIZE = 0x0000010000000104  # 260 x 256
+
+    def objects(img_table=vt, img_size=SIZE, img=True):
+        ctypes.memmove(m0, bytes((0xC3 + k) & 0xFF for k in range(0x200)), 0x200)
+        ctypes.memmove(pair, struct.pack("<IIQ", 7, 0, fill), 16)
+        ctypes.memmove(fill + 0x10, struct.pack("<Q", image if img else 0), 8)
+        ctypes.memmove(image, struct.pack("<Q", img_table), 8)
+        ctypes.memmove(image + 0x2C, struct.pack("<Q", img_size), 8)
+
+    def call(mode, gate, scale=2.0, wh=(122.0, 92.5), fresh_words=True):
+        if fresh_words:
+            struct.pack_into(WORDS, buf, sym["h_words"], 0x55AA, mode, 0, 0, 0, 0, scale, 0, gate, 0, bytes(48), 0, 0, 0)
+        ctypes.memmove(size, struct.pack("<ff", *wh), 8)
+        before = bytes(mem)
+        regs = dict(rax=0x1111, rcx=0x2222, rdx=size, rsi=pair, rdi=0xD1D1D1D1, r8=0x8888, r9=0x9999, r10=0xAAAA,
+                    r11=0xBBBB, rbx=0xB0B0, rbp=0x7EEE0000)
+        xmm = struct.pack("<dddd", 1.5, 2.5, 3.5, 4.5)
+        inp = (ctypes.c_uint8 * 0x80)(*(xmm + struct.pack("<12Q", *(regs[n] for n in names), 2)))
+        out = (ctypes.c_uint64 * 23)()
+        fn(ctypes.addressof(inp), ctypes.addressof(out))
+        o = list(out)
+        got = dict(which=o[0], **{n: o[1 + i] for i, n in enumerate(names)}, rsp=o[12], s0=o[13], s8=o[14], s16=o[15],
+                   xmm0=struct.pack("<2Q", o[16], o[17]), xmm1=struct.pack("<2Q", o[18], o[19]), sp=o[20], r15=o[22])
+        w = struct.unpack_from(WORDS, buf, sym["h_words"])
+        return regs, xmm, got, w, before, bytes(mem)
+
+    def way_on(what, regs, got, changed):
+        """into the quad maker after its first 6 bytes: rbp's push, rbp = rsp, r15's push, the return address under
+        them; every register as it came but those changed"""
+        expect(got["which"] == 3 and all(got[n] == regs[n] for n in names if n not in changed + ("rbp",)) and
+               got["rsp"] == got["sp"] - 24 and (got["s0"], got["s8"], got["s16"]) == (got["r15"], regs["rbp"],
+                                                                                    base + sym["h_qret"]) and
+               got["rbp"] == got["rsp"] + 8, f"qm_hook, {what}: on into the quad maker with its first three instructions "
+                                             "made and the registers as they came")
+
+    # a call it scales: the size times 2 in place, counted, its caller and size before kept; nothing else touched
+    objects()
+    regs, xmm, got, w, before, after = call(3, fill)
+    expect(after[:0x100] == before[:0x100] and after[0x108:] == before[0x108:] and
+           struct.unpack_from("<ff", after, 0x100) == (244.0, 185.0), "qm_hook, the gate passed: width and height times 2")
+    expect((w[7], w[11], struct.unpack("<ff", struct.pack("<Q", w[12])), w[13]) == (1, base + sym["h_qret"], (122.0, 92.5), 0),
+           "qm_hook, the gate passed: one scaled build, its return address and its size before the scale kept")
+    expect(w[:7] == (0x55AA, 3, 0, 0, 0, 0, 2.0) and w[8:11] == (fill, 0, bytes(48)), "qm_hook: its gate's words as they were")
+    way_on("the gate passed", regs, got, ("rax", "r11"))
+    # 3x, and the factor as the loader writes it for 250 %
+    objects()
+    regs, xmm, got, w, before, after = call(3, fill, scale=3.0)
+    expect(struct.unpack_from("<ff", after, 0x100) == (366.0, 277.5) and w[7] == 1, "qm_hook: times 3")
+    # the resize handler's rebuilds: each from the element's own size, copied fresh into its frame: 2x each time, not 4x
+    objects()
+    element = (122.0, 92.5)
+    regs, xmm, got, w, before, after = call(3, fill, wh=element)
+    first = struct.unpack_from("<ff", after, 0x100)
+    regs, xmm, got, w, before, after = call(3, fill, wh=element, fresh_words=False)
+    expect(first == struct.unpack_from("<ff", after, 0x100) == (244.0, 185.0) and w[7] == 2 and element == (122.0, 92.5),
+           "qm_hook: a rebuild from the element's size is scaled once, as the first build (2x, not 4x)")
+    # calls it leaves: (what, mode, IMG_FILL, the image's table, its size, an image at all, counted as another image)
+    other = (ctypes.c_uint8 * 0x50)()
+    leave = [("mode 2 (what the loader writes for a scale of 100)", 2, fill, vt, SIZE, True, 0),
+             ("mode 0 (NG's stop, or the image withdrawn)", 0, fill, vt, SIZE, True, 0),
+             ("mode 3, another fill", 3, ctypes.addressof(other), vt, SIZE, True, 0),
+             ("mode 3, no fill kept (IMG_FILL 0)", 3, 0, vt, SIZE, True, 0),
+             ("mode 3, NG's fill with no image", 3, fill, vt, SIZE, False, 0),
+             ("mode 3, NG's fill, another class's image", 3, fill, vt + 8, SIZE, True, 1),
+             ("mode 3, NG's fill, another size (the game's own icon, 64 x 64)", 3, fill, vt, 0x0000004000000040, True, 1),
+             ("mode 3, NG's fill, the width alone NG's", 3, fill, vt, 0x0000020000000104, True, 1)]
+    for what, mode, gate, table, sz, img, miss in leave:
+        objects(table, sz, img)
+        regs, xmm, got, w, before, after = call(mode, gate)
+        expect(after == before, f"qm_hook, {what}: every byte of the game's objects and of the size as they were")
+        expect((w[7], w[11], w[12], w[13]) == (0, 0, 0, miss) and w[:7] == (0x55AA, mode, 0, 0, 0, 0, 2.0) and
+               w[8] == gate, f"qm_hook, {what}: nothing scaled or kept" + (", counted as another image" if miss else ""))
+        way_on(what, regs, got, ("rax", "r11") if mode == 3 else ())
+        expect(mode == 3 or (got["xmm0"], got["xmm1"]) == (xmm[:16], xmm[16:]), f"qm_hook, {what}: the xmm registers as "
+                                                                               "they came")
     del fn
     buf.close()
 

@@ -25,8 +25,14 @@ COMMON_C   := common/ng_switch.c
 PATCH_C    := loader/patch.c loader/xml.c games/patch_sets.c games/gta6/patches.c games/gta6/patches_gen.c \
               games/gta6/patches_vipatch.c
 GAMETAB_C  := loader/gametab.c games/gametabs.c games/gta6/gametab_gen.c
-# NG's texels for the pause menu's image (pause_image = 2), made at build time: the mark, and the debug build's test card
-PAUSE_IMAGE_C := $(BUILD)/gen/pause_image_bin.c $(BUILD)/gen/pause_card_bin.c
+# NG's texels for the pause menu's image (pause_image = 2), made at build time: the one-line mark FGNG at the VI's top in
+# its two looks (pink outline, sunset), both in every build; and the debug build's test card and the same mark laid out
+# for path D's quad grown 2 and 3 times (pause_image_scale). A release build never names the debug ones, so the linker's
+# --gc-sections leaves them out of its loader
+PAUSE_PICTURES := pause_pink_line pause_sunset_line pause_card \
+                  pause_pink_x2 pause_pink_x3 pause_sunset_x2 pause_sunset_x3
+PAUSE_BINS     := $(foreach p,$(PAUSE_PICTURES),$(BUILD)/$(p).bin)
+PAUSE_IMAGE_C  := $(foreach p,$(PAUSE_PICTURES),$(BUILD)/gen/$(p)_bin.c)
 EXTRAS_C   := loader/hitch.c loader/preset.c loader/report.c loader/screen.c loader/timeline.c
 LIFE_C     := loader/life.c loader/blackbox.c
 LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/lsfg.c loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/game.c $(COMMON_C) $(PATCH_C) \
@@ -57,23 +63,21 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
       $(BUILD)/host/pause_image_test.ok
 
 # the pause image's texels (tools/gen_pause_image.py checks its own output), as C arrays for the loader
-$(BUILD)/pause_image.bin $(BUILD)/pause_card.bin &: tools/gen_pause_image.py tools/gen_font.py
+$(PAUSE_BINS) &: tools/gen_pause_image.py tools/gen_sunset.py tools/gen_font.py
 	@mkdir -p $(BUILD)
-	$(PY) tools/gen_pause_image.py $(BUILD)/pause_image.bin $(BUILD)/pause_card.bin
+	$(PY) tools/gen_pause_image.py $(PAUSE_BINS)
 
-$(BUILD)/gen/pause_image_bin.c: $(BUILD)/pause_image.bin tools/bin2c.py
+$(BUILD)/gen/pause_%_bin.c: $(BUILD)/pause_%.bin tools/bin2c.py
 	@mkdir -p $(@D)
-	$(PY) tools/bin2c.py ng_pause_image_bin $< $@
+	$(PY) tools/bin2c.py ng_pause_$*_bin $< $@
 
-$(BUILD)/gen/pause_card_bin.c: $(BUILD)/pause_card.bin tools/bin2c.py
+# the texels decoded again by a decoder of the test's own: the format, the tiling, the art's place and size, its colour
+# and alpha (exact for the pink) or its error against the tool's source picture (the sunset), the padding; and the
+# tool run again for the same bytes
+$(BUILD)/host/pause_image_test.ok: tests/host/pause_image_test.py $(PAUSE_BINS) games/gta6/gametab.py tools/gen_pause_image.py \
+                                   tools/gen_sunset.py tools/gen_font.py
 	@mkdir -p $(@D)
-	$(PY) tools/bin2c.py ng_pause_card_bin $< $@
-
-# the texels decoded again by a decoder of the test's own: the format, the tiling, the art's place, the padding
-$(BUILD)/host/pause_image_test.ok: tests/host/pause_image_test.py $(BUILD)/pause_image.bin $(BUILD)/pause_card.bin \
-                                   games/gta6/gametab.py
-	@mkdir -p $(@D)
-	$(PY) tests/host/pause_image_test.py $(BUILD)/pause_image.bin $(BUILD)/pause_card.bin games/gta6
+	$(PY) tests/host/pause_image_test.py $(PAUSE_BINS) games/gta6
 	@touch $@
 
 # core/layout.h: the test builds as it is, and fails to build with each region moved into its neighbour, by a static

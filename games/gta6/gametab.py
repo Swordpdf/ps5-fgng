@@ -227,7 +227,85 @@ IMG_OBJECT_BYTES = 0x80
 # 0..7: the texels >> 8) is NG's; everything else is kept and checked: BC7 (181), width 260, height 256, 2D, RGBA, one
 # level, swizzle mode 5 (4 KiB tiles)
 IMG_DESC = [0x002E8000, 0xCB500008, 0x003FC040, 0x90500FAC, 0x00000000, 0x00700000, 0x00000000, 0x00000000]
-IMG_NAME_BYTES = 0x20             # the name entry NG copies (the next entry starts 0x20 on)
+IMG_NAME_BYTES = 0x20             # the name entry (the next entry starts 0x20 on)
+# The texture's name as its live name entry holds it after 8 zero bytes (console-probe.md: the rest of the 0x20 bytes
+# zero); its joaat is IMG_HASH. NG's own name entry is made from it, so NG's object can be built before the pause
+# menu's dictionary is loaded
+IMG_NAME = "index_options_main"
 IMG_WIDTH, IMG_HEIGHT, IMG_TEXEL_BYTES = 260, 256, 0x14000
 # Where the image lives in NG's menu block (offsets from its start): after the rows' content
 IMG_BLOCK = dict(texels=0x20000, desc=0x34000, name=0x34040, object=0x34080)
+# The five calls of the lookup in the dump (work/reports/pause-v2/quad-size.md 1.2): the return address each leaves
+# on the stack, the path's letter and what it is. The piece keeps the return address of the last request for the VI
+# (IMG_FROM) and the loader names it by this list
+IMG_CALLERS = [(0x8CF0CE7, "A", "Scaleform's img:// image"), (0x8CF14B4, "B", "Scaleform's exported image"),
+               (0x1EEC329, "C", "a shape's bitmap fill"), (0x1EEC3D1, "C'", "a shape's bitmap fill, second list"),
+               (0x240A348, "D", "the draw command's quad")]
+# Path D (quad-size.md 1.4, quad-size-2.md 1): 0x240A280 keeps the quad's width and height (two f32) at [rbp-0x48] of
+# its own frame from 0x240A2A2, before it calls the lookup at 0x240A343, and passes them to the quad maker 0x137C420
+# (lea rdx at 0x240A36E) only after it returns, with rsi = &{u32, fill} at [rbp-0x40] (the fill style it made at
+# [rbp-0x38]). When a request img_hook answers returns to IMG_QUAD_BACK, rbp is still that function's frame (the jump at
+# the lookup's first byte comes before its push rbp): with pause_image_scale the piece keeps that fill (IMG_FILL, the
+# gate of the quad maker's hook below) and a copy of IMG_QUAD_FRAME (offset from rbp, bytes): the rect at -0x60, the
+# flag at -0x4C, the width and height at -0x48, the pair at -0x40 and the fill at -0x38
+IMG_QUAD_BACK, IMG_QUAD_WH = 0x240A348, -0x48
+IMG_QUAD_FRAME, IMG_QUAD_FILL, IMG_QUAD_FLAG = (-0x60, 0x30), -0x38, -0x4C
+# The quad maker 0x137C420 (rdi the heap's owner, rsi = &{u32, fill}, rdx = &(w, h)): the quad's vertices are 20 w x
+# 20 h twips and the fill's matrix fits the whole image onto it (quad-size-2.md 2). Every build of NG's quad comes
+# through it: path D's first build and each rebuild by the resize handler 0x1EF3240, which the draw command's size-only
+# form (key 0, hash 0) reaches right after the image form, with the same fill and the element's unscaled size; no
+# texture lookup is made there, so img_hook never sees it (quad-size-2.md 3). The quad maker is called from four places
+# only (0x1EF33F8, 0x240300C, 0x240652B, 0x240A375: every rel32 call or jump in the dump that reaches 0x137C420..0x137C426;
+# no pointer to it in the code or data), none of them lands inside its first 6 bytes, and in both callers that can pass
+# the gate rdx points at the caller's own copy that nothing reads after the call: path D's [rbp-0x48], stored from xmm0
+# at 0x240A2A2, and the resize handler's [rbp-0x38], stored from its argument xmm0 at 0x1EF332C on each call. So scaling
+# [rdx] in place scales each build once and never the element's own size. The hook: a jump and a nop over push rbp;
+# mov rbp,rsp; push r15, which the piece makes again before it goes on at QUAD_BACK
+QUAD_SITE = (0x137C420, bytes.fromhex("554889e54157"))
+QUAD_FORM = (0xE9, bytes.fromhex("90"))
+QUAD_BACK = 0x137C426
+# The image the image maker makes of a whole texture (no rect): class table 0xA2DD4D0 (lea at 0x8CF121C, stored at
+# 0x8CF1239) and its u32 width and height at +0x2C (0x8CF1251, from the texture object's +0x38); the quad maker asks it
+# for its size through slot 7 (0x137C800 -> slot 6 0x137C860, which reads +0x2C)
+QUAD_IMAGE_VTABLE, QUAD_IMAGE_SIZE = 0xA2DD4D0, 0x2C
+# path D's two calls (their return addresses, which IMG_CALLER keeps): the draw command's two handlers (quad-size-2.md 3.1)
+IMG_D_CALLERS = [(0x240B219, "handler 1", "0x240AE00"), (0x240D7B2, "handler 2", "0x240C860")]
+# the quad maker's calls that build NG's quad (their return addresses), named in the line pause_image_trace=
+QUAD_CALLERS = [(0x240A37A, "the first build", "path D, 0x240A280"),
+                (0x1EF33FD, "the resize handler", "0x1EF3240, the draw command's size-only form")]
+# Read only before the scale is armed: the whole of 0x240A280 up to the quad maker's call (its frame, the store of the
+# two floats, the lookup's call, the lea of their address), the quad maker after the hook's 6 bytes up to its last read
+# of them, the resize handler to its end (its local copy of the size, read by nothing after the call), and the image
+# maker where it makes the image class the gate checks
+IMG_QUAD_BYTES = [
+    (0x240A280, bytes.fromhex(
+        "554889e54157415641554154534883ec384989ce488b0d0dfdfd07488b01488945d0c5f81345b84d85f60f84f70000004989f54889fe"
+        "4189d44889fb448945b4c5f8294da0e8a6e85600be500000004889c7e8d93510fe4989c7488d156f3eed07c7400801000000c5f857c0"
+        "48b800000000ffffffffbe010000004489e1498917c4c17811471041c747200000803fc4c178114724c5fa1005bfff86074c89eac4c1"
+        "78134734c5f82845a04989473c6641c74744000041c64746004c897dc8498b7e10e8c8698e06498b7f104989c64885ff7406488b07ff"
+        "50188b45b44d897710418847464d85f67441488d75c0488d55b84889dfe8a620f7fe")),
+    (0x137C426, bytes.fromhex(
+        "415641554154534883ec18488b0570db06094989f4488b00488945d0488b4608488b70104885f60f84f6020000488b06"
+        "4c8d75c04889fb4989d74c89f7ff5038c4c17a7e4608c4c17a7e0ec4e279181512fe8f08498b4424084889dec5f9fac1c4e279590d61"
+        "7f9108c4e27935c0c5f9ebc1c5f95cc1c4c17b100fc5f95ac0c5f859c2c5f85ec1c5f057c9c5f859c9c5f816d1c5f8c6c111c5e8c6d1"
+        "08c5f8c6c152c5f8114030c5f811502066c740440101e893c65f01be780000004889c7e8c61319ff4989c64889c34883c060488d0dcd"
+        "d40609ba01000000c5f857c0498d7e1041c7460801000000c4c17c11460cc4c17c11462049894640c5f857c0c4c17811464841c74658"
+        "0000000049890ec4c17811466049c74670000000004889fee8c5060000498b5618498b4e10418b342448c1e204897411f0488d041149"
+        "8b4c24084885c90f85a101000031c94889dfbe0100000031d2488948f8e80a0300004889dfc5f857c0c5f057c9e8aaf6ffffc5fa1005"
+        "86f88f08c4c17a59074889dfc5f057c9e8f10c0000c5fa100d6df88f08c4c1725907c4c172594f044889dfe8d60c0000c5fa100552f8"
+        "8f08c4c17a594f044889dfc5f857c0e8bc0c0000")),
+    (0x1EF3240, bytes.fromhex(
+        "554889e541574156534883ec384c8b3d546d4f084889fb4889fa89d94881e200f0ffff81e1ff0f00004883c1d0498b0748c1e90369c9"
+        "398ee338488945e0488b4220488b44c82866837808020f855a020000488b88900000004885c90f844a0200004805900000004889caf6"
+        "c1010f85780100004883c210f6c101480f44d0488b124885d20f847301000089d74889d681e7ff0f00004881e600f0ffff4883c7d04c"
+        "8b462048c1ef0369ff398ee338498b7cf82866837f08030f853f0100004829f2488b4e204883c2d048c1ea0369c2398ee338488b44c1"
+        "2866837808030f85c801000048c745d800000000c5f81345c8c5f82945b04c8bb0900000004d85f60f84a6010000498b7e58488b07ff"
+        "501885c00f8494010000498b7e584c8d75d0be010000004c89f2488b07ff5028498b7e084885ff0f8471010000488b77104885f60f84"
+        "3b010000488b064c8d75c04c89f7ff5030c4c279350ec4e27959054d10da074c8d75d0488d55c84889df498b46084c89f6c5f1ebc8c5"
+        "f15cc0c4e279180dc68ed807c5f95ac0c5f859c1c5f85e45b0c5f057c9c5f859c9c5f816d1c5f8c6c111c5e8c6d108c5f8c6c152c5f8"
+        "114030c5f8115020e8239048ff498b7e084889c34885ff7405e8721661fe498b07483b45e0750e4889d84883c4385b415e415f5dc3e8"
+        "d65507070f0b")),
+    (0x8CF121C, bytes.fromhex(
+        "488d05adc25e01c5f057c949890e4d897e10c4c17a7f4618f041ff470849890641895e28c4e279334590c5f8289570ffffff8b45bcc4"
+        "c179d6462c")),
+]

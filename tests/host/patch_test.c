@@ -1101,7 +1101,7 @@ static void xml_apply(void)
          * upscaler's piece with Anti-Lag's blob, the game tab's code) finds a place beside the built-in patches */
         memset(pad, 0, sizeof pad);
         ng_patch_mark_pad(g, pad, 0x800);
-        static const uint32_t pieces[] = { 0x600, 0x800, 0x480, 0x400 };
+        static const uint32_t pieces[] = { 0x600, 0x800, 0x480, 0x480 };
         for (unsigned k = 0; k < sizeof pieces / sizeof pieces[0]; k++) {
             const uint32_t piece = ng_place(g, pad, pieces[k]);
             EXPECT(piece != 0);

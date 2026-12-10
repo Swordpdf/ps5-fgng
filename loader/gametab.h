@@ -30,7 +30,7 @@
  *      Graphics page took more rows than counted, or the setting says 0)
  *   5. ng_gametab_status (main): lines for status.txt
  *   6. ng_gametab_image_out (inject, in the held stop at the core's end, or in a stop of its own when the loader
- *      ends without that stop): the pause image's hook taken out
+ *      ends without that stop): the pause image's hooks taken out
  *
  * The pause menu's image (pause_image, read at the game's start; no row): with 1 or 2, in the launch stop after the
  * rest and on its own, the code's word IMG_MODE and a jump at the game's texture lookup into the piece img_hook, all or
@@ -38,7 +38,10 @@
  * one of the pause menu's icons in place of its VI mark. 2: the piece answers the VI with NG's own texture object, which
  * the tick builds in NG's menu block once the pause menu's dictionary is loaded and its VI texture is as NG read it on
  * the console (a check that fails on two ticks in a row refuses it, and the VI stays), and publishes it once NG's core
- * has flushed it out of the CPU's cache. status.txt pause_image= says what it did and how often the piece answered
+ * has flushed it out of the CPU's cache. With 2 and the DEBUG switch pause_image_scale above 100 a second hook, at the
+ * game's quad maker, goes in with the first in the same write (IMG_MODE 3): the piece qm_hook scales the quad that shows
+ * NG's image at each build. status.txt pause_image= says what it did and how often the piece answered, and with the
+ * scale pause_image_trace= what the two pieces saw
  */
 #ifndef NG_LOADER_GAMETAB_H
 #define NG_LOADER_GAMETAB_H
@@ -81,9 +84,9 @@ int ng_gametab_tick(struct ng_cfg *cfg);
 
 int ng_gametab_status(char *out, size_t cap);
 
-/* The game held stopped (the core's end): the pause image's hook out. IMG_MODE 0 first (from then on the piece passes
- * every request), then the game's bytes at the site, only where it holds NG's (read up to NG_SLOT_READS times,
- * loader/undo.h). The piece and NG's object stay for the game's life. Returns 1 out, 0 nothing to do, -1 left in */
+/* The game held stopped (the core's end): the pause image's hooks out. IMG_MODE 0 first (from then on both pieces pass
+ * everything), then the game's bytes at each site, only where it holds NG's (read up to NG_SLOT_READS times,
+ * loader/undo.h). The pieces and NG's object stay for the game's life. Returns 1 out, 0 nothing to do, -1 one left in */
 int ng_gametab_image_out(void);
 /* 1 = the pause image's hook is in this game and not taken out yet */
 int ng_gametab_image_in(void);
