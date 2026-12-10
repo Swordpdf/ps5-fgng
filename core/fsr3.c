@@ -96,7 +96,7 @@ _Static_assert(sizeof(struct fsr3_block) == UBO_BYTES, "fsr3 block size");
 #define F_HUD_EXTRA  32u         /* his default: on */
 #define F_ACTIVE     512u        /* also the prep's "clear the scatter's targets" */
 #define F_UI_EXACT   4096u       /* bit 12: the exact UI masks of A and B (core/ui.c UI_EXACT): no HUD rule, UI held */
-#define F_UI_TINT    8192u       /* bit 13: debug build, ui_masks 2: masked pixels magenta */
+#define F_UI_TINT    8192u       /* bit 13: ui_masks 2: masked pixels magenta */
 #define F_CUT        1024u
 #define F_B_PREPPED  1048576u    /* bit 20: B's frame tag is this block's (B was prepped this frame) */
 #define F_FILL_FIX   262144u     /* bit 18: on by default since his V0.10 TEST 3 */

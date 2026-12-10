@@ -299,7 +299,7 @@ static const struct {
     { "mode", 0x047a381f, 4, 0, { 0x16d2d2a8, 0x5e35197b, 0xe36aa248, 0x86f0b991 }, { "30 to 60", "40 to 120", "60 to 120", "Unlocked" } },
     { "color", 0x689e28e5, 4, 0, { 0x359d404f, 0x0e9fa605, 0xf6324477, 0xae440ed2 }, { "Off", "Subtle", "Vivid", "Cinema" } },
     { "hud", 0x12ce3fa6, 3, 0, { 0x5b9b9e2d, 0xfd9b955d, 0x4522f370 }, { "By the game's UI mark", "Always", "None" } },
-    { "ui_masks", 0x483c77f4, 3, 0, { 0x64c5ae15, 0xf99540c8, 0xe50dd3d4 }, { "Off", "On", "On, UI magenta (debug build)" } },
+    { "ui_masks", 0x483c77f4, 3, 0, { 0x64c5ae15, 0xf99540c8, 0xe50dd3d4 }, { "Off", "On", "On, UI magenta" } },
     { "scenes", 0x6c49eca4, 3, 0, { 0x5837d4e5, 0x0b86b9ba, 0x7b5d5314 }, { "REAL", "BLEND", "MIXED" } },
     { "hdr", 0x84cbf115, 3, 0, { 0x980ef3b7, 0x7c99412f, 0x54a50bdc }, { "Found by itself", "Always 10-bit", "Always 8-bit" } },
     { "fps_counter", 0x946b57e2, 4, 0, { 0x76e68ebc, 0xe0c4e0f3, 0x359e8bd4, 0x4e1fe4df }, { "Off", "Frame rates", "Also details", "Also a graph" } },

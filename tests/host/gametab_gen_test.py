@@ -1685,7 +1685,7 @@ SHIPPED_STEPPERS = {
     "mode": (0x047A381F, ["30 to 60", "40 to 120", "60 to 120", "Unlocked"]),
     "color": (0x689E28E5, ["Off", "Subtle", "Vivid", "Cinema"]),
     "hud": (0x12CE3FA6, ["By the game's UI mark", "Always", "None"]),
-    "ui_masks": (0x483C77F4, ["Off", "On", "On, UI magenta (debug build)"]),
+    "ui_masks": (0x483C77F4, ["Off", "On", "On, UI magenta"]),
     "scenes": (0x6C49ECA4, ["REAL", "BLEND", "MIXED"]),
     "hdr": (0x84CBF115, ["Found by itself", "Always 10-bit", "Always 8-bit"]),
     "fps_counter": (0x946B57E2, ["Off", "Frame rates", "Also details", "Also a graph"]),

@@ -457,9 +457,9 @@ void main()
         o = drawn_c;
         rule = 12;
     }
-#ifdef NG_DEBUG_BUILD
-    // the setting ui_masks 2: the nearer game frame's UI pixels magenta whenever both masks are there (on or not),
-    // moved UI cyan (ps5-mvfg's uimaskdebug; with 10-bit buffers at about the UI's paper white, not 10000 nits)
+    // the setting ui_masks 2, in every build: the nearer game frame's UI pixels magenta whenever both masks are there
+    // (on or not), moved UI cyan (ps5-mvfg's uimaskdebug; with 10-bit buffers at about the UI's paper white, not 10000
+    // nits)
 #if NG_HDR
     const float tint = HDR_WHITE;
 #else
@@ -469,7 +469,6 @@ void main()
         o.rgb = mix(o.rgb, vec3(0.0, tint, tint), 0.6);
     else if ((ui.flags & (UI_TINT | UI_MASKS)) == (UI_TINT | UI_MASKS) && !gone && uim(nearMask, p4))
         o.rgb = mix(o.rgb, vec3(tint, 0.0, tint), 0.6);
-#endif
     if (rule == 0 && !nearhud && inA && pt.carried && hole)
         o = seam_feather(o, pt, qB, s, size);
     o /= 255.0;
