@@ -350,10 +350,12 @@ static void text_picture_session(struct session *t, const char *stub, const char
         scene_step(&r, 0, 0, 0, -1);
         seen_shown += tx->intro == TI_INTRO_SHOW || tx->intro == TI_INTRO_FADE;
     }
-    EXPECT(tx->intro == TI_INTRO_DONE && tx->intro_end == NG_INTRO_PICTURE_FIRST && seen_shown == 0 && text_logo_frames > 0);
+    /* it keeps looking (TI_LOOK_PICTURE_MS: the game's black screen may come seconds later), unseen */
+    EXPECT(tx->intro == TI_INTRO_LOOK && tx->intro_end == NG_INTRO_NOT_YET && seen_shown == 0 && text_logo_frames > 0);
     ng_text_status(line, sizeof line, tx);
     EXPECT(tx->intro_black_ms == 0 && tx->intro_shown_ms == 0 && /* never black: no black time */
-           strstr(line, "text_intro=ended by the game's own picture, there at NG's first look, never shown, lit 993 of 1000") != NULL);
+           strstr(line, "text_intro=not over yet, lit 993 of 1000") != NULL &&
+           strstr(line, "text_intro_trace=lit of 1000 each 2 s from the first look: 992") != NULL);
     if (fails)
         printf("  picture first: intro %u end %u shown %d logo frames %d\n", tx->intro, tx->intro_end, seen_shown,
                text_logo_frames);
@@ -653,7 +655,7 @@ static void text_loader_tests(void)
         }
     most.magic = 0;
     const int none = ng_text_status(line, sizeof line, &most);
-    EXPECT(longest == 367 && longest < NG_TEXT_STATUS_MAX && cut == 0 && none > 0 && none < NG_TEXT_STATUS_MAX);
+    EXPECT(longest == 472 && longest < NG_TEXT_STATUS_MAX && cut == 0 && none > 0 && none < NG_TEXT_STATUS_MAX);
     if (fails)
         printf("  status lines: longest %d (room %d) cut %d\n", longest, NG_TEXT_STATUS_MAX, cut);
 }

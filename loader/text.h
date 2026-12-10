@@ -41,8 +41,8 @@ static inline int ng_text_clear(pid_t pid, uint64_t shared_at, uint32_t shared_b
 }
 
 /* the status file's lines about the text layer, from the core's counters (a copy of the block); what snprintf returns.
- * At most NG_TEXT_STATUS_MAX bytes with the NUL: the longest reason with every counter at 10 digits makes 367 */
-#define NG_TEXT_STATUS_MAX 400
+ * At most NG_TEXT_STATUS_MAX bytes with the NUL: the longest reason with every counter at 10 digits makes 472 */
+#define NG_TEXT_STATUS_MAX 520
 static inline int ng_text_status(char *out, size_t cap, const struct ng_text *t)
 {
     static const char *const end[NG_INTRO_END_COUNT] = {
@@ -77,11 +77,17 @@ static inline int ng_text_status(char *out, size_t cap, const struct ng_text *t)
         snprintf(lit, sizeof lit, "lit %u of 1000 (first look %u of 1000)", t->intro_lit, (unsigned)t->intro_first - 1u);
     else
         snprintf(lit, sizeof lit, "lit %u of 1000", t->intro_lit);
+    char trace[NG_INTRO_TRACE * 5 + 1];
+    int tn = 0;
+    for (uint32_t i = 0; i < NG_INTRO_TRACE; i++)
+        tn += t->intro_trace[i] ? snprintf(trace + tn, sizeof trace - (size_t)tn, " %u", ((unsigned)t->intro_trace[i] - 1u) * 4u)
+                                : snprintf(trace + tn, sizeof trace - (size_t)tn, " -");
     return snprintf(out, cap,
                     "text=frames %u skipped %u intro %u banner %u hold %u stats %u mark %u\n"
-                    "text_intro=%s, %s%s\n",
+                    "text_intro=%s, %s%s\n"
+                    "text_intro_trace=lit of 1000 each 2 s from the first look:%s\n",
                     t->frames, t->skipped, t->intro, t->banner, t->hold, t->stats.seq, (unsigned)t->mark_frames, intro,
-                    lit, when);
+                    lit, when, trace);
 }
 
 #endif

@@ -42,6 +42,7 @@ enum ng_text_banner {
 };
 
 /* why the intro ended (core/textinfo.c ti_intro_step; the loader's status line names them, loader/text.h) */
+#define NG_INTRO_TRACE 12u /* 24 s */
 enum ng_intro_end {
     NG_INTRO_NOT_YET,
     NG_INTRO_OFF,           /* intro=0 */
@@ -70,16 +71,17 @@ struct ng_text {
                                 *    (at most NG_TEXT_HOLD_S), it stops it when this is 0 */
     volatile uint32_t frames;  /* C  frames the text layer was drawn into */
     volatile uint32_t skipped; /* C  frames it was left out of: its tables were still in use */
-    volatile uint32_t intro;   /* C  the intro's state: 0 waits, 1 looks at the picture, 2 shown, 3 fading, 4 over */
-    volatile uint32_t banner;  /* C  enum ng_text_banner on screen now */
-    volatile uint32_t intro_end;      /* C  enum ng_intro_end */
+    volatile uint8_t intro;    /* C  the intro's state: 0 waits, 1 looks at the picture, 2 shown, 3 fading, 4 over */
+    volatile uint8_t banner;   /* C  enum ng_text_banner on screen now */
+    volatile uint8_t intro_end;       /* C  enum ng_intro_end */
+    volatile uint8_t intro_early;     /* C  1 = the text layer could first draw while frame generation waited for the
+                                       *    loader (the core went in early for the logo, struct ng_shared fg_hold) */
+    volatile uint8_t intro_trace[NG_INTRO_TRACE]; /* C  1 + a quarter of the measurement in each 2 s from the first look; 0 = none */
     volatile uint32_t intro_shown_ms; /* C  how long the logo was up before it faded; 0 = never */
     volatile uint32_t intro_black_ms; /* C  from the first frame the text layer could draw to the first measurement
                                        *    of the game's own picture while the logo was up; 0 = none seen */
     volatile uint32_t intro_lit;      /* C  the last measurement under the logo (clear of its outline): texels not
                                        *    black, per 1000 */
-    volatile uint32_t intro_early;    /* C  1 = the text layer could first draw while frame generation waited for the
-                                       *    loader (the core went in early for the logo, struct ng_shared fg_hold) */
     volatile uint16_t intro_first;    /* C  1 + intro_lit of the first measurement (the first look); 0 = none */
     volatile uint16_t mark_frames;    /* C  frames that got NG's mark in place of the game's VI (pause_mark), held at
                                        *    65535 */
