@@ -71,6 +71,7 @@ static uint32_t code_off[V_COUNT];
 static uint32_t on, votes, sampled, high, full; /* high: top bytes >= 0xc0; full: top bytes 0xff */
 static uint32_t found;                          /* the test's path before usable(): what the game's frames are */
 static uint32_t settled;                        /* a definite answer agreed with the path (or 8-bit registered): hdr_hold */
+static uint32_t reg_settled;                    /* the same, about the buffers of the game's last registration: reg_on */
 static uint32_t hold_frames;                    /* frames hdr_hold held for the settled answer it waits for */
 static uint32_t veto_votes;                     /* 10-bit answers in a row on an 8-bit registration */
 static int32_t reg_on = -1;                     /* the settled answer for the last registration; -1 = not yet */
@@ -173,17 +174,20 @@ static void poll(int showing)
             reg_change_at = ticks() | 1;
         reg_seen = 1, reg_calls = launch->expand_calls, reg_on = -1;
         /* the test's answers were about the buffers registered before: none yet for these */
-        sampled = high = full = 0;
-        /* the trial hdr_rehold=1: hdr_hold holds them as it held the first ones, and reg_on below is learnt only from
-         * an answer about them. With 0, as ps5-mvfg, the answer settled before stands: no hold, and reg_on may be
-         * learnt SETTLE_S after the registration before the test has answered about the new buffers */
+        sampled = high = full = 0, reg_settled = 0;
+        /* the trial hdr_rehold=1: hdr_hold holds them as it held the first ones. With 0, as ps5-mvfg, the answer
+         * settled before stands for hdr_hold: no hold. Either way reg_on below is learnt only from an answer about the
+         * new buffers. Learnt from the answer settled before, it would take the old format for theirs whenever the
+         * test has not answered about them SETTLE_S after the registration (a game slow to flip then, or pictures the
+         * test cannot tell), and a path that changed then would pause the stage (NG_HDR_CHANGED) until the next
+         * registration */
         if (NG_SW(&cfg, hdr_rehold))
             settled = 0, hold_frames = 0;
         g->hdr_test = NG_HDR_TEST_NONE;
     }
     if (want != want_before) { /* the setting changed: what the path settles on from now is learnt anew, from the test */
         want_before = want;
-        reg_on = -1, settled = 0, hold_frames = 0;
+        reg_on = -1, settled = 0, reg_settled = 0, hold_frames = 0;
     }
     int tested = 0;
     if (want == 1 || want == 2) {
@@ -199,12 +203,14 @@ static void poll(int showing)
                 votes = 0;
             else if (++votes >= VOTES)
                 on = (uint32_t)d, votes = 0;
-            settled |= d >= 0 && (uint32_t)d == on; /* a definite answer the path agrees with: not "cannot tell" */
+            /* a definite answer the path agrees with: not "cannot tell" */
+            const uint32_t agree = d >= 0 && (uint32_t)d == on;
+            settled |= agree, reg_settled |= agree;
         }
         why = on ? NG_HDR_TESTED : NG_HDR_UNDECIDED;
     } else if (kind == 0x80u) {
         /* never 10-bit; the test only for the veto (his: 8-bit registered, the detector asked all the same) */
-        tested = 1, on = 0, votes = 0, settled = 1;
+        tested = 1, on = 0, votes = 0, settled = 1, reg_settled = 1;
         const int d = buffer_test();
         if (d != -2) {
             g->hdr_test = d < 0 ? NG_HDR_TEST_UNSURE : (uint32_t)d;
@@ -221,10 +227,13 @@ static void poll(int showing)
     }
     found = on;
     /* his mvfg_check_reg_format: learnt from a settled answer only, a new registration at least SETTLE_S old. Settled:
-     * a definite answer has agreed with the path, and no change is pending. His g_fg_hdr_voted && !g_fg_hdr_votes also
-     * takes a "cannot tell" right after a dissenting answer (votes back to 0): over 10-bit frames whose second answer
-     * cannot tell, the 8-bit path then, and a pause (NG_HDR_CHANGED) once the path is 10-bit */
-    if (!want && reg_on < 0 && settled && !votes &&
+     * a definite answer about the buffers of that registration has agreed with the path (reg_settled), and no change
+     * is pending. His detector answered at every poll (about 0.5 s), so by then it had answered about the new
+     * buffers; NG's first answer about them takes 16 frames of the game, which a game slow to flip may not show within
+     * SETTLE_S. His g_fg_hdr_voted && !g_fg_hdr_votes also takes a "cannot tell" right after a dissenting answer
+     * (votes back to 0): over 10-bit frames whose second answer cannot tell, the 8-bit path then, and a pause
+     * (NG_HDR_CHANGED) once the path is 10-bit */
+    if (!want && reg_on < 0 && reg_settled && !votes &&
         (!reg_change_at || (g->tsc_hz && ticks() - reg_change_at > SETTLE_S * g->tsc_hz)))
         reg_on = (int32_t)found;
     pause = want ? 0 : veto_votes >= VOTES ? NG_HDR_VETO : reg_on >= 0 && (uint32_t)reg_on != found ? NG_HDR_CHANGED : 0;

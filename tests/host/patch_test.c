@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -648,10 +649,21 @@ static void optional_patches(void)
         EXPECT(hook->at == 0xa732ba && !memcmp(mem + hook->at, hook->was, hook->bytes) && holds("fpscounter", 1));
     }
     ng_cfg_defaults(&cfg);
-    cfg.fov = 120; /* the ultrawide patches hook where the field of view does */
+    cfg.fov = 120; /* the field of view and an ultrawide: one widening at a time, by the rule (no byte is shared now) */
     stock();
     launch_lines(&cfg, PRO, "patch_vi-ultrawide-21-9=1\n");
-    EXPECT(result("fov-120") == 1 && result("vi-ultrawide-21-9") == 3 && strstr(why("vi-ultrawide-21-9"), "shares bytes with fov-120"));
+    EXPECT(result("fov-120") == 1 && result("vi-ultrawide-21-9") == 3 &&
+           strstr(why("vi-ultrawide-21-9"), "not with fov: the field of view wins") && holds("vi-ultrawide-21-9", 0));
+    ng_cfg_defaults(&cfg);
+    cfg.vi_ultrawide = 2; /* by its setting the same; without the field of view it goes in */
+    cfg.fov = 140;
+    stock();
+    launch_lines(&cfg, PRO, "");
+    EXPECT(result("fov-140") == 1 && result("vi-ultrawide-32-9") == 3 && result("vi-ultrawide-21-9") == 0);
+    cfg.fov = 0;
+    stock();
+    launch_lines(&cfg, PRO, "");
+    EXPECT(result("vi-ultrawide-32-9") == 1 && result("fov-140") == 0 && holds("fov-140", 0));
     ng_cfg_defaults(&cfg);
     cfg.weather = 2; /* one weather patch at a time */
     stock();
@@ -787,7 +799,7 @@ static void optional_patches(void)
             EXPECT(ng_patch_result(loser, NULL) == 3 && (strstr(wb, "shares bytes with") || strstr(wb, "one of its kind")));
         }
     set.rules = ng_patch_set_gta6.rules;
-    EXPECT(pairs >= 20); /* the frame rate, preset, weather and field of view ones, and the optional ones above */
+    EXPECT(pairs >= 19); /* the frame rate, preset, weather and field of view ones, and the optional ones above */
     pairs_checked = pairs;
 
     /* a player's XML entry on an optional patch that is in: refused, as on any built-in in at this start */
@@ -1873,6 +1885,182 @@ static void xml_names(void)
            !strcmp(names[0], "a.xml") && !strcmp(names[1], "b.xml"));
 }
 
+/* --- the field of view (fov-110 .. fov-140, tools/gen_patches.py camera_fov): its bytes pinned, and its code run here on
+ * sample values, at the game's own offsets from a stand-in base, entered through the jump that replaces the director's
+ * add rsp, 0x118 and left through the game's pops and ret --- */
+#define FOV_CAVE 0x8f6a270u
+#define FOV_EXIT 0x4b95caeu
+#define FOV_DIRECTOR 0xadb8a30u /* the word that holds the gameplay director */
+#define FOV_FIELD 0x1d0u        /* the director's field of view, degrees */
+#define FOV_BASE 0x5a0000000000ull
+
+/* the game's frame of 0x4b953b0 as it is at FOV_EXIT: rbp pushed, then r15 .. r12, rbx, then 0x118 bytes of its own; rbx
+ * = the director. Enters at `at`; the game's pops and ret come back here */
+uint64_t fov_frame(uint64_t director, uint64_t at);
+__asm__(".text\n"
+        ".globl fov_frame\n"
+        "fov_frame:\n"
+        "    push %rbp\n"
+        "    mov %rsp, %rbp\n"
+        "    push %r15\n"
+        "    push %r14\n"
+        "    push %r13\n"
+        "    push %r12\n"
+        "    push %rbx\n"
+        "    sub $0x118, %rsp\n"
+        "    mov %rdi, %rbx\n"
+        "    jmp *%rsi\n");
+
+static float f_of(uint32_t u)
+{
+    float f;
+    memcpy(&f, &u, 4);
+    return f;
+}
+
+static uint32_t u_of(float f)
+{
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return u;
+}
+
+/* what the cave must leave at +0x1d0: the game's own value times the percent, at most 130, only within 1 .. 130 */
+static float fov_want(float fov, int pct)
+{
+    if (!(fov >= 1.0f && fov <= 130.0f))
+        return fov;
+    const float w = fov * (float)(pct / 100.0);
+    return 130.0f < w ? 130.0f : w;
+}
+
+/* the page of the stand-in that holds the game's offset `off`, read and write; NULL when that address is taken */
+static void *fov_page(uint32_t off)
+{
+    void *want = (void *)(uintptr_t)(FOV_BASE + (off & ~0xfffu));
+    void *p = mmap(want, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED)
+        return NULL;
+    if (p != want) {
+        munmap(p, 4096);
+        return NULL;
+    }
+    return p;
+}
+
+static void camera_fov(void)
+{
+    static const uint8_t cave_140[78] = {
+        0x48, 0x3b, 0x1d, 0xb9, 0xe7, 0xe4, 0x01,       /* cmp rbx, [0xadb8a30] */
+        0x75, 0x39,                                     /* jne out */
+        0xc5, 0xfa, 0x10, 0x83, 0xd0, 0x01, 0x00, 0x00, /* vmovss xmm0, [rbx + 0x1d0] */
+        0xc5, 0xf8, 0x2e, 0x05, 0x53, 0x00, 0xd1, 0x00, /* vucomiss xmm0, [0x9c7a2dc] (1.0) */
+        0x72, 0x27,                                     /* jb out */
+        0xc5, 0xfa, 0x10, 0x0d, 0x75, 0x00, 0xd1, 0x00, /* vmovss xmm1, [0x9c7a308] (130.0) */
+        0xc5, 0xf8, 0x2e, 0xc8,                         /* vucomiss xmm1, xmm0 */
+        0x72, 0x19,                                     /* jb out */
+        0xb8, 0x33, 0x33, 0xb3, 0x3f,                   /* mov eax, 1.4f */
+        0xc5, 0xf9, 0x6e, 0xd0,                         /* vmovd xmm2, eax */
+        0xc5, 0xfa, 0x59, 0xc2,                         /* vmulss xmm0, xmm0, xmm2 */
+        0xc5, 0xf2, 0x5d, 0xc0,                         /* vminss xmm0, xmm1, xmm0 */
+        0xc5, 0xfa, 0x11, 0x83, 0xd0, 0x01, 0x00, 0x00, /* vmovss [rbx + 0x1d0], xmm0 */
+        0x48, 0x81, 0xc4, 0x18, 0x01, 0x00, 0x00,       /* out: add rsp, 0x118 */
+        0xe9, 0xf7, 0xb9, 0xc2, 0xfb,                   /* jmp 0x4b95cb5 */
+    };
+    static const uint8_t exit_was[18] = { 0x48, 0x81, 0xc4, 0x18, 0x01, 0x00, 0x00, /* add rsp, 0x118 */
+                                          0x5b, 0x41, 0x5c, 0x41, 0x5d, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3 };
+    static const uint8_t exit_now[18] = { 0xe9, 0xbd, 0x45, 0x3d, 0x04, 0xcc, 0xcc, /* jmp 0x8f6a270 */
+                                          0x5b, 0x41, 0x5c, 0x41, 0x5d, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3 };
+    static const int pcts[4] = { 110, 120, 130, 140 };
+
+    /* the bytes: two lines each, the cave first, over the zeros of the padding and the director's way out */
+    for (int k = 0; k < 4; k++) {
+        char id[8];
+        snprintf(id, sizeof id, "fov-%d", pcts[k]);
+        const struct ng_patch_def *d = def_of(idx(id));
+        EXPECT(d->group == 6 && d->stock_known && d->lines == 2 && !strcmp(d->credit, "FGNG"));
+        const struct ng_patch_line *c = &d->line[0], *x = &d->line[1];
+        EXPECT(c->at == FOV_CAVE && c->bytes == sizeof cave_140 && x->at == FOV_EXIT && x->bytes == sizeof exit_was);
+        static const uint8_t zero[sizeof cave_140];
+        uint8_t want[sizeof cave_140];
+        memcpy(want, cave_140, sizeof want);
+        const uint32_t factor = u_of((float)(pcts[k] / 100.0));
+        memcpy(want + 42, &factor, 4);
+        EXPECT(!memcmp(c->was, zero, sizeof zero) && !memcmp(c->now, want, sizeof want));
+        EXPECT(!memcmp(x->was, exit_was, sizeof exit_was) && !memcmp(x->now, exit_now, sizeof exit_now));
+        /* the cave clear of VI-Patch's ultrawide piece before it and inside VI-Patch's field of view place */
+        EXPECT(FOV_CAVE >= 0x8f6a220 + 76 && FOV_CAVE + sizeof cave_140 <= 0x8f6a270 + 302);
+    }
+
+#if defined(__x86_64__)
+    __builtin_cpu_init();
+    if (!__builtin_cpu_supports("avx")) {
+        printf("patch_test: the field of view's code not run (no AVX on this computer)\n");
+        return;
+    }
+    /* the stand-in: the way out, the cave, the game's 1.0 and 130.0, the director word */
+    uint8_t *exitp = fov_page(FOV_EXIT), *cavep = fov_page(FOV_CAVE), *consts = fov_page(0x9c7a2dc),
+            *word = fov_page(FOV_DIRECTOR);
+    EXPECT(exitp && cavep && consts && word);
+    if (!exitp || !cavep || !consts || !word)
+        return;
+    memcpy(consts + (0x9c7a2dcu & 0xfffu), &(uint32_t){ u_of(1.0f) }, 4);
+    memcpy(consts + (0x9c7a308u & 0xfffu), &(uint32_t){ u_of(130.0f) }, 4);
+    mprotect(consts, 4096, PROT_READ);
+    static uint8_t director[0x400] __attribute__((aligned(16))), other[0x400] __attribute__((aligned(16)));
+    const uint64_t me = (uint64_t)(uintptr_t)director;
+
+    /* the director's values: a scope, the hip view, the two from the finding (0.8325 and 1.1724 rad, in degrees), the
+     * clamp's edges and what lies past them */
+    const float samples[] = {
+        5.0f, 10.0f, 35.0f, 45.0f, 50.0f, 0.8325f * 57.29578f, 1.1724f * 57.29578f, 3.1416f * 57.29578f,
+        1.0f, f_of(u_of(1.0f) - 1), 130.0f, f_of(u_of(130.0f) + 1), 92.857f, 92.858f, 118.0f, 130.0f / 1.1f,
+        0.0f, -45.0f, __builtin_inff(), __builtin_nanf(""),
+    };
+    for (int k = 0; k < 4; k++) {
+        const struct ng_patch_def *d = def_of(idx(pcts[k] == 110 ? "fov-110" : pcts[k] == 120 ? "fov-120"
+                                                   : pcts[k] == 130 ? "fov-130" : "fov-140"));
+        mprotect(exitp, 4096, PROT_READ | PROT_WRITE);
+        mprotect(cavep, 4096, PROT_READ | PROT_WRITE);
+        memcpy(exitp + (FOV_EXIT & 0xfffu), d->line[1].now, d->line[1].bytes);
+        memcpy(cavep + (FOV_CAVE & 0xfffu), d->line[0].now, d->line[0].bytes);
+        mprotect(exitp, 4096, PROT_EXEC);
+        mprotect(cavep, 4096, PROT_EXEC);
+        for (unsigned i = 0; i < sizeof samples / sizeof samples[0]; i++)
+            for (int who = 0; who < 3; who++) { /* the gameplay director, another object, no director yet */
+                uint8_t *obj = who == 1 ? other : director;
+                const uint64_t named = who == 2 ? 0 : me;
+                memcpy(word + (FOV_DIRECTOR & 0xfffu), &named, 8);
+                for (unsigned b = 0; b < sizeof director; b++)
+                    director[b] = other[b] = (uint8_t)(b * 13 + 7);
+                memcpy(obj + FOV_FIELD, &samples[i], 4);
+                uint8_t before[sizeof director];
+                memcpy(before, obj, sizeof before);
+                fov_frame((uint64_t)(uintptr_t)obj, FOV_BASE + FOV_EXIT);
+                float got;
+                memcpy(&got, obj + FOV_FIELD, 4);
+                const float want = who == 0 ? fov_want(samples[i], pcts[k]) : samples[i];
+                EXPECT(u_of(got) == u_of(want));
+                EXPECT(!memcmp(obj, before, FOV_FIELD) && !memcmp(obj + FOV_FIELD + 4, before + FOV_FIELD + 4,
+                                                                 sizeof before - FOV_FIELD - 4));
+                if (who == 0 && samples[i] >= 1.0f && samples[i] <= 130.0f) /* never outside the game's clamp, never narrower */
+                    EXPECT(got >= samples[i] && got >= 1.0f && got <= 130.0f);
+            }
+    }
+    /* the rule the code was checked against, by value at 140 %: a scope of 10 degrees is 14, the hip view 50 is 70, the
+     * 1.1724 rad of the report (67.17 degrees) is 94.04, 100 is held at 130, and 1.0 is 1.4 */
+    {
+        const float at140[][2] = { { 10.0f, 14.0f }, { 50.0f, 70.0f }, { 67.17366f, 94.04312f }, { 100.0f, 130.0f },
+                                   { 1.0f, 1.4f } };
+        for (unsigned i = 0; i < sizeof at140 / sizeof at140[0]; i++) {
+            const float g = fov_want(at140[i][0], 140), d = g - at140[i][1];
+            EXPECT(d < 1e-3f && d > -1e-3f);
+        }
+    }
+    munmap(exitp, 4096), munmap(cavep, 4096), munmap(consts, 4096), munmap(word, 4096);
+#endif
+}
+
 int main(int argc, char **argv)
 {
     snprintf(dir, sizeof dir, "%s", argc > 1 ? argv[1] : "/tmp/ng_patch_test");
@@ -1884,6 +2072,7 @@ int main(int argc, char **argv)
         return 1;
     }
     built_in();
+    camera_fov();
     render_size();
     optional_patches();
     xml_reader();

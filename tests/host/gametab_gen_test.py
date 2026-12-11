@@ -263,7 +263,7 @@ def main():
     pg = os.path.join(gamedir, "patches_gen.c")
     if os.path.exists(pg):
         lines = [(int(a, 16), int(b)) for a, b in re.findall(r"\{ ?(0x[0-9a-f]+), (\d+), b\d+, b\d+", open(pg).read())]
-        expect(any(a == 0x9EC9F08 for a, _ in lines), "the built-in lines are read")
+        expect(any(a == 0x4B95CAE for a, _ in lines), "the built-in lines are read")
     # and the optional ones (VI-Patch's, tools/gen_vipatch.py): on by a line in settings.txt, so their places too
     pv = os.path.join(gamedir, "patches_vipatch.c")
     if os.path.exists(pv):

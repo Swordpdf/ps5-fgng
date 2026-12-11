@@ -340,7 +340,10 @@ menu is a game that draws no world: `TEXT_QR_IDLE` (6) frames in a row without a
 reads the same calls), the pause menu, the map, a loading screen; the first frame with a call takes the card away,
 and without the upscaler's hook only the Settings menu shows it. One function decides both (`core/text.c in_menu`):
 the counter (`fps_counter`: its lines, its graph, its box) is not drawn wherever the card may show, that is in every
-menu, also with `web_qr` 0, and comes back with the game's world. `web_qr` is 1 by default and stays as set, in the
+menu, also with `web_qr` 0, and comes back with the game's world. `status.txt` `text=` counts each time it went away
+so (`menu_hides N`): one for each menu the player opened and each loading screen; a count that climbs while the player
+stays in the world is the counter blinking where the game's upscaler calls come in bursts.
+`web_qr` is 1 by default and stays as set, in the
 game too (the owner, 2026-12-10): nothing puts it back to 0, no address to show either, so a console without a
 network keeps its On (the loader notes "no QR code" only when the row is turned on during a game; status.txt
 `web_qr_panel=` counts the card's frames).

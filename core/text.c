@@ -113,6 +113,7 @@ static uint64_t qr_beat_at;        /* ticks() when it last changed while this co
 static int qr_laid;                /* the last draft laid out a picture or a part (the sunset, the card) */
 static char qr_addr[24], qr_code[8];
 static uint32_t qr_idle;           /* frames of the game in a row without a call of its upscaler, up to TEXT_QR_IDLE */
+static int menu_hid;               /* the last draft left the counter out for a menu (struct ng_text menu_hides) */
 
 static struct ng_text *block(void)
 {
@@ -407,6 +408,9 @@ static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
      * hides the counter */
     qr_idle = calls ? 0 : qr_idle + (qr_idle < TEXT_QR_IDLE);
     view.menu = (uint32_t)in_menu(hooked && qr_idle >= TEXT_QR_IDLE);
+    const int hid = view.level && view.menu; /* each time the counter goes away for a menu: status.txt text= */
+    t->menu_hides += hid && !menu_hid && t->menu_hides != 0xffffu;
+    menu_hid = hid;
     view.qr = qr_step(k, (int)view.menu);
     others = (view.level && !view.menu) || view.intro || view.banner || view.qr;
     if (!can_draw || !g->tsc_hz || (!others && !view.mark)) {

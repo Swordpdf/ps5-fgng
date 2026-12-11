@@ -11,10 +11,13 @@
 #   ps5-preset-taa-pro  the TAA preset without the 22 places of the PSSR preset (his gp_pro_taa_skip: TAA with the
 #                       Pro's own graphics)
 #   pssr-on             "PSSR off" backwards (his GP_PSSR_RESTORE: a copy whose PSSR check is off gets it back)
+# The field of view (fov-110 .. fov-140) is NG's own and made here too (camera_fov below): his entries of that name
+# (VI-Patch's view cave) are replaced, in their places in the table.
 # The count goes to <out>.h. A line whose shipped bytes are not known (none today) is written with stock_known = 0, so the loader refuses its
 # patch, and listed in <sites.txt> ("offset length name"); tools/gen_stock.py turns bytes read from the running game
 # into <stock.txt> ("offset hexbytes"), which fills them on the next run.
 import re
+import struct
 import sys
 
 BASE = 0x400000
@@ -108,6 +111,71 @@ def relocate_fps_counter(p):
     cave[0], cave[2], calls[0][2] = FPS_CAVE_TO, bytes(code), bytes(call)
 
 
+# The field of view, changed where the game makes it: in the gameplay camera director's own frame, once per camera
+# update, so every reader of the camera (the camera manager's blend, the camera frame 0xd8269c0, the viewport, the
+# previous frame's field of view that TAA compares with, the render slot) gets the same, wider view. Read in a memory
+# dump of 01.002.001:
+#   - the eboot word 0xadb8a30 holds the gameplay director (a heap object: 0 until the game sets it, from its list of
+#     directors); the game reads its field of view as [[0xadb8a30] + 0x1d0] (0x39df6bf, 0x6b1a48f)
+#   - the director's vtable 0x9fb04c0 has 0x4b953b0 at +0x70, and no other table or call names that function; the
+#     camera manager (0x4725160) calls it once per director at each of its updates, after +0x68 has copied the active
+#     camera's frame to +0x20
+#   - 0x4b953b0 first makes the director's frame at +0x180 again from +0x20 (0xa77140, which clamps the field of view,
+#     degrees at +0x50, to the game's 1..130); the frame's field of view is +0x180 + 0x50 = +0x1d0. So the value at
+#     +0x1d0 is the game's own at the start of each call, and a scale at its end never builds on itself
+#   - its one way out is 0x4b95cae (add rsp, 0x118; pop rbx, r12 .. r15, rbp; ret), reached only by falling through
+#     from the stack check at 0x4b95ca8 (no jump in the image lands inside it); rbx holds the director there, and the
+#     function returns nothing (the camera manager loads rax again at 0x4725747)
+#   - the game's own clamp constants: 1.0 at 0x9c7a2dc, 130.0 at 0x9c7a308
+# The cave (CAMERA_FOV_CAVE, in the code padding where VI-Patch's view cave was) multiplies the field of view by the
+# percent only for that director and only when it is within 1..130 (else it is left to the game's clamps, which come
+# after), and never past 130: the result stays in the game's range. It follows no pointer: rbx is the object the
+# function itself has just used, and 0xadb8a30 is the game's own word, only compared. Aiming, scopes and first person
+# are cameras of the same director and are scaled alike: one factor for every view keeps the field of view free of
+# steps when the game blends from one view to another.
+CAMERA_FOV_CAVE = 0x8f6a270
+CAMERA_FOV_EXIT = 0x4b95cae
+CAMERA_FOV_EXIT_BYTES = bytes.fromhex("4881c418010000" "5b415c415d415e415f5dc3")
+CAMERA_DIRECTOR = 0xadb8a30
+CAMERA_FOV_FIELD = 0x1d0
+GAME_ONE, GAME_FOV_MAX = 0x9c7a2dc, 0x9c7a308
+
+
+def camera_fov(pct):
+    """The two lines of fov-<pct>: the cave, then the jump to it (written in that order)."""
+    code = bytearray()
+
+    def rip(at_end, target):  # a rel32 whose instruction ends at CAVE + at_end
+        return (target - (CAMERA_FOV_CAVE + at_end)).to_bytes(4, "little", signed=True)
+
+    field = CAMERA_FOV_FIELD.to_bytes(4, "little")
+    code += b"\x48\x3b\x1d" + rip(7, CAMERA_DIRECTOR)  # cmp rbx, [0xadb8a30]: the gameplay director?
+    code += b"\x75\x00"                                    # jne out
+    jumps = [len(code) - 1]
+    code += b"\xc5\xfa\x10\x83" + field                    # vmovss xmm0, [rbx + 0x1d0]
+    code += b"\xc5\xf8\x2e\x05" + rip(len(code) + 8, GAME_ONE)  # vucomiss xmm0, [1.0]
+    code += b"\x72\x00"                                    # jb out: below 1, or not a number
+    jumps.append(len(code) - 1)
+    code += b"\xc5\xfa\x10\x0d" + rip(len(code) + 8, GAME_FOV_MAX)  # vmovss xmm1, [130.0]
+    code += b"\xc5\xf8\x2e\xc8"                            # vucomiss xmm1, xmm0
+    code += b"\x72\x00"                                    # jb out: above 130
+    jumps.append(len(code) - 1)
+    code += b"\xb8" + struct.pack("<f", pct / 100.0)       # mov eax, the percent as a factor (float)
+    code += b"\xc5\xf9\x6e\xd0"                            # vmovd xmm2, eax
+    code += b"\xc5\xfa\x59\xc2"                            # vmulss xmm0, xmm0, xmm2
+    code += b"\xc5\xf2\x5d\xc0"                            # vminss xmm0, xmm1, xmm0: 130 when 130 < the product
+    code += b"\xc5\xfa\x11\x83" + field                    # vmovss [rbx + 0x1d0], xmm0
+    out = len(code)
+    for j in jumps:
+        code[j] = out - (j + 1)
+    code += CAMERA_FOV_EXIT_BYTES[:7]                      # out: add rsp, 0x118 (the bytes the jump replaced)
+    code += b"\xe9" + rip(len(code) + 5, CAMERA_FOV_EXIT + 7)  # jmp to the pops
+    hook = b"\xe9" + (CAMERA_FOV_CAVE - (CAMERA_FOV_EXIT + 5)).to_bytes(4, "little", signed=True) + b"\xcc\xcc"
+    # the hook's line covers the pops and the ret too, which it leaves as they are: the cave's way back is proven
+    return [[CAMERA_FOV_CAVE, bytes(len(code)), bytes(code)],
+            [CAMERA_FOV_EXIT, CAMERA_FOV_EXIT_BYTES, hook + CAMERA_FOV_EXIT_BYTES[7:]]]
+
+
 def c_text(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -147,6 +215,13 @@ def main():
 
     by_id = {p["id"]: p for p in patches}
     relocate_fps_counter(by_id["fpscounter"])
+    fov = [p for p in patches if p["id"].startswith("fov-")]
+    if sorted(p["id"] for p in fov) != ["fov-110", "fov-120", "fov-130", "fov-140"]:
+        sys.exit("fov: not the four entries this table replaces")
+    for p in fov:
+        p["name"] = f"Field of view {p['id'][4:]} %"
+        p["credit"] = "FGNG"
+        p["lines"] = camera_fov(int(p["id"][4:]))
     preset = {a for a, _, _ in by_id["ps5-preset"]["lines"]}
     taa = by_id["ps5-preset-taa"]
     patches.append({"id": "ps5-preset-taa-pro", "name": "PS5 Pro graphics with TAA", "credit": taa["credit"],
@@ -192,7 +267,8 @@ def main():
     text = ["/* generated by tools/gen_patches.py from ps5-mvfg's native/one/game_patches.h and patches/PPSA38500.xml - do not",
             " * edit. SPDX-License-Identifier: GPL-3.0-or-later",
             " * Grand Theft Auto VI 01.002.001: each line with the bytes the game ships and the patch's bytes, at NG's offsets",
-            " * (ps5-mvfg's addresses less 0x400000). Credits as ps5-mvfg gives them, per patch. */",
+            " * (ps5-mvfg's addresses less 0x400000). Credits as ps5-mvfg gives them, per patch; the field of view (fov-*) is",
+            " * NG's own, made by the generator (camera_fov). */",
             '#include "../../common/ng_patch.h"', ""]
     text += arrays + [""] + body + ["", "const struct ng_patch_def ng_gta6_patch[] = {"] + table + ["};",
              f"const unsigned ng_gta6_patch_count = {len(patches)};", ""]

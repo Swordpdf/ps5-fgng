@@ -9,6 +9,8 @@
  *     the PSSR preset's 22 places) and the effect image fix; none of them unless PSSR's check is really off.
  *   - a base PS5: the GPU memory cut, lighter shadows and the effect image fix go on by themselves.
  *   - the close game fix is always on. One weather patch and one field of view at a time (one setting each).
+ *   - the field of view (setting `fov`) is NG's own: it scales the gameplay camera's field of view where the camera
+ *     makes it (tools/gen_patches.py camera_fov). VI-Patch's ultrawide is not applied with it: the field of view wins.
  *   - the launch render size (setting `render`): two patches made at the start (render_size below).
  * The frame rate patches stay in the table for the XML checks only: NG lifts the frame limit itself (game.c unlock).
  *
@@ -265,6 +267,15 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
         char id[8];
         snprintf(id, sizeof id, "fov-%d", fov);
         want(set, p, id, "setting fov");
+        /* the ultrawide patches make the projection at another shape (21:9 or 32:9 for the game's 16:9), which shows
+         * more at the sides already, and VI-Patch's own field of view did nothing at any shape but 16:9: one of them at
+         * a time, as when both hooked the same place */
+        static const char *const wide[] = { "vi-ultrawide-21-9", "vi-ultrawide-32-9" };
+        for (unsigned k = 0; k < sizeof wide / sizeof wide[0]; k++) {
+            const int i = find(set, wide[k]);
+            if (i >= 0 && p->want[i])
+                refuse(set, p, wide[k], "not with fov: the field of view wins");
+        }
     } else if (fov)
         snprintf(fov_said, sizeof fov_said, "; fov %d is not 110, 120, 130 or 140: none", fov);
 

@@ -9,9 +9,13 @@ TITLE_ID = "PPSA38500"
 VERSION = "01.002.001"
 
 # read only for the game: the tail of the segment that ends before 0x9EC96D0, zero to its page end 0x9ECC000 (zero
-# in the dump and read zero on the console). Not NG's field of view word 0x9EC9F08 (a built-in patch line), not
-# 0x9ECB800..0x9ECBAF0 (not read on the console). VI-Patch's "Unlock hidden settings" keeps its own tab here too; it
-# and NG cannot run together (NG's shared block), so NG stands aside when it sees it (loader/gametab.c)
+# in the dump and read zero on the console). Not 0x9EC9F00..0x9EC9F0F, words VI-Patch's view cave reads (ps5-mvfg's XML
+# entries "Field of view N %" write its percent at 0x9EC9F08, as NG's own field of view did before it moved to the
+# camera; the gap is kept so that nothing of the menu moves. The cave also reads its first-person percent at 0x9EC9F10,
+# which the data here covers: an XML copy of it must not run beside this tab, docs/PATCHES.md), not
+# 0x9ECB800..0x9ECBAF0 (not read on the console).
+# VI-Patch's "Unlock hidden settings" keeps its own tab here too; it and NG cannot run together (NG's shared block), so
+# NG stands aside when it sees it (loader/gametab.c)
 DATA = [(0x9EC96D0, 0x9EC9F00), (0x9EC9F10, 0x9ECB800), (0x9ECBAF0, 0x9ECC000)]
 
 # writable: the tail of the game's .bss (it ends at 0xE7C54E8; the last non-zero byte seen is 0xE7C54DB), zero to

@@ -89,7 +89,7 @@ const struct ng_game ng_game_gta6 = {
     .pad_hi = 0x8f6c000,
     .pad_known = {
         { 0x8f6a220, 76 },  /* VI-Patch: ultrawide */
-        { 0x8f6a270, 302 }, /* VI-Patch: field of view */
+        { 0x8f6a270, 302 }, /* VI-Patch: field of view (NG's own, fov-*, has its code at its start: one or the other) */
         { 0x8f6a400, 506 }, /* VI-Patch: weather fix */
         { 0x8f6b880, 79 },  /* VI-Patch: hidden settings */
         { 0x8f6bfa8, 80 },  /* VI-Patch: field of view */

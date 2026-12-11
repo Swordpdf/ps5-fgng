@@ -36,11 +36,14 @@ other output resolutions than 4K, 60 Hz output, and the base PS5. Each of these 
 
 ## Known issues
 
-- **Field of View 110 to 140 % (`fov`) breaks scopes and first person, for now.** With it on, aiming a scoped
-  weapon or switching to first person shows a broken picture for a moment (the game's view goes to 180 degrees: sky
-  over black ground) and the game drops to about 11 FPS. Frame generation is not the cause: it happens with frame
-  generation off too, and `fov=0` fixes it. Until it is fixed, leave `fov` at 0. A field of view that changes the
-  game's camera itself (as LeonidaMenu's FOV does) worked with scopes and first person on a PS5 Pro.
+- **Field of View 110 to 140 % (`fov`): reworked, to be confirmed on a console.** The earlier build's field of view
+  broke scopes and first person: aiming a scoped weapon or switching to first person showed a broken picture for a
+  moment (the game's view at 180 degrees: sky over black ground) and the game dropped to about 11 FPS, with or without
+  frame generation. It now changes the game's camera itself, where the camera makes its field of view, instead of
+  four places after it (`docs/PATCHES.md`, The field of view). Aiming, scopes and first person are widened by the same
+  percent, never past the game's own limit of 130 degrees. On a PS5 Pro the third person view at 140 % was right;
+  scopes and first person have not been run yet: if one still breaks, set Field of View to the game's own and send
+  the report.
 
 ## Features
 

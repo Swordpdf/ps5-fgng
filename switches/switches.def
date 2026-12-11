@@ -62,7 +62,7 @@ NG_SWITCH(upscaler,    USER,  0, 0,   4, 0, "The game's upscaler on a PS5 Pro, s
 NG_SWITCH(graphics,    USER,  0, 0,   2, 0, "Graphics preset on a PS5 Pro, set at the game's start: 0 = auto (PS5 in modes 1, 2 and 3, else the Pro's own), 1 = PS5, 2 = PS5 Pro")
 NG_SWITCH(shadows,     USER,  0, 0,   2, 0, "Lighter shadows and volumetrics: 0 = auto (on a base PS5), 1 = on, 2 = the game's own")
 NG_SWITCH(weather,     USER,  0, 0,   3, 0, "Weather: 0 = as the game ships it, 1 = dynamic weather (all 181 cycles), 2 = story weather fix (the season follows the chapter), 3 = VI-Patch's Weather fix Classic (vi-weather-fix-classic, docs/PATCHES.md; what patch_vi-weather-fix-classic=1 did)")
-NG_SWITCH(fov,         USER,  0, 0, 140, 0, "Third person field of view in percent: 0 = the game's own, else 110, 120, 130 or 140")
+NG_SWITCH(fov,         USER,  0, 0, 140, 0, "Field of view of the game's camera in percent: 0 = the game's own, else 110, 120, 130 or 140, in third person, aiming and first person alike, never past the game's own limit of 130 degrees")
 NG_SWITCH(game_fps,    USER,  0, 0,   1, 0, "The game's own FPS, CPU and GPU counter at the bottom of the screen")
 NG_SWITCH(no_blur,     USER,  1, 0,   1, 0, "The game's motion blur off: blur smears what frame generation moves")
 NG_SWITCH(skip_intro,  USER,  1, 0,   1, 0, "Skip the logo movie at the game's start")
@@ -124,7 +124,7 @@ NG_SWITCH(queue,       TUNE,  2, 1,   4, 0, "Frames that may wait to be shown be
  * shows it), set in settings.txt */
 NG_SWITCH(pair_drop,   TUNE,  0, 0,   1, 0, "1 = a frame of the game whose hold on the flip queue ran out (4 display frames, and still more flips waiting than queue lets: flips piled up behind the screen) shows the game's frame only, once, without its added frames, so the pile goes down and nothing holds the game for it (ps5-mvfg's queued-pair drop). status.txt pace_full= counts such frames, pair_drops= the frames dropped. Live")
 NG_SWITCH(hdr,         TUNE,  0, 0,   2, 0, "HDR (10-bit) output: 0 = found by itself (the game must register 10-bit and its frames must look it), 1 = always 10-bit, 2 = always 8-bit")
-NG_SWITCH(hdr_rehold,  TUNE,  0, 0,   1, 0, "A console trial for HDR switched on in the game while it runs (the game registers its display buffers anew, 10-bit), with hdr=0: 1 = the game's own frames are shown, nothing of NG's, until the buffer test has settled on the new buffers, as at the start (48 frames of the game over 10-bit frames, 16 over 8-bit ones, 256 at most), and NG learns how they are registered from the test's answers about them alone. 0 = as ps5-mvfg: that hold comes at the start only, and NG's passes read the new 10-bit frames as 8-bit for the three answers of the test (48 frames of the game) the path takes to change. Read at each new registration")
+NG_SWITCH(hdr_rehold,  TUNE,  0, 0,   1, 0, "A console trial for HDR switched on in the game while it runs (the game registers its display buffers anew, 10-bit), with hdr=0: 1 = the game's own frames are shown, nothing of NG's, until the buffer test has settled on the new buffers, as at the start (48 frames of the game over 10-bit frames, 16 over 8-bit ones, 256 at most). 0 = as ps5-mvfg: that hold comes at the start only, and NG's passes read the new 10-bit frames as 8-bit for the three answers of the test (48 frames of the game) the path takes to change. Read at each new registration")
 /* pan_fix and fsr3_cost are engineering switches, TUNE (so settings.txt sets them in the release build too) only until
  * the console proves each bit (reports/pic1.json console_test_plan, pic1-review.json console_order); then the proven
  * bits become the fixed behaviour and the switches go. They have no row: not for players. Defaults: the bits with no
@@ -281,7 +281,7 @@ NG_SECTION(patches, "Game Patches")
 NG_MENU(no_blur, "No Motion Blur", "Turns off the game's motion blur, which smears the added frames.", "", START)
 NG_MENU(shadows, "Lighter Shadows", "Lighter shadows and volumetric light, for more GPU time. Auto: on a base PS5.", "Auto|On|The game's own", START)
 NG_MENU(weather, "Weather", "Dynamic: all weather cycles. Story fix: the season follows the story. Classic fix: VI-Patch's.", "As shipped|Dynamic|Story fix|Classic fix", START)
-NG_MENU(fov, "Field of View", "Field of view in third person, in percent of the game's own.", "0:The game's own|110:110 %|120:120 %|130:130 %|140:140 %", START)
+NG_MENU(fov, "Field of View", "The camera's field of view in percent of the game's own, aiming and first person too.", "0:The game's own|110:110 %|120:120 %|130:130 %|140:140 %", START)
 NG_MENU(xml_patches, "XML Patches", "Your patch files in /data/ps5-fg-ng/patches. Last choice: also all of PS Patch System's.", "None|All in the folder|Also PS Patch System's", START)
 NG_SECTION(more, "More Game Patches")
 NG_MENU(vi_no_bloom, "No Bloom", "Removes the glow around bright lights. Not with Game FPS Counter: the counter wins.", "", START)

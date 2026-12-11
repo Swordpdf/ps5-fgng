@@ -85,11 +85,15 @@ struct ng_text {
     volatile uint32_t intro_black_ms; /* C  from the first frame the text layer could draw to the first measurement
                                        *    of the game's own picture while the logo was up: when the black the logo
                                        *    came on (after the game's loading screens) ended; 0 = none seen */
-    volatile uint32_t intro_lit;      /* C  the last measurement under the logo (clear of its outline): texels not
-                                       *    black, per 1000 */
+    volatile uint16_t intro_lit;      /* C  the last measurement under the logo (clear of its outline): texels not
+                                       *    black, per 1000 (two bytes: the struct is full, its last two are menu_hides) */
     volatile uint16_t intro_first;    /* C  1 + intro_lit of the first measurement (the first look); 0 = none */
     volatile uint16_t mark_frames;    /* C  frames that got NG's mark in place of the game's VI (pause_mark), held at
                                        *    65535 */
+    volatile uint16_t menu_hides;     /* C  times the counter (fps_counter) went away for a menu (core/text.c in_menu),
+                                       *    held at 65535: one a menu the player opens or a loading screen; many more
+                                       *    in play is the counter blinking where the game's upscaler calls come in
+                                       *    bursts */
 };
 
 _Static_assert(NG_LAUNCH_OFFSET + sizeof(struct ng_launch) <= NG_TEXT_OFFSET, "struct ng_launch runs into struct ng_text");

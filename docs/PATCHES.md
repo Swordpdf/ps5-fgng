@@ -9,12 +9,34 @@ There are three kinds:
 
 | Kind | Where | Who decides |
 |---|---|---|
-| NG's table | `games/gta6/patches_gen.c` (`tools/gen_patches.py`, from ps5-mvfg) | NG's settings: `upscaler`, `graphics`, `shadows`, `weather`, `fov`, `game_fps`, `no_blur`, `skip_intro`; the close game fix is always on (`games/gta6/patches.c`) |
+| NG's table | `games/gta6/patches_gen.c` (`tools/gen_patches.py`, from ps5-mvfg; the field of view is NG's own) | NG's settings: `upscaler`, `graphics`, `shadows`, `weather`, `fov`, `game_fps`, `no_blur`, `skip_intro`; the close game fix is always on (`games/gta6/patches.c`) |
 | The optional table | `games/gta6/patches_vipatch.c` (`tools/gen_vipatch.py`, from VI-Patch) | the settings `vi_*` and `weather=3` (rows in the pause menu), or the older lines `patch_<id>=1` in `settings.txt` |
 | Made at the start | `games/gta6/patches.c` | the setting `render` |
 
 The folder `/data/ps5-fg-ng/patches/` (`xml_patches`) is for your own XML patches only. VI-Patch's patches do not
 need its XML: the ones NG can carry are built in.
+
+## The field of view (`fov`)
+
+`fov` = 110, 120, 130 or 140 (Game Patches > Field of View) multiplies the field of view of the game's gameplay camera
+by that percent, where the camera makes it: in the gameplay camera director's own frame, at the end of the director's
+frame function (`0x4b953b0`, its vtable `0x9fb04c0` + 0x70), once per camera update. A small piece of code in the
+code padding (`0x8f6a270`, 78 bytes) takes the place of the function's `add rsp, 0x118` on its one way out
+(`0x4b95cae`) and scales the frame's field of view (degrees, director + 0x1d0) only when the object is the one the
+game names its gameplay director (the word `0xadb8a30`) and the value is within the game's own 1 to 130 degrees, and
+never past 130. The director makes that frame again from its camera at every call, so the scale never builds on
+itself. Everything after it reads the wider value as the game's own: the camera manager's blend, the camera frame
+(`0xd8269c0`), the viewport, the previous frame's field of view that the game's TAA compares with, and the render
+slot. Aiming, scopes and first person are cameras of the same director and get the same factor, so a blend from one
+view to another has no step in it. Other cameras (other directors) keep the game's value. The bytes are made by
+`tools/gen_patches.py` (`camera_fov`), written only over the bytes the game ships, and run on sample values in
+`tests/host/patch_test.c`. Not with VI-Patch's ultrawide (`vi_ultrawide`): the field of view wins.
+
+This replaces VI-Patch's view cave, which NG carried before: four hooks after the camera frame (the camera function's
+field of view and its previous-frame copy, the render slot and `grcViewport::Perspective`). That cave took its
+first-person percent from a word the game tab's data covers (`0x9EC9F10`): by NG's reading of its code, that makes the
+view nearly 180 degrees whenever the cave takes the view for first person, the likely cause of the broken frames seen
+while entering a scope or first person. The new way is not yet run on a console.
 
 ## The optional patches (VI-Patch)
 
@@ -103,7 +125,8 @@ became of it. None of them has been run on a console with NG yet.
 Same places, same bytes: 60 FPS (Criminal; NG's frame limit lift, `fps-unlock`), Skip intro logos (`skipintro`),
 Close game fix (Eizovoid; `closefix`), Weather fix (`weather-story`, `weather=2`), PS5 preset on PS5 Pro with PSSR
 and with TAA (Criminal, Raul; `ps5-preset`, `ps5-preset-taa`, by `graphics` and `upscaler`). VI-Patch's payload
-field of view (its FOV group) is NG's `fov-*` without the value word NG sets.
+field of view (its FOV group, the view cave) is not in NG: NG's `fov-*` changes the camera's own field of view instead
+(above), with its code where the view cave's started, so the two never go in together.
 
 ## Not built in, and what each would need
 

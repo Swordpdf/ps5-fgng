@@ -24,8 +24,8 @@
 #include "ng_apply.h"
 
 #define NG_UI_MAGIC  0x31594c4955474e47ull /* "GNGUILY1" */
-/* from struct ng_shared. Not 0xf00: two game patches keep their own words in the game's spare data there (the story
- * weather fix at +0xf00 and +0xf02, the field of view's percent at +0xf80 and +0xf88; games/gta6/patches_gen.c) */
+/* from struct ng_shared. Not 0xf00: game patches keep their own words in the game's spare data there (the story weather
+ * fix at +0xf00 and +0xf02, games/gta6/patches_gen.c; VI-Patch's field of view its percents at +0xf80 and +0xf88) */
 #define NG_UI_OFFSET 0xd00u
 #define NG_SPARE_PATCH_LO 0xf00u /* +0xf00 .. +0xf90: the patches' words, nothing of NG's */
 #define NG_SPARE_PATCH_HI 0xf90u

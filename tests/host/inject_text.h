@@ -681,7 +681,7 @@ static void text_loader_tests(void)
             most.intro_shown_ms = way ? ~0u : 0, most.intro_black_ms = way == 2 ? ~0u : 0;
             const int n = ng_text_status(line, sizeof line, &most);
             longest = n > longest ? n : longest;
-            cut += n <= 0 || (e == NG_INTRO_NOT_YET) != (strstr(line, "text_intro=not over yet, lit 4294967295 of 1000 (first look "
+            cut += n <= 0 || (e == NG_INTRO_NOT_YET) != (strstr(line, "text_intro=not over yet, lit 65535 of 1000 (first look "
                                                                        "65534 of 1000); NG could "
                                                                        "draw before frame generation (the core went in early)\n") != NULL);
             cut += e != NG_INTRO_NOT_YET && !way && !strstr(line, ", never shown, lit ");
@@ -689,7 +689,7 @@ static void text_loader_tests(void)
         }
     most.magic = 0;
     const int none = ng_text_status(line, sizeof line, &most);
-    EXPECT(longest == 495 && longest < NG_TEXT_STATUS_MAX && cut == 0 && none > 0 && none < NG_TEXT_STATUS_MAX);
+    EXPECT(longest == 507 && longest < NG_TEXT_STATUS_MAX && cut == 0 && none > 0 && none < NG_TEXT_STATUS_MAX);
     if (fails)
         printf("  status lines: longest %d (room %d) cut %d\n", longest, NG_TEXT_STATUS_MAX, cut);
 }
@@ -1218,6 +1218,7 @@ static void text_qr_session(struct session *t, const char *stub, const char *cor
     t->s->cfg.fps_counter = 1, t->s->cfg.web_qr = 1;
     q->menu = NG_WEBQR_MENU_OPEN;
     q->menu_beat++;
+    const uint32_t hides0 = qtx->menu_hides;
     int hidden = 0, shown = 0, hidden_off = 0;
     for (int i = 0; i < 30; i++) {
         text_n = 0;
@@ -1261,6 +1262,24 @@ static void text_qr_session(struct session *t, const char *stub, const char *cor
     if (fails)
         printf("  qr, the counter in the menus: hidden %d, shown when closed %d, hidden with no world %d, shown in the "
                "world again %d, hidden with web_qr 0 %d\n", hidden, shown, menu_hidden, world_shown, hidden_off);
+    /* status.txt text= menu_hides: once for each of the three menus above. Then the world in bursts, a call of the
+     * upscaler each 8 frames: the counter goes away at the TEXT_QR_IDLE-th frame without one and comes back with the
+     * next call, so it blinks, and each blink is counted: the count proves or rules out that on the console */
+    const uint32_t hides1 = qtx->menu_hides;
+    q->menu = NG_WEBQR_MENU_CLOSED;
+    for (int i = 0; i < 10; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    int blinks = 0, was_shown = 1;
+    for (int i = 0; i < 48; i++) {
+        text_n = 0;
+        scene_step(&r, i % 8 == 7, 0, i % 8 == 7 ? 1.0f : 0.0f, -1);
+        const int on = text_n && text_grid_has("R ");
+        blinks += was_shown && !on, was_shown = on;
+    }
+    EXPECT(hides1 == hides0 + 3 && blinks == 6 && qtx->menu_hides == hides1 + 6);
+    if (fails)
+        printf("  qr, menu_hides: the menus %u, the world in bursts: blinks %d counted %u\n", hides1 - hides0, blinks,
+               qtx->menu_hides - hides1);
     t->s->cfg.fps_counter = 0;
     text_stop(t, core);
 

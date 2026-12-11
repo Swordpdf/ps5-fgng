@@ -950,7 +950,9 @@ static void chain_to(uint32_t *w, const uint32_t *to, uint32_t words)
  * or partly empty picture early in the hold) */
 enum { HDR_TEN_DIP = 2, HDR_TEN_OFF = 3, HDR_TEN_UNSURE = 4, HDR_TEN_GAP = 5, HDR_TEN_LATE = 6 };
 static int hdr_unforce_at; /* > 0: the setting hdr becomes 0 at this frame */
+static int hdr_force_at;   /* > 0: the setting hdr becomes 1 at this frame */
 static int hdr_rehold_now; /* the trial hdr_rehold (core/hdr.c poll) for the next session */
+static uint64_t hdr_tsc_step; /* > 0: the next session runs on the drawn counter, this many ticks a read */
 struct hdr_result {
     int first_on;                     /* the frame at which the 10-bit path came on, -1 = never */
     uint32_t on, why, test, frames;   /* the core's report at frame 2199 */
@@ -1002,6 +1004,8 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
     if (!want)
         want = malloc(BLOCK);
     gpu_mode = GPU_RIGHT, flip_rate = 1, rate_calls = queue_now = 0, refuse_extra = 0;
+    if (hdr_tsc_step)
+        drawn_tsc_set(hdr_tsc_step);
     start(t, stub_path, core_path);
     t->s->launch_at = (uint64_t)(uintptr_t)&l;
     t->s->tsc_hz = 3000000; /* the counter is drawn */
@@ -1039,6 +1043,8 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
             l.attribute[4] = 0x8000000022000000ull, l.expand_calls++;
         if (i == 1200)
             warps_dip0 = warps + warps_hdr;
+        if (hdr_force_at && i == hdr_force_at)
+            t->s->cfg.hdr = 1;
         if (hdr_unforce_at && i == hdr_unforce_at)
             t->s->cfg.hdr = 0;
         if (i == 1700)
@@ -1128,6 +1134,8 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
     for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
         frame(t, core_path);
     EXPECT(t->s->state == NG_ST_STOPPED);
+    if (hdr_tsc_step)
+        drawn_tsc_set(0);
     for (uint32_t i = 0; i < blocks; i++)
         munmap((void *)(uintptr_t)l.block_at[i], BLOCK);
 }
@@ -2669,6 +2677,15 @@ int main(int argc, char **argv)
         EXPECT(r.held == 0); /* the path left 10-bit by hdr=1 runs on while the test decides (his forced vote stands too) */
         if (fails)
             hdr_print("hdr=1, then hdr=0 over 8-bit frames", &r);
+        /* the same after hdr=0 had settled the path on 8-bit, hdr=1 from 600 on: the answer settled before the setting
+         * changed is not learnt as how the buffers are registered (core/hdr.c reg_settled, anew after a change of the
+         * setting), so the path hdr=1 left 10-bit is not taken for it, and no pause when the test turns it to 8-bit */
+        hdr_force_at = 600, hdr_unforce_at = 1200;
+        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 0, 0, &r, 4);
+        hdr_force_at = hdr_unforce_at = 0;
+        EXPECT(r.on == 0 && r.why == NG_HDR_UNDECIDED && r.pauses == 0 && r.first_paused < 0 && r.copy == NG_COPY_SHOWING);
+        if (fails)
+            hdr_print("hdr=0, then hdr=1, then hdr=0 over 8-bit frames", &r);
         /* registered 10-bit, a picture the buffer test cannot tell: the hold ends after its 256 frames (ps5-mvfg's copy
          * mode has no end but an answer), then the 8-bit path as before it */
         hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, HDR_TEN_UNSURE, 0, &r, 4);
@@ -2687,8 +2704,17 @@ int main(int argc, char **argv)
             hdr_print("10-bit, the second answer unsure", &r);
         /* registered 8-bit, then anew 10-bit at 1200 with 10-bit frames (HDR switched on while the game runs). By
          * default as ps5-mvfg: no hold, NG's 8-bit passes run over the 10-bit frames until the path is 10-bit. With the
-         * trial hdr_rehold=1 held as at the start until then: no 8-bit pass over them */
+         * trial hdr_rehold=1 held as at the start until then: no 8-bit pass over them.
+         * The first on the drawn counter, 300000 ticks a read (a frame of the game about half a second at the session's
+         * 3 MHz): SETTLE_S passes before the test's first answer about the new buffers, 16 frames after the
+         * registration, as for a game slow to flip then. The 8-bit answer about the buffers before is not learnt as
+         * theirs (core/hdr.c reg_settled), so no pause when the path turns 10-bit. Before, it was, and the stage paused
+         * (NG_HDR_CHANGED) to the end. The step is four times what that needs, so that fewer reads of the counter in a
+         * frame still make the case. On the processor's own counter it hung on the host's load: 2 s at 3 MHz are
+         * 6000000 ticks, and those 16 frames took 5700000 to 6000000 on an idle host */
+        hdr_tsc_step = 300000;
         hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, HDR_TEN_LATE, 0, &r, 4);
+        hdr_tsc_step = 0;
         EXPECT(r.on == 1 && r.first_on > 1200 && r.first_on < 1300 && r.early_8bit > 0 && r.held == 0);
         EXPECT(r.held_out == 0 && r.pauses == 0 && r.copy == NG_COPY_SHOWING);
         if (fails)
