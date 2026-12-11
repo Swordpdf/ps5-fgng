@@ -8,8 +8,10 @@
  * Returns 1 when `run` was filled for this frame's list. */
 extern const uint8_t ng_probe_view[], ng_probe_view_end[];
 static uint32_t capture_seen, capture_value, capture_req_now;
-/* the loader reads the finished picture out of block 2 from its own thread, some flips later: block 2 stays the
- * capture's for this many shown flips after the picture is done */
+/* the loader reads the finished picture out of block 2 from its own thread, some flips later, and then writes
+ * capture_read: block 2 stays the capture's until then, for this many shown flips after the picture is done at most
+ * (a loader that went away). Meanwhile the text layer has no copy of the game's frame there, and the added frames of a
+ * frame whose older one has NG's text are the game's newer frame as it is (core/text.c text_older_marked) */
 #define CAPTURE_KEEP 600u
 static uint32_t capture_kept, capture_kept_at;
 
@@ -65,7 +67,7 @@ int capture_run(struct run *run, uint32_t index, uint32_t value)
 /* block 2 holds a picture not read out yet: the text layer does not copy into it (core/text.c) */
 int capture_busy(void)
 {
-    if (capture_kept && (uint32_t)g->show_flips - capture_kept_at >= CAPTURE_KEEP)
+    if (capture_kept && (g->capture_read == capture_req_now || (uint32_t)g->show_flips - capture_kept_at >= CAPTURE_KEEP))
         capture_kept = 0;
     return capture_value != 0 || capture_kept;
 }

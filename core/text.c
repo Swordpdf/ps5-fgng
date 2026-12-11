@@ -17,9 +17,13 @@
  * layer, core/ui.c, which do not have NG's text either) has to know it, nothing of it is carried or mixed into an
  * added frame, and each frame shown has the text exactly once. This is ps5-mvfg's way too: its overlays went into a
  * copy of the frame, never into what the generator reads (menu.inc, the present thread's frame_copy). Without the
- * copy (a debug capture holds block 2) the generators read the game's own buffer, text and all, for that frame; the
- * 8-bit pass marks its pixels as UI (alpha 255) for that case. While the stage is paused, or after the system refused
- * it (the banner says why), the pass runs into the game's frames alone; then this file owns g->gpu_busy.
+ * copy no generator reads the game's frame before: text_older_marked tells core/show.c when the older frame has NG's
+ * text in it and no copy of it from before the text is there (a debug capture holds block 2 until the loader has read
+ * its picture out; the game flipped the same buffer twice in a row), and the added frames of that frame are then the
+ * game's newer frame as it is, the text drawn into them once (status.txt added_frames_text=). Which of the game's two
+ * buffers has NG's text is kept apart from the copy (marked): set when the pass draws into a buffer, gone when the
+ * game flips that buffer again. While the stage is paused, or after the system refused it (the banner says why), the
+ * pass runs into the game's frames alone; then this file owns g->gpu_busy.
  *
  * It never draws before the tile test proved the display's layout (overlay_shader), into a frame under 1920 wide, into
  * a registration of another size than the tested one, or into 10-bit frames NG has not taken as 10-bit (then the
@@ -33,10 +37,11 @@
  * once more as a single group of probes (its frame block's phase 1: PROBE_BLOCK), which reads a few texels of the
  * target as it is before the pass draws and counts those that look as the VI's (TEXT_SEEN_PROBES); the pass after it
  * covers the VI and draws the mark only when all of them did. So the decision is the frame's own, without lag, and an
- * added frame gets its own. With only the mark in the draft the game's frame is not copied into block 2 first: the
- * generators may then read the mark in the older frame. That is harmless: the probes sit where the VI and the mark
- * look alike, so an added frame made from one frame with each still finds the VI, and its cover hides whatever the
- * generator put there.
+ * added frame gets its own. With only the mark in the draft the game's frame is not copied into block 2 first (that
+ * copy costs a whole frame's bytes, and the mark is in the draft of every 8-bit frame): the generators may then read
+ * the mark in the older frame, and such a frame does not count as marked. That is harmless: the probes sit where the
+ * VI and the mark look alike, so an added frame made from one frame with each still finds the VI, and its cover hides
+ * whatever the generator put there.
  *
  * The intro's logo (core/textinfo.c) needs to know whether the game still shows black under it: the pass counts, in each
  * frame it draws the logo into, one texel in 8 x 8 under the logo as it was before the pass drew, only where the logo
@@ -95,6 +100,8 @@ static uint32_t state;                       /* 0 = not looked at, 1 = usable, 2
 static uint32_t seq, barrier_no, frame_no, ring_seq[TEXT_RING], seen, wide_frames;
 static uint32_t side_busy, side_at, dead;
 static uint32_t copy_of = NO_COPY; /* the game's buffer that has NG's text now and whose copy without it is in block 2 */
+static uint32_t marked;            /* bit i: the game's buffer i has NG's text (more than the mark) since its last flip */
+static uint32_t carried_at;        /* the shown flip (g->show_flips + 1) last counted in g->text_carried */
 static uint64_t calls_seen;
 static int picture = -1;           /* ti_picture of the last frame done with the logo laid out; -1 = none new */
 static int others;                 /* 1 = the draft has more than the mark: the game's frame is copied first */
@@ -125,16 +132,33 @@ void text_renewed(uint32_t index)
 {
     if (copy_of == index)
         copy_of = NO_COPY;
+    marked &= ~(1u << index);
 }
 
-int text_older_is_copy(uint32_t index)
+static int text_older_is_copy(uint32_t index)
 {
     return index < 2 && copy_of == 1 - index && !capture_busy() && launch->block_at[2];
 }
 
+int text_older_marked(uint32_t index)
+{
+    return index < 2 && (marked >> (1 - index) & 1u) && !text_older_is_copy(index);
+}
+
+/* The older frame as a generator or the mix reads it. Never a frame with NG's text: core/show.c asks
+ * text_older_marked first and runs neither then. Should one still be given such a frame, the shown flip is counted
+ * once (status.txt added_frames_text=, which a console run must find at 0). The count uses the same bookkeeping
+ * (marked, copy_of) as text_older_marked: it catches a generator that runs past core/show.c's check, not a buffer whose
+ * text the bookkeeping missed, and not the mark alone, which is never counted as marked (above) */
 uint64_t text_older(uint32_t index)
 {
-    return text_older_is_copy(index) ? launch->block_at[2] : launch->game_buffer[1 - index];
+    if (text_older_is_copy(index))
+        return launch->block_at[2];
+    if (text_older_marked(index) && carried_at != g->show_flips + 1u) {
+        carried_at = g->show_flips + 1u;
+        g->text_carried++;
+    }
+    return launch->game_buffer[1 - index];
 }
 
 static uint32_t marker(void)
@@ -589,8 +613,12 @@ static int emit(struct cb_head *cb, const uint64_t *targets, uint32_t count, uin
     up.seq[grid] = seq, ring_seq[ring] = seq;
     if (put(cb, words, (uint32_t)(out.at - words)) != 0)
         return -1;
-    if (game < 2)
-        copy_of = keep ? game : NO_COPY; /* without the copy the next frame reads this buffer itself */
+    if (game < 2) {
+        copy_of = keep ? game : NO_COPY;
+        /* the text in this buffer: without the copy the next frame's added frames may not read it (text_older_marked).
+         * The mark alone is not counted (above): the next frame reads this buffer itself */
+        marked |= others ? 1u << game : 0;
+    }
     t->frames++;
     return 1;
 }

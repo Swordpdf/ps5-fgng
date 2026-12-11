@@ -2083,6 +2083,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                         rename(NG_CAPTURE_PATH ".tmp", NG_CAPTURE_PATH);
                 }
                 free(picture);
+                /* the picture is out: block 2 goes back to the core's text layer (core/capture.c) */
+                wr(pid, shared_at + offsetof(struct ng_shared, capture_read), &capture_req, sizeof capture_req);
                 capture_req = 0;
                 r->captures++; /* also when it could not be written: the setting goes back to 0 either way */
             }

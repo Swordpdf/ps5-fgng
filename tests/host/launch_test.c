@@ -343,12 +343,15 @@ int main(int argc, char **argv)
         a.hz_rc = 5;
         EXPECT(ng_mode_run_at(1, &a, -1, 0, 1) == ng_mode_run(1, &a));
         /* the display the core runs on at the measure (ng_display_taken): the measure, or 119.88 Hz with force_120hz=2
-         * when the measure says no. Never with 0 or 1 where both waits are the measure, for a 120 Hz measure, a measure
+         * when the measure says no. Never with 0 where both waits are the measure, nor with 1 but by the VRR rule (below:
+         * both waits at a VRR screen's lowest rate, 20.873 ms, are its second shape), for a 120 Hz measure, a measure
          * between, or a start that runs no 120 Hz mode */
         const uint64_t idle = hz * 20873 / 1000000, at120 = hz * 1000 / 119880, at60 = hz * 1000 / 59940;
+        const uint64_t slow11 = hz * 11 / 1000; /* a slow wait of no known shape */
         a.hz_rc = 0;
         EXPECT(ng_display_taken(idle, idle, idle, 0, hz, &a, 1, 0) == idle &&
-               ng_display_taken(idle, idle, idle, 0, hz, &a, 1, 1) == idle &&
+               ng_display_taken(idle, idle, idle, 0, hz, &a, 1, 1) == at120 &&
+               ng_display_taken(slow11, slow11, slow11, 0, hz, &a, 1, 1) == slow11 &&
                ng_display_taken(at60, at60, at60, 0, hz, &a, 1, 1) == at60 &&
                ng_display_taken(at60, at60, at60, 0, hz, &a, 1, 2) == at120 &&
                ng_display_taken(idle, idle, idle, 0, hz, &a, 2, 2) == at120 &&
@@ -357,15 +360,16 @@ int main(int argc, char **argv)
                ng_display_taken(idle, idle, idle, 0, hz, &a, 0, 2) == idle &&
                ng_display_taken(idle, idle, idle, 0, hz, &a, 3, 2) == idle);
         /* the flip check (ng_display_check, force_120hz=1): only when the system granted 120 Hz, the start runs a 120 Hz
-         * mode and the bare vblanks came 10 ms or more apart, neither wait a 120 Hz frame: a VRR screen idling in both
-         * waits (20.873 ms) and an output at 60 Hz (16.68 ms) alike, as the flips then tell the two apart; never with 0
-         * or 2, a 120 Hz measure or a refusal */
-        EXPECT(ng_display_check(idle, idle, idle, 0, hz, &a, 1, 1) && ng_display_check(at60, at60, at60, 0, hz, &a, 1, 1) &&
-               ng_display_check(idle, idle, idle, 0, hz, &a, 2, 1) && !ng_display_check(idle, idle, idle, 0, hz, &a, 1, 0) &&
-               !ng_display_check(idle, idle, idle, 0, hz, &a, 1, 2) && !ng_display_check(at120, at120, at120, 0, hz, &a, 1, 1) &&
+         * mode and the bare vblanks came 10 ms or more apart in no shape the VRR rule takes: an output at 60 Hz (16.68
+         * ms) or waits of 11 ms; never with 0 or 2, a 120 Hz measure or a refusal, nor where both waits are a VRR
+         * screen's lowest rate (20.873 ms: the VRR rule, no check) */
+        EXPECT(ng_display_check(slow11, slow11, slow11, 0, hz, &a, 1, 1) && ng_display_check(at60, at60, at60, 0, hz, &a, 1, 1) &&
+               ng_display_check(slow11, slow11, slow11, 0, hz, &a, 2, 1) && !ng_display_check(slow11, slow11, slow11, 0, hz, &a, 1, 0) &&
+               !ng_display_check(slow11, slow11, slow11, 0, hz, &a, 1, 2) && !ng_display_check(at120, at120, at120, 0, hz, &a, 1, 1) &&
                !ng_display_check(hz / 101, hz / 101, hz / 101, 0, hz, &a, 1, 1) &&
-               !ng_display_check(idle, idle, idle, 0, hz, &a, 0, 1) && !ng_display_check(idle, idle, idle, 0, hz, &a, 3, 1) &&
-               !ng_display_check(idle, idle, idle, 0, hz, NULL, 1, 1));
+               !ng_display_check(slow11, slow11, slow11, 0, hz, &a, 0, 1) && !ng_display_check(slow11, slow11, slow11, 0, hz, &a, 3, 1) &&
+               !ng_display_check(slow11, slow11, slow11, 0, hz, NULL, 1, 1) && !ng_display_check(idle, idle, idle, 0, hz, &a, 1, 1) &&
+               !ng_display_check(idle, idle, idle, 0, hz, &a, 2, 1));
         /* the VRR rule (ng_display_vrr, force_120hz=1): the console's case, a PS5 Pro with VRR on and 120 Hz granted, the
          * waits 8.319 and 20.884 ms (their mean 14.60 ms gave 40 to 120 one added frame): the core runs on 119.88 Hz, two
          * added frames, no flip check, whichever wait came first, in 40 to 120 and 60 to 120 */
@@ -422,8 +426,67 @@ int main(int argc, char **argv)
             EXPECT(!ng_display_vrr(w8, w20, 0, hz, &a, 1, 1) && ng_display_taken(mean, w8, w20, 0, hz, &a, 1, 1) == mean);
             a.hz_asked = 2, a.hz_rc = 0;
         }
+        /* the VRR rule's second shape (ng_display_waits_idle): both waits at a VRR screen's lowest rate, as when no flip
+         * of the game's waited while the core measured. The console's numbers: ps5-mvfg's driver 20.873 ms (both), NG's
+         * starts on a PS5 Pro with VRR on and 120 Hz granted 20.884, 20.867, 20.870, 20.876, 20.896 and 20.881 ms, here
+         * paired as two waits of one measure, either order. Before: the measure (20.87 ms), the flip check, which cannot
+         * pass at one added frame, and 2x in 40 to 120 for the whole start. Now: 119.88 Hz, no check, two added frames;
+         * in 60 to 120 one added frame either way (the rule changes the display frame, never the mode) */
+        {
+            static const uint32_t seen_us[][2] = { { 20873, 20873 }, { 20884, 20867 }, { 20870, 20876 }, { 20896, 20881 },
+                                                   { 20867, 20896 } };
+            for (unsigned i = 0; i < sizeof seen_us / sizeof seen_us[0]; i++)
+                for (int order = 0; order < 2; order++) {
+                    const uint64_t w0 = hz * seen_us[i][order] / 1000000, w1 = hz * seen_us[i][!order] / 1000000;
+                    const uint64_t m = (w0 + w1) / 2;
+                    EXPECT(ng_display_waits_idle(w0, w1, 0, hz) && !ng_display_waits_vrr(w0, w1, 0, hz) &&
+                           ng_display_120hz(m, hz) == 0 && ng_display_vrr(w0, w1, 0, hz, &a, 1, 1) &&
+                           ng_display_vrr(w0, w1, 0, hz, &a, 2, 1));
+                    EXPECT(ng_display_taken(m, w0, w1, 0, hz, &a, 1, 1) == at120 && !ng_display_check(m, w0, w1, 0, hz, &a, 1, 1) &&
+                           ng_display_adds_two(ng_display_taken(m, w0, w1, 0, hz, &a, 1, 1), hz) &&
+                           ng_display_taken(m, w0, w1, 0, hz, &a, 2, 1) == at120 && !ng_display_check(m, w0, w1, 0, hz, &a, 2, 1));
+                    /* the mode is the grant's, as before (NG_RUN_GRANTED) */
+                    EXPECT(ng_mode_run_at(1, &a, ng_display_120hz_sure(m, w0, w1, 0, hz), 1, 1) == 1);
+                    /* force_120hz=0: the rule from before, the measure and no check; 2: its own 119.88 Hz, not the rule */
+                    EXPECT(ng_display_taken(m, w0, w1, 0, hz, &a, 1, 0) == m && !ng_display_check(m, w0, w1, 0, hz, &a, 1, 0) &&
+                           !ng_display_vrr(w0, w1, 0, hz, &a, 1, 2) && ng_display_taken(m, w0, w1, 0, hz, &a, 1, 2) == at120);
+                }
+            /* the band: 20.6 to 21.2 ms, both ends in; just past either end, and every wait a fixed output gives without a
+             * fault, out: 50 and 100 Hz (20.0 ms), 60 Hz (16.68, 33.37 ms), 120 Hz (8.34, 16.68, 25.02 ms) */
+            const uint64_t lo = (hz * 206 + 9999) / 10000, hi = hz * 212 / 10000;
+            EXPECT(ng_display_vrr_idle(lo, hz) && ng_display_vrr_idle(hi, hz) && !ng_display_vrr_idle(lo - 1, hz) &&
+                   !ng_display_vrr_idle(hi + 1, hz) &&
+                   !ng_display_vrr_idle(hz / 50, hz) && !ng_display_vrr_idle(at60, hz) && !ng_display_vrr_idle(2 * at60, hz) &&
+                   !ng_display_vrr_idle(at120, hz) && !ng_display_vrr_idle(3 * at120, hz) && !ng_display_vrr_idle(0, hz) &&
+                   !ng_display_vrr_idle(idle, 0));
+            const uint64_t w = hz * 20876 / 1000000, w50 = hz / 50;
+            /* not taken: one wait out of the band (a 60 Hz frame, 50 Hz's 20.0 ms, 11 ms); a wait refused; a start that
+             * runs no 120 Hz mode; a "no" or no answer from the system; then the flip check where its terms hold */
+            EXPECT(!ng_display_waits_idle(w, at60, 0, hz) && !ng_display_waits_idle(at60, w, 0, hz) &&
+                   !ng_display_waits_idle(w50, w50, 0, hz) && !ng_display_waits_idle(w, w50, 0, hz) &&
+                   !ng_display_waits_idle(w, slow11, 0, hz) && !ng_display_waits_idle(w, w, (int32_t)0x80290001, hz));
+            EXPECT(ng_display_taken(w50, w50, w50, 0, hz, &a, 1, 1) == w50 && ng_display_check(w50, w50, w50, 0, hz, &a, 1, 1) &&
+                   ng_display_taken(w, w, w, (int32_t)0x80290001, hz, &a, 1, 1) == w &&
+                   ng_display_check(w, w, w, (int32_t)0x80290001, hz, &a, 1, 1) && !ng_display_vrr(w, w, 0, hz, &a, 0, 1) &&
+                   !ng_display_vrr(w, w, 0, hz, &a, 3, 1) && ng_display_taken(w, w, w, 0, hz, &a, 0, 1) == w &&
+                   !ng_display_vrr(w, w, 0, hz, NULL, 1, 1));
+            /* an output at a fixed 60 Hz with one fault in the measure: the thread woke 4.2 ms late from the first timed
+             * wait (20.88 and 12.48 ms), or from the untimed one (a wait of 20.88 ms and a 60 Hz frame): never both in
+             * the band, so the measure and the flip check as before. Only two late wakes in one measure (4.2 then 8.4
+             * ms) give it, and then the rule takes 119.88 Hz: the risk the rule carries, named in its comment */
+            const uint64_t late = hz * 4200 / 1000000;
+            EXPECT(!ng_display_waits_idle(at60 + late, at60 - late, 0, hz) && !ng_display_waits_idle(at60 + late, at60, 0, hz) &&
+                   ng_display_check((2 * at60) / 2, at60 + late, at60 - late, 0, hz, &a, 1, 1) &&
+                   ng_display_waits_idle(at60 + late, at60 + late, 0, hz));
+            a.hz_rc = (int32_t)0x8029000b;
+            EXPECT(!ng_display_vrr(w, w, 0, hz, &a, 1, 1) && ng_display_taken(w, w, w, 0, hz, &a, 1, 1) == w);
+            a.hz_asked = 0;
+            EXPECT(!ng_display_vrr(w, w, 0, hz, &a, 1, 1) && ng_display_taken(w, w, w, 0, hz, &a, 1, 1) == w);
+            a.hz_asked = 2, a.hz_rc = 0;
+        }
         a.hz_rc = (int32_t)0x8029000b; /* refused: no flip check (the output is not 120 Hz as far as the system says) */
-        EXPECT(!ng_display_check(idle, idle, idle, 0, hz, &a, 1, 1) && ng_display_taken(idle, idle, idle, 0, hz, &a, 1, 2) == at120);
+        EXPECT(!ng_display_check(idle, idle, idle, 0, hz, &a, 1, 1) && !ng_display_check(slow11, slow11, slow11, 0, hz, &a, 1, 1) &&
+               ng_display_taken(idle, idle, idle, 0, hz, &a, 1, 2) == at120 && ng_display_taken(idle, idle, idle, 0, hz, &a, 1, 1) == idle);
         /* a run of flips at 12.5 ms a flip or less is 120 Hz output (ng_flip_period_120hz); 59.94 Hz flips (16.683 ms) and
          * the VRR idle period (20.873 ms) are not: an output really at 60 Hz never gets 119.88 Hz from the check. The
          * trial flip_wide (wide 1): 15.0 ms or less, and still no 60 Hz run */
@@ -571,7 +634,8 @@ int main(int argc, char **argv)
                                                                         ng_mode_asks_120hz(mode) && w != 1 && w != 2 &&
                                                                         ng_display_120hz(m, hz) == 1;
                                                 const int is_vrr = force == 1 && answer == 1 && ng_mode_asks_120hz(mode) &&
-                                                                   ng_display_waits_vrr(w0, w1, rc, hz);
+                                                                   (ng_display_waits_vrr(w0, w1, rc, hz) ||
+                                                                    ng_display_waits_idle(w0, w1, rc, hz));
                                                 const int is_check = force == 1 && answer == 1 && ng_mode_asks_120hz(mode) &&
                                                                      ng_display_120hz(m, hz) == 0 && !is_vrr;
                                                 if (equal)

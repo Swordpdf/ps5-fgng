@@ -173,8 +173,41 @@ static int sim_clock_us; /* 1 = the flip status gives the time of the last flip 
 #define SIM_MEASURES 4u
 static uint64_t sim_wait_ns[2 * SIM_MEASURES];
 static unsigned sim_wait_at = 3 * SIM_MEASURES;
+/* A screen with VRR after the measure (sim_vrr, its shortest frame in ticks; 0 = the fixed raster above): no vblank
+ * at fixed times; a flip goes up once the GPU is done with its frame and the flip before has been up sim_vrr, at once
+ * (a PS5 with VRR on at 119.88 Hz), and a wait for a vblank ends when the next flip goes up, or after the screen's
+ * lowest rate (SIM_VRR_IDLE) with none waiting. The game's own flips' times on screen are kept (sim_real_at) */
+#define SIM_VRR_IDLE 20873000u
+static uint64_t sim_vrr, sim_real_at[256];
+static unsigned sim_real_n;
+static void sim_shown_real(uint64_t at, uint64_t called)
+{
+    sim_real_at[sim_real_n++ % 256] = at;
+    if (sim_timing) {
+        const uint64_t d = at - called;
+        sim_delay_sum += d, sim_delay_n++;
+        sim_delay_min = !sim_delay_min || d < sim_delay_min ? d : sim_delay_min;
+        sim_delay_max = d > sim_delay_max ? d : sim_delay_max;
+    }
+}
+static uint64_t sim_vrr_next(void) /* when the next flip goes up on the screen with VRR; 0 = none waits */
+{
+    if (sim_head == sim_tail)
+        return 0;
+    const uint64_t ready = sim_q[sim_head % 64].ready, free = sim_shown_at ? sim_shown_at + sim_vrr : 0;
+    return ready > free ? ready : free;
+}
 static void sim_run(uint64_t now)
 {
+    while (sim_vrr) {
+        const uint64_t at = sim_vrr_next();
+        if (!at || at > now)
+            return;
+        const unsigned h = sim_head++ % 64;
+        sim_shown++, sim_shown_at = at;
+        if (sim_q[h].real)
+            sim_shown_real(at, sim_q[h].called);
+    }
     while (sim_vblank + sim_v <= now) {
         sim_vblank += sim_v;
         sim_since++;
@@ -230,7 +263,12 @@ static int32_t fake_wait_vblank(int32_t handle)
             sim_run(drawn_tsc);
             return 0;
         }
-        drawn_tsc = sim_vblank + sim_v;
+        if (sim_vrr) {
+            const uint64_t next = sim_vrr_next();
+            drawn_tsc = next > drawn_tsc ? next : drawn_tsc + SIM_VRR_IDLE;
+        } else {
+            drawn_tsc = sim_vblank + sim_v;
+        }
         sim_run(drawn_tsc);
         return 0;
     }
@@ -350,6 +388,7 @@ static const uint32_t *text_grid; /* the grid the last one read */
 static int text_seen(uint64_t frame);
 static void text_game_draws(uint64_t frame); /* the game draws its frame anew: the mark is gone */
 static int text_in_inputs;
+static int text_view_gpu(const uint32_t *user); /* the debug capture's picture into block 2 (inject_text.h) */
 
 /* --- the stand-in GPU --- */
 enum { GPU_RIGHT, GPU_ONE_WRONG_PIXEL, GPU_SILENT };
@@ -655,6 +694,13 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                 w = body + count;
                 continue;
             }
+            if ((code & 0x1fffff) == 0x50000) { /* shaders/probe/view, the debug build's capture (core/capture.c) */
+                const int rc = text_view_gpu(user);
+                if (rc < 0)
+                    return rc;
+                w = body + count;
+                continue;
+            }
             if ((code & 0x1fffff) == 0x8000) { /* shaders/probe/copy: its code sits there in the core's GPU block */
                 const struct { uint32_t ubo[4], src[8], dst[8]; } *t = (void *)(uintptr_t)(0x200000000ull | user[2]);
                 const uint64_t from = (uint64_t)t->src[0] << 8 | (uint64_t)(t->src[1] & 0xff) << 40;
@@ -664,6 +710,9 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                     return -20;
                 if (groups[0] * threads[0] < cw || groups[1] * threads[1] < ch || groups[2] != 1)
                     return -21;
+                /* the text layer's copy into block 2 and the game's newer frame as it is into NG's buffer: both are
+                 * taken before the text goes in, so neither may carry it */
+                text_in_inputs += text_seen(from);
                 if (gpu_mode != GPU_SILENT)
                     memcpy((void *)(uintptr_t)to, (const void *)(uintptr_t)from, (size_t)cw * ch * 4);
                 copies++;

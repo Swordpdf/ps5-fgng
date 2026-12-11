@@ -1227,13 +1227,14 @@ static void test_added(void)
     s.seen.mode_live = 2, s.seen.added = 2, s.seen.vblank = 8342000, s.seen.shown = 100;
     EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_AS_SET &&
            !strcmp(line, "added_why=as set: 40 to 120, 2 added to each frame of the game (3x)\n"));
-    /* a screen with VRR: the measure 20.873 ms, the flips timed, not yet 120 Hz: one added frame, by the display */
-    seen_ms(&s, 20.873, 20.87, 20.876);
-    s.seen.vblank = 20873000, s.seen.added = 1, s.force = 1, s.seen.flip_check = 1, s.seen.flip_runs = 5,
+    /* slow waits of no shape the VRR rule takes (25.025 and 25.030 ms: a screen whose lowest rate is outside the
+     * band, or a measure gone wrong), the flips timed, not yet 120 Hz: one added frame, by the display */
+    seen_ms(&s, 25.028, 25.025, 25.03);
+    s.seen.vblank = 25028000, s.seen.added = 1, s.force = 1, s.seen.flip_check = 1, s.seen.flip_runs = 5,
     s.seen.flip_short = 1, s.seen.flip_min = 14290000, s.seen.flip_mode = NG_FLIP_MODE_VSYNC;
     EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_DISPLAY &&
-           !strcmp(line, "added_why=40 to 120 adds 1 frame, not 2: the display frame the core runs on is 20.87 ms, 10 ms or "
-                         "more, the measure's, of waits 20.870 and 20.876 ms, neither a 120 Hz frame (the flips are timed: "
+           !strcmp(line, "added_why=40 to 120 adds 1 frame, not 2: the display frame the core runs on is 25.03 ms, 10 ms or "
+                         "more, the measure's, of waits 25.025 and 25.030 ms, neither a 120 Hz frame (the flips are timed: "
                          "5 runs, 1 at 12.5 ms a flip or less of the 2 that take 120 Hz, the shortest 14.29 ms; the game's "
                          "flip mode 1)\n"));
     s.flip_wide = 1, s.seen.flip_mode = 2;
@@ -1242,8 +1243,33 @@ static void test_added(void)
     s.flip_wide = 0, s.seen.flip_mode = NG_FLIP_MODE_VSYNC;
     s.force = 0, s.seen.flip_check = 0;
     EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_DISPLAY &&
-           strstr(line, "is 20.87 ms, 10 ms or more, the measure's, of waits 20.870 and 20.876 ms, neither a 120 Hz frame (no "
+           strstr(line, "is 25.03 ms, 10 ms or more, the measure's, of waits 25.025 and 25.030 ms, neither a 120 Hz frame (no "
                         "flip check (force_120hz=0))\n"));
+    /* both waits at a VRR screen's lowest rate (20.870 and 20.876 ms) with force_120hz=0: one added, and the line says
+     * that the VRR rule takes them with force_120hz=1 */
+    seen_ms(&s, 20.873, 20.87, 20.876);
+    s.seen.vblank = 20873000;
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_DISPLAY &&
+           !strcmp(line, "added_why=40 to 120 adds 1 frame, not 2: the display frame the core runs on is 20.87 ms, 10 ms or "
+                         "more, the measure's, of waits 20.870 and 20.876 ms, both a screen with VRR at its lowest rate, "
+                         "which the VRR rule takes with force_120hz=1 and 120 Hz granted (no flip check (force_120hz=0))\n"));
+    /* the same with force_120hz=1: the VRR rule took 119.88 Hz at the measure (vblank_forced), two added, named */
+    s.force = 1, s.seen.forced = 1, s.seen.vblank = 8342000, s.seen.added = 2;
+    EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_AS_SET &&
+           !strcmp(line, "added_why=as set: 40 to 120, 2 added to each frame of the game (3x; the display frame taken as "
+                         "119.88 Hz by the VRR rule: both waits of the measure a screen with VRR at its lowest rate, "
+                         "output_decision=)\n"));
+    s.seen.forced = 0, s.seen.vblank = 25028000, s.seen.added = 1;
+    /* status.txt pace_grid= (loader/main.c): the grid's display frame as fitted, the words from before, or on a screen
+     * with VRR (grid_vrr) 119.88 Hz with no fit and the game's own frame time its period follows */
+    EXPECT(ng_screen_grid(line, sizeof line, 0, 0.0) > 0 &&
+           !strcmp(line, "(the display frame the grid runs on, fitted to the times of the shown flips; 0 = not measured yet: "
+                         "no grid) "));
+    EXPECT(ng_screen_grid(line, sizeof line, 1, 31.546) > 0 &&
+           !strcmp(line, "(the display frame the grid runs on: 119.88 Hz with no fit, a screen with VRR by the VRR rule, "
+                         "output_decision=) game_ms=31.546 (the game's own frame time, which the period follows there, "
+                         "from the mode's frame time to three of them; 0 = not measured yet) "));
+    EXPECT(ng_screen_grid(line, 40, 1, 31.546) == 0);
     /* the flip check took 120 Hz: the core runs on 119.88 Hz, two added */
     s.force = 1, s.seen.flip_check = 2, s.seen.vblank = 8342000, s.seen.added = 2;
     EXPECT(ng_screen_added(line, sizeof line, &s, &head) > 0 && head == NG_ADDED_AS_SET &&
@@ -1555,9 +1581,9 @@ static void test_screen(void)
     EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "mode_run=1 (40 to 120): as set (the preset's)\n"));
     EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
            strstr(line, "output_decision=DISAGREE: the system granted 120 Hz, but the display measures 20.87 ms a frame, so "
-                        "40 to 120 adds 1 frame to each frame of the game, not 2; about 20.9 ms is a screen with VRR at its "
-                        "lowest rate while nothing flips; force_120hz=1 times the flips while the game's ask for the next "
-                        "vblank and takes 120 Hz from runs at 12.5 ms a flip or less, which no 60 Hz output shows; system: "
+                        "40 to 120 adds 1 frame to each frame of the game, not 2; its waits are both a screen with VRR at its "
+                        "lowest rate while nothing flips (20.87 and 20.88 ms, 20.6 to 21.2 ms: no output at a fixed 60 or 120 "
+                        "Hz ends a wait there); force_120hz=1 takes 119.88 Hz from such a measure (the VRR rule); system: "
                         "offered 0x1, request answer 0; display: measured 20.873 ms (waits 20.870 and 20.876 ms): not 120 Hz; "
                         "flip check: not timed; HDR on (10-bit); force_120hz=0; frames added to each frame of the game: 1 "
                         "(2x)\n") &&
@@ -1573,11 +1599,16 @@ static void test_screen(void)
     EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
            strstr(line, "so the time grid and Anti-Lag run on that frame (60 to 120 adds 1 frame either way)"));
     s.mode = 1, s.launch = 1;
-    seen_ms(&s, 20.873, 20.87, 20.876);
+    /* slow waits of no shape the VRR rule takes: force_120hz=0 says what force_120hz=1 does (the flips timed) */
+    seen_ms(&s, 25.028, 25.025, 25.03);
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "not 2; its waits are of no shape the VRR rule takes (neither a 120 Hz frame, nor both a screen with "
+                        "VRR at its lowest rate, about 20.9 ms); force_120hz=1 times the flips while the game's ask for the "
+                        "next vblank and takes 120 Hz from runs at 12.5 ms a flip or less, which no 60 Hz output shows; "));
     /* force_120hz=1, the flips timed: none yet, then runs that are not 120 Hz, then 120 Hz shown */
     s.force = 1, s.seen.flip_check = 1, s.seen.flip_mode = NG_FLIP_MODE_VSYNC;
     EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
-           strstr(line, "while nothing flips; the flips are timed (force_120hz=1): no run timed yet; system:") &&
+           strstr(line, "about 20.9 ms); the flips are timed (force_120hz=1): no run timed yet; system:") &&
            strstr(line, "; flip check: timing: 0 runs of two flips or more, 0 at 12.5 ms a flip or less, the shortest 0.000 ms; "
                         "the game's flip mode 1 (at the next vblank);"));
     s.seen.flip_mode = 2; /* the game's flips not at the next vblank: no run is timed, and the line says so */
@@ -1599,9 +1630,9 @@ static void test_screen(void)
     s.seen.out_h[0] = s.seen.out_h[1] = 2160;
     EXPECT(ng_screen_mode(&s) == 1 && ng_screen_output(line, sizeof line, &s) > 0 &&
            strstr(line, "output_decision=120 Hz: granted by the system and shown by the flips (force_120hz=1: 2 runs at 12.5 ms "
-                        "a flip or less, the shortest 8.34 ms); the bare vblanks of the measure came 20.87 ms apart (a screen "
-                        "with VRR at its lowest rate while nothing flips); ") &&
-           strstr(line, "(waits 20.870 and 20.876 ms): not 120 Hz; run on 8.342 ms (119.88 Hz) from the flips; flip check: "
+                        "a flip or less, the shortest 8.34 ms); the bare vblanks of the measure came 25.03 ms apart (as a "
+                        "screen with VRR gives them while nothing flips); ") &&
+           strstr(line, "(waits 25.025 and 25.030 ms): not 120 Hz; run on 8.342 ms (119.88 Hz) from the flips; flip check: "
                         "120 Hz shown: 41 runs of two flips or more, 2 at 12.5 ms a flip or less, the shortest 8.342 ms; the "
                         "game's flip mode 1 (at the next vblank); HDR on (10-bit); force_120hz=1; frames added to each frame "
                         "of the game: 2 (3x)\n") &&
@@ -1634,6 +1665,21 @@ static void test_screen(void)
                         "from such a measure (the VRR rule); system: offered 0x1, request answer 0; display: measured "
                         "14.602 ms (waits 8.319 and 20.884 ms): not 120 Hz; flip check: not timed;"));
     s.force = 1, s.seen.added = 2;
+    /* both waits at a VRR screen's lowest rate (20.870 and 20.876 ms), the VRR rule's second shape (a PS5 Pro with VRR
+     * on and 120 Hz granted, 2 starts of 5 in ps5-mvfg's driver): 119.88 Hz at the measure, named so */
+    seen_ms(&s, 20.873, 20.87, 20.876);
+    s.seen.forced = 1, s.display_ms = 8.342;
+    EXPECT(ng_screen_mode(&s) == 1 && ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "output_decision=120 Hz: granted by the system, and the measure shows a screen with VRR: both waits "
+                        "its lowest rate while nothing flips (20.87 and 20.88 ms; 20.6 to 21.2 ms, where no output at a fixed "
+                        "60 or 120 Hz ends a wait), so the core runs on 119.88 Hz, not on their mean of 20.87 ms (the VRR "
+                        "rule, both waits idle, force_120hz=1); system: offered 0x1, request answer 0; display: measured "
+                        "20.873 ms (waits 20.870 and 20.876 ms): not 120 Hz; run on 8.342 ms (119.88 Hz) by the VRR rule "
+                        "(both waits a screen with VRR at its lowest rate); flip check: not timed; HDR on (10-bit); "
+                        "force_120hz=1; frames added to each frame of the game: 2 (3x)\n"));
+    if (fails)
+        printf("  VRR idle: %s", line);
+    s.seen.forced = 0;
     /* force_120hz=2 on the same start: the display taken as 119.88 Hz at the measure */
     seen_ms(&s, 20.873, 20.87, 20.876);
     s.force = 2, s.seen.flip_check = 0, s.seen.forced = 1;

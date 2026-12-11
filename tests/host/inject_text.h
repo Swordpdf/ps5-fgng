@@ -23,7 +23,11 @@
  *
  * The review's findings: the stand-in pass leaves a mark in each frame it draws into, and every generator's stand-in
  * (MOTION's resolve, 8-bit and 10-bit, the mix, FSR3's resolve) counts a mark in either of its two frames: the older
- * frame's text carried into an added frame and drawn again there (text_in_inputs, 0 in every session). fps_counter 0
+ * frame's text carried into an added frame and drawn again there (text_in_inputs, 0 in every session; the copies into
+ * block 2 and into NG's buffers count too), and the core's own count of such flips (text_carried) is 0 at every stop.
+ * Without a copy of the older frame from before its text (the game flips one buffer twice; the debug capture holds
+ * block 2 until the loader read its picture, written by the stand-in as marks there) the added frames are the game's
+ * newer frame as it is (text_as_is), and no session but those two has such a flip. fps_counter 0
  * with intro 0 (the debug flavour's switch): no text pass at all, no banner; the release flavour reads the constant 1,
  * the logo and the banners always on. No upscaler hook: the intro ends soon and the banner says why. No
  * loader block: the core leaves the game's spare data alone. The loader's helpers for the block and its status line.
@@ -84,6 +88,27 @@ static int text_probe_runs, text_probe_order_bad, text_mark_frames_drawn;
 static int text_picture_frames, text_picture_bad; /* passes with the sunset picture laid out; 8-bit passes whose picture
                                                    * binding or block was wrong */
 static const uint32_t *text_pic; /* the picture's place in NG's block, as the last 8-bit pass had it bound */
+
+/* shaders/probe/view (core/capture.c): its picture goes into block 2 as plain rows. The stand-in finds block 2 among
+ * its table's images and leaves the text pass's marks there in place of the picture: a generator that read block 2 as
+ * the older frame while the capture holds it counts in text_in_inputs, and a copy of the text layer's into it while
+ * the loader has not read it out wipes them */
+static struct ng_launch text_l;
+static int text_views;
+static int text_view_gpu(const uint32_t *user)
+{
+    const uint8_t *const table = (const uint8_t *)(uintptr_t)(0x200000000ull | user[2]);
+    const uint64_t block2 = text_l.block_at[2];
+    int found = 0;
+    for (uint32_t off = 0; off + 32 <= 2 * 0x100 && !found; off += 16)
+        found = block2 && t_image_at((const uint32_t *)(table + off)) == block2;
+    if (!found)
+        return -68;
+    for (int i = 0; i < text_marks; i++)
+        *(uint32_t *)(uintptr_t)(block2 + text_mark_off[i]) = TEXT_MARK;
+    text_views++;
+    return 0;
+}
 
 static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups, const uint32_t *threads)
 {
@@ -192,7 +217,6 @@ static double text_now(void)
 }
 
 /* a 1920 x 1080 display with six blocks: NG's four scan-out buffers and two plain ones */
-static struct ng_launch text_l;
 static uint8_t *text_mem[8];
 static void text_launch(uint64_t format)
 {
@@ -252,8 +276,17 @@ static void text_start(struct session *t, const char *stub, const char *core, st
     a->words[NG_APPLY_DEPTH][0] = 0x88880000u;
 }
 
+/* a session whose flips may have the added frames as the game's newer frame as it is (text_as_is): those of the
+ * windows without a copy of the older frame; every other session has none */
+static int text_as_is_ok;
+
 static void text_stop(struct session *t, const char *core)
 {
+    EXPECT(t->s->text_carried == 0 && (text_as_is_ok || t->s->text_as_is == 0));
+    if (fails)
+        printf("  stop: flips made from a frame with the text %u, the newer frame as it is %u\n", t->s->text_carried,
+               t->s->text_as_is);
+    text_as_is_ok = 0;
     t->s->stop = 1;
     for (int i = 0; i < 60 && t->s->state != NG_ST_STOPPED; i++)
         frame(t, core);
@@ -1315,6 +1348,96 @@ static void text_qr_session(struct session *t, const char *stub, const char *cor
     text_stop(t, core);
 }
 
+/* one flip of a window without a copy of the older frame: no generator and no mix ran, each of NG's buffers flipped
+ * holds the game's newer frame as it is (its byte), the text went into each frame flipped once, and nothing read a
+ * frame with the text */
+static int text_as_is_step(struct scene_run *r)
+{
+    const uint32_t as_is0 = r->t->s->text_as_is, mixes0 = r->t->s->mix_frames, value = scene_value(r->frame);
+    const int warps0 = warps + warps_hdr, blends0 = blends + blends_hdr, in0 = text_in_inputs;
+    int ok = text_step(r, 1, 0, 1.0f, -1, 1) && flip_n == (int)r->added + 1 && resolve_n == 0 && warps + warps_hdr == warps0 &&
+             blends + blends_hdr == blends0 && r->t->s->mix_frames == mixes0 && r->t->s->text_as_is == as_is0 + 1 &&
+             text_in_inputs == in0;
+    for (int j = 0; j < flip_n - 1 && ok; j++)
+        ok = *(const uint8_t *)(uintptr_t)text_l.block_at[ng_launch_shown((uint32_t)flip_log[j] - text_l.first_index)] == value;
+    return ok;
+}
+
+/* the game flips the same buffer twice in a row (release builds too): the frame before has NG's text, and its copy in
+ * block 2 was of the other buffer. The added frames of that flip are the game's newer frame as it is; the next flip
+ * reads the copy again. With one added frame and with two, and with 10-bit frames (ten: the copy is of the bytes as
+ * they are, and neither the 10-bit resolve nor the 10-bit mix runs) */
+static void text_twice_session(struct session *t, const char *stub, const char *core, uint32_t added, int32_t ten)
+{
+    struct scene_run r;
+    text_launch(ten ? 0x8100000022000000ull : 0x8000000022000000ull);
+    text_start(t, stub, core, &r, added, 3, ten);
+    for (int i = 0; i < 3000 && (t->s->warp_frames < 8 || t->s->hdr_on != (uint32_t)ten); i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    text_in_inputs = 0, text_as_is_ok = 1;
+    int ok = 0;
+    for (int i = 0; i < 10; i++) /* the stand-in's warp check knows the 8-bit resolve only */
+        ok += text_step(&r, 1, 0, 1.0f, ten ? -1 : EXP_WARP, 1);
+    const uint32_t as_is0 = t->s->text_as_is;
+    r.frame++; /* the buffer of the flip before, drawn anew */
+    const int twice = text_as_is_step(&r);
+    const uint32_t warps0 = t->s->warp_frames + t->s->real_frames;
+    for (int i = 0; i < 10; i++)
+        ok += text_step(&r, 1, 0, 1.0f, -1, 1);
+    EXPECT(ok == 20 && twice && t->s->text_as_is == as_is0 + 1 && t->s->warp_frames + t->s->real_frames >= warps0 + 10 &&
+           text_in_inputs == 0 && t->s->text_carried == 0 && t->s->hdr_on == (uint32_t)ten);
+    if (fails)
+        printf("  twice (added %u, 10-bit %d): ok %d as is %d (%u) text read %d carried %u\n", added, ten, ok, twice,
+               t->s->text_as_is - as_is0, text_in_inputs, t->s->text_carried);
+    text_stop(t, core);
+}
+
+/* debug flavour: the capture (core/capture.c) holds block 2 from its frame until the loader writes capture_read, at most
+ * CAPTURE_KEEP flips. Meanwhile the text layer copies nothing into block 2 (the stand-in's marks for the picture stay)
+ * and the added frames are the game's newer frame as it is; once the picture is read, the copy and the generators are
+ * back after one more such flip (its older frame got the text without a copy). The text is in each frame shown once */
+static void text_capture_session(struct session *t, const char *stub, const char *core)
+{
+    struct scene_run r;
+    text_launch(0x8000000022000000ull);
+    text_start(t, stub, core, &r, 1, 3, 0);
+    for (int i = 0; i < 3000 && t->s->warp_frames < 8; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    text_in_inputs = 0, text_as_is_ok = 1, text_views = 0;
+    const uint32_t as_is0 = t->s->text_as_is;
+    t->s->capture_req = t->s->capture_done + 1;
+    int steps = 0, as_is = 0, kept = 0;
+    for (; steps < 10 && t->s->capture_done != t->s->capture_req; steps++)
+        as_is += text_as_is_step(&r);
+    for (int i = 0; i < 20; i++) { /* the loader has not read the picture yet */
+        as_is += text_as_is_step(&r);
+        kept += text_seen(text_l.block_at[2]);
+    }
+    t->s->capture_read = t->s->capture_req;
+    as_is += text_as_is_step(&r); /* the frame before still has its text without a copy */
+    int ok = 0;
+    for (int i = 0; i < 10; i++)
+        ok += text_step(&r, 1, 0, 1.0f, -1, 1) && resolve_n == 1;
+    EXPECT(text_views == 1 && t->s->capture_done == t->s->capture_req && t->s->capture_at == text_l.block_at[2] && steps <= 3);
+    EXPECT(as_is == steps + 21 && t->s->text_as_is == as_is0 + (uint32_t)as_is && kept == 20 && ok == 10 &&
+           text_in_inputs == 0 && t->s->text_carried == 0);
+    if (fails)
+        printf("  capture: views %d steps %d as is %d (%u) kept %d after %d text read %d carried %u\n", text_views, steps,
+               as_is, t->s->text_as_is - as_is0, kept, ok, text_in_inputs, t->s->text_carried);
+    /* a loader that never answers: block 2 goes back CAPTURE_KEEP (600) flips after the picture is done */
+    t->s->capture_req = t->s->capture_done + 1;
+    int held = 0;
+    for (int i = 0; i < 700 && held == i; i++) { /* the flips in a row whose added frames are the newer frame as it is */
+        const uint32_t before = t->s->text_as_is;
+        scene_step(&r, 1, 0, 1.0f, -1);
+        held += t->s->text_as_is == before + 1;
+    }
+    EXPECT(held >= 600 && held <= 604 && text_views == 2 && text_in_inputs == 0 && t->s->text_carried == 0);
+    if (fails)
+        printf("  capture, never read: as is for %d flips\n", held);
+    text_stop(t, core);
+}
+
 static void text_tests(struct session *t, const char *stub, const char *core)
 {
     text_loader_tests();
@@ -1333,6 +1456,11 @@ static void text_tests(struct session *t, const char *stub, const char *core)
     text_wide_session(t, stub, core);
     text_held_session(t, stub, core);
     text_mark_session(t, stub, core);
+    text_twice_session(t, stub, core, 1, 0);
+    text_twice_session(t, stub, core, 2, 0);
+    text_twice_session(t, stub, core, 1, 1);
+    if (debug_flavour)
+        text_capture_session(t, stub, core);
     text_sunset_session(t, stub, core);
     text_qr_session(t, stub, core); /* last: the code takes the sunset picture's place */
     for (int i = 0; i < 8; i++)

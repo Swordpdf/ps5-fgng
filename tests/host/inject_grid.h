@@ -15,6 +15,7 @@ static uint64_t grid_rel[64]; /* the release of each of the game's own flips (it
 static unsigned grid_rel_n;
 static int32_t grid_force, grid_wide; /* the start's force_120hz, flip_wide (struct ng_shared run_force, run_flip_wide) */
 static uint64_t grid_waits[2]; /* the next start's two timed waits of the display measure (sim_wait_ns); 0 = as the display runs */
+static uint64_t grid_vrr_ns;   /* the next start's screen with VRR (sim_vrr: its shortest frame); 0 = a fixed raster */
 
 static void grid_begin(uint64_t v_ns, uint64_t gpu_ns)
 {
@@ -27,12 +28,13 @@ static void grid_begin(uint64_t v_ns, uint64_t gpu_ns)
     grid_rel_n = 0;
     memset(sim_wait_ns, 0, sizeof sim_wait_ns);
     sim_wait_ns[0] = grid_waits[0], sim_wait_ns[1] = grid_waits[1], sim_wait_at = grid_waits[0] ? 0 : 3 * SIM_MEASURES;
+    sim_vrr = grid_vrr_ns, sim_real_n = 0;
     sim_on = 1;
 }
 
 static void grid_end(void)
 {
-    sim_on = 0;
+    sim_on = 0, sim_vrr = 0;
     drawn_tsc_set(0);
 }
 
@@ -543,10 +545,12 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
      * flips come, and the measure's two timed waits are 8.319 ms (a flip of the game's still waiting went up) and
      * 20.884 ms (the screen at its lowest rate while nothing flips), their mean 14.60 ms. By the VRR rule
      * (force_120hz=1, common/ng_launch.h ng_display_vrr) the core runs on 119.88 Hz: two added frames at flip rate 0,
-     * no flip check, and the time grid fits the display's own frame (8.342 ms, a period of 25.0 ms), not the mean nor
-     * two display frames. With force_120hz=0, the rule from before, the console's 2x start: the mean, one added frame,
-     * and the grid fitted to two display frames (16.68 ms, a period of 33.4 ms, as its pace_grid= showed). Then a
-     * granted output really at 60 Hz (both waits 16.68 ms): as before, the measure, the flip check, one added frame */
+     * no flip check, and the time grid runs on that frame (8.342 ms, a period of 25.0 ms with the game faster than
+     * 40 FPS) from the measure on, with no fit (core/show.c grid_measure, grid_vrr), not the mean nor two display
+     * frames. With force_120hz=0, the rule from before, the console's 2x start: the mean, one added frame, and the grid
+     * fitted to two display frames (16.68 ms, a period of 33.4 ms, as its pace_grid= showed). Then a granted output
+     * really at 60 Hz (both waits 16.68 ms): as before, the measure, the flip check, one added frame, the grid fitted.
+     * Neither of the two is a screen with VRR for the grid (grid_vrr 0, no game's frame time followed) */
     {
         const struct ng_launch keep = *l;
         l->hz_want = 1, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = 0;
@@ -567,16 +571,95 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
                                              p->flip_check == 0 && p->added_per_frame == 2
                                        : p->vblank_ticks == p->vblank_measured && p->vblank_forced == 0 &&
                                              p->flip_check == (c == 2 ? 1u : 0u) && p->added_per_frame == 1;
-            const int grid_ok = p->grid_fits >= 1 && p->grid_vblank + fit / 500 >= fit && p->grid_vblank <= fit + fit / 500 &&
+            const int grid_ok = (c == 0 ? p->grid_vrr == 1 && p->grid_fits == 0 && p->grid_fit_refused == 0 &&
+                                              p->grid_vblank == ng_vblank_119hz(p->tsc_hz)
+                                        : p->grid_vrr == 0 && p->grid_game == 0 && p->grid_fits >= 1) &&
+                                p->grid_vblank + fit / 500 >= fit && p->grid_vblank <= fit + fit / 500 &&
                                 p->grid_period + p->grid_vblank / 100 >= (p->added_per_frame + 1) * p->grid_vblank &&
                                 p->grid_period <= (p->added_per_frame + 1) * p->grid_vblank + p->grid_vblank / 100;
             EXPECT(measure && core_ok && grid_ok && flip_rate == 0 && p->mode_live == 2 && p->copy == NG_COPY_SHOWING);
             if (fails || c < 2)
                 printf("  VRR grant %s: waits %.3f and %.3f ms, measured %.3f, runs on %.3f ms, check %u, added %u, grid "
-                       "frame %.3f ms, period %.3f ms, fits %u\n", c == 0 ? "(force_120hz=1)" : c == 1 ? "(force_120hz=0)" : "at 60 Hz",
+                       "frame %.3f ms (VRR %u), period %.3f ms, fits %u\n", c == 0 ? "(force_120hz=1)" : c == 1 ? "(force_120hz=0)" : "at 60 Hz",
                        p->vblank_wait[0] / 1e6, p->vblank_wait[1] / 1e6, p->vblank_measured / 1e6, p->vblank_ticks / 1e6,
-                       p->flip_check, p->added_per_frame, p->grid_vblank / 1e6, p->grid_period / 1e6, p->grid_fits);
+                       p->flip_check, p->added_per_frame, p->grid_vblank / 1e6, p->grid_vrr, p->grid_period / 1e6, p->grid_fits);
             grid_stop(t, core);
+        }
+        *l = keep;
+    }
+
+    /* 6f. the console's VRR starts on a screen with VRR in time (sim_vrr: a flip goes up once its GPU work is done and
+     * 8.342 ms after the flip before, on no raster), 40 to 120, 120 Hz granted, force_120hz=1. The measure's waits as the
+     * console's: (a) 8.319 and 20.884 ms (the VRR rule's first shape, fix-start3), (b) 20.870 and 20.876 ms, both the
+     * screen's lowest rate (its second shape: before, the flip check, 2x for the whole start). Both: 119.88 Hz, no flip
+     * check, two added frames, and the grid on 119.88 Hz from the measure on with no fit and no fit refused (the
+     * console: fits 0, not_used 84). The game at about 31.5 FPS (its own frame 30.0 to 33.0 ms, a GPU frame of 15 ms):
+     * the grid's period follows its slower frames (about 32.3 ms, not 25.0), and its own flips reach the screen at
+     * steadier times than with the hold on the flip queue alone (pace_grid 0, the grid the console had: none): 31.7 to
+     * 33.0 ms apart, where they were 30.0 to 33.0. Then the game with
+     * time to spare (15 ms): the mode's period, 25.0 ms, every frame waiting for its place, as on a fixed 120 Hz; then
+     * the game with a rare long frame: the period stays at its usual frames */
+    {
+        const struct ng_launch keep = *l;
+        l->hz_want = 1, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = 0;
+        static const uint64_t shape[2][2] = { { 8319000, 20884000 }, { 20870000, 20876000 } };
+        static const uint64_t work[8] = { 30000000, 33000000, 31500000, 32250000, 30750000, 32625000, 30375000, 31125000 };
+        for (int c = 0; c < 2; c++) {
+            double spread[2] = { 0, 0 }, mean[2] = { 0, 0 };
+            for (int grid = 0; grid < 2; grid++) {
+                grid_force = 1, grid_vrr_ns = 8341675;
+                grid_waits[0] = shape[c][0], grid_waits[1] = shape[c][1];
+                grid_start(t, stub, core, l, &r, 1, 8341675, grid, 15000000, 0);
+                grid_force = 0, grid_vrr_ns = 0, grid_waits[0] = grid_waits[1] = 0;
+                const struct ng_shared *p = t->s;
+                EXPECT(p->vblank_ticks == ng_vblank_119hz(p->tsc_hz) && p->vblank_forced == 1 && p->flip_check == 0 &&
+                       p->grid_vrr == 1 && p->added_per_frame == 2);
+                for (int i = 0; i < 300; i++)
+                    grid_step(&r, work[i % 8]);
+                const unsigned n0 = sim_real_n;
+                for (int i = 0; i < 200; i++)
+                    grid_step(&r, work[i % 8]);
+                /* the time between two of the game's own flips on the screen: the frame of the game as shown */
+                double sum = 0, lo = 1e9, hi = 0;
+                for (unsigned k = sim_real_n - 160; k < sim_real_n; k++) {
+                    const double d = (double)(sim_real_at[k % 256] - sim_real_at[(k - 1) % 256]) / 1e6;
+                    sum += d, lo = d < lo ? d : lo, hi = d > hi ? d : hi;
+                }
+                mean[grid] = sum / 160, spread[grid] = hi - lo;
+                if (fails)
+                    printf("  grid VRR: shown %u vblank %llu fits %u refused %u added %u\n", sim_real_n - n0,
+                           (unsigned long long)p->grid_vblank, p->grid_fits, p->grid_fit_refused, p->added_per_frame);
+                EXPECT(sim_real_n - n0 >= 198 && sim_real_n - n0 <= 200 && p->grid_vblank == ng_vblank_119hz(p->tsc_hz) &&
+                       p->grid_fits == 0 && p->grid_fit_refused == 0 && p->added_per_frame == 2);
+                if (grid) /* near the game's longest usual frame (33.0 ms), most frames waiting for their place */
+                    EXPECT(p->grid_game > 32000000 && p->grid_game < 33100000 && p->grid_period == p->grid_game &&
+                           p->grid_waits > 300);
+                printf("  grid on a screen with VRR %s, the game at 30.0 to 33.0 ms, pace_grid %d: its frames shown %.2f ms "
+                       "apart (%.2f to %.2f), period %.3f ms, game %.3f ms, waits %u late %u new grids %u\n",
+                       c ? "(both waits idle)" : "(one wait 120 Hz)", grid, mean[grid], lo, hi, p->grid_period / 1e6,
+                       p->grid_game / 1e6, p->grid_waits, p->grid_late, p->grid_anchors);
+                if (grid) { /* the game with time to spare: the mode's period, every frame on its place */
+                    for (int i = 0; i < 100; i++)
+                        grid_step(&r, 15000000);
+                    const uint32_t waits0 = p->grid_waits;
+                    for (int i = 0; i < 100; i++)
+                        grid_step(&r, 15000000);
+                    const uint64_t base = 3 * ng_vblank_119hz(p->tsc_hz);
+                    EXPECT(p->grid_period == base && p->grid_game < base && p->grid_waits - waits0 == 100);
+                    if (fails)
+                        printf("  grid VRR, time to spare: period %.3f game %.3f waits %u\n", p->grid_period / 1e6,
+                               p->grid_game / 1e6, p->grid_waits - waits0);
+                    /* the game at 32 ms with one frame of 45 ms in 20 (a stall while it streams): the period follows
+                     * its usual frames, 32.0 to 33.2 ms, not the hitches (an eighth of each held it at 35.8 ms) */
+                    for (int i = 0; i < 600; i++)
+                        grid_step(&r, i % 20 == 7 ? 45000000 : 32000000);
+                    EXPECT(p->grid_game > 32000000 && p->grid_game < 33200000 && p->grid_period == p->grid_game);
+                    if (fails)
+                        printf("  grid VRR, hitches: period %.3f game %.3f\n", p->grid_period / 1e6, p->grid_game / 1e6);
+                }
+                grid_stop(t, core);
+            }
+            EXPECT(mean[1] > 31.5 && mean[1] < 33.1 && spread[0] > 2.9 && spread[1] < spread[0] / 2);
         }
         *l = keep;
     }

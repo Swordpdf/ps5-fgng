@@ -51,8 +51,9 @@
 // the pass leaves as it was is not written back.
 // NG_HDR=1 (passes.txt): the variant for 10-bit display buffers (core/hdr.c): colours at the UI's paper white, the
 // frame's 2-bit alpha kept. The generators read the game's older frame from a copy taken before this pass drew into it
-// (core/text.c), so they never see this text. The 8-bit pass still sets alpha 255 where it drew, the game's mark for
-// UI (shaders/motion/ui.glsl), for a frame without that copy (a debug capture holds its place).
+// (core/text.c), so they never see this text; without that copy (a debug capture holds its place) they do not run and
+// the added frames are the game's newer frame as it is (core/show.c). The 8-bit pass still sets alpha 255 where it
+// drew, the game's mark for UI (shaders/motion/ui.glsl), for the mark alone, which is drawn without the copy.
 #extension GL_GOOGLE_include_directive : require
 #include "ng_frame.glsl"
 #ifndef NG_HDR

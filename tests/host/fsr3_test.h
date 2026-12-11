@@ -425,7 +425,8 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
             printf("  fsr3 ui %d: masks %d checks %d huds %d motions %d on %u used %u checks %u agree %u exact %d wrong %d/%d\n",
                    fsr3_ui_set, ui_masks_run, ui_checks_run, ui_huds_run, ui_motions_run, u->on, u->used_gen, u->checks,
                    u->agree, exact, exact_wrong, plain_wrong);
-        EXPECT(text_in_inputs == 0); /* review: no frame FSR3 read had NG's text in it */
+        /* review: no frame FSR3 read had NG's text in it, and each frame's older one had its copy */
+        EXPECT(text_in_inputs == 0 && t->s->text_carried == 0 && t->s->text_as_is == 0);
         /* his groups: with fsr3_cost's bit 1 each pass whose group goes on has no partial flush: 11 a block with one
          * added frame, 22 with two, and the two resolves of a block as it is */
         const int cost = fsr3_cost_set >= 0 ? fsr3_cost_set : 0;

@@ -109,10 +109,10 @@ void tile_test_check(uint32_t words, uint32_t done, uint32_t now)
 /* The display frame the core runs on and the flip check, from the display measure (vblank_measured) and the mode the
  * start runs now (mode_run): at the measure below, and again at a Frame Rates change while the game runs (core/show.c
  * change_step). The core runs on the measure, or on 119.88 Hz with force_120hz=2, or with force_120hz=1 where a granted
- * 120 Hz shows a screen with VRR, one wait a 120 Hz frame and the other slow, not as an output at 60 Hz gives them
- * (common/ng_launch.h ng_display_taken, ng_display_vrr). With force_120hz=1 a granted 120 Hz whose bare vblanks came
- * slow and that the VRR rule did not take is checked by the flips from the stage's first frame on (core/show.c
- * flip_check_look) */
+ * 120 Hz shows a screen with VRR: one wait a 120 Hz frame and the other slow, not as an output at 60 Hz gives them, or
+ * both waits at the screen's lowest rate (common/ng_launch.h ng_display_taken, ng_display_vrr). With force_120hz=1
+ * a granted 120 Hz whose bare vblanks came slow and that the VRR rule did not take is checked by the flips from the
+ * stage's first frame on (core/show.c flip_check_look) */
 void display_take(void)
 {
     const int32_t run = mode_run();
@@ -120,6 +120,9 @@ void display_take(void)
                                              g->tsc_hz, launch, run, g->run_force);
     g->vblank_forced = vblank != g->vblank_measured;
     g->vblank_ticks = vblank;
+    /* a screen with VRR: the time grid runs on this frame with no fit and follows the game (core/show.c grid_measure) */
+    g->grid_vrr = ng_display_vrr(g->vblank_wait[0], g->vblank_wait[1], g->vblank_wait_rc, g->tsc_hz, launch, run,
+                                 g->run_force) ? 1u : 0u;
     g->flip_check_runs = 0, g->flip_check_short = 0, g->flip_check_min = 0;
     g->flip_check = ng_display_check(g->vblank_measured, g->vblank_wait[0], g->vblank_wait[1], g->vblank_wait_rc,
                                      g->tsc_hz, launch, run, g->run_force) ? 1u : 0u;

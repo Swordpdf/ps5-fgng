@@ -249,6 +249,11 @@ struct ng_shared {
      *    and the grids that started by letting the flips piled up before them go up first */
     volatile uint64_t grid_vblank;
     volatile uint32_t grid_fits, grid_fit_refused, grid_fit_breaks, grid_drains;
+    /* C  a screen with VRR (core/tests.c display_take: the VRR rule took 119.88 Hz, common/ng_launch.h ng_display_vrr):
+     *    grid_vrr 1 = the grid runs on that frame with no fit, and its period follows the game's own frame time
+     *    (core/show.c grid_follow), grid_game in ticks (0 = none measured yet) */
+    volatile uint32_t grid_vrr;
+    volatile uint64_t grid_game;
     /* C  the upscaler's watch (core/scene.c), at each flip of the game while the stage shows, whatever the generator:
      *    flips whose calls carried the game's cut byte; flips whose field of view jumped by 1/32 of itself or more
      *    against the flip before's (and of those, the ones on the game's TAA object, where the game's own test runs);
@@ -313,6 +318,14 @@ struct ng_shared {
      *    the effect's fix after a live render-size change reads which memory lies under the game's images with it
      *    (core/fx.c); 0 = not found, nothing of that fix is read or written */
     uint64_t fn_virtual_query;
+    /* C  the text layer and the added frames (core/text.c, core/show.c), flips of the game while the stage shows:
+     *    flips whose added frames were made from an older frame with NG's text in it (never so: a frame shown would
+     *    then have the text twice), and flips whose added frames were the game's newer frame as it is because no older
+     *    frame without NG's text was there (a debug capture holding block 2, the game flipping one buffer twice) */
+    volatile uint32_t text_carried, text_as_is;
+    /* L  debug build: the capture request (capture_done) whose picture the loader has read out of block 2: the core
+     *    takes block 2 back for the text layer's copy (core/capture.c) */
+    volatile uint32_t capture_read;
 };
 
 /* The core's answer to a Frame Rates change while the game runs (struct ng_shared change_why) */

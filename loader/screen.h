@@ -96,6 +96,12 @@ int ng_screen_status(char *out, size_t cap, const struct ng_screen_run *s);
  * not fit */
 int ng_screen_output(char *out, size_t cap, const struct ng_screen_run *s);
 
+/* status.txt pace_grid=: the words after vblank_ms=, which say what the time grid's display frame and period are: the
+ * frame fitted to the flips, or with `vrr` 1 (struct ng_shared grid_vrr: a screen with VRR by the VRR rule) the core's
+ * 119.88 Hz with no fit and the game's own frame time the period follows (`game_ms`, grid_game; core/show.c
+ * grid_follow). Ends with a space. Returns the length written (< cap), 0 when it does not fit */
+int ng_screen_grid(char *out, size_t cap, int vrr, double game_ms);
+
 /* What holds this start below the mode set, the first that holds (status.txt added_why=; ng_screen_added) */
 enum ng_added_why { NG_ADDED_NOT_YET, NG_ADDED_AS_SET, NG_ADDED_RUN, NG_ADDED_DISPLAY, NG_ADDED_MIX, NG_ADDED_RATE, NG_ADDED_LIMIT };
 

@@ -54,8 +54,11 @@ GPU:
 - Text and overlays on screen must never be in a frame a generator reads: the game's frame is still on screen
   when it is the older frame of the next added one. ps5-mvfg blended its overlays into its copy of the frame.
   NG's text layer (`core/text.c`) draws after the generator, and copies the game's frame into block 2 before the
-  text goes in; MOTION, FSR3 and the mix read that copy as the older frame. One exception: NG's mark over the game's
-  VI, when it is all the layer draws, goes in without the copy (see The pause mark).
+  text goes in; MOTION, FSR3 and the mix read that copy as the older frame. Where no such copy is there and the
+  older frame has the text (a debug capture holds block 2 until the loader has read its picture; the game flipped one
+  buffer twice in a row), none of them runs: the added frames are the game's newer frame as it is, and status.txt
+  `added_frames_text=` counts both (the flips made from a frame with the text must stay 0). One exception: NG's mark
+  over the game's VI, when it is all the layer draws, goes in without the copy (see The pause mark).
 
 ## Run time
 
@@ -101,9 +104,26 @@ GPU:
    switch `flip_wide`=1), which no 60 Hz output shows with such flips, make the display 119.88 Hz. This check cannot
    undo a slow measure on a screen with VRR: with one frame added each frame of the game is two flips half a frame of
    the game apart, so a run comes to 12.5 ms a flip only at 40 FPS or more, and the time grid, fitted to those flips at
-   two display frames (16.68 ms), holds the game at 30 FPS (the PS5 Pro above: 3848 runs, none under 13.4 ms). A start
-   whose two waits both came slow (about 20.9 ms each) therefore keeps one added frame in 40 to 120; the VRR rule does
-   not depend on the check. The mode a start runs stays the grant's either way
+   two display frames (16.68 ms), holds the game at 30 FPS (the PS5 Pro above: 3848 runs, none under 13.4 ms). So the
+   VRR rule also takes a measure whose two answered waits are both at such a screen's lowest rate, 20.6 to 21.2 ms
+   (`ng_display_waits_idle`; seen 20.873 ms in ps5-mvfg's driver on two starts of five, 20.867 to 20.896 ms in NG's):
+   no output at a fixed 60 or 120 Hz ends a wait there without a fault (at 60 Hz it takes two late wakes in one
+   measure), 50 Hz gives 20.0 ms, and what the waits cannot tell, the mode of a screen with VRR, is the grant's, as
+   for the mode itself. The flip check is left with slow waits of no known shape. On a start the VRR rule took, the
+   time grid runs on 119.88 Hz from the measure on, with no fit (`core/show.c` `grid_measure`, struct ng_shared
+   `grid_vrr`): such a screen shows a flip as soon as its top rate lets, so with the game slower than the mode the flip
+   times lie on no raster and every fit was refused (a PS5 Pro, the game at about 32 FPS: fits 0, not_used 84). Its
+   period follows the game's own frame time where that is longer than the mode's, at most three of them
+   (`grid_follow`; ps5-mvfg's even pacing, `vrr_ivl_ticks`: the time between the game's flip calls, less the grid's
+   own wait at the frame before, since NG's grid holds the game where his holds only his present thread; where he
+   smooths it by 1/8 either way, NG moves 1/8 toward a longer frame and 1/64 toward a shorter one, so the period lies
+   near the game's longest usual frames and nearly every frame waits for its place: at the mean, the grid's catch-up
+   after a late frame passes the game's own spread to the screen; a frame more than a sixteenth longer than the time
+   so far, a hitch, counts as one a sixteenth longer, so rare long frames do not hold every frame back). NG's flips of
+   a frame go to the system together, so the screen shows them one frame of its top rate apart and holds the last
+   until the next frame: what the grid keeps even is the game's frame (33.4 ms at 30 FPS, not 25.0
+   ms with most frames late), not each flip, which ps5-mvfg's present thread spreads and NG cannot. The mode a start
+   runs stays the grant's either way
    (`NG_RUN_GRANTED`): the two rules change only the display frame the core, the time grid's first fit and the flip
    rate's reading run on. Neither (a) nor (b) is proven on the console yet. 2 takes 119.88 Hz always (a console trial
    for testers). A frame limit the loader put back (`limit_back`) always means 30 to 60. The core takes the start's

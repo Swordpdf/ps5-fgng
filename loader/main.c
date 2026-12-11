@@ -428,7 +428,11 @@ static int write_status(const char *state, int code)
                       "flips_shown_in_stage=%llu\n"
                       "game_fps=%.1f shown_fps=%.1f\n"
                       "counter=R %u G %u T %u drawn=%u\n"
-                      "added_frames=from motion %u, mix only %u, game frame as it is %u; %u for each frame of the game\nsharpened_frames=%u\nmotion_memory=%llu\nupscaler_calls_per_flip=none %u, one %u, more %u\nsnapshots=%u refused %u\n"
+                      "added_frames=from motion %u, mix only %u, game frame as it is %u; %u for each frame of the game\n"
+                      "added_frames_text=flips whose added frames were made from a frame with NG's text in it %u (must "
+                      "stay 0; NG's mark on the pause menu, drawn without a copy, is not counted), flips whose added "
+                      "frames were the game's newer frame as it is for want of a frame without the text %u\n"
+                      "sharpened_frames=%u\nmotion_memory=%llu\nupscaler_calls_per_flip=none %u, one %u, more %u\nsnapshots=%u refused %u\n"
                       "upscaler=%s object=%#llx table=%#llx apply=%#llx\n"
                       "flip_rate_rc=%#x restore=%d restore_rc=%#x\n"
                       "flip_status_rc=%#x\n"
@@ -454,7 +458,7 @@ static int write_status(const char *state, int code)
                       p->show_peek[3], p->extra_flips, p->pace_waits, p->queue_base, p->queue_max, p->pace_full, p->pair_drops,
                       (double)p->base_ticks * to_ms, (double)p->vblank_ticks * to_ms, (double)p->double_ticks * to_ms,
                       (unsigned long long)tsc_hz, (unsigned long long)(p->shown_end - p->shown_start),
-                      game_fps, shown_fps, p->fps[0], p->fps[1], p->fps[2], p->fps[3], p->warp_frames, p->mix_frames, p->real_frames, p->added_per_frame, p->post_frames, (unsigned long long)p->motion_bytes, p->apply_steps[0], p->apply_steps[1], p->apply_steps[2], p->snaps, p->snap_refused,
+                      game_fps, shown_fps, p->fps[0], p->fps[1], p->fps[2], p->fps[3], p->warp_frames, p->mix_frames, p->real_frames, p->added_per_frame, p->text_carried, p->text_as_is, p->post_frames, (unsigned long long)p->motion_bytes, p->apply_steps[0], p->apply_steps[1], p->apply_steps[2], p->snaps, p->snap_refused,
                       r.upscaler_which >= 0 && r.game ? r.game->upscaler[r.upscaler_which].name : "unknown",
                       (unsigned long long)r.upscaler_object, (unsigned long long)r.upscaler_table,
                       (unsigned long long)r.upscaler_apply,
@@ -513,7 +517,7 @@ static int write_status(const char *state, int code)
                       p->al_margin_us, r.pad_hooked ? "hooked" : "not hooked", (unsigned long long)r.pad.calls,
                       r.pad_why[0] ? ": " : "", r.pad_why);
     }
-    if (n > 0 && (size_t)n < sizeof text - 1280) { /* the flip rate and the time grid while frames are added (core/show.c): about 1200 bytes at most */
+    if (n > 0 && (size_t)n < sizeof text - 1536) { /* the flip rate and the time grid while frames are added (core/show.c): about 1400 bytes at most */
         static const char *const modes[] = { "none", "30 to 60", "40 to 120", "60 to 120" };
         /* what runs: a second of the display, by its frame (the grid's fit, else the measure at the start), over the
          * display frames each flip is held (the rate found, common/ng_inject.h ng_rate_live), and over the flips of each
@@ -527,6 +531,11 @@ static int write_status(const char *state, int code)
             snprintf(live, sizeof live, "%.0f to %.0f%s", shown / (double)(p->added_per_frame + 1), shown,
                      other ? " (the flips' rate is not the one NG set: flip_rate_live=)" : "");
         }
+        /* the grid's display frame and period: fitted to the flips, or on a screen with VRR the core's 119.88 Hz and the
+         * game's own frame time (core/show.c grid_measure, grid_follow) */
+        char grid_how[320];
+        if (!ng_screen_grid(grid_how, sizeof grid_how, p->grid_vrr != 0, (double)p->grid_game * to_ms))
+            grid_how[0] = 0;
         char again2[128];
         snprintf(again2, sizeof again2, "off, once after a measure found another rate, and while measures still find it "
                  "after %u more (rate_again=2, the default)", NG_RATE_RETRY);
@@ -538,8 +547,7 @@ static int write_status(const char *state, int code)
                       "by the flip status; -1 = not measured since the stage last started) in %u measures of 16 frames, "
                       "%u of them with another rate than asked; set again at each frame %s, %u calls, last answer %#x\n"
                       "pace_grid=%s period_ms=%.3f floor_fps=%u (0 = none: the game's frame limit is lifted) waits=%u "
-                      "(%.1f ms in all) late_kept=%u new_grids=%u started_after_pile=%u vblank_ms=%.4f (the display "
-                      "frame the grid runs on, fitted to the times of the shown flips; 0 = not measured yet: no grid) "
+                      "(%.1f ms in all) late_kept=%u new_grids=%u started_after_pile=%u vblank_ms=%.4f %s"
                       "fits=%u not_used=%u not_clock=%u (flip status times not of the processor's clock: no fit from them)\n",
                       live, p->mode_live < 4 ? modes[p->mode_live] : "?", p->rate_asked, (int)p->rate_found,
                       p->rate_checked, p->rate_other,
@@ -549,7 +557,7 @@ static int write_status(const char *state, int code)
                       p->rate_again_calls, (unsigned)p->rate_again_rc, p->cfg.pace_grid ? "on" : "off",
                       (double)p->grid_period * to_ms, p->grid_floor_fps, p->grid_waits,
                       (double)p->grid_wait_ticks * to_ms, p->grid_late, p->grid_anchors, p->grid_drains,
-                      (double)p->grid_vblank * to_ms, p->grid_fits, p->grid_fit_refused, p->grid_fit_breaks);
+                      (double)p->grid_vblank * to_ms, grid_how, p->grid_fits, p->grid_fit_refused, p->grid_fit_breaks);
     }
     if (n > 0 && (size_t)n < sizeof text - 256) /* core/fsr3.c; its memory is motion_memory */
         n += snprintf(text + n, sizeof text - (size_t)n,

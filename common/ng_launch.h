@@ -225,19 +225,22 @@ static inline int ng_mode_run_waits(int mode, const struct ng_launch *l, int for
 /* The VRR rule (force_120hz=1, the default): 1 = the display measure of a start that runs a 120 Hz mode (`run`) on a
  * granted 120 Hz output (ng_launch_120hz 1) shows a screen with a variable refresh rate (VRR), and the core runs on
  * 119.88 Hz in the measure's place (ng_display_taken): both waits were answered (`rc` 0), one of them alone is a 120 Hz
- * frame (ng_display_120hz 1) and the other is 10 ms or more. Such a screen refreshes at 120 Hz while flips come and at
- * its lowest rate while none do (about 20.9 ms); NG measures in the game's flip call, so a flip of the game's that
- * still waits goes up in one wait and the screen idles in the other (a PS5 Pro with VRR on, 120 Hz granted: waits of
- * 8.319 and 20.884 ms, whose mean of 14.60 ms gave 40 to 120 one added frame for the whole start). An output at a
+ * frame (ng_display_120hz 1) and the other is 10 ms or more, or both are at the screen's lowest rate (the second
+ * shape, below). Such a screen refreshes at 120 Hz while flips come and at its lowest rate while none do (about 20.9
+ * ms); NG measures in the game's flip call, so a flip of the game's that still waits goes up in one wait and the
+ * screen idles in the other (a PS5 Pro with VRR on, 120 Hz granted: waits of 8.319 and 20.884 ms, whose mean of
+ * 14.60 ms gave 40 to 120 one added frame for the whole start). An output at a
  * fixed 60 Hz ends each wait at one of its vblanks, 16.68 ms apart, so one of its waits is a 120 Hz frame only with a
  * fault of about 8 ms: the first wait (the one to the next vblank, not timed) returned at once, or the thread woke that
  * late from it, and then the other wait is a 60 Hz frame; or the thread woke that late from the first timed wait, and
  * then the two waits are two 60 Hz frames together. The rule takes neither (ng_display_60hz_frame, the band status.txt
  * calls an output at 60 Hz), so an output at 60 Hz needs two such faults in one measure to run at 119.88 Hz; the VRR
  * screen's waits, 20.884 ms and 29.20 ms together, are neither. On an output at a fixed 120 Hz the rule takes the rate
- * it has, except where a wait missed a vblank (8.34 and 16.68 ms), which the flip check decides as before. Where
- * neither wait is a 120 Hz frame the flip check decides (ng_display_check). ng_display_waits_vrr is the part of the
- * waits alone (loader/screen.c words with it what force_120hz=1 would take) */
+ * it has, except where a wait missed a vblank (8.34 and 16.68 ms), which the flip check decides as before. The second
+ * shape is both waits at the screen's lowest rate (ng_display_waits_idle below), where no flip of the game's waited
+ * during the measure. ng_display_waits_vrr and ng_display_waits_idle are the parts of the waits alone (loader/screen.c
+ * words with them what force_120hz=1 would take); where neither shape is there the flip check decides
+ * (ng_display_check) */
 static inline int ng_display_60hz_frame(uint64_t frame, uint64_t tsc_hz)
 {
     return tsc_hz && frame * 1000u >= tsc_hz * 16u && frame * 2000u <= tsc_hz * 35u; /* 16.0 to 17.5 ms */
@@ -249,10 +252,37 @@ static inline int ng_display_waits_vrr(uint64_t wait0, uint64_t wait1, int32_t r
     return rc == 0 && ((a == 1 && b == 0) || (a == 0 && b == 1)) && !ng_display_60hz_frame(slow, tsc_hz) &&
            !ng_display_60hz_frame((wait0 + wait1) / 2, tsc_hz);
 }
+
+/* A display frame at the lowest rate of a PS5's screen with VRR while nothing flips: 20.6 to 21.2 ms. Seen 20.873 ms
+ * (ps5-mvfg's driver, driver/ps5vk_wsi.c 133r57e, one PS5 Pro) and 20.867 to 20.896 ms (six starts of NG on another PS5
+ * Pro and screen), so the rate is the console's, about 47.9 Hz; the band is 1.5 % about it, ps5-mvfg's refresh_known
+ * margin. No output at a fixed rate a PS5 game runs at ends a wait there: 59.94 and 60 Hz give 16.68 ms and its
+ * multiples, 119.88 and 120 Hz 8.34 ms and its multiples, 50 and 100 Hz 20.0 ms (0.6 ms under the band) */
+static inline int ng_display_vrr_idle(uint64_t frame, uint64_t tsc_hz)
+{
+    return tsc_hz && frame * 10000u >= tsc_hz * 206u && frame * 10000u <= tsc_hz * 212u;
+}
+
+/* The VRR rule's second shape: both waits answered (`rc` 0) and each at the lowest rate of a screen with VRR
+ * (ng_display_vrr_idle), as when no flip of the game's waited while the core measured (a PS5 Pro with VRR on, 120 Hz
+ * granted: 2 starts of 5 in ps5-mvfg's driver, about 20.9 ms each). With the grant, this shape is the screen's own: an
+ * output at a fixed 60 Hz gives it only with two faults in one measure (the thread woke about 4.2 ms late from one wait
+ * and about 8.4 ms late from the next: together 2.5 of its frames), and one at a fixed 120 Hz gives it with a late
+ * wake, where 119.88 Hz is its rate anyway. A wait of 20.0 ms (an output at 50 Hz) is not taken. What the waits cannot
+ * tell is the mode of a screen with VRR: one at 60 Hz would idle at the same rate. The rule takes the system's grant
+ * for that, as NG_RUN_GRANTED does for the mode: no grant that left the output at 60 Hz has been seen (ps5-mvfg's
+ * driver found the slow vblanks of an accepted 119.88 Hz to be a screen with VRR each time, and NG's starts read the
+ * system's refresh id 13, 119.88 Hz, at every such measure: status.txt output_status=). Before this shape the flip
+ * check decided these starts, and with one frame added it cannot pass on such a screen (ng_display_check) */
+static inline int ng_display_waits_idle(uint64_t wait0, uint64_t wait1, int32_t rc, uint64_t tsc_hz)
+{
+    return rc == 0 && ng_display_vrr_idle(wait0, tsc_hz) && ng_display_vrr_idle(wait1, tsc_hz);
+}
 static inline int ng_display_vrr(uint64_t wait0, uint64_t wait1, int32_t rc, uint64_t tsc_hz, const struct ng_launch *l,
                                  int run, int force)
 {
-    return force == 1 && ng_mode_asks_120hz(run) && ng_launch_120hz(l) == 1 && ng_display_waits_vrr(wait0, wait1, rc, tsc_hz);
+    return force == 1 && ng_mode_asks_120hz(run) && ng_launch_120hz(l) == 1 &&
+           (ng_display_waits_vrr(wait0, wait1, rc, tsc_hz) || ng_display_waits_idle(wait0, wait1, rc, tsc_hz));
 }
 
 /* The display frame the core runs on at the measure (core/tests.c): the measure (`measured`, the mean of its waits
@@ -305,8 +335,9 @@ static inline int ng_mode_change_back(int mode, const struct ng_launch *l, int f
 
 /* 1 = the core times the game's flips to see whether the output is 120 Hz (core/show.c flip_check_look): force_120hz=1,
  * the start runs a 120 Hz mode, the system granted 120 Hz, the bare vblanks of the measure came 10 ms or more apart,
- * and the VRR rule did not take 119.88 Hz (ng_display_vrr: neither wait alone is a 120 Hz frame, a wait was refused, or
- * the waits are as an output at 60 Hz gives them with a fault: ng_display_waits_vrr).
+ * and the VRR rule did not take 119.88 Hz (ng_display_vrr: neither wait alone is a 120 Hz frame and they are not both
+ * at the lowest rate of a screen with VRR, a wait was refused, or the waits are as an output at 60 Hz gives them with a
+ * fault: ng_display_waits_vrr, ng_display_waits_idle).
  * ps5-mvfg's driver (driver/ps5vk_wsi.c 133r57e): a display with a variable refresh rate idles at its lowest rate
  * while nothing flips (a PS5 Pro, a vblank every 20.873 ms right after 119.88 Hz was accepted, 2 starts of 5), so bare
  * vblanks slower than 120 Hz do not say that the mode failed; flips do, as VideoOut takes a flip in the mode
@@ -314,9 +345,10 @@ static inline int ng_mode_change_back(int mode, const struct ng_launch *l, int f
  * Hz. NG's measure is taken in the game's flip call, so nothing flips during it. The check cannot undo a slow measure
  * on a screen with VRR: NG's runs span a whole frame of the game's (ng_flip_run), two flips with one frame added, so a
  * run comes to 12.5 ms a flip only at 40 FPS or more, and the time grid (pace_grid), fitted to those flips at two
- * display frames (16.68 ms), holds the game at 30 FPS (a PS5 Pro with VRR on: 3848 runs, the shortest 13.4 ms). A
- * start whose waits both came slow keeps one added frame in 40 to 120; the VRR rule decides the starts whose measure
- * caught a 120 Hz frame without the check */
+ * display frames (16.68 ms), holds the game at 30 FPS (a PS5 Pro with VRR on: 3848 runs, the shortest 13.4 ms). So
+ * the VRR rule decides without the check the starts whose measure caught a 120 Hz frame and those whose waits are both
+ * at the screen's lowest rate; the check is left with slow waits of no known shape (two 60 Hz frames, a wait between
+ * 8.7 and 10 ms, a slow wait outside the lowest rate's band, a refusal) */
 static inline int ng_display_check(uint64_t measured, uint64_t wait0, uint64_t wait1, int32_t rc, uint64_t tsc_hz,
                                    const struct ng_launch *l, int run, int force)
 {

@@ -373,6 +373,13 @@ static int screen_vrr(const struct ng_screen_run *s, int run)
     return v->forced && ng_display_vrr(v->wait[0], v->wait[1], v->wait_rc, v->tsc_hz, s->l, run, s->force);
 }
 
+/* 1 = the measure's waits are both at the lowest rate of a screen with VRR (common/ng_launch.h ng_display_waits_idle,
+ * the VRR rule's second shape), 0 = not; the rule's first shape is one wait a 120 Hz frame (ng_display_waits_vrr) */
+static int screen_idle(const struct ng_screen_seen *v)
+{
+    return ng_display_waits_idle(v->wait[0], v->wait[1], v->wait_rc, v->tsc_hz);
+}
+
 /* the measure's waits, the shorter and the longer, in ms */
 static double wait_short_ms(const struct ng_screen_seen *v)
 {
@@ -389,8 +396,9 @@ static void output_disagree(char *buf, size_t cap, const struct ng_screen_run *s
 {
     const struct ng_screen_seen *v = &s->seen;
     const double at = ms_of(v, v->measured);
-    /* one wait a 120 Hz frame and the other slow, both answered: what the VRR rule takes (force_120hz=1) */
-    const int vrr = ng_display_waits_vrr(v->wait[0], v->wait[1], v->wait_rc, v->tsc_hz);
+    /* one wait a 120 Hz frame and the other slow, or both at a VRR screen's lowest rate, both answered: what the VRR
+     * rule takes (force_120hz=1) */
+    const int idle = screen_idle(v), vrr = idle || ng_display_waits_vrr(v->wait[0], v->wait[1], v->wait_rc, v->tsc_hz);
     const int sixty = !vrr && at >= 16.0 && at <= 17.5; /* 59.94 or 60 Hz: an output at 60 Hz */
     char flips[200] = "";
     if (vrr && s->force == 0)
@@ -405,12 +413,17 @@ static void output_disagree(char *buf, size_t cap, const struct ng_screen_run *s
         snprintf(flips, sizeof flips, "; force_120hz=1 times the flips while the game's ask for the next vblank and takes 120 "
                  "Hz from runs at %.1f ms a flip or less, which no 60 Hz output shows", ng_flip_limit_us(s->flip_wide) / 1000.0);
     char what[200];
-    if (vrr)
+    if (idle)
+        snprintf(what, sizeof what, "its waits are both a screen with VRR at its lowest rate while nothing flips (%.2f and "
+                 "%.2f ms, 20.6 to 21.2 ms: no output at a fixed 60 or 120 Hz ends a wait there)", wait_short_ms(v),
+                 wait_long_ms(v));
+    else if (vrr)
         snprintf(what, sizeof what, "its waits are a 120 Hz frame (%.2f ms) and one of 10 ms or more (%.2f ms; about "
                  "20.9 ms is a screen with VRR at its lowest rate while nothing flips)", wait_short_ms(v), wait_long_ms(v));
     else
         snprintf(what, sizeof what, "%s", sixty ? "a frame of about 16.68 ms is an output at 60 Hz in spite of the grant"
-                                                : "about 20.9 ms is a screen with VRR at its lowest rate while nothing flips");
+                                                : "its waits are of no shape the VRR rule takes (neither a 120 Hz frame, nor "
+                                                  "both a screen with VRR at its lowest rate, about 20.9 ms)");
     snprintf(buf, cap, "DISAGREE: the system granted 120 Hz, but the display measures %.2f ms a frame, so %s; %s%s", at,
              s->mode == 1 ? "40 to 120 adds 1 frame to each frame of the game, not 2"
                           : "the time grid and Anti-Lag run on that frame (60 to 120 adds 1 frame either way)",
@@ -450,7 +463,12 @@ static const char *output_case(char *buf, size_t cap, const struct ng_screen_run
         return "no launch of NG's at this start: the mode as set";
     if (!v->measured)
         return "as set so far: the display is not measured yet (frame generation not started)";
-    if (screen_vrr(s, s->mode)) /* every case from here on runs the mode as set */
+    if (screen_vrr(s, s->mode) && screen_idle(v)) /* every case from here on runs the mode as set */
+        snprintf(buf, cap, "120 Hz: granted by the system, and the measure shows a screen with VRR: both waits its lowest "
+                 "rate while nothing flips (%.2f and %.2f ms; 20.6 to 21.2 ms, where no output at a fixed 60 or 120 Hz "
+                 "ends a wait), so the core runs on 119.88 Hz, not on their mean of %.2f ms (the VRR rule, both waits "
+                 "idle, force_120hz=1)", wait_short_ms(v), wait_long_ms(v), at);
+    else if (screen_vrr(s, s->mode))
         snprintf(buf, cap, "120 Hz: granted by the system, and the measure shows a screen with VRR: one wait a 120 Hz frame "
                  "(%.2f ms), the other 10 ms or more (%.2f ms; about 20.9 ms is its lowest rate while nothing flips), so "
                  "the core runs on 119.88 Hz, not on their mean of %.2f ms (the VRR rule, force_120hz=1)", wait_short_ms(v), wait_long_ms(v), at);
@@ -463,8 +481,8 @@ static const char *output_case(char *buf, size_t cap, const struct ng_screen_run
         snprintf(buf, cap, "as set: no answer from the system, the display measures %.2f ms a frame", at);
     else if (v->flip_check == 2) /* NG_RUN_GRANTED from here on */
         snprintf(buf, cap, "120 Hz: granted by the system and shown by the flips (force_120hz=1: %u runs at %.1f ms a flip or "
-                 "less, the shortest %.2f ms); the bare vblanks of the measure came %.2f ms apart (a screen with VRR at its "
-                 "lowest rate while nothing flips)", v->flip_short, ng_flip_limit_us(s->flip_wide) / 1000.0,
+                 "less, the shortest %.2f ms); the bare vblanks of the measure came %.2f ms apart (as a screen with VRR gives "
+                 "them while nothing flips)", v->flip_short, ng_flip_limit_us(s->flip_wide) / 1000.0,
                  ms_of(v, v->flip_min), at);
     else if (plain == 1)
         return "120 Hz: granted by the system and measured";
@@ -502,7 +520,9 @@ int ng_screen_output(char *out, size_t cap, const struct ng_screen_run *s)
         snprintf(disp, sizeof disp, "measured %.3f ms (waits %.3f and %.3f ms%s): %s%s", ms_of(v, v->measured),
                  ms_of(v, v->wait[0]), ms_of(v, v->wait[1]), rc,
                  plain == 1 ? "120 Hz" : plain == 0 ? "not 120 Hz" : "neither 60 nor 120 Hz",
-                 screen_vrr(s, run) ? "; run on 8.342 ms (119.88 Hz) by the VRR rule (one wait a 120 Hz frame)"
+                 screen_vrr(s, run) && screen_idle(v) ? "; run on 8.342 ms (119.88 Hz) by the VRR rule (both waits a screen "
+                                                       "with VRR at its lowest rate)"
+                 : screen_vrr(s, run) ? "; run on 8.342 ms (119.88 Hz) by the VRR rule (one wait a 120 Hz frame)"
                  : v->forced        ? "; run on 8.342 ms (119.88 Hz) by force_120hz=2"
                  : v->flip_check == 2 ? "; run on 8.342 ms (119.88 Hz) from the flips" : "");
     }
@@ -540,6 +560,17 @@ int ng_screen_output(char *out, size_t cap, const struct ng_screen_run *s)
     if (m <= 0 || (size_t)m >= cap - (size_t)n)
         return 0;
     return n + m;
+}
+
+int ng_screen_grid(char *out, size_t cap, int vrr, double game_ms)
+{
+    const int n = vrr ? snprintf(out, cap, "(the display frame the grid runs on: 119.88 Hz with no fit, a screen with VRR "
+                                 "by the VRR rule, output_decision=) game_ms=%.3f (the game's own frame time, which the "
+                                 "period follows there, from the mode's frame time to three of them; 0 = not measured "
+                                 "yet) ", game_ms)
+                      : snprintf(out, cap, "(the display frame the grid runs on, fitted to the times of the shown flips; "
+                                 "0 = not measured yet: no grid) ");
+    return n > 0 && (size_t)n < cap ? n : 0;
 }
 
 /* the line added_why= as it is made: its parts after "added_why=", the first part's code the head */
@@ -604,6 +635,9 @@ int ng_screen_added(char *out, size_t cap, const struct ng_screen_run *s, int *h
             snprintf(waits, sizeof waits, "a wait refused %#x", (unsigned)v->wait_rc);
         else if (ng_display_waits_vrr(v->wait[0], v->wait[1], v->wait_rc, v->tsc_hz))
             snprintf(waits, sizeof waits, "one a 120 Hz frame, which the VRR rule takes with force_120hz=1 and 120 Hz granted");
+        else if (screen_idle(v))
+            snprintf(waits, sizeof waits, "both a screen with VRR at its lowest rate, which the VRR rule takes with "
+                     "force_120hz=1 and 120 Hz granted");
         else if (ng_display_120hz(v->wait[0], v->tsc_hz) == 1 || ng_display_120hz(v->wait[1], v->tsc_hz) == 1)
             snprintf(waits, sizeof waits, "one a 120 Hz frame, but the two as an output at 60 Hz gives them with a wait "
                      "gone wrong, which the VRR rule does not take");
@@ -629,8 +663,11 @@ int ng_screen_added(char *out, size_t cap, const struct ng_screen_run *s, int *h
                    : "lifted at the launch, but the game's frame step reads its own 1/30 s now", v->floor_fps);
     /* the rule that put 119.88 Hz in the measure's place, where one did (core/tests.c display_take, core/show.c
      * flip_check_take) */
-    const char *taken = screen_vrr(s, run) ? "; the display frame taken as 119.88 Hz by the VRR rule: one wait of the "
-                                             "measure a 120 Hz frame, output_decision="
+    const char *taken = screen_vrr(s, run) && screen_idle(v) ? "; the display frame taken as 119.88 Hz by the VRR rule: "
+                                                               "both waits of the measure a screen with VRR at its "
+                                                               "lowest rate, output_decision="
+                        : screen_vrr(s, run) ? "; the display frame taken as 119.88 Hz by the VRR rule: one wait of the "
+                                               "measure a 120 Hz frame, output_decision="
                         : v->forced        ? "; the display frame taken as 119.88 Hz by force_120hz=2"
                         : v->flip_check == 2 ? "; the display frame taken as 119.88 Hz from the flips"
                                              : "";

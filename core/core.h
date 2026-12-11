@@ -53,6 +53,8 @@
 #define TABLE_MIX2  10u     /* to 13: the mix into NG's buffers 2 and 3 (blocks 4 and 5) */
 #define TABLE_MIX_CLEAN 16u /* to 23: the mix with block 2 as the older frame, the text layer's copy of the game's frame
                              * from before its text went in (core/text.c): [NG buffer k][the game's newer buffer c] */
+#define TABLE_AS_IS 24u     /* to 31: the copy of the game's newer buffer c into NG buffer k as it is, [k][c]: the added
+                             * frames when no older frame without NG's text is there (core/show.c, text_older_marked) */
 #define OFF_UBO6    0x1600u
 /* MOTION's places (core/motion.c): its shaders' code, then its barrier's fence, the snapshot's blocks and tables
  * (0x100 and 0x400 on), then a ring of places (four frames of the game, two added frames each), each with its
@@ -288,7 +290,10 @@ int post_emit(struct cb_head *cb, uint32_t index);
  * `index`; text_side into the game's frame while the stage is paused or was refused.
  * The game's buffer keeps the text while it is the older frame of the next added frames, so the generators never
  * read it there: before the text goes in, the buffer is copied as it is into block 2, and text_older names that copy
- * as the older frame. text_renewed: the game drew buffer `index` anew (each of its flips), its copy is old */
+ * as the older frame. text_renewed: the game drew buffer `index` anew (each of its flips), its copy is old.
+ * text_older_marked: the older frame of this frame's added frames has NG's text in it and no such copy of it is there
+ * (a debug capture holds block 2, the game flipped the same buffer twice): then no generator may read it, and
+ * core/show.c makes the added frames the game's newer frame as it is */
 int text_emit(struct cb_head *cb, uint32_t index, const uint32_t *blocks, uint32_t count, uint32_t gen, /* GEN_* */
               uint64_t t); /* t: the frame's time stamp (show.c), the graph's and the hitch recorder's */
 void text_side(struct cb_head *cb, uint32_t index, int ours, uint32_t now);
@@ -296,7 +301,7 @@ int text_side_busy(void); /* 1 = text_side's passes are on the GPU (they own g->
 void text_renewed(uint32_t index);
 void text_held(void); /* a frame core/hdr.c hdr_hold showed as it is: it counts for kind's wait as a 10-bit registered one */
 uint64_t text_older(uint32_t index); /* the older frame of the game for this frame's generators (MOTION, FSR3, the mix) */
-int text_older_is_copy(uint32_t index);
+int text_older_marked(uint32_t index);
 
 /* scene.c: camera cuts and frames without new motion. What the added frames of a frame of the game are */
 enum { SCENE_WARP, SCENE_REAL, SCENE_MIX };
