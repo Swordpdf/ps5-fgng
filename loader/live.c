@@ -41,6 +41,12 @@
  *     that is not mapped, not one of a neighbour's mapping. Where it cannot write (firmware 11.60 is seen so),
  *     nothing is cleared and status.txt says so.
  *
+ * The L3+R3 effect at a lower render (his ul_fx_check and the effect's own memory) is the core's (core/fx.c): it must
+ * write the game's descriptor heap through the game's own mapping and map memory in the game's process. This file
+ * gives it the profile's places in struct ng_fx_block (common/ng_fx.h), reads what it did for status.txt, holds NG's
+ * reset requests until the game's memory is back under the effect's colour image (at most FX_WAIT_TICKS: the core puts
+ * it back within a second once it sees the new mode), and asks for the same before NG's core leaves (ng_live_leave).
+ *
  * Writes into the game (the size entry, the reset byte, the haze's image) are made with the game held. Every place is
  * the profile's, used only when the profile's proofs hold (games/gta6/game.c).
  */
@@ -51,17 +57,21 @@
 #include "live.h"
 #include "preset.h"
 #include "reset.h"
+#include "../common/ng_fx.h"
 
 #define TRIES_FAST 3   /* resets asked for one mode, one after another */
 #define TRIES_SLOW 12  /* then one every SLOW_TICKS, before giving up */
 #define SLOW_TICKS 10u /* 5 s of ticks */
 #define HAZE_MAX   (8u << 20)
 #define END_WAIT_MS 6000u
+#define FX_WAIT_TICKS 6u     /* a reset of NG's waits at most 3 s for the game's memory under the effect's image */
+#define FX_LEAVE_MS   1500u  /* NG leaves: the wait for the same */
 
 static struct {
     int usable;               /* the proofs held, the size entry was the game's, struct ng_live went in */
     char why[160];            /* why not */
     uint64_t block_at, stub_at, slot_at, original, object;
+    uint64_t fx_at;           /* struct ng_fx_block in the spare data */
     unsigned tick;
     /* the game as it started (read once, with the entry the game's) */
     int ready;
@@ -89,6 +99,13 @@ static struct {
     uint8_t lod_gated; /* lod_bias=1 while live_taa is 0: nothing asked (status.txt says why) */
     struct ng_apply lod;      /* the apply block's last copy */
     uint32_t lod_now;
+    /* the L3+R3 effect (core/fx.c): the core's record as last read, while the core runs */
+    int fx_core;              /* 1 = the core runs (the ticks): its record may be read */
+    int fx_read;              /* 1 = `fx` is the core's record of this run */
+    struct ng_fx_report fx;
+    unsigned fx_waits;        /* ticks a reset of NG's waited for the game's memory under the effect's image */
+    unsigned fx_forced;       /* resets asked for after that wait ran out */
+    char fx_left[160];        /* what became of it when NG left */
     /* the start */
     char start_said[200];
 } L;
@@ -124,8 +141,8 @@ static const char *mode_name(uint64_t m)
     return r == NG_LIVE_HALF ? "1080p" : r == NG_LIVE_THIRD ? "720p" : "as the game started";
 }
 
-int ng_live_begin(const struct ng_game *g, const struct ng_live_io *io, int which, uint64_t block_at, uint64_t stub_at,
-                  struct ng_apply *a)
+int ng_live_begin(const struct ng_game *g, const struct ng_live_io *io, int which, uint64_t block_at, uint64_t fx_at,
+                  uint64_t stub_at, struct ng_apply *a)
 {
     /* kept: the heat haze's last image (the same game may be probed again) and what the game's start did */
     const uint64_t keep_hz = L.hz_gen;
@@ -184,6 +201,24 @@ int ng_live_begin(const struct ng_game *g, const struct ng_live_io *io, int whic
         return 0;
     }
     L.block_at = block_at, L.stub_at = stub_at;
+    /* the L3+R3 effect's places, for the core (core/fx.c): only for a profile that knows them; base 0 = none */
+    struct ng_fx_block x;
+    memset(&x, 0, sizeof x);
+    if (v->fx.render[0]) {
+        const struct ng_fx_places *p = &v->fx;
+        x.base = io->base;
+        for (unsigned k = 0; k < 2; k++)
+            x.render[k] = p->render[k], x.output[k] = p->output[k], x.state_index[k] = p->state_index[k];
+        x.vt_texture = p->vt_texture, x.vt_view = p->vt_view;
+        x.reset_pending = v->reset_pending;
+        x.state = p->state, x.state_step = p->state_step;
+        x.view_texture = p->view_texture, x.tex_base = p->tex_base, x.tex_size = p->tex_size, x.tex_entry = p->tex_entry;
+        x.mtype = p->mtype;
+    }
+    if (wr_at(io, fx_at, &x, sizeof x) == 0)
+        L.fx_at = fx_at;
+    else
+        note(io, "live: the L3+R3 effect's block could not be written: its fix is not used");
     L.usable = 1;
     return 1;
 }
@@ -212,15 +247,44 @@ static int reset_allowed(const struct ng_game *g, const struct game_now *n)
     return n->up == 1 && !n->pending && !n->in_reset && n->kind == g->live.kind_this && n->active == L.object;
 }
 
+/* the core's record of the L3+R3 effect (core/fx.c), read now: 0 = read */
+static int fx_record(const struct ng_live_io *io, struct ng_fx_report *r)
+{
+    uint64_t at = 0;
+    return L.fx_core && L.fx_at && rd_at(io, L.fx_at + offsetof(struct ng_fx_block, report), &at, 8) == 0 && at &&
+                   rd_at(io, at, r, sizeof *r) == 0 && r->magic == NG_FX_MAGIC
+               ? 0
+               : -1;
+}
+
+/* NG's memory is under the effect's colour image now: a reset of NG's waits until the core has put the game's back */
+static int fx_holds(const struct ng_live_io *io)
+{
+    struct ng_fx_report r;
+    return fx_record(io, &r) == 0 && r.mem_state == NG_FX_MEM_HELD;
+}
+
 /* the game's own reset asked for, as its setter does: with the game held, the conditions read again first */
 static int ask_reset(const struct ng_game *g, const struct ng_live_io *io, const char *why)
 {
     if (io->hold() != 0)
         return 0;
     struct game_now n;
-    const int ok = game_now(g, io, &n) == 0 && reset_allowed(g, &n) &&
+    const int held = fx_holds(io), wait = held && L.fx_waits < FX_WAIT_TICKS;
+    const int ok = !wait && game_now(g, io, &n) == 0 && reset_allowed(g, &n) &&
                    ng_reset_request(io->pid, io->base, &g->live, io->rd, io->wr) == 1;
     io->resume();
+    if (wait) {
+        if (!L.fx_waits++)
+            note(io, "live: the game's reset waits for the game's memory to go back under the L3+R3 effect's image");
+        return 0;
+    }
+    if (held && ok) {
+        L.fx_forced++;
+        note(io, "live: the game's reset asked for with NG's memory still under the L3+R3 effect's image (waited %u ticks)",
+             L.fx_waits);
+    }
+    L.fx_waits = 0;
     if (!ok)
         return 0;
     L.req_open = 1;
@@ -432,6 +496,10 @@ void ng_live_tick(const struct ng_game *g, const struct ng_live_io *io, const st
     struct game_now n;
     if (game_now(g, io, &n) != 0 || read_block(g, io) != 0)
         return;
+    L.fx_core = 1;
+    struct ng_fx_report fx;
+    if (fx_record(io, &fx) == 0)
+        L.fx = fx, L.fx_read = 1;
     haze(g, io, cfg, &n);
     if (!L.ready)
         read_start(g, io, &n);
@@ -492,6 +560,8 @@ void ng_live_tick(const struct ng_game *g, const struct ng_live_io *io, const st
                          "passing %s, until a reset of the game's own takes it", mode_name(L.seen.applied));
             }
         }
+    } else if (L.mode == L.seen.applied) {
+        L.fx_waits = 0; /* no reset of NG's wanted any more: a later one waits for the effect's memory anew */
     }
     /* stuck, and a reset of the game's own took the size it started with after all */
     if (L.stuck && !taa && !L.seen.applied) {
@@ -507,8 +577,40 @@ void ng_live_tick(const struct ng_game *g, const struct ng_live_io *io, const st
     }
 }
 
+void ng_live_leave(const struct ng_live_io *io)
+{
+    /* NG's memory for the effect's colour image, under it (HELD) or taken and not in yet (READY): the core gives it
+     * back before it goes, else it stays taken from the game's direct memory for the game's life */
+    struct ng_fx_report r;
+    const int was = L.usable && fx_record(io, &r) == 0 ? (int)r.mem_state : NG_FX_MEM_NONE;
+    if (was == NG_FX_MEM_HELD || was == NG_FX_MEM_READY) {
+        const uint8_t one = 1;
+        unsigned t = 0;
+        int done = 0;
+        if (wr_at(io, L.fx_at + offsetof(struct ng_fx_block, leave), &one, 1) == 0)
+            for (; t < FX_LEAVE_MS && !done; t += 100) {
+                io->wait_ms(100);
+                done = fx_record(io, &r) == 0 && r.mem_state != NG_FX_MEM_HELD && r.mem_state != NG_FX_MEM_READY;
+            }
+        if (fx_record(io, &r) == 0)
+            L.fx = r;
+        snprintf(L.fx_left, sizeof L.fx_left, "%s",
+                 !done && was == NG_FX_MEM_HELD
+                     ? "NG's memory stays under the effect's colour image for the game's life (not put back in time)"
+                 : !done ? "NG's memory taken for the effect's colour image stays taken for the game's life (not given "
+                           "back in time)"
+                 : r.mem_state == NG_FX_MEM_KEPT ? "NG's memory stays under the effect's colour image for the game's life "
+                                                   "(a reset ran while it was in)"
+                 : was == NG_FX_MEM_HELD ? "the game's memory is back under the effect's colour image"
+                                         : "NG's memory taken for the effect's colour image is given back (it was not in yet)");
+        note(io, "live: NG leaves: %s (%u ms)", L.fx_left, t);
+    }
+    L.fx_core = 0; /* the core goes: its record is not read again */
+}
+
 int ng_live_end(const struct ng_game *g, const struct ng_live_io *io, uint64_t apply_at)
 {
+    L.fx_core = 0;
     const uint8_t off = 0;
     if (L.lod_places && L.lod_sent && wr_at(io, apply_at + offsetof(struct ng_apply, lod_want), &off, 1) == 0)
         L.lod_sent = 0; /* the next call of the game's apply puts its own mode back; the stop does it if none comes */
@@ -598,6 +700,58 @@ static int add(int n, int part, size_t cap)
     return part <= 0 ? n : (size_t)n + (size_t)part < cap ? n + part : (int)cap - 1;
 }
 
+/* the L3+R3 effect's lines (core/fx.c) */
+static int fx_status(char *out, size_t cap)
+{
+    static const char *const gate[] = { "on (a live render below the start's size)",
+                                        "off: no places for it (not this game, or the live render not usable)",
+                                        "off: the system's sceKernelVirtualQuery was not found",
+                                        "waiting: the game's images are at the size it started with",
+                                        "waiting: the game's device reset is asked for or runs" };
+    static const char *const state[] = { "none of NG's", "NG's memory taken, not in yet",
+                                         "NG's memory under the effect's colour image",
+                                         "NG's memory kept there after a reset NG did not see coming" };
+    static const char *const why[] = { "-",
+                                       "not a texture object NG knows",
+                                       "not the layout NG knows",
+                                       "not inside one mapping of the game's direct memory",
+                                       "the game's memory there is of another type",
+                                       "no other mapping shares its memory",
+                                       "the game has too little direct memory free",
+                                       "the system gave no memory",
+                                       "NG's memory could not be mapped over it",
+                                       "the switch fx_memory is 0" };
+    const struct ng_fx_report *r = &L.fx;
+    int n = 0;
+    n = add(n, snprintf(out, cap, "fx_fix=%s; the effect %s (%u starts seen); ",
+                        r->gate < sizeof gate / sizeof gate[0] ? gate[r->gate] : "?",
+                        r->gate != NG_FX_ACTING ? "not read" : r->effect ? "on" : "off", r->starts), cap);
+    for (unsigned k = 0; k < 2; k++)
+        n = add(n, snprintf(out + n, cap - (size_t)n,
+                            "%s: found %u, %u entries re-pointed (last %u), render %ux%u, output %ux%u, %u copies left, "
+                            "%u checks without a copy; ",
+                            k ? "mask" : "colour", r->found[k], r->repointed[k], r->last_n[k], r->size_render[k] & 0xffffu,
+                            r->size_render[k] >> 16, r->size_output[k] & 0xffffu, r->size_output[k] >> 16, r->orphans[k],
+                            r->no_copy[k]), cap);
+    n = add(n, snprintf(out + n, cap - (size_t)n,
+                        "%u of the checks that re-pointed ran on the frames after a reset or a start of the effect; %u checks, "
+                        "the longest %u us\n",
+                        r->on_frame, r->checks, r->check_us_max), cap);
+    n = add(n, snprintf(out + n, cap - (size_t)n,
+                        "fx_memory=%s; image at %#llx (format %u), %#llx bytes, the game's direct memory %#llx, %u other "
+                        "mappings of it (%u walked%s); NG's direct %#llx; put in %u times at a finished frame, %u with the effect off "
+                        "(%llu bytes remapped); put back %u (%u without a finished frame), lost %u, kept after a reset %u; "
+                        "GPU waits %u (%u saw no end); last left alone: %s (rc %#x); resets asked with it in %u%s%s\n",
+                        r->mem_state < sizeof state / sizeof state[0] ? state[r->mem_state] : "?", (unsigned long long)r->mem_base,
+                        r->mem_format, (unsigned long long)r->mem_bytes, (unsigned long long)r->mem_orig, r->mem_others,
+                        r->mem_walked & 0x7fffffffu, (r->mem_walked & 0x80000000u) ? ", the walk's limit" : "",
+                        (unsigned long long)r->mem_phys, r->swaps_frame, r->swaps_off, (unsigned long long)r->bytes_mapped,
+                        r->backs, r->backs_now, r->lost, r->kept, r->waits, r->waits_out,
+                        r->mem_why < sizeof why / sizeof why[0] ? why[r->mem_why] : "?", (unsigned)r->mem_rc, L.fx_forced,
+                        L.fx_left[0] ? "; NG left: " : "", L.fx_left), cap);
+    return n;
+}
+
 int ng_live_status(char *out, size_t cap)
 {
     int n = 0;
@@ -640,6 +794,8 @@ int ng_live_status(char *out, size_t cap)
                                                      : "the game's own",
                                 (double)bias, (unsigned)L.lod.lod_writes), cap);
     }
+    if (L.fx_read)
+        n = add(n, fx_status(out + n, cap - (size_t)n), cap);
     if (L.hz_n) {
         n = add(n, snprintf(out + n, cap - (size_t)n, "heat_haze=%s: %ux%u, %llu bytes, %llu of %llu words were not 0 (%u times)\n",
                             hz_said[L.hz_why < HZ_SAID ? L.hz_why : 0], L.hz_w, L.hz_h, (unsigned long long)L.hz_bytes,

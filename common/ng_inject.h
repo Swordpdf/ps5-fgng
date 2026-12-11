@@ -309,6 +309,10 @@ struct ng_shared {
     volatile uint32_t change_did;
     volatile uint64_t change_bytes;
     volatile uint64_t change_hz_ticks;
+    /* L  sceKernelVirtualQuery, looked up only where the game profile knows the L3+R3 effect (struct ng_game live.fx):
+     *    the effect's fix after a live render-size change reads which memory lies under the game's images with it
+     *    (core/fx.c); 0 = not found, nothing of that fix is read or written */
+    uint64_t fn_virtual_query;
 };
 
 /* The core's answer to a Frame Rates change while the game runs (struct ng_shared change_why) */

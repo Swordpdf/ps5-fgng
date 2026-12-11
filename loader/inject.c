@@ -29,6 +29,7 @@
 
 #include "../common/ng_abi.h"
 #include "../common/ng_debug.h"
+#include "../common/ng_fx.h"
 #include "../common/ng_game.h"
 #include "../common/ng_inject.h"
 #include "gametab.h"
@@ -97,6 +98,7 @@ static void sleep_ms(unsigned ms)
 void (*ng_inject_idle)(unsigned ms);
 struct ng_webqr ng_webqr_block;
 _Static_assert(sizeof(struct ng_shared) <= NG_WEBQR_OFFSET, "struct ng_shared runs into struct ng_webqr (common/ng_webqr.h)");
+_Static_assert(sizeof(struct ng_shared) <= NG_FX_OFFSET, "struct ng_shared runs into struct ng_fx_block (common/ng_fx.h)");
 
 /* a sleep in one of the two long waits (loader/inject.h ng_inject_idle) */
 static void idle_ms(unsigned ms)
@@ -1442,7 +1444,8 @@ static void hooks_in(struct ng_inject_result *r, struct hooks *h)
                 a.fov_object = h->base + game->upscaler[i].object, a.fov_last = game->upscaler[i].fov_last;
         /* the live render's block, and in `a` the LOD bias's places, when the game's code is as NG knows it */
         if (marks == 1 && size_marks == 1)
-            r->live = ng_live_begin(game, h->live, r->upscaler_which, live_at, h->apply_stub_at + size_off, &a);
+            r->live = ng_live_begin(game, h->live, r->upscaler_which, live_at, h->shared_at + NG_FX_OFFSET,
+                                   h->apply_stub_at + size_off, &a);
         ng_bb_nosync("probe: about to hook the upscaler's entry at %#llx (live render %s)", (unsigned long long)h->apply_slot,
                      r->live ? "usable" : "not used");
         if (marks == 1 && size_marks == 1 && rd(pid, h->apply_slot, &now, 8) == 0 && now == h->apply_original &&
@@ -1771,6 +1774,10 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             s.fn_resolution_status = symbol(pid, video_libs, "sceVideoOutGetResolutionStatus", NULL);
         /* Anti-Lag: its sleep, and the controller read the slot must hold */
         s.fn_usleep = symbol(pid, kernel_libs, "sceKernelUsleep", NULL);
+        /* optional: the L3+R3 effect's fix after a live render-size change (core/fx.c), only for a game whose profile
+         * knows the effect (no lookup more in this stop otherwise) */
+        if (game->live.fx.render[0])
+            s.fn_virtual_query = symbol(pid, kernel_libs, "sceKernelVirtualQuery", NULL);
         pad_slot = pad_check(r, pid, pad_slot, pad_original);
     }
     if (gone(pid)) { /* closed during the lookups (a held stop does not block SIGKILL): nothing written */
@@ -2198,6 +2205,9 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         snprintf(r->why, sizeof r->why, "the game ended");
         return NG_INJ_GAME_GONE;
     }
+    /* the L3+R3 effect's own memory (core/fx.c): the game's back under its image while the core still runs */
+    if (r->apply_hooked)
+        ng_live_leave(&live);
     {
         static struct ng_shared end;
         int asked = 0;
@@ -2259,6 +2269,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             wr(pid, pad_at, zero, sizeof(struct ng_pad));
             wr(pid, shared_at + NG_UI_OFFSET, zero, sizeof(struct ng_ui));
             wr(pid, shared_at + NG_HITCH_OFFSET, zero, sizeof(struct ng_hitch));
+            wr(pid, shared_at + NG_FX_OFFSET, zero, sizeof(struct ng_fx_block));
             wr(pid, shared_at, zero, sizeof s);
             wr(pid, shared_at + NG_WEBQR_OFFSET, zero, sizeof(struct ng_webqr)); /* written or not, as the text block */
             ng_text_clear(pid, shared_at, game->shared_bytes, wr); /* whether or not the block went in */

@@ -76,10 +76,23 @@ struct ng_game {
         uint16_t sizes;          /* in the object: render width, height, post-chain width, height (32 bits each) */
         uint16_t lod_mode;       /* in the object: the LOD bias mode (0 none, 1 by the sizes, 2 a value of its own) */
         uint16_t pad;
+        /* the L3+R3 effect at a lower render (core/fx.c, ps5-mvfg's ul_fx_check and the effect's own memory): per image
+         * (colour, mask) the global that holds a view of the render-size image and the one of the output-size image;
+         * the virtual tables of a texture object and of a view; the effect's state byte in the first entry of the
+         * game's table, the two 32-bit indices of the entry the game's threads read, and the bytes from one entry to
+         * the next; in a view its texture object; in a texture object its base address, its width | height << 16 with
+         * its format's bytes above, its descriptor-heap entry; and the memory type of the game's GPU mappings.
+         * render[0] = 0: not known for this game */
+        struct ng_fx_places {
+            uint32_t render[2], output[2];
+            uint32_t vt_texture, vt_view;
+            uint32_t state, state_index[2];
+            uint8_t state_step, view_texture, tex_base, tex_size, tex_entry, mtype;
+        } fx;
         struct ng_proof {
             uint32_t at, bytes;
             uint8_t was[8];
-        } proof[10];             /* bytes = 0 ends the list */
+        } proof[24];             /* bytes = 0 ends the list */
     } live;
 
     /* The game's own frame limit, lifted for the modes above 30 FPS: each place must hold `was`, or none is

@@ -5,6 +5,8 @@
  */
 #include "core.h"
 #include "antilag.h"
+#include "fx.h"
+#include "../common/ng_live.h"
 #include "../common/ng_pad.h"
 
 /* --- M2b and M2c: NG's own frames on screen ---
@@ -854,6 +856,128 @@ void output_look(uint64_t handle, int first)
     g->out_reads++;
 }
 
+/* --- the L3+R3 effect at a lower render (core/fx.c): the system's calls, the clock and the GPU's progress for it, and
+ * what it sees at each flip of the game --- */
+static struct ng_fx fx_state;
+static struct ng_fx_report fx_report;
+static uint32_t fx_flips_seen; /* show_flips at the flip before */
+static uint32_t fx_marked;     /* 1 = the game's frame before this flip carries NG's end marker (the stage put work in it) */
+
+typedef int32_t (*vq_fn)(const void *, int32_t, void *, uint64_t);
+typedef int32_t (*unmap_fn)(void *, uint64_t);
+
+static int fx_query(void *ctx, uint64_t at, int next, struct ng_fx_vq *q)
+{
+    (void)ctx;
+    return ((vq_fn)g->fn_virtual_query)((const void *)(uintptr_t)at, next, q, sizeof *q) == 0 ? 0 : -1;
+}
+
+/* from the game's free direct memory, never its last MOTION_RESERVE (as MOTION takes its work memory) */
+static int32_t fx_alloc(void *ctx, uint64_t bytes, int32_t type, int64_t *phys)
+{
+    (void)ctx;
+    int64_t free_at = 0;
+    uint64_t free_bytes = 0;
+    if (g->fn_avail_direct &&
+        ((avail_fn)g->fn_avail_direct)(0, (int64_t)g->direct_end, NG_FX_PAGE, &free_at, &free_bytes) == 0 &&
+        free_bytes < bytes + MOTION_RESERVE)
+        return NG_FX_NO_ROOM;
+    return ((alloc_fn)g->fn_alloc_direct)(0, (int64_t)g->direct_end, bytes, NG_FX_PAGE, type, phys);
+}
+
+static int32_t fx_map(void *ctx, uint64_t *at, uint64_t bytes, int32_t prot, int fixed, int64_t phys)
+{
+    (void)ctx;
+    void *va = (void *)(uintptr_t)*at;
+    const int32_t rc = ((map_fn)g->fn_map_direct)(&va, bytes, prot, fixed ? NG_FX_FIXED : 0, phys, NG_FX_PAGE);
+    *at = (uint64_t)(uintptr_t)va;
+    return rc;
+}
+
+static int32_t fx_unmap(void *ctx, uint64_t at, uint64_t bytes)
+{
+    (void)ctx;
+    return g->fn_munmap ? ((unmap_fn)g->fn_munmap)((void *)(uintptr_t)at, bytes) : -1;
+}
+
+static int32_t fx_release(void *ctx, int64_t phys, uint64_t bytes)
+{
+    (void)ctx;
+    return g->fn_release_direct ? ((release_fn)g->fn_release_direct)(phys, bytes) : -1;
+}
+
+static void fx_zero(void *ctx, uint64_t at, uint64_t bytes)
+{
+    (void)ctx;
+    volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)at;
+    for (uint64_t i = 0; i < bytes / 8; i++)
+        p[i] = 0;
+    flush((const void *)(uintptr_t)at, bytes);
+}
+
+static void fx_flush(void *ctx, uint64_t at, uint64_t bytes)
+{
+    (void)ctx;
+    flush((const void *)(uintptr_t)at, bytes);
+}
+
+static uint64_t fx_now(void *ctx)
+{
+    (void)ctx;
+    return ticks();
+}
+
+/* Has the GPU run every frame of the game up to this flip? Only while the stage shows and put its work into the frame
+ * before: then that frame's end marker says so (NG's work goes at the end of the game's command buffer). Waits for it
+ * up to 50 ms, the game's thread held meanwhile; core/fx.c asks at most every quarter of a second */
+static int fx_caught_up(void *ctx)
+{
+    (void)ctx;
+    if (g->copy != NG_COPY_SHOWING || !fx_marked || !g->tsc_hz)
+        return -1;
+    const uint64_t t0 = ticks(), limit = g->tsc_hz / 20;
+    for (;;) {
+        flush(gpu + OFF_DONE2, 4);
+        if (*(volatile uint32_t *)(gpu + OFF_DONE2) - mix_base == g->show_flips)
+            return 1;
+        if (ticks() - t0 >= limit)
+            return 0;
+        __asm__ volatile("pause");
+    }
+}
+
+/* at every flip of the game, first thing: struct ng_fx_block names the effect's places once the live render's size
+ * entry is in (loader/live.c) */
+static void fx_flip(void)
+{
+    static uint32_t ready;
+    fx_marked = g->show_flips != fx_flips_seen;
+    fx_flips_seen = g->show_flips;
+    if (!ready) {
+        ng_fx_init(&fx_state, &fx_report);
+        ready = 1;
+    }
+    const struct ng_live *const v = (const struct ng_live *)(const void *)((const uint8_t *)g + NG_LIVE_OFFSET);
+    struct ng_fx_block *const x = (struct ng_fx_block *)(void *)((uint8_t *)g + NG_FX_OFFSET);
+    if (v->magic != NG_LIVE_MAGIC || !x->base)
+        return;
+    if (x->report != (uint64_t)(uintptr_t)&fx_report)
+        x->report = (uint64_t)(uintptr_t)&fx_report; /* the loader reads what was done there */
+    static const struct ng_fx_env env_vq = { 0, 0, fx_query, fx_alloc, fx_map, fx_unmap, fx_release, fx_zero, fx_flush,
+                                             fx_now, fx_caught_up };
+    struct ng_fx_env env = env_vq;
+    env.hz = g->tsc_hz;
+    if (!g->fn_virtual_query)
+        env.query = 0;
+    struct ng_fx_in in = { x, v->applied, v->want, v->reset_calls, 0, 0, (uint8_t)(NG_SW(&cfg, fx_memory) == 1), x->leave };
+    if (env.query && in.applied) { /* the game's two bytes, in its data (the loader checked the profile's places against
+                                    * its code); with the images at the start's size nothing of the game's is read */
+        in.pending = *(const volatile uint8_t *)(uintptr_t)(x->base + x->reset_pending);
+        in.in_reset = *(const volatile uint8_t *)(uintptr_t)v->in_reset;
+    }
+    ng_fx_flip(&fx_state, &env, &in, &fx_report);
+}
+
 void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, uint64_t f, uint32_t now)
 {
     struct cb_head *const cb = (struct cb_head *)(uintptr_t)a;
@@ -864,6 +988,7 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     if (g->cfg_set)
         copy(&cfg, (const void *)&g->cfg, sizeof cfg); /* the loader may have written new settings */
     antilag_status();
+    fx_flip(); /* the L3+R3 effect at a lower render (core/fx.c): at every flip, whatever the stage does */
     /* the game's upscaler calls of this frame, the cut byte, the field of view: counted at every flip while the stage
      * shows, before anything below can leave the flip out, whatever the generator (core/scene.c) */
     scene_flip(g->copy == NG_COPY_SHOWING && !unlocked);

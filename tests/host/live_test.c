@@ -16,6 +16,7 @@
 #include <string.h>
 #include <sys/mman.h>
 
+#include "../../common/ng_fx.h"
 #include "../../common/ng_game.h"
 #include "../../common/ng_live.h"
 #include "../../common/ng_patch.h"
@@ -125,6 +126,7 @@ static const struct ng_live_io *io(void)
 #define OBJ FALLBACK.object
 #define SLOT10 (FALLBACK.table + 8u * g->live.size_slot)
 #define BLOCK (g->shared_at + NG_LIVE_OFFSET)
+#define FXBLOCK (g->shared_at + NG_FX_OFFSET)
 #define APPLY (g->shared_at + NG_APPLY_OFFSET)
 #define HAZE_OBJ 0x0d000000u /* the stand-in heat haze image object and its chain, and its memory */
 #define HAZE_MEM 0x0d100000u
@@ -181,11 +183,18 @@ static void haze_image(uint32_t w, uint32_t h, uint32_t fmt, uint32_t sw, int co
     memset(mem + rva, fill, 1u << 20);
 }
 
+#define FX_RECORD 0x0d400000u /* the stand-in core's record of the L3+R3 effect (core/fx.c) */
+static int fx_core_answers;   /* the stand-in core puts the game's memory back, and gives its own back, when NG leaves */
+
 /* one frame of the stand-in game: its reset when one is asked for (the listeners call the size entry, re-make the
  * images and free and make the haze's targets anew), then a few size queries */
 static void game_frame(void)
 {
     frames++;
+    struct ng_fx_report *const fx = (struct ng_fx_report *)(void *)(mem + FX_RECORD);
+    if (fx_core_answers && ((struct ng_fx_block *)(void *)(mem + FXBLOCK))->leave &&
+        (fx->mem_state == NG_FX_MEM_HELD || fx->mem_state == NG_FX_MEM_READY))
+        fx->backs += fx->mem_state == NG_FX_MEM_HELD, fx->mem_state = NG_FX_MEM_NONE;
     if (U8(g->live.reset_pending) == 1 && U8(g->live.renderer_up) == 1) {
         U8(g->live.in_reset) = 1;
         if (!reset_skips_entry)
@@ -225,7 +234,7 @@ static void fresh_game(uint32_t scale)
 {
     memset(mem + 0x0b3d0000, 0, 0x4000);
     memset(mem + g->shared_at, 0, g->shared_bytes);
-    for (unsigned i = 0; i < 10 && g->live.proof[i].bytes; i++)
+    for (unsigned i = 0; i < sizeof g->live.proof / sizeof g->live.proof[0] && g->live.proof[i].bytes; i++)
         memcpy(mem + g->live.proof[i].at, g->live.proof[i].was, g->live.proof[i].bytes);
     U64(g->upscaler_active) = A(OBJ);
     U32(g->live.kind) = g->live.kind_this;
@@ -246,7 +255,7 @@ static int begin(int which, struct ng_apply *a)
     memset(a, 0, sizeof *a);
     a->magic = NG_APPLY_MAGIC;
     a->fov_object = A(OBJ);
-    const int r = ng_live_begin(g, io(), which, A(BLOCK), (uint64_t)(uintptr_t)blob, a);
+    const int r = ng_live_begin(g, io(), which, A(BLOCK), A(FXBLOCK), (uint64_t)(uintptr_t)blob, a);
     memcpy(mem + APPLY, a, sizeof *a);
     return r;
 }
@@ -275,7 +284,7 @@ static void test_begin(void)
     /* the apply block's field of view object is not the TAA upscaler's: the LOD bias's places are not given */
     memset(&a, 0, sizeof a);
     a.fov_object = A(g->upscaler[0].object);
-    EXPECT(ng_live_begin(g, io(), 1, A(BLOCK), (uint64_t)(uintptr_t)blob, &a) == 1 && a.lod_mode == 0 &&
+    EXPECT(ng_live_begin(g, io(), 1, A(BLOCK), A(FXBLOCK), (uint64_t)(uintptr_t)blob, &a) == 1 && a.lod_mode == 0 &&
            noted("lod_bias is not used"));
     EXPECT(begin(1, &a) == 1 && a.lod_mode == 0xa8 && a.lod_sizes == 0x44);
     const struct ng_live *b = block();
@@ -424,6 +433,120 @@ static void test_live(void)
     /* NG leaves: back to the start's size through the reset, then the entry out in the stop; the piece may go */
     EXPECT(ng_live_end(g, io(), A(APPLY)) == 1 && b->applied == 0 && b->want == 0);
     EXPECT(ng_live_unhook(g, io(), A(APPLY)) == (NG_LIVE_FREE_PIECE | NG_LIVE_FREE_BLOCK) && U64(SLOT10) == A(g->live.size_fn));
+}
+
+/* the L3+R3 effect's fix is the core's (core/fx.c): the loader gives it the places, holds a reset of NG's while NG's
+ * memory is under the effect's image (at most 6 ticks), says what the core did, and asks it back when NG leaves */
+static void test_fx(void)
+{
+    struct ng_apply a;
+    struct ng_cfg cfg;
+    ng_cfg_defaults(&cfg);
+    fresh_game(NG_LIVE_TWO_THIRDS);
+    memset(mem + FX_RECORD, 0, sizeof(struct ng_fx_report));
+    fx_core_answers = 0;
+    EXPECT(begin(1, &a) == 1);
+    struct ng_live *b = block();
+    struct ng_fx_block *const fb = (struct ng_fx_block *)(void *)(mem + FXBLOCK);
+    const struct ng_fx_places *x = &g->live.fx;
+    EXPECT(x->render[0] && fb->base == (uint64_t)(uintptr_t)mem && fb->render[0] == x->render[0] &&
+           fb->render[1] == x->render[1] && fb->output[0] == x->output[0] && fb->output[1] == x->output[1] &&
+           fb->vt_texture == x->vt_texture && fb->vt_view == x->vt_view && fb->reset_pending == g->live.reset_pending &&
+           fb->state == x->state && fb->state_index[0] == x->state_index[0] && fb->state_index[1] == x->state_index[1] &&
+           fb->state_step == x->state_step && fb->view_texture == x->view_texture && fb->tex_base == x->tex_base &&
+           fb->tex_size == x->tex_size && fb->tex_entry == x->tex_entry && fb->mtype == x->mtype &&
+           fb->report == 0 && fb->leave == 0);
+    ticks(&cfg, 2);
+    cfg_live(&cfg, 1, 2, 0);
+    ticks(&cfg, 3);
+    EXPECT(b->applied == NG_LIVE_THIRD);
+    char st[8192];
+    ng_live_status(st, sizeof st);
+    EXPECT(strstr(st, "fx_fix=") == NULL); /* no record of the core's yet */
+    /* the core's record: NG's memory under the image */
+    struct ng_fx_report *const r = (struct ng_fx_report *)(void *)(mem + FX_RECORD);
+    r->magic = NG_FX_MAGIC;
+    r->mem_state = NG_FX_MEM_HELD;
+    r->repointed[0] = 6;
+    r->mem_bytes = 0x3d0000;
+    r->mem_format = 56;
+    fb->report = A(FX_RECORD);
+    cfg_live(&cfg, 1, 1, 0);
+    note_n = 0;
+    ticks(&cfg, 3);
+    EXPECT(b->applied == NG_LIVE_THIRD && b->want == NG_LIVE_HALF && U8(g->live.reset_pending) == 0 &&
+           noted("waits for the game's memory to go back under the L3+R3 effect's image"));
+    r->mem_state = NG_FX_MEM_NONE; /* the core put it back */
+    ticks(&cfg, 2);
+    EXPECT(b->applied == NG_LIVE_HALF);
+    ng_live_status(st, sizeof st);
+    EXPECT(strstr(st, "fx_fix=on") != NULL && strstr(st, "6 entries re-pointed") != NULL &&
+           strstr(st, "fx_memory=none of NG's") != NULL &&
+           strstr(st, "(format 56), 0x3d0000 bytes") != NULL && strstr(st, "resets asked with it in 0") != NULL);
+    /* the core never puts it back: the reset is asked for after 6 ticks all the same, and said */
+    r->mem_state = NG_FX_MEM_HELD;
+    cfg_live(&cfg, 1, 2, 0);
+    ticks(&cfg, 5);
+    EXPECT(b->applied == NG_LIVE_HALF);
+    ticks(&cfg, 4);
+    EXPECT(b->applied == NG_LIVE_THIRD && noted("with NG's memory still under the L3+R3 effect's image"));
+    ng_live_status(st, sizeof st);
+    EXPECT(strstr(st, "resets asked with it in 1") != NULL);
+    /* kept after a reset the core did not see coming: never put back, so a reset of NG's does not wait for it */
+    r->mem_state = NG_FX_MEM_KEPT;
+    cfg_live(&cfg, 1, 1, 0);
+    note_n = 0;
+    ticks(&cfg, 2);
+    EXPECT(b->applied == NG_LIVE_HALF && !noted("waits for the game's memory") && !noted("still under"));
+    ng_live_status(st, sizeof st);
+    EXPECT(strstr(st, "fx_memory=NG's memory kept there after a reset") != NULL);
+    /* a wait dropped (the mode the images have picked again) is not counted into the next one */
+    r->mem_state = NG_FX_MEM_HELD;
+    cfg_live(&cfg, 1, 2, 0);
+    note_n = 0;
+    ticks(&cfg, 2);
+    EXPECT(b->applied == NG_LIVE_HALF && noted("waits for the game's memory"));
+    cfg_live(&cfg, 1, 1, 0);
+    ticks(&cfg, 1);
+    cfg_live(&cfg, 1, 2, 0);
+    note_n = 0;
+    ticks(&cfg, 1);
+    EXPECT(b->applied == NG_LIVE_HALF && noted("waits for the game's memory"));
+    r->mem_state = NG_FX_MEM_NONE;
+    ticks(&cfg, 2);
+    EXPECT(b->applied == NG_LIVE_THIRD);
+    /* NG leaves: the core asked to put the game's memory back first, and waited for */
+    r->mem_state = NG_FX_MEM_HELD;
+    fx_core_answers = 1;
+    ng_live_leave(io());
+    EXPECT(fb->leave == 1 && r->mem_state == NG_FX_MEM_NONE && noted("live: NG leaves: the game's memory is back"));
+    /* ... NG's memory taken and not in yet: given back all the same (else the game's direct memory stays short of it) */
+    fb->leave = 0;
+    r->mem_state = NG_FX_MEM_READY;
+    ticks(&cfg, 1);
+    note_n = 0;
+    ng_live_leave(io());
+    EXPECT(fb->leave == 1 && r->mem_state == NG_FX_MEM_NONE && noted("live: NG leaves: NG's memory taken for the effect's "
+                                                                     "colour image is given back"));
+    /* ... nothing of NG's there: not asked */
+    fb->leave = 0;
+    ticks(&cfg, 1);
+    note_n = 0;
+    ng_live_leave(io());
+    EXPECT(fb->leave == 0 && !noted("NG leaves"));
+    /* ... and when it does not answer: said, not waited for longer than 1.5 s */
+    fb->leave = 0;
+    r->mem_state = NG_FX_MEM_HELD;
+    fx_core_answers = 0;
+    ticks(&cfg, 1);
+    const uint64_t f0 = frames;
+    ng_live_leave(io());
+    EXPECT(frames - f0 == 15 && noted("stays under the effect's colour image for the game's life"));
+    ng_live_status(st, sizeof st);
+    EXPECT(strstr(st, "NG left: NG's memory stays") != NULL);
+    /* the core gone: its record is not read again, a reset is not held for it */
+    EXPECT(ng_live_end(g, io(), A(APPLY)) == 1 && b->applied == 0);
+    memset(r, 0, sizeof *r);
 }
 
 static void test_leave_stuck(void)
@@ -749,6 +872,7 @@ int main(int argc, char **argv)
     test_begin();
     test_blob();
     test_live();
+    test_fx();
     test_leave_stuck();
     test_other_starts();
     test_haze();

@@ -100,13 +100,13 @@ int main(void)
     EXPECT(cfg.intro == 1 && cfg.pause_image == 2 && cfg.pause_image_style == 0 && cfg.pad_hook == 1);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 86); /* with counter_box, hdr_rehold, hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
+    EXPECT(ng_switch_count == 87); /* with counter_box, hdr_rehold, hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
                                     * pause_image_step, pause_image_scale, pad_hook,
                                     * pan_fix, same_place, hold_fix, hud_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
                                     * debugger_wait, menu_graphics, menu_graphics_all, limit_back, force_120hz, flip_wide, output_read, closefix_left, pace_grid,
                                     * rate_again, scope_cut, snap_once, mode_now, graphics_keep,
                                     * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep,
-                                    * haze_fix, web, web_port, web_qr and the 14 vi_* of VI-Patch's patches */
+                                    * haze_fix, fx_memory, web, web_port, web_qr and the 14 vi_* of VI-Patch's patches */
     /* the debug build sets them for tests: intro 0 (no logo, no banners), pause_image 0 to 2, pause_image_style 0 or 1,
      * pad_hook 0 (the slot left alone) */
     EXPECT(ng_cfg_set(&cfg, "intro", 5, "0", 1) == 0 && NG_SW(&cfg, intro) == 0 && ng_cfg_set(&cfg, "intro", 5, "2", 1) == -3);

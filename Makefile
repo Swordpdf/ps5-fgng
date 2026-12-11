@@ -70,7 +70,7 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
       $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(BUILD)/host/hud_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
       $(BUILD)/host/qr_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/web_test.ok) \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok \
-      $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok
+      $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok
 
 # the pause image's texels (tools/gen_pause_image.py checks its own output), as C arrays for the loader
 $(PAUSE_BINS) &: tools/gen_pause_image.py tools/gen_sunset.py tools/gen_font.py
@@ -186,6 +186,13 @@ $(BUILD)/host/text_test.ok: tests/host/text_test.c core/textgrid.c core/textinfo
 $(BUILD)/host/antilag_test.ok: tests/host/antilag_test.c core/antilag.c core/antilag.h
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/antilag_test.c core/antilag.c
+	$(@:.ok=)
+	@touch $@
+
+# the L3+R3 effect's fix (core/fx.c) against a stand-in game: its objects, descriptor heap and mappings
+$(BUILD)/host/fx_test.ok: tests/host/fx_test.c core/fx.c core/fx.h common/ng_fx.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/fx_test.c core/fx.c
 	$(@:.ok=)
 	@touch $@
 
@@ -350,7 +357,7 @@ SIZESTUB_MAX := 0x100
 PADSTUB_MAX := 0x80
 CORE_C     := core/entry.c core/util.c core/probe.c core/show.c core/tests.c core/counter.c core/capture.c \
               core/motion.c core/post.c core/ui.c gpu/ng_gpu_words.c common/ng_switch.c core/scene.c core/hdr.c core/fsr3.c \
-              core/text.c core/textgrid.c core/textinfo.c core/hitch.c core/antilag.c
+              core/text.c core/textgrid.c core/textinfo.c core/hitch.c core/antilag.c core/fx.c
 # FSR3's shaders in the core (core/blobs_fsr3.S): -DNG_FSR3_<NAME>=<its .ngs> for one flavour
 FSR3_BLOBS := luma down search scale of_clear of_scatter of_resolve prep skeys swrite down4 resolve clear up
 fsr3_blob_defs = $(foreach p,$(FSR3_BLOBS),-DNG_FSR3_$(shell echo $(p) | tr a-z A-Z)='"$(BUILD)/$(1)/shaders/fsr3/$(p).ngs"')

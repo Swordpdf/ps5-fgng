@@ -207,7 +207,8 @@ GPU:
 
 | Offset | Block | Writers |
 |---|---|---|
-| 0x000 .. 0x740 | `struct ng_shared` (`common/ng_inject.h`): settings, state, counters, sensors | loader and core |
+| 0x000 .. 0x700 | `struct ng_shared` (`common/ng_inject.h`): settings, state, counters, sensors | loader and core |
+| 0x700 .. 0x740 | `struct ng_fx_block` (`common/ng_fx.h`): the L3+R3 effect's places in the game, the core's record's address, NG's leave | loader; the core writes the record's address |
 | 0x740 .. 0x800 | `struct ng_webqr` (`common/ng_webqr.h`): the settings page's address, its key, its QR code's modules and whether the game's Settings menu is open, for the screen | loader; the core counts its frames |
 | 0x800 .. 0x9a8 | `struct ng_launch` (`common/ng_launch.h`): memory and display buffers from the launch, NG's menu block | launch blob, read by the core and the loader |
 | 0x9c0 .. 0x9e8 | `struct ng_pad` (`common/ng_pad.h`): the controller read's blob, for Anti-Lag | loader, blob, core |
@@ -286,8 +287,65 @@ Patch System's entries are not kept clear, and that tool may write after NG's la
 without the core clears the held places again, and the next try takes the planned places while they are held or zero.
 The largest-first order is NG's own: ps5-mvfg places its pieces one at a time.
 
-Not ported: ps5-mvfg's L3+R3 effect fixes (its descriptor and memory re-point), so that effect may show tiles at a
-lower render.
+#### The L3+R3 effect at a lower render (ps5-mvfg's ul_fx_check and the effect's own memory)
+
+The focus effect the game shows while L3 and R3 are held keeps two image pairs: one at the render size and one at the
+output size (the size the game started with). After a live size change two things go wrong on the console (P4 of the
+release tests, green and yellow blocks at TAA Render 1080p and 720p): the effect's tonemap descriptors still name the
+output-size images, and at 720p the effect's colour image lies in game memory that the game's colour tables map too, so
+each writes over the other. NG ports both of ps5-mvfg's fixes, in `core/fx.c`, and runs them in the core at every flip
+of the game, not in the loader's tick: the descriptor heap must be written through the game's own mapping (the loader's
+writes go through the system and stay in the CPU's cache, as the pause image found), new memory can be mapped only in
+the game's process, and the core can pick the moment in the frame with no hold of the game.
+
+Nothing is done unless the live render's block says a mode below the start's size is in (`applied`, taken by a reset
+that went through NG's size blob) and the live render is usable (the loader names the places only then), so default
+settings never read a byte of the effect. The places are the profile's `live.fx` (games/gta6/game.c, each proved
+against the game's code by the live render's proofs); `loader/live.c` copies them into `struct ng_fx_block` when the
+size entry goes in, and the system's `sceKernelVirtualQuery` is looked up only for a profile that names them.
+
+The game keeps the effect's four images in four globals: per image (colour, mask) one names a view of the render-size
+image and one a view of the output-size image. A view's texture object is 8 bytes on; the texture object holds the
+image's base, its size and format, and its descriptor-heap entry. The globals are set from the game's start, with the
+effect on or off, and the objects keep their addresses over a reset (their bases, sizes and entries change). Each
+pointer is checked before it is followed: mapped, the view's and the texture object's virtual tables, and the entry's
+word 0 against the object's base. ps5-mvfg read the images from eboot + 0xe7c5590, a copy of the upscaler call's inputs
+his own code kept; in NG that address is NG's data, so the first port of this fix never engaged on the console.
+
+The descriptors (as his ul_fx_check): where the two images of a pair differ in size and match in format, each copy of
+the output-size image's descriptor in the heap around its own entry (2 MiB either way, inside the heap's one mapping)
+that has the render-size entry within 256 entries before or after is overwritten with that entry, word 0 last, and the
+lines are flushed for the GPU. Copies without such a near entry are left alone and counted. The output-size image's
+own entry is one of the copies, so once it holds the render-size image's words a check ends without a look at the heap.
+The checks run on the 16 flips after each reset that went through NG's size blob (until both images are settled,
+whether the effect is on or not), on the 16 flips after the effect starts (the game's state byte for it from 0 to 1),
+and twice a second while it is on. A pair for which no copy was found is not searched again until a reset. With the
+effect off and nothing new, nothing of the game's is read.
+
+The memory (his fx own memory): where the colour image's game memory is also mapped elsewhere (a walk of the game's
+mappings by `sceKernelVirtualQuery`), NG takes direct memory of the same type and size (never the last 64 MiB the
+game has free, as MOTION), zeroes it, and maps it over the image's addresses (`MAP_FIXED`). That happens only where
+the GPU cannot be using the old memory: at a flip where the stage's end marker of the game's previous frame is back
+(up to 50 ms of wait, at most every quarter of a second, 8 tries per image), or after the effect has been off one
+second. The game's memory goes back the same way before a reset of NG's (the loader holds its reset request until the
+core says so, at most 3 s), at once when the game's own reset is asked for or the images are back at the start's size,
+and when NG leaves (the loader asks it and waits up to 1.5 s before the core's stop; NG's memory taken and not in yet
+is given back then as well). When the game maps those
+addresses again itself, NG's memory is released. A reset NG did not see coming leaves NG's memory in place (putting the
+old memory back could hit a new image there): it stays for the game's life, `status.txt` says it is kept, and NG's
+later resets do not wait for it. The DEBUG switch `fx_memory=0` keeps the game's memory under the image (ps5-mvfg's
+nofxown), only to compare.
+
+`status.txt` `fx_fix=` gives the gate, the effect's state and its starts seen, and per image how many checks searched
+the heap, how many entries were re-pointed, the sizes last read and the copies left; `fx_memory=` whether NG's memory is
+in (or kept), the image's address, format and bytes, the other mappings found, the swaps at a finished frame and with
+the effect off, the bytes remapped, the puts back, and why it was last left alone. Read on the console: the four
+globals, the views and texture objects, their offsets and virtual tables, the sizes at 720p, the entries' word 0 and
+the effect's state byte. To be confirmed on the console: that the fix engages and the picture is right at 720p and
+1080p with the effect on, the memory type 12, the colour image's format (only formats 20 to 61, 4 bytes a texel, are
+taken; any other is left alone as "not the layout NG knows", with its number in `fx_memory=`), whether the game queues
+work of its next frame before its flip, and the time of the heap scan on the game's thread (`fx_fix=` gives the
+longest).
 
 ### Settings
 

@@ -55,6 +55,24 @@ const struct ng_game ng_game_gta6 = {
         .reset_pending = 0x0e3bdd40, .in_reset = 0x0e3bdd41, .renderer_up = 0x0e38418c,
         .lod_now = 0x0e392a48, .haze = 0x0bf0dc80,
         .scales = 0x90, .sizes = 0x44, .lod_mode = 0xa8,
+        /* The L3+R3 effect's images. The game's maker of them 0x386a0e0 stores a view of each in a global of its
+         * own (proofs below): the render-size colour 0xd6ff320 (0x386a1ae) and mask 0xbf6dd28 (0x386a20f), the
+         * output-size colour 0xbf6df20 (0x386a468) and mask 0xbf6df30 (0x386a4f2); its reset listener 0x645c840 makes
+         * them again, at the same object addresses as the console showed. A view's maker stores its table 0xa398cf8
+         * at +0 (0x851709b) and the texture object at +8 (0x85170bb). A texture object's maker stores its table
+         * 0xa398c50 at +0 (0x1bc7fb8) and sets +0x28 to its part at +0x60, whose +0x18 (+0x78) is the descriptor
+         * pointer (the heat haze's chain, +0x28 then +0x18); its setup 0x1bcc370 stores the 8 bytes of the image's
+         * description at +0x38 (width, height, depth, flags, format). The game's frame passes the render-size pair to
+         * the upscaler only while the byte at 0xbed1f90 + 0x10 + 0x38 * i is not 0, i the 32-bit index at 0xe6b6f90 +
+         * 0x58 or + 0x5c by the thread (0x383c494 .. 0x383c4bd): the effect's state (on the console, 1 while the
+         * effect is on and 0 while it is off, both indices 0 or 1).
+         * Not in the dump, read on the console: the base at +0x18 (the core checks it against the descriptor's word 0
+         * each time) and the memory type 12 (every GPU mapping ps5-mvfg saw). ps5-mvfg's eboot + 0xe7c5590 was his
+         * own copy of the upscaler call's inputs, not a place of the game's */
+        .fx = { .render = { 0x0d6ff320, 0x0bf6dd28 }, .output = { 0x0bf6df20, 0x0bf6df30 },
+                .vt_texture = 0x0a398c50, .vt_view = 0x0a398cf8,
+                .state = 0x0bed1fa0, .state_index = { 0x0e6b6fe8, 0x0e6b6fec }, .state_step = 0x38,
+                .view_texture = 0x08, .tex_base = 0x18, .tex_size = 0x38, .tex_entry = 0x78, .mtype = 12 },
         .proof = {
             { 0x0852f9a0, 8, { 0xc6, 0x05, 0x99, 0xe3, 0xe8, 0x05, 0x01, 0xc3 } }, /* movb [0xe3bdd40], 1; ret */
             { 0x0852faad, 7, { 0xc6, 0x05, 0x8d, 0xe2, 0xe8, 0x05, 0x01 } },       /* movb [0xe3bdd41], 1 */
@@ -65,6 +83,18 @@ const struct ng_game ng_game_gta6 = {
             { 0x062ecda5, 8, { 0xc4, 0xc1, 0x7a, 0x2a, 0x46, 0x44, 0xc4, 0xc1 } }, /* vcvtsi2ss [r14 + 0x44]; [r14 + 0x4c] */
             { 0x062ecde5, 8, { 0xc5, 0xfa, 0x11, 0x05, 0x5b, 0x5c, 0x0a, 0x08 } }, /* vmovss [0xe392a48], xmm0 */
             { 0x03865234, 7, { 0x48, 0x8b, 0x3d, 0x45, 0x8a, 0x6a, 0x08 } },       /* mov rdi, [0xbf0dc80] */
+            { 0x01bc7fb8, 7, { 0x48, 0x8d, 0x05, 0x91, 0x0c, 0x7d, 0x08 } },       /* lea rax, [0xa398c50] */
+            { 0x0851709b, 7, { 0x48, 0x8d, 0x0d, 0x56, 0x1c, 0xe8, 0x01 } },       /* lea rcx, [0xa398cf8] */
+            { 0x085170bb, 4, { 0x49, 0x89, 0x7f, 0x08 } },                         /* mov [r15 + 8], rdi */
+            { 0x0386a1ae, 7, { 0x48, 0x89, 0x05, 0x6b, 0x51, 0xe9, 0x09 } },       /* mov [0xd6ff320], rax */
+            { 0x0386a20f, 7, { 0x48, 0x89, 0x05, 0x12, 0x3b, 0x70, 0x08 } },       /* mov [0xbf6dd28], rax */
+            { 0x0386a468, 7, { 0x48, 0x89, 0x05, 0xb1, 0x3a, 0x70, 0x08 } },       /* mov [0xbf6df20], rax */
+            { 0x0386a4f2, 7, { 0x48, 0x89, 0x05, 0x37, 0x3a, 0x70, 0x08 } },       /* mov [0xbf6df30], rax */
+            { 0x0383c494, 5, { 0xb8, 0x58, 0x00, 0x00, 0x00 } },                   /* mov eax, 0x58 */
+            { 0x0383c4a2, 5, { 0xb8, 0x5c, 0x00, 0x00, 0x00 } },                   /* mov eax, 0x5c */
+            { 0x0383c4a7, 7, { 0x48, 0x8d, 0x0d, 0xe2, 0xaa, 0xe7, 0x0a } },       /* lea rcx, [0xe6b6f90] */
+            { 0x0383c4b2, 7, { 0x48, 0x8d, 0x0d, 0xd7, 0x5a, 0x69, 0x08 } },       /* lea rcx, [0xbed1f90] */
+            { 0x0383c4b9, 8, { 0x48, 0x6b, 0xc0, 0x38, 0x80, 0x7c, 0x08, 0x10 } }, /* imul rax, 0x38; cmpb [rax + rcx + 0x10], 0 */
         },
     },
 

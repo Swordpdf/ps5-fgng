@@ -27,16 +27,23 @@ struct ng_live_io {
 };
 
 /* The probe's stop, the game held, before the upscaler's blob and its block go in. which: the upscaler in use (the
- * profile's index, -1 = none it knows). block_at: struct ng_live in the spare data; stub_at: where the size blob goes.
- * Checks the profile's proofs and the size entry; writes struct ng_live (the entry is not changed here) and, in `a`,
- * the texture LOD bias's places. Returns 1 = the live render can be used in this run */
-int ng_live_begin(const struct ng_game *g, const struct ng_live_io *io, int which, uint64_t block_at, uint64_t stub_at,
-                  struct ng_apply *a);
+ * profile's index, -1 = none it knows). block_at: struct ng_live in the spare data; fx_at: struct ng_fx_block there;
+ * stub_at: where the size blob goes. Checks the profile's proofs and the size entry; writes struct ng_live (the entry
+ * is not changed here), struct ng_fx_block (the L3+R3 effect's places, or none) and, in `a`, the texture LOD bias's
+ * places. Returns 1 = the live render can be used in this run */
+int ng_live_begin(const struct ng_game *g, const struct ng_live_io *io, int which, uint64_t block_at, uint64_t fx_at,
+                  uint64_t stub_at, struct ng_apply *a);
 
 /* Twice a second while the core stays: the settings live_taa, live_render, live_output and lod_bias; the heat haze's
- * input after a reset that went through NG's blob (haze_fix). apply_at: struct ng_apply in the game; a: its last copy */
+ * input after a reset that went through NG's blob (haze_fix); the core's record of the L3+R3 effect's fix. apply_at:
+ * struct ng_apply in the game; a: its last copy */
 void ng_live_tick(const struct ng_game *g, const struct ng_live_io *io, const struct ng_cfg *cfg, uint64_t apply_at,
                   const struct ng_apply *a);
+
+/* NG's core is about to be asked to stop: where the core's L3+R3 effect fix has its own memory under the effect's
+ * colour image, or taken for it and not in yet (core/fx.c), it is asked to put the game's back and give its own back
+ * first (struct ng_fx_block leave), up to 1.5 s */
+void ng_live_leave(const struct ng_live_io *io);
 
 /* NG leaves, the game still running: back to the size the game started with, through its reset (a few seconds at
  * most). Returns 1 = nothing of the live render is left that needs the size entry */
