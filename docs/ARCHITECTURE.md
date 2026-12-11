@@ -341,8 +341,8 @@ the heap, how many entries were re-pointed, the sizes last read and the copies l
 in (or kept), the image's address, format and bytes, the other mappings found, the swaps at a finished frame and with
 the effect off, the bytes remapped, the puts back, and why it was last left alone. Read on the console: the four
 globals, the views and texture objects, their offsets and virtual tables, the sizes at 720p, the entries' word 0 and
-the effect's state byte. To be confirmed on the console: that the fix engages and the picture is right at 720p and
-1080p with the effect on, the memory type 12, the colour image's format (only formats 20 to 61, 4 bytes a texel, are
+the effect's state byte; that the fix engages and the picture is right at 720p and 1080p with the effect on (a PS5
+Pro, firmware 11.60). To be confirmed on the console: the memory type 12, the colour image's format (only formats 20 to 61, 4 bytes a texel, are
 taken; any other is left alone as "not the layout NG knows", with its number in `fx_memory=`), whether the game queues
 work of its next frame before its flip, and the time of the heap scan on the game's thread (`fx_fix=` gives the
 longest).

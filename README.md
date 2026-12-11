@@ -36,14 +36,13 @@ other output resolutions than 4K, 60 Hz output, and the base PS5. Each of these 
 
 ## Known issues
 
-- **Field of View 110 to 140 % (`fov`): reworked, seen right on a PS5 Pro at 1080p and 720p.** The earlier build's field of view
+- **Field of View 110 to 140 % (`fov`): reworked, to be confirmed on a console.** The earlier build's field of view
   broke scopes and first person: aiming a scoped weapon or switching to first person showed a broken picture for a
   moment (the game's view at 180 degrees: sky over black ground) and the game dropped to about 11 FPS, with or without
-  frame generation. It now changes the game's camera itself, where the camera makes its field of view, instead of
-  four places after it (`docs/PATCHES.md`, The field of view). Aiming, scopes and first person are widened by the same
-  percent, never past the game's own limit of 130 degrees. On a PS5 Pro the third person view at 140 % was right;
-  scopes and first person have not been run yet: if one still breaks, set Field of View to the game's own and send
-  the report.
+  frame generation. It now changes the game's camera itself, where the camera makes its field of view, instead of four
+  places after it (`docs/PATCHES.md`, The field of view). Aiming, scopes and first person are widened by the same
+  percent, never past the game's own limit of 130 degrees. On a PS5 Pro the third person view at 140 % was right; scopes
+  and first person have not been run yet: if one still breaks, set Field of View to the game's own and send the report.
 
 ## Features
 
@@ -239,8 +238,8 @@ Pause menu > Settings > FGNG Settings: a row for each user and tuning setting th
 Frame Generation with the Preset row first, Tuning, Upscaling, Overlay, Game Start, Game TAA (ps5-mvfg's live Upscaling
 page, new in this build and not yet tested on a console: its first row TAA Live Sizes is Off by default and the rows
 under it do nothing while it is Off; at a TAA Render below the size the game started with, NG also fixes the picture of
-the game's L3+R3 focus effect, seen right on a PS5 Pro at 1080p and 720p), Game Patches, More Game Patches with VI-Patch's patches, Tools;
-`docs/SWITCHES.md`, column "Pause menu", gives section and row). The rows
+the game's L3+R3 focus effect, seen right on a PS5 Pro at 1080p and 720p), Game Patches, More Game Patches with
+VI-Patch's patches, Tools; `docs/SWITCHES.md`, column "Pause menu", gives section and row). The rows
 are made at build time by `tools/gen_gametab.py` (the method of adding a tab and rows to the game's menu is VI-Patch's).
 The game memory proven free holds the first 18 rows (Frame Generation to Overlay). The rows after them live in NG's
 menu block, 256 KiB of the console's memory (128 KiB for the rows, the rest for the pause menu's logo) that the launch
