@@ -36,13 +36,16 @@ other output resolutions than 4K, 60 Hz output, and the base PS5. Each of these 
 
 ## Known issues
 
-- **Field of View 110 to 140 % (`fov`): reworked, to be confirmed on a console.** The earlier build's field of view
-  broke scopes and first person: aiming a scoped weapon or switching to first person showed a broken picture for a
-  moment (the game's view at 180 degrees: sky over black ground) and the game dropped to about 11 FPS, with or without
-  frame generation. It now changes the game's camera itself, where the camera makes its field of view, instead of four
-  places after it (`docs/PATCHES.md`, The field of view). Aiming, scopes and first person are widened by the same
-  percent, never past the game's own limit of 130 degrees. On a PS5 Pro the third person view at 140 % was right; scopes
-  and first person have not been run yet: if one still breaks, set Field of View to the game's own and send the report.
+- **UI masks in a gunfight.** While fighting and aiming, the masks can disagree with the picture and switch off
+  (`status.txt` `ui_masks=off`, `disagree=` counting up); they can stay off until the next game start, and the HUD
+  is then not held out of the added frames. Seen on a PS5 Pro with 1.0.0-beta4 and beta5. Open.
+- **An older ps5-mvfg build moves FGNG's folder.** A ps5-mvfg build (before FGNG) moves every `/data/ps5-fg-<name>`
+  it finds into `/data/ps5-fg/switches/<name>`, and `/data/ps5-fg-ng` is one of them: after it ran, FGNG starts with
+  its defaults, and the earlier settings and `report.zip` are in `/data/ps5-fg/switches/ng`. Seen on a PS5 Pro.
+
+The Field of View 110 to 140 % (`fov`) of 1.0.0-beta4 broke scopes and first person (the game's view at 180 degrees);
+it now changes the game's camera itself (`docs/PATCHES.md`, The field of view), and at 140 % third person, first
+person and scopes were right on a PS5 Pro (1.0.0-beta5).
 
 ## Features
 
