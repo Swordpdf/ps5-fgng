@@ -52,6 +52,7 @@ static uint64_t fsr3_resolve_a, fsr3_resolve_b, fsr3_resolve_out[2], fsr3_resolv
 static uint32_t fsr3_resolve_flags, fsr3_resolves;
 static uint64_t fsr3_skeys_dm;
 static int fsr3_cost_set = -1, fsr3_pan_set; /* the settings fsr3_cost (< 0: 0) and pan_fix for the next session */
+static int fsr3_hud_set; /* the setting hud for the next session */
 static int fsr3_ui_set; /* the next session: 1 a UI layer the loader named and ui_masks 1; 2 the layer, ui_masks 0 */
 /* the next session: >= 0, the game's field of view (on PSSR: fov_read 0) goes from 1 to 0.33 at one frame, its cut
  * byte 0, with the trial scope_cut at this value (core/scene.c; 0 = off) */
@@ -220,6 +221,7 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
     t->s->cfg.fps_counter = 1;
     t->s->cfg.fsr3_cost = fsr3_cost_set >= 0 ? fsr3_cost_set : 0;
     t->s->cfg.pan_fix = fsr3_pan_set;
+    t->s->cfg.hud = fsr3_hud_set;
     t->s->cfg.scope_cut = fsr3_trial_set > 0 ? fsr3_trial_set : 0;
     t->s->cfg_set = 1;
     struct ng_ui *const u = (struct ng_ui *)((uint8_t *)t->s + NG_UI_OFFSET);
@@ -434,6 +436,10 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
         EXPECT(hz_hazards == hazards0);
         /* NG's bit 16 in the resolve's flags: the shadow hold's passing gate (pan_fix 32) */
         EXPECT((fsr3_resolve_flags & 65536u) == (fsr3_pan_set & 32 ? 65536u : 0u));
+        /* the setting hud as ps5-mvfg's HUD row (his fsr3.inc fsr3_record): 0 his DETECT (bit 2, the HUD rules by the
+         * check), 1 his ALWAYS (bit 6 as well: the minimap and the compass without the check), 2 his SOFT (bit 2 off);
+         * his money, bars and popup rules (bit 5) in each */
+        EXPECT((fsr3_resolve_flags & (4u | 32u | 64u)) == (fsr3_hud_set == 1 ? 100u : fsr3_hud_set == 2 ? 32u : 36u));
         EXPECT(side == (cost & 1 ? (gens == 2 ? 22 * active + first + idle : 11 * active) : 0));
         if (fails)
             printf("  fsr3 groups: cost %d side by side %d (active %d first %d idle %d) hazards %d %s\n", cost, side,
@@ -675,6 +681,10 @@ static void fsr3_tests(struct session *t, const char *stub_path, const char *cor
     EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 6, 1, ~0ull, &motion_runs) > 800);
     EXPECT(motion_runs == 0 && t->s->added_per_frame == 2);
     fsr3_cost_set = -1, fsr3_pan_set = 0;
+    /* the setting hud 1 and 2 (above: 0), one added frame each */
+    for (fsr3_hud_set = 1; fsr3_hud_set <= 2; fsr3_hud_set++)
+        EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 4, 0, ~0ull, &motion_runs) > 800 && motion_runs == 0);
+    fsr3_hud_set = 0;
     /* the game's UI layer's masks (core/ui.c), one and two added frames; then a layer named with ui_masks 0: FSR3 as
      * without (the default setting's plain path) */
     for (fsr3_ui_set = 1; fsr3_ui_set <= 2; fsr3_ui_set++) {

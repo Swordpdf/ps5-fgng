@@ -19,7 +19,8 @@
  * Without a layer, or with the setting ui_masks 0, no pass reads the game's layer; the resolves get a block saying so,
  * and with hud 0 their HUD rules run by the HUD check, with the minimap's rings by its place as well.
  * The setting hud_fix: console trials of the HUD rules (shaders/common/ng_hud.glsl), all off by default: 2 the check's
- * "minimap up" held, 4 ps5-mvfg's element boxes with 10-bit buffers (the HUD check's halves 0 and 1 run there then);
+ * "minimap up" held, 4 ps5-mvfg's element boxes with 10-bit buffers (the HUD check's halves 0 and 1 run there then),
+ * 8 ps5-mvfg's nearhudskip (the resolve's HUD corners skipped with the exact masks too, as before his TEST 5Y);
  * bit 1 is not used, a value with it still taken.
  * ps5-mvfg's nostillmean is the setting same_place 2 (core/motion_flags.h). status.txt hud_frames= counts which HUD
  * rules the added frames ran by.
@@ -77,9 +78,11 @@ _Static_assert(OFF_UI_END <= GPU_BYTES_WANT, "the UI region is outside NG's GPU 
 #define UI_MARKS_ONLY 128u /* hud 0 with no layer in use: the minimap's place rules without the check's answer */
 #define UI_HDR    256u /* 10-bit buffers: the self-check by brightness alone (uihud.comp) */
 #define UI_MAP_HOLD 512u   /* hud_fix 2: the HUD check's "minimap up" held (shaders/common/ng_hud.glsl) */
+#define UI_NEARHUD_SKIP 1024u /* hud_fix 8: the resolve's HUD corners skipped with the exact masks too (as before 5Y) */
 /* the setting hud_fix's bits (switches/switches.def) */
 #define HUD_FIX_HOLD  2u
 #define HUD_FIX_BOXES 4u
+#define HUD_FIX_NEARHUD 8u
 #define HUD_GROUPS 128u /* uihud.comp half 1's work groups of 8 x 8 (shaders/common/ng_hud.glsl, tests/host/hud_test.c) */
 #define AGREE_ON  2u  /* checks in a row that agree: the masks on */
 #define GAP_DROP  8u  /* game frames MOTION did not plan (FSR3, a pause, its memory taken anew): the layer is dropped */
@@ -543,6 +546,11 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
         flags |= UI_MAP_HOLD;
     if ((fix & HUD_FIX_BOXES) && ten && (flags & UI_HUD) && !(flags & UI_EXACT))
         flags |= UI_BOXES;
+    /* 8: ps5-mvfg's nearhudskip, the undo of his TEST 5Y. With the exact masks the resolve's off-screen rule, its motion
+     * check on A and the exit band's seam work run in the top rows and the corner beside the minimap too; this skips
+     * them there again, as before 5Y. Without the exact masks they are skipped either way */
+    if (fix & HUD_FIX_NEARHUD)
+        flags |= UI_NEARHUD_SKIP;
     /* status (hud_frames=): which HUD rules the added frames of this game frame ran by. MOTION's only: FSR3 (which
      * passes no snapshot) has HUD rules of its own */
     if (!real && snap_at) {

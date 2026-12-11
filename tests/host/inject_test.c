@@ -2684,6 +2684,15 @@ int main(int argc, char **argv)
         EXPECT(r.hud_by[4] == (uint32_t)r.warp_frames && !r.hud_by[0] && !r.hud_by[2] && !r.hud_by[5]);
         if (fails)
             hdr_print("8-bit, hud_fix=3", &r);
+        /* 8 (ps5-mvfg's nearhudskip, the undo of his TEST 5Y): its flag in the resolves' blocks, nothing else; the passes
+         * as with 2 (the HUD check's half 0 alone) */
+        hud_fix_now = 8;
+        hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, 0, 0, &r, 4);
+        hud_fix_now = 0;
+        EXPECT(r.on == 0 && r.warps > 1500 && r.hud1 == 0 && r.ui == r.warp_frames && r.passes == r2.passes);
+        EXPECT((r.res_flags & 1024u) && (r.res_flags_after & 1024u) && !((r.hud_flags | r.res_flags) & (64u | 512u)));
+        if (fails)
+            hdr_print("8-bit, hud_fix=8", &r);
         /* registered 8-bit, but the frames look 10-bit (ps5-mvfg's veto: the game switched HDR without registering, or
          * the test misreads the picture): never 10-bit, and after three such answers (48 frames) paused, the game's
          * own frames shown, nothing of NG's, until hdr=2 at 2200 forces 8-bit: then NG runs again by itself */

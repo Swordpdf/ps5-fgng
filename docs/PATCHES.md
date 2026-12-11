@@ -40,13 +40,14 @@ while entering a scope or first person. The new way is not yet run on a console.
 
 ## The optional patches (VI-Patch)
 
-Each one is off unless a setting or a line turns it on, read at the game's start, except No Vignette, No Dark Edges
-and No Motion Blur (`vi_no_vignette`, `vi_no_dark_edges`, `vi_no_motion_blur`): those three are on by default, as
-ps5-mvfg's testers ran them through VI-Patch's XML. The vignette and the dark edges are darkening fixed to the screen
-and the blur is motion the game's vectors do not describe: frame generation carries them along with the picture,
-which shows as ghosting along the screen's edges at speed. Each one is still a row and a line (`vi_no_vignette=0`
-turns the vignette back on). The settings `vi_*` are rows of the pause menu (FGNG Settings > More Game Patches) and
-lines of `settings.txt`; `weather=3` is Weather fix Classic (Game Patches > Weather):
+Each one is off unless a setting or a line turns it on, read at the game's start, except No Vignette, No Dark Edges,
+No Motion Blur, No depth of field and No lens flare (`vi_no_vignette`, `vi_no_dark_edges`, `vi_no_motion_blur`,
+`vi_no_dof`, `vi_no_lens_flare`): those five are on by default, as ps5-mvfg has them built in since his TEST 5X. The
+vignette and the dark edges are darkening fixed to the screen, and the blurs and the flares are drawn on the screen
+where the game's vectors do not describe them: frame generation carries them along with the picture, which shows as
+ghosting along the screen's edges at speed. Each one is still a row and a line (`vi_no_vignette=0` turns the vignette
+back on). No lens flare brings the line it shares with No Bloom (`vi-shared-a727e9`); No Bloom itself stays off. The
+settings `vi_*` are rows of the pause menu (FGNG Settings > More Game Patches) and lines of `settings.txt`; `weather=3` is Weather fix Classic (Game Patches > Weather):
 
 ```
 vi_no_camera_shake=1

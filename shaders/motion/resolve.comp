@@ -121,9 +121,18 @@ void main()
     // a scattered texel whose B sample lands just past the edge reads B's edge row: still B's
     const vec2 tolB = vec2(hole ? 0.0 : 4.0);
     const bool inB = all(greaterThanEqual(qB, -tolB)) && all(lessThan(qB, size + tolB));
+    // the exact masks of the game's UI layer for A and B (uiexact.glsl): the UI is held by them, the HUD rules are left out
+    const bool exact = (ui.flags & UI_EXACT) != 0u;
     // where the game draws its HUD the two vehicle rules stay away: still HUD pixels came out wrong with them
-    const bool nearhud = float(p.y) < size.y * (300.0 / 2160.0) ||
-                         (float(p.x) < size.x * (850.0 / 3840.0) && float(p.y) > size.y * (1600.0 / 2160.0));
+    const bool nearhudBox = float(p.y) < size.y * (300.0 / 2160.0) ||
+                            (float(p.x) < size.x * (850.0 / 3840.0) && float(p.y) > size.y * (1600.0 / 2160.0));
+    // ps5-mvfg's TEST 5Y: in fast-drive captures (his car at 150 to 223 km/h) both added frames showed a box beside the
+    // minimap whose right edge was exactly at x = 850 of 4K: the exit band's off-screen rule, the motion check and the
+    // band's seam work ran right of it and not inside it, so the band there kept its old seam. With the exact masks the
+    // UI pixels are the nearer game frame's whatever these rules do (rule 11, after them; the seam work only touches
+    // plain blends), so then the corner and the top rows are no longer skipped. Without the masks (the HUD rules by the
+    // mark and by place) the skip stays. hud_fix 8 (his nearhudskip) skips them again with the masks
+    const bool nearhud = nearhudBox && (!exact || (ui.flags & UI_NEARHUD_SKIP) != 0u);
 
     bool visA = inA;
     int whyA = inA ? 0 : 1; // debug view 11: which rule took A away
@@ -180,7 +189,6 @@ void main()
     // NG also holds the minimap's rings by its place whatever the check says: with it away, what carries a full mark
     // there is an overexposed sky or wall, which looks the same held.)
     const float K = size.y / 2160.0;
-    const bool exact = (ui.flags & UI_EXACT) != 0u;
     bool exactKeep = false; // the exact masks threw out both samples (or the only visible one): the nearer game frame
     const bool hudRules = (ui.flags & UI_HUD) != 0u && !exact;
 #if NG_HDR

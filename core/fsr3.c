@@ -94,6 +94,7 @@ _Static_assert(sizeof(struct fsr3_block) == UBO_BYTES, "fsr3 block size");
 #define F_10BIT      128u        /* bit 7: the frames are 10-bit (his g_fg_hdr; core/hdr.c) */
 #define F_FIRST      16u
 #define F_HUD_EXTRA  32u         /* his default: on */
+#define F_HUD_ALWAYS 64u         /* his hudalways (the setting hud 1): the minimap and the compass held without the check */
 #define F_ACTIVE     512u        /* also the prep's "clear the scatter's targets" */
 #define F_UI_EXACT   4096u       /* bit 12: the exact UI masks of A and B (core/ui.c UI_EXACT): no HUD rule, UI held */
 #define F_UI_TINT    8192u       /* bit 13: ui_masks 2: masked pixels magenta */
@@ -762,8 +763,12 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
     const float t0 = gens == 2 ? 1.0f / 3.0f : 0.5f, t1 = 2.0f / 3.0f;
     struct fsr3_block pc = { 0 };
     pc.num_levels = OF_LEVELS, pc.seq = seq, pc.rw = snap_w, pc.rh = snap_h;
-    /* fsr3_bits_off (debug build): his rule bits left out, to measure what each costs */
-    pc.flags = (FLAGS_ON & ~(uint32_t)NG_SW(&cfg, fsr3_bits_off)) | (active ? F_ACTIVE | F_B_PREPPED : F_FIRST) |
+    /* fsr3_bits_off (debug build): his rule bits left out, to measure what each costs. The setting hud as his HUD row
+     * (fsr3.inc fsr3_record, menu.inc): 1 = ALWAYS (his hudalways, bit 6: the minimap and the compass held without
+     * the HUD check; the HDR presets set it, as his AUTO in HDR), 2 = SOFT (his nohudmask: bit 2 off, no HUD box) */
+    const int32_t hud = NG_SW(&cfg, hud);
+    pc.flags = (FLAGS_ON & ~(uint32_t)NG_SW(&cfg, fsr3_bits_off) & (hud == 2 ? ~F_HUD : ~0u)) |
+               (hud == 1 ? F_HUD_ALWAYS : 0) | (active ? F_ACTIVE | F_B_PREPPED : F_FIRST) |
                (stale || cut ? F_STALE : 0) | (cut ? F_CUT : 0) | (NG_SW(&cfg, pan_fix) & 32 ? F_PASSING : 0) |
                (hdr_format() == NG_FMT_RGB10A2 ? F_10BIT : 0);
     plan_count = 0;

@@ -93,7 +93,7 @@ int main(int argc, char **argv)
         static const struct { const char *name; uint value; } flag[] = {
             { "UI_MASKS", UI_MASKS }, { "UI_EXACT", UI_EXACT }, { "UI_MOTION", UI_MOTION }, { "UI_TINT", UI_TINT },
             { "UI_HUD", UI_HUD }, { "UI_ALWAYS", UI_ALWAYS }, { "UI_BOXES", UI_BOXES }, { "UI_MARKS_ONLY", UI_MARKS_ONLY },
-            { "UI_HDR", UI_HDR }, { "UI_MAP_HOLD", UI_MAP_HOLD },
+            { "UI_HDR", UI_HDR }, { "UI_MAP_HOLD", UI_MAP_HOLD }, { "UI_NEARHUD_SKIP", UI_NEARHUD_SKIP },
             { "HUD_GROUPS", HUD_GROUPS },
         };
         for (unsigned i = 0; i < sizeof flag / sizeof flag[0]; i++) {
@@ -107,7 +107,7 @@ int main(int argc, char **argv)
     /* all flags distinct bits */
     {
         const uint all[] = { UI_MASKS, UI_EXACT, UI_MOTION, UI_TINT, UI_HUD, UI_ALWAYS, UI_BOXES, UI_MARKS_ONLY, UI_HDR,
-                             UI_MAP_HOLD };
+                             UI_MAP_HOLD, UI_NEARHUD_SKIP };
         uint seen = 0;
         for (unsigned i = 0; i < sizeof all / sizeof all[0]; i++) {
             EXPECT(all[i] && (all[i] & (all[i] - 1u)) == 0u && !(seen & all[i]));
@@ -126,6 +126,15 @@ int main(int argc, char **argv)
         must_call(res, argv[2], "hdr_in_up_box(qA, size, boxesUp)");
         must_call(res, argv[2], "hdr_in_up_box(qB, size, boxesUp)");
         must_call(res, argv[2], "hdr_hold(p, c, m, t, size, K, nr, cA, cB, du, boxesUp, o)");
+        /* PORT (ps5-mvfg's TEST 5Y, 13e23e1): the vehicle rules and the exit band's seam work skip the HUD's places only
+         * without the exact masks, or with hud_fix 8 (his nearhudskip). `exact` is read before nearhud, and nearhud is
+         * asked at his three places: the motion check on A, the off-screen rule and the seam feather */
+        const char *ex = must_call(res, argv[2], "const bool exact = (ui.flags & UI_EXACT) != 0u;");
+        const char *nh = must_call(res, argv[2], "const bool nearhud = nearhudBox && (!exact || (ui.flags & UI_NEARHUD_SKIP) != 0u);");
+        EXPECT(ex && nh && ex < nh);
+        must_call(nh ? nh : res, argv[2], "if (visA && !nearhud)");
+        must_call(nh ? nh : res, argv[2], "keep = !nearhud;");
+        must_call(nh ? nh : res, argv[2], "if (rule == 0 && !nearhud && inA && pt.carried && hole)");
         /* both same-place rules (2 and 4) ask `same` */
         const char *r2 = must_call(res, argv[2], "if (du < 3.0 && moving && !passing && same)");
         must_call(r2 ? r2 : res, argv[2], "du < 0.25 * dw && du < 24.0 && dw > 48.0 && same)");

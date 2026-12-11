@@ -22,6 +22,7 @@ const uint UI_BOXES = 64u;      // the element boxes (money, bars, popup, phone,
 const uint UI_MARKS_ONLY = 128u; // hud 0 with no layer in use: the minimap's place rules run without the check's answer
 const uint UI_HDR = 256u;       // 10-bit display buffers: the self-check by brightness alone, the layer's on PQ's curve
 const uint UI_MAP_HOLD = 512u;  // hud_fix 2: the HUD check's "minimap up" held HUD_HOLD game frames (NG's own)
+const uint UI_NEARHUD_SKIP = 1024u; // hud_fix 8: the exit band's and the vehicle rules' HUD corners skipped with the exact masks too
 
 // the HUD check's answer in the state word ST_HUD: (frame << HUD_SHIFT) | HUD_* bits
 const uint HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_SHIFT = 5u, HUD_SEQ = 0x07ffffffu;

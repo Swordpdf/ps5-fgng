@@ -231,8 +231,11 @@ int main(void)
 #else
     EXPECT(ng_cfg_set(&cfg, "menu_graphics_all", 17, "1", 1) == -1 && NG_SW(&cfg, menu_graphics_all) == 0);
 #endif
-    /* the 14 vi_* settings of VI-Patch's patches: off by default, each 0..1 but Ultrawide 0..2 and Dismemberment 0..3;
-     * weather 3 is VI-Patch's Weather fix Classic */
+    /* the 14 vi_* settings of VI-Patch's patches: off by default but No Vignette, No Dark Edges, No Motion Blur, No
+     * depth of field and No lens flare (ps5-mvfg's built-in five since his TEST 5X), each 0..1 but Ultrawide 0..2 and
+     * Dismemberment 0..3; weather 3 is VI-Patch's Weather fix Classic */
+    EXPECT(NG_DEF_vi_no_vignette == 1 && NG_DEF_vi_no_dark_edges == 1 && NG_DEF_vi_no_motion_blur == 1 &&
+           NG_DEF_vi_no_dof == 1 && NG_DEF_vi_no_lens_flare == 1);
     EXPECT(NG_DEF_vi_no_bloom == 0 && NG_DEF_vi_ultrawide == 0 && NG_DEF_vi_dismember == 0 &&
            ng_cfg_set(&cfg, "vi_ultrawide", 12, "2", 1) == 0 && ng_cfg_set(&cfg, "vi_ultrawide", 12, "3", 1) == -3 &&
            ng_cfg_set(&cfg, "vi_dismember", 12, "3", 1) == 0 && ng_cfg_set(&cfg, "vi_dismember", 12, "4", 1) == -3 &&
@@ -274,10 +277,11 @@ int main(void)
            ng_cfg_set(&cfg, "same_place", 10, "3", 1) == -3 && NG_SW(&cfg, same_place) == 2 &&
            ng_cfg_set(&cfg, "hold_fix", 8, "3", 1) == 0 && NG_SW(&cfg, hold_fix) == 3 &&
            ng_cfg_set(&cfg, "hold_fix", 8, "4", 1) == -3 && NG_SW(&cfg, hold_fix) == 3);
-    /* hud_fix: MOTION's HUD trials (shaders/common/ng_hud.glsl), settable in every build, off by default, bits 2, 4;
-     * bit 1 not used, still taken (a value from the earlier trial stays valid; inject_test: 3 does what 2 does) */
-    EXPECT(NG_DEF_hud_fix == 0 && ng_cfg_set(&cfg, "hud_fix", 7, "7", 1) == 0 && NG_SW(&cfg, hud_fix) == 7 &&
-           ng_cfg_set(&cfg, "hud_fix", 7, "8", 1) == -3 && NG_SW(&cfg, hud_fix) == 7);
+    /* hud_fix: MOTION's HUD trials (shaders/common/ng_hud.glsl), settable in every build, off by default, bits 2, 4 and
+     * 8 (ps5-mvfg's nearhudskip, the undo of his TEST 5Y); bit 1 not used, still taken (a value from the earlier trial
+     * stays valid; inject_test: 3 does what 2 does) */
+    EXPECT(NG_DEF_hud_fix == 0 && ng_cfg_set(&cfg, "hud_fix", 7, "15", 2) == 0 && NG_SW(&cfg, hud_fix) == 15 &&
+           ng_cfg_set(&cfg, "hud_fix", 7, "16", 2) == -3 && NG_SW(&cfg, hud_fix) == 15);
     cfg.hud_fix = 0;
     EXPECT(ng_cfg_set(&cfg, "fsr3_cost", 9, "0", 1) == 0 && NG_SW(&cfg, fsr3_cost) == 0 &&
            ng_cfg_set(&cfg, "fsr3_cost", 9, "7", 1) == 0 && NG_SW(&cfg, fsr3_cost) == 7 &&

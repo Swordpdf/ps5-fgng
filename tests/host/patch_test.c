@@ -567,25 +567,38 @@ static void optional_patches(void)
             EXPECT(!memcmp(mem + d->line[j].at, d->line[j].was, d->line[j].bytes));
     }
 
-    /* the defaults put in No Vignette, No Dark Edges and No Motion Blur (by their settings) and none of the others: no
-     * line, no patch */
+    /* the defaults put in No Vignette, No Dark Edges, No Motion Blur, No depth of field and No lens flare (by their
+     * settings; the last two since ps5-mvfg's TEST 5X), No lens flare with the line it shares with No Bloom, and none of
+     * the others: no line, no patch */
     ng_cfg_defaults(&cfg);
     stock();
     launch(&cfg, PRO, 0);
     for (unsigned i = 0; i < set.opt_count; i++) {
         const char *id = set.opt[i].id;
-        const int on = !strcmp(id, "vi-no-vignette") || !strcmp(id, "vi-no-dark-edges") || !strcmp(id, "vi-no-motion-blur");
+        const int on = !strcmp(id, "vi-no-vignette") || !strcmp(id, "vi-no-dark-edges") || !strcmp(id, "vi-no-motion-blur") ||
+                       !strcmp(id, "vi-no-depth-of-field") || !strcmp(id, "vi-no-lens-flare") || !strcmp(id, "vi-shared-a727e9");
         EXPECT(ng_patch_result((int)(set.count + i), NULL) == on && holds(id, on));
     }
     EXPECT(!status_has("patch_vi-no-bloom") && !status_has("patch_vi-no-camera-shake") && status_has("patch_vi-no-vignette=applied"));
-    cfg.vi_no_vignette = cfg.vi_no_dark_edges = cfg.vi_no_motion_blur = 0;
+    EXPECT(status_has("patch_vi-no-depth-of-field=applied") && status_has("patch_vi-no-lens-flare=applied"));
+    cfg.vi_no_vignette = cfg.vi_no_dark_edges = cfg.vi_no_motion_blur = cfg.vi_no_dof = cfg.vi_no_lens_flare = 0;
     stock();
     launch(&cfg, PRO, 0);
     for (unsigned i = 0; i < set.opt_count; i++)
         EXPECT(ng_patch_result((int)(set.count + i), NULL) == 0 && holds(set.opt[i].id, 0));
     EXPECT(!status_has("patch_vi-"));
+    /* the defaults with No Bloom on as well: the line No Bloom and No lens flare share goes in once, before both */
+    ng_cfg_defaults(&cfg);
+    cfg.vi_no_bloom = 1;
+    stock();
+    launch(&cfg, PRO, 0);
+    EXPECT(result("vi-no-bloom") == 1 && result("vi-no-lens-flare") == 1 && result("vi-shared-a727e9") == 1 &&
+           holds("vi-shared-a727e9", 1) && holds("vi-no-bloom", 1) && holds("vi-no-lens-flare", 1));
+    EXPECT(status_has("patch_vi-shared-a727e9=applied") && !strstr(strstr(status, "patch_vi-shared-a727e9=") + 1, "patch_vi-shared-a727e9="));
     ng_cfg_defaults(&cfg);
 
+    /* the lines alone below (until the next defaults): No depth of field and No lens flare off, as before TEST 5X */
+    cfg.vi_no_dof = cfg.vi_no_lens_flare = 0;
     /* one line, one patch; No Bloom brings the timecycle line it shares with No lens flare, first */
     stock();
     launch_lines(&cfg, PRO, "patch_vi-no-camera-shake=1\npatch_vi-no-bloom = 1 # VI-Patch's\n");
@@ -712,17 +725,20 @@ static void optional_patches(void)
     launch_lines(&cfg, PRO, "");
     EXPECT(result("vi-ultrawide-32-9") == 1 && result("vi-ultrawide-21-9") == 0 && result("vi-dismemberment-100") == 1 &&
            result("vi-dismemberment-25") == 0 && result("vi-no-depth-of-field") == 1);
-    /* the defaults: No Vignette, No Dark Edges and No Motion Blur on, on both consoles, each by its setting; a line 0
-     * keeps that one out, the others stay */
+    /* the defaults: No Vignette, No Dark Edges, No Motion Blur, No depth of field and No lens flare on, on both
+     * consoles, each by its setting; a line 0 keeps that one out, the others stay */
     for (int m = 0; m < 2; m++) {
         ng_cfg_defaults(&cfg);
         stock();
         launch_lines(&cfg, m ? BASE : PRO, "");
         EXPECT(result("vi-no-vignette") == 1 && result("vi-no-dark-edges") == 1 && result("vi-no-motion-blur") == 1 &&
-               result("vi-no-bloom") == 0 && result("vi-no-camera-shake") == 0);
+               result("vi-no-depth-of-field") == 1 && result("vi-no-lens-flare") == 1 && result("vi-no-bloom") == 0 &&
+               result("vi-no-camera-shake") == 0);
         EXPECT(status_has("patch_vi-no-vignette=applied: setting vi_no_vignette = 1\n") &&
                status_has("patch_vi-no-dark-edges=applied: setting vi_no_dark_edges = 1\n") &&
-               status_has("patch_vi-no-motion-blur=applied: setting vi_no_motion_blur = 1\n"));
+               status_has("patch_vi-no-motion-blur=applied: setting vi_no_motion_blur = 1\n") &&
+               status_has("patch_vi-no-depth-of-field=applied: setting vi_no_dof = 1\n") &&
+               status_has("patch_vi-no-lens-flare=applied: setting vi_no_lens_flare = 1\n"));
     }
     ng_cfg_defaults(&cfg);
     cfg.vi_no_vignette = 0;
@@ -767,11 +783,13 @@ static void optional_patches(void)
         struct ng_cfg c;
         static const char *t1 = "patch_vi-ultrawide-32-9=1\npatch_vi-gore-dead-bodies=1\npatch_vi-no-dof=1\n";
         ng_cfg_defaults(&c);
+        c.vi_no_dof = 0; /* off, so that a line could turn it on (its default is on) */
         ng_patch_alias(&c, t1, (unsigned)strlen(t1));
         EXPECT(c.vi_ultrawide == 2 && c.vi_gore == 1 && c.vi_no_dof == 0); /* vi-no-dof is no patch's id */
         static const char *t2 = "vi_ultrawide=0\npatch_vi-ultrawide-32-9=1\npatch_vi-dismemberment-50=1\n"
                                 "patch_vi-dismemberment-100=1\npatch_vi-no-lens-flare=0\n";
         ng_cfg_defaults(&c);
+        c.vi_no_lens_flare = 0; /* a line 0 turns nothing on (its default is on) */
         ng_patch_alias(&c, t2, (unsigned)strlen(t2));
         EXPECT(c.vi_ultrawide == 0 && c.vi_dismember == 2 && c.vi_no_lens_flare == 0); /* the file's own line wins */
         c.vi_dismember = 3; /* a value the settings already hold is kept */

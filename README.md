@@ -99,8 +99,9 @@ other output resolutions than 4K, 60 Hz output, and the base PS5. Each of these 
   Each entry can be turned on or off on its own (ps5-mvfg's per-entry choice): `xml_<id>=1` or `xml_<id>=0` in
   `settings.txt`, the id from `status.txt`, which lists every entry with its id, file and state. An entry with no
   line of its own follows `xml_patches`; `xml_patches=0` applies none. The folder is for your own patches:
-  VI-Patch's game patches are built in (`docs/PATCHES.md`). Those NG's settings do not cover (No Bloom, No Camera
-  Shake, No Vignette, ultrawide, Dismemberment, ...) are off until their row (FGNG Settings > More Game Patches, the
+  VI-Patch's game patches are built in (`docs/PATCHES.md`). No Vignette, No Dark Edges, No Motion Blur, No depth of
+  field and No lens flare are on by default, as in ps5-mvfg; the others NG's settings do not cover (No Bloom, No
+  Camera Shake, ultrawide, Dismemberment, ...) are off until their row (FGNG Settings > More Game Patches, the
   settings `vi_*`) or an older line `patch_<id>=1` in `settings.txt` turns one on, at the next game start; two that
   write the same bytes never both go in.
 - **Pause-menu tab** (see below): FGNG's settings in the game's own Settings menu, tab "FGNG Settings", with a second

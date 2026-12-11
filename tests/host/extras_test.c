@@ -579,7 +579,8 @@ static void test_migrate(void)
     static char text[8192], out[16384], line[1024];
     struct ng_cfg cfg, def;
     ng_cfg_defaults(&def);
-    EXPECT(def.vi_no_vignette == 1 && def.vi_no_dark_edges == 1 && def.vi_no_motion_blur == 1);
+    EXPECT(def.vi_no_vignette == 1 && def.vi_no_dark_edges == 1 && def.vi_no_motion_blur == 1 && def.vi_no_dof == 1 &&
+           def.vi_no_lens_flare == 1);
     EXPECT(ng_settings_file_status(line, sizeof line) == 0); /* not looked at yet: no line */
 
     /* a fresh install: no file, nothing written; the first-run file then has the version line and is left alone */
@@ -631,11 +632,12 @@ static void test_migrate(void)
     EXPECT(strstr(out, intro_unknown ? "\nintro=1\n" : "\n#intro=1\n")); /* a release build leaves it as written */
     EXPECT(strstr(out, "\nlsfg_flow=0\nlsfg_perf=1\n")); /* left as written */
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == unknown);
-    EXPECT(cfg.vi_no_vignette == 1 && cfg.vi_no_dark_edges == 1 && cfg.vi_no_motion_blur == 1 && cfg.fov == 140 &&
+    EXPECT(cfg.vi_no_vignette == 1 && cfg.vi_no_dark_edges == 1 && cfg.vi_no_motion_blur == 1 && cfg.vi_no_dof == 1 &&
+           cfg.vi_no_lens_flare == 1 && cfg.fov == 140 &&
            cfg.vi_no_bloom == 1 && cfg.mode == 0 && cfg.preset == 1 && cfg.pan_fix == def.pan_fix && cfg.ui_masks == 1 &&
            cfg.report == 1);
     EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "settings_file=version 5 since this loader's start") &&
-           strstr(line, " line") && strstr(line, "new since beta1: vi_no_vignette=1 vi_no_motion_blur=1 report=1;") &&
+           strstr(line, " line") && strstr(line, "new since beta1: vi_no_lens_flare=1 vi_no_vignette=1 vi_no_dof=1 vi_no_motion_blur=1 report=1;") &&
            strstr(line, "stay as written; 0 lines of generator=2 written as generator=0") &&
            !strstr(line, "vi_no_dark_edges") && line[strlen(line) - 1] == '\n');
     {

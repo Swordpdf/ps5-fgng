@@ -64,7 +64,9 @@ struct NgUi {
     uint sampB, result;
 };
 enum : uint { FLAG_PREV = 1u, FLAG_LEVEL0 = 4u, FLAG_VIEW = 16u };
-enum : uint { UI_HUD = 16u, UI_MARKS_ONLY = 128u }; /* ng_ui.glsl: hud 0 with no UI layer in use */
+/* ng_hud.glsl's UI flags: the masks of A and B there, the exact masks in use, the HUD rules, hud 0 with no UI layer in
+ * use, hud_fix 8 (ps5-mvfg's nearhudskip) */
+enum : uint { UI_MASKS = 1u, UI_EXACT = 2u, UI_HUD = 16u, UI_MARKS_ONLY = 128u, UI_NEARHUD_SKIP = 1024u };
 static const uint UI_WORDS = 6u * 120u * 2160u + 3u * 4096u + 2u * 8160u + 3u * 8160u * 8u, ST_WORDS = 32u + 256u;
 
 static const int W = 960, H = 540, RW = 480, RH = 270, S = 2, LEVELS = 10;
@@ -384,6 +386,111 @@ static void test_hold_dark(void)
            shadow, shadow_all, shadow0);
 }
 
+/* ---- 4. ps5-mvfg's TEST 5Y: the HUD's places skipped only without the exact UI masks ----
+ * Driving forward at speed, as in 2: the road runs down the screen, 120 px a game frame, and its bottom 60 rows are
+ * the exit band at t = 1/2 (B's sample below the screen). In A alone a thin pole stands nearer, one render texel wide
+ * and moving as the road does: a band pixel next to it fails A's neighbour depth test, so neither sample is visible
+ * and B's is off the screen. The resolve's off-screen rule then keeps the nearer game frame as it is, except where
+ * the HUD is drawn (nearhud: the corner beside the minimap, x < 850 and y > 1600 at 4K, and the top 300 rows); there
+ * it blends. Since his 5Y the corner is no longer skipped with the exact masks: the UI pixels are the nearer frame's
+ * after these rules anyway. Two poles: one in that corner (render column 50), one right of it (column 200). */
+static void scene_corner(Frame &A, Frame &B)
+{
+    scene_band(A, B);
+    for (int y = 0; y < RH; y++)
+        for (int x : { 50, 200 })
+            A.depth[y * RW + x] = vec4(0.05f / 4.0f, 0, 0, 0);
+}
+
+/* debug view 1 at p (resolve.comp: red = a hole, blue = neither sample visible: half the farther sample or a blend,
+ * full the nearer game frame as it is) */
+static bool kept_at(const Run &r, int x, int y)
+{
+    const uint8_t *o = &r.out[4 * (y * W + x)];
+    return o[0] == 255 && o[1] == 0 && o[2] == 255;
+}
+static bool blended_at(const Run &r, int x, int y)
+{
+    const uint8_t *o = &r.out[4 * (y * W + x)];
+    return o[0] == 255 && o[1] == 0 && o[2] >= 126 && o[2] <= 129;
+}
+
+/* the exit band at the top: the road runs up the screen (reversing), and B is brighter by 10 than A. The band's
+ * seam work (seam_feather) matches the band's brightness to B's above it: there in the top 300 rows only since 5Y,
+ * and only with the exact masks */
+static void scene_top_band(Frame &A, Frame &B)
+{
+    const float V = 120.0f; /* up */
+    for (int k = 0; k < 2; k++) {
+        Frame &f = k ? B : A;
+        const float shift = k ? -V : 0.0f;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                const float g = 100 + 60 * noise((float)x, (float)y - shift) + (k ? 10.0f : 0.0f);
+                set_px(f, x, y, g, g, g);
+            }
+        set_field(f, vec2(0.0f, V / S), 8.0f);
+    }
+}
+
+static void test_nearhud(void)
+{
+    Frame A, B;
+    scene_corner(A, B);
+    const uint layer = UI_HUD | UI_MASKS; /* a UI layer, both masks there, the self-check not agreeing: not exact */
+    Run why; /* the scene: A not visible beside the poles for its nearer neighbour (debug view 11 green) */
+    why.view = 11, why.ui_flags = layer | UI_EXACT;
+    generate(A, B, why);
+    const int xs[] = { 98, 99, 102, 103, 402, 403 }; /* beside the poles (shown columns 100..101 and 400..401) */
+    for (int x : xs) {
+        const uint8_t *o = &why.out[4 * (500 * W + x)];
+        EXPECT(o[0] == 0 && o[1] == 255 && o[2] == 0, "x %d: A not thrown out by its neighbour's depth (%d %d %d)", x, o[0], o[1], o[2]);
+    }
+    Run exact, plain, skip;
+    exact.view = plain.view = skip.view = 1;
+    exact.ui_flags = layer | UI_EXACT, plain.ui_flags = layer, skip.ui_flags = layer | UI_EXACT | UI_NEARHUD_SKIP;
+    generate(A, B, exact);
+    generate(A, B, plain);
+    generate(A, B, skip);
+    int corner = 0, kept_exact = 0, kept_plain = 0, kept_skip = 0;
+    for (int y = 485; y < 535; y++) /* the band's rows, in the corner (x < 212.5, y > 400.0 here) */
+        for (int x : { 98, 99, 102, 103 }) {
+            corner++;
+            kept_exact += kept_at(exact, x, y);
+            kept_plain += blended_at(plain, x, y);
+            kept_skip += blended_at(skip, x, y);
+        }
+    EXPECT(kept_exact == corner, "5Y, the exact masks: the corner's band kept on %d of %d pixels", kept_exact, corner);
+    EXPECT(kept_plain == corner, "no exact masks: the corner's band blended (as before 5Y) on %d of %d pixels", kept_plain, corner);
+    EXPECT(kept_skip == corner, "hud_fix 8: the corner's band blended (as before 5Y) on %d of %d pixels", kept_skip, corner);
+    /* right of the corner the rule runs either way */
+    int right = 0, right_all = 0;
+    for (int y = 485; y < 535; y++)
+        for (int x : { 402, 403 })
+            right_all += 3, right += kept_at(exact, x, y) + kept_at(plain, x, y) + kept_at(skip, x, y);
+    EXPECT(right == right_all, "right of the corner: the band kept on %d of %d pixels", right, right_all);
+
+    /* the top 300 rows (75 here): the seam's brightness matched with the exact masks, not without them or with hud_fix 8 */
+    Frame A2, B2;
+    scene_top_band(A2, B2);
+    Run top_exact, top_plain, top_skip;
+    top_exact.ui_flags = layer | UI_EXACT, top_plain.ui_flags = layer, top_skip.ui_flags = layer | UI_EXACT | UI_NEARHUD_SKIP;
+    generate(A2, B2, top_exact);
+    generate(A2, B2, top_plain);
+    generate(A2, B2, top_skip);
+    int n = 0, lifted = 0, same = 0;
+    for (int y = 4; y < 40; y++) /* the band, more than 12 px from B's sample's edge (no B row mixed in) */
+        for (int x = 300; x < 660; x += 3) {
+            const int i = 4 * (y * W + x), d = top_exact.out[i] - top_skip.out[i];
+            n++;
+            lifted += d >= 8 && d <= 12;
+            same += top_plain.out[i] == top_skip.out[i];
+        }
+    EXPECT(lifted == n, "5Y, the exact masks: the top band's brightness matched on %d of %d pixels", lifted, n);
+    EXPECT(same == n, "the top band without the exact masks and with hud_fix 8 alike on %d of %d pixels", same, n);
+    printf("  nearhud (5Y): corner kept %d of %d with the exact masks; top band matched %d of %d\n", kept_exact, corner, lifted, n);
+}
+
 /* ---- 0. the harness itself: a plain pan comes out as the frame at t = 1/2, exactly ---- */
 static void test_plain_pan(void)
 {
@@ -413,6 +520,7 @@ int main(int argc, char **argv)
     const char *only = argc > 1 ? argv[1] : nullptr;
     struct { const char *name; void (*fn)(void); } tests[] = {
         { "pan", test_plain_pan }, { "same_place", test_same_place }, { "hold_edge", test_hold_edge }, { "hold_dark", test_hold_dark },
+        { "nearhud", test_nearhud },
     };
     for (auto &t : tests)
         if (!only || !strcmp(only, t.name))
@@ -420,6 +528,6 @@ int main(int argc, char **argv)
     if (fails)
         printf("FAILED motion_test: %d\n", fails);
     else
-        printf("ok motion_test: the MOTION shaders on the PC (a pan, same_place, hold_fix 1 and 2)\n");
+        printf("ok motion_test: the MOTION shaders on the PC (a pan, same_place, hold_fix 1 and 2, nearhud)\n");
     return fails != 0;
 }
