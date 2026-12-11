@@ -14,7 +14,7 @@
 static uint64_t last_t, last_flips, mem_seen;
 static uint32_t waits_seen, scenes_seen, started;
 
-/* t: the frame's time stamp (ticks); gen: 0 mix, 1 MOTION, 2 FSR3, 3 LSFG; lag: NG frames still on the GPU; period:
+/* t: the frame's time stamp (ticks); gen: 0 mix, 1 MOTION, 2 FSR3; lag: NG frames still on the GPU; period:
  * the frame time the stage aims at, in ticks (core/show.c al_period: the time grid's period where it runs, else
  * (added + 1) flips each held by the flip rate show_rate set when the stage started, ps5-mvfg's g_hold2; not the
  * setting `mode` now, which a player may have changed since) */

@@ -33,7 +33,6 @@ enum ng_text_banner {
     NG_BANNER_FSR3_4K,       /* FSR3 was chosen, the output is not 4K: MOTION runs */
     NG_BANNER_FSR3_UNUSABLE, /* FSR3 was chosen, its shaders do not fit: MOTION runs */
     NG_BANNER_HDR_PAUSED,    /* the game's HDR changed without a new registration: paused (core/hdr.c) */
-    NG_BANNER_LSFG,          /* LSFG was chosen, it cannot run (its file refused, memory, 10-bit): MOTION runs */
     NG_BANNER_NO_MOTION,     /* the game's upscaler is not hooked: the frames are only mixed */
     NG_BANNER_NO_120HZ,      /* a 120 Hz mode was chosen, the output is not 120 Hz */
     NG_BANNER_REFUSED,       /* the system took no added frame: frame generation stopped */

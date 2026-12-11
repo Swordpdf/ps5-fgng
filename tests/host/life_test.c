@@ -396,16 +396,15 @@ static void test_starts(void)
     EXPECT(!ng_life_note_due(NG_HEALTHY_FLIPS * 2, NG_HEALTHY_FLIPS * 2, &cfg)); /* once a life: nothing to make */
     ng_life_shown(NG_HEALTHY_FLIPS * 2, NG_HEALTHY_FLIPS * 2, &cfg, "");
     EXPECT(nsent == 1); /* once a life */
-    /* the notification names the generator it is given (the loader gives the one the start runs: loader/lsfg.c
-     * ng_lsfg_generator) and ends with `also`; it is due once, at NG_HEALTHY_FLIPS, and the loader makes `also` only
-     * then (ng_life_note_due) */
+    /* the notification names the setting's generator and ends with `also`; it is due once, at NG_HEALTHY_FLIPS, and
+     * the loader makes `also` only then (ng_life_note_due) */
     static const struct {
         int32_t generator;
         const char *also, *want;
     } gens[] = {
-        { 0, "LSFG needs lsfg.ngp.", "frame generation is on (MOTION, 30 to 60 FPS). LSFG needs lsfg.ngp." },
+        { 0, "XML Patches: 1 of 2 applied.", "frame generation is on (MOTION, 30 to 60 FPS). XML Patches: 1 of 2 applied." },
         { 1, NULL, "frame generation is on (FSR3, 30 to 60 FPS)." },
-        { 2, "", "frame generation is on (LSFG, 30 to 60 FPS)." },
+        { 0, "", "frame generation is on (MOTION, 30 to 60 FPS)." },
     };
     for (unsigned i = 0; i < sizeof gens / sizeof gens[0]; i++) {
         fresh();

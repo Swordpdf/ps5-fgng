@@ -30,10 +30,9 @@ Tested on a PS5 Pro, 4K output at 120 Hz, SDR (firmware 11.60, GTA VI 01.002.001
   in NG's menu block is new and not yet run on a console;
 - the second tab "FGNG Graphics" (2026-12-09: 76 rows, a pool of 240 rows, no crash).
 
-Not yet tested on a console: HDR (10-bit output), LSFG with Lossless Scaling's real shaders, the text layer (FPS
-counter, stats, graph, banners, intro), the hitch log, the report bundle, the presets, the single patches such as
-field of view, weather and lighter shadows, other output resolutions than 4K, 60 Hz output, and the base PS5. Each
-of these passes its PC tests (`make all`); none of them has been seen working on the console yet.
+Not yet tested on a console: HDR (10-bit output), the text layer (FPS counter, stats, graph, banners, intro), the
+hitch log, the report bundle, the presets, the single patches such as field of view, weather and lighter shadows,
+other output resolutions than 4K, 60 Hz output, and the base PS5. Each of these passes its PC tests (`make all`); none of them has been seen working on the console yet.
 
 ## Known issues
 
@@ -45,7 +44,7 @@ of these passes its PC tests (`make all`); none of them has been seen working on
 
 ## Features
 
-- **Three generators**, one at a time, switched while the game runs (`generator`, also a row in the pause menu):
+- **Two generators**, one at a time, switched while the game runs (`generator`, also a row in the pause menu):
   - **MOTION** (default): the added frame from the game's own motion vectors and depth, ps5-mvfg's method
     (`core/motion.c`, `shaders/motion/`): the newer frame scattered to the added frame's time, holes filled from a
     pyramid, each game frame used only where it really shows the point, the game's UI kept, the Character guard.
@@ -53,9 +52,8 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   - **FSR3**: AMD FidelityFX FSR 3.1 frame interpolation and optical flow, as ps5-mvfg runs it (`core/fsr3.c`,
     `shaders/fsr3/`, adapted from the AMD FidelityFX SDK, MIT). With `ui_masks` the game's UI is kept out of the
     interpolation by its own UI layer's masks, as for MOTION.
-  - **LSFG**: Lossless Scaling's frame generation, from a file each user makes on the PC from their own copy of
-    Lossless Scaling (`docs/LSFG.md`). NG carries nothing of Lossless Scaling. After LSFG, ps5-mvfg's LSFG Guard
-    (`core/guard.c`) takes the player from the game's own motion and depth, with LPZ's head fix.
+
+  An LSFG-only build of FGNG is planned as a separate build.
 - **Frame rates** (`mode`): 30 to 60, 40 to 120 (two added frames), 60 to 120. The two 120 modes need a 120 Hz
   screen; NG asks for 120 Hz output and lifts the game's frame limit itself. Unlocked (`mode=3`, ps5-mvfg's
   UNLOCKED): no added frames, the frame limit lifted and the game's own frames shown as fast as the game makes them;
@@ -65,8 +63,7 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   and Perf). Written into the game's own upscaler (TAA2U) and, on a Pro at 30 to 60 with PSSR as the game ships it,
   PSSR's share too. Above 30 FPS on a Pro the auto upscaler's PSSR 35 % keeps PSSR's share. Fewer pixels give 60
   to 120 and Unlocked more real frames on a base PS5 or with game TAA.
-- **HDR**: 10-bit output found by itself (`hdr`, `core/hdr.c`), with 10-bit variants of NG's passes. LSFG does
-  not run on 10-bit frames (MOTION runs then).
+- **HDR**: 10-bit output found by itself (`hdr`, `core/hdr.c`), with 10-bit variants of NG's passes.
 - **Picture**: sharpening and colour presets (`sharpen`, `color`, `core/post.c`), the game's UI kept exactly by its
   own UI layer (`ui_masks`, `hud`), scene changes as REAL, BLEND or MIXED (`scenes`).
 - **Text layer** (`fps_counter`, `counter_box`, `intro_style`): frame rates, stats (generator, the game's render size and its display
@@ -188,7 +185,7 @@ of these passes its PC tests (`make all`); none of them has been seen working on
   minute), `hitches` (frames of 1.5 times the frame time aimed at, as in `hitches.txt`), `hold` (display frames the
   game was held on the flip queue), `full` (frames whose hold ran out) and `dropped` (of those, shown without their
   added frames: `pair_drop`), `ring` (frames shown without NG's work: four of NG's frames still on the GPU), `pending`
-  (flips waiting at the line), `made by` (MOTION, FSR3, LSFG or mix: the most frames that minute; `none`, and
+  (flips waiting at the line), `made by` (MOTION, FSR3 or mix: the most frames that minute; `none`, and
   `paused` when the stage was paused at the line), and the SoC temperature, GPU clock and power at the line. Nothing
   runs for it in the game, and no file is written while the game runs.
 - **Temperature warning**: `status.txt` gets a `heat=warning` line when the CPU or SoC reaches 85 C in a game. NG
@@ -324,13 +321,12 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 
 | File | What |
 |---|---|
-| `settings.txt` | the settings, `name=value` per line (`docs/SWITCHES.md`). Written at the first run with each line at its default behind a `#` (so a later default reaches it) and a version line; a file of 1.0.0-beta1 (every line active) is brought to that form once, a file of version 2 or before has its `report` line (a request for one report then) put behind a `#` once, and one of version 3 or before its `web_qr` line (set back to 0 by the loader then) (`settings_file=` in `status.txt`); edited by you and by the pause-menu rows. Read twice a second while a game runs; after a start where frame generation did not start (or ended while the game runs), the pause-menu rows stay in step with it until the game closes, and a row changed there applies at the next start |
+| `settings.txt` | the settings, `name=value` per line (`docs/SWITCHES.md`). Written at the first run with each line at its default behind a `#` (so a later default reaches it) and a version line; a file of 1.0.0-beta1 (every line active) is brought to that form once, a file of version 2 or before has its `report` line (a request for one report then) put behind a `#` once, one of version 3 or before its `web_qr` line (set back to 0 by the loader then), and one of version 4 or before its line `generator=2` (LSFG, which NG no longer has) written as `generator=0`, MOTION (`settings_file=` in `status.txt`); edited by you and by the pause-menu rows. Read twice a second while a game runs; after a start where frame generation did not start (or ended while the game runs), the pause-menu rows stay in step with it until the game closes, and a row changed there applies at the next start |
 | `status.txt` | what NG found and does, written every 2 s: versions, game, state, memory, generators, HDR, the game's UI layer and MOTION's HUD rules (`ui_masks=`, `hud_check=`, `hud_frames=`: which HUD rules the added frames ran by, and how often the exact masks dropped out), patches, the pause-menu tab, sensors, `preset=`, `settings_file=`, `hitches=`, `heat=`, `report=`, each XML entry (`xml_<id>=` with its state, its name and its file), the reads and writes into the game (`game_writes=`, `game_access=`), the loader (`loader=`, `loader_start=`, `next_start=`, `debugger=`, `notifications=`) |
 | `status-prev.txt` | `status.txt` of the game before (a status of no game, or of a start left alone, is not kept) |
 | `patches.txt` | each game patch and XML entry: applied, already in place, or refused and why |
 | `patches/*.xml` | your own XML patches (`xml_patches=1`; one entry on or off: `xml_<id>=` in `settings.txt`). VI-Patch's patches are built in: the settings `vi_*` (rows of the pause menu) or the older `patch_<id>=1` lines in `settings.txt` (`docs/PATCHES.md`) |
-| `lsfg.ngp` | LSFG's shaders, made by you from your own Lossless Scaling (`docs/LSFG.md`). Never shared |
-| `core.img` | the core, written by the loader at each start (the core reads LSFG's file next to it) |
+| `core.img` | the core, written by the loader at each start |
 | `hitches.txt`, `hitches-prev.txt` | this game's hitches, and the last game's. At most 256 KiB, then only counted |
 | `report`, `report.zip`, `report-prev.zip` | a report request, the bundle, the bundle before |
 | `web.txt`, `web-key.txt` | the settings page's address with its code (while the page is on), and the code alone: 6 digits, made at the first start (remove the file for a new one). Neither goes into a report |
@@ -352,14 +348,14 @@ the game gives the core's memory back, and the loader waits for the next start.
 | Folder | What |
 |---|---|
 | `loader/` | The one file a user sends. Its own process, resident and one at a time: finds console, firmware and game, takes NG's memory and display buffers at the launch, applies the game patches, adds FGNG's tab to the game's Settings menu and keeps it in step with `settings.txt`, puts the core into the game, writes the status file, the hitch log and the report bundle, applies presets |
-| `core/` | Runs inside the game: the flip hook, the probe and copy tests, pacing, the stage that shows added frames, the three generators (`motion.c`, `fsr3.c`, `lsfg.c`), HDR, UI masks, scene changes, sharpening and colour, the text layer, the hitch recorder |
+| `core/` | Runs inside the game: the flip hook, the probe and copy tests, pacing, the stage that shows added frames, the two generators (`motion.c`, `fsr3.c`), HDR, UI masks, scene changes, sharpening and colour, the text layer, the hitch recorder |
 | `gpu/` | The GPU layer: command words, tables, dispatch. No Vulkan, no shader compiler on the console |
 | `shaders/` | Compute shaders (`motion`, `fsr3`, `post`, `text`, `probe`). Compiled to PS5 GPU code on the PC, at build time, by `tools/ngsc` |
 | `games/<name>/` | Everything that belongs to one game: how to recognise it, where its frames and motion are, its patches (`patches_gen.c`; VI-Patch's optional ones in `patches_vipatch.c`), its menu rows (`gametab*.py`, `gametab_gen.c`) |
 | `switches/switches.def` | The one table of every setting. C code, shader constants, `docs/SWITCHES.md` and the menu rows are made from it |
 | `common/` | What the parts share: the settings code, the blocks in the game's spare data, the debug macros |
 | `web/` | The settings page the loader serves (`index.html`: one file, no outside resource). `tools/gen_webui.py` puts the settings table into it at build time |
-| `tools/` | The PC tools: shader compiler `ngsc`, the generators of the switch block, the docs, the menu rows and the patch table, LSFG's importer, the font |
+| `tools/` | The PC tools: shader compiler `ngsc`, the generators of the switch block, the docs, the menu rows and the patch table, the font |
 | `tests/host/` | Tests that run on the PC, among them the stub and the core against a stand-in game and GPU |
 
 ## Generators (build time)
@@ -371,7 +367,6 @@ the game gives the core's memory back, and the loader waits for the next start.
 | `tools/gen_patches.py` | `games/gta6/patches_gen.c`: the patch table from ps5-mvfg's tree (`make gen-patches SWORD_DIR=...`) |
 | `tools/gen_vipatch.py` | `games/gta6/patches_vipatch.c`: VI-Patch's patches NG's table does not have, each line checked against a dump of the game (`make gen-vipatch VIPATCH_SRC=... DUMP_DIR=...`) |
 | `tools/ngsc`, `tools/build_shaders.sh` | every `.comp` to SPIR-V to PS5 GPU code (`make shaders`) |
-| `tools/lsfg_import.py` | `lsfg.ngp` from your own `Lossless.dll` (`docs/LSFG.md`); never run by the build on a real DLL |
 | `tools/gen_font.py` | the text layer's font, drawn at build time |
 | `tools/gen_card.py` | `assets/card_glyphs.bin`: the settings card's letters, from Ubuntu Sans (`make gen-card`; needs Pillow and the font). Kept in the tree, so a build needs neither |
 
@@ -421,7 +416,7 @@ make all             # everything
   No criminal profile, Explosion dismemberment), ZiZc3 and HSgod (1080p, 720p), ZiZc3 and Kemerd (VIctory)
   (Ultrawide 21:9 and 32:9), OverkillLabs3 (No Dark Edges).
 - AMD FidelityFX SDK (MIT): FSR 3.1, through ps5-mvfg's shaders.
-- Lossless Scaling: LSFG runs only from a file each user makes from their own bought copy; nothing of it is here.
+- Lossless Scaling: FGNG contains and uses nothing of Lossless Scaling.
 - Ubuntu Sans (Canonical, Ubuntu Font Licence 1.0): the letters of the settings card, as glyph pictures in
   `assets/card_glyphs.bin` (a Modified Version under that licence: `assets/card_glyphs.LICENCE.txt`).
 

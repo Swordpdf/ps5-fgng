@@ -92,17 +92,6 @@ int main(void)
         expect_words("tiled image", d, want, 8);
     }
 
-    /* LSFG's separate samplers: the words at 8..11 of a combined entry, the image words zero */
-    ng_desc_sampler(d, NG_BORDER_WHITE);
-    {
-        const uint32_t want[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0x1b6, 0x00fff000, 0x09500000, 0x80000000 };
-        expect_words("sampler, white border", d, want, 12);
-    }
-    ng_desc_sampler(d, NG_BORDER_BLACK);
-    EXPECT(d[8] == 0x1b6 && d[11] == 0);
-    ng_desc_sampler(d, NG_EDGE);
-    EXPECT(d[8] == 0x92 && d[10] == 0x09500000 && d[11] == 0);
-
     /* buffers */
     ng_desc_uniform_buffer(d, 0x200001000ull, 64);
     {
@@ -132,9 +121,7 @@ int main(void)
         EXPECT(ng_shader_check(&bad, sizeof bad) == -8);
         bad = fill, bad.b[1].binding = 0; /* not rising */
         EXPECT(ng_shader_check(&bad, sizeof bad) == -9);
-        bad = fill, bad.b[1].type = NGS_SAMPLER; /* a separate sampler takes 48 bytes, not 32 */
-        EXPECT(ng_shader_check(&bad, sizeof bad) == -8);
-        bad = fill, bad.b[1].type = 7;
+        bad = fill, bad.b[1].type = 5; /* no such type */
         EXPECT(ng_shader_check(&bad, sizeof bad) == -8);
     }
 

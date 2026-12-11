@@ -119,7 +119,7 @@ int ng_life_tab_follows(int launch_code, int added);
  * (game_flips). At NG_HEALTHY_FLIPS the marker goes; the first good start of this loader's life is notified. With frame
  * generation switched off (enabled = 0) NG shows no frame of its own, so the game's frames count: ps5-mvfg's launcher
  * judges such a session by real frames (ps5fg_auto.c: run_flips with gens0), not as a start that went wrong.
- * The notification names `cfg`'s generator: the loader gives the one the start runs (loader/lsfg.c ng_lsfg_generator).
+ * The notification names `cfg`'s generator.
  * `also`: sentences added to it ("" or NULL: none) */
 void ng_life_shown(unsigned long long show_flips, unsigned long long game_flips, const struct ng_cfg *cfg,
                    const char *also);

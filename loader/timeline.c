@@ -21,7 +21,7 @@
  *   ring       frames of the game shown without NG's work: four of NG's frames were still on the GPU (ring_full; the
  *              nearest to his guard, the waits for a free display buffer)
  *   pending    flips waiting in the system at the line (the core's last reading of the flip status; his pending)
- *   made by    what made the added frames: MOTION, FSR3, LSFG or mix (the most frames this minute; none: no frame
+ *   made by    what made the added frames: MOTION, FSR3 or mix (the most frames this minute; none: no frame
  *              was added), ", paused" when the stage was paused at the line (enabled=0)
  *   sensors    SoC temperature, GPU clock and power at the line, the loader's last sample (-1: the console did not say;
  *              his only with the stats overlay on, NG samples while a game runs)
@@ -38,7 +38,7 @@
 
 struct snap {
     long long t;
-    uint32_t shown, added, hold, full, drops, ring, warp, fsr3, lsfg, mix, late;
+    uint32_t shown, added, hold, full, drops, ring, warp, fsr3, mix, late;
     uint64_t frames, us;
 };
 
@@ -65,7 +65,7 @@ void ng_timeline_begin(void)
 static struct snap take(const struct ng_shared *s, long long now_ms, uint32_t *worst_us)
 {
     struct snap c = { now_ms, s->show_flips, s->extra_flips, s->pace_waits, s->pace_full, s->pair_drops, s->ring_full,
-                      s->warp_frames, s->fsr3_generated, s->lsfg_generated, s->mix_frames, 0, 0, 0 };
+                      s->warp_frames, s->fsr3_generated, s->mix_frames, 0, 0, 0 };
     ng_hitch_totals(&c.frames, &c.us, &c.late, worst_us);
     return c;
 }
@@ -102,12 +102,12 @@ void ng_timeline_take(const struct ng_shared *s, const struct ng_sensors *sn, lo
     x->hitches = c.late - p->late, x->hold = c.hold - p->hold, x->full = c.full - p->full, x->drops = c.drops - p->drops;
     x->ring = c.ring - p->ring;
     x->pending = s->flip_status_rc == 0 ? (uint32_t)(s->flip_status[6] >> 32) : 0;
-    /* warp_frames counts the added frames of all three; FSR3's and LSFG's are counted apart too */
-    const uint32_t fsr3 = c.fsr3 - p->fsr3, lsfg = c.lsfg - p->lsfg, mix = c.mix - p->mix, warp = c.warp - p->warp;
-    const uint32_t motion = warp > fsr3 + lsfg ? warp - fsr3 - lsfg : 0, by[4] = { motion, fsr3, lsfg, mix };
+    /* warp_frames counts the added frames of both generators; FSR3's are counted apart too */
+    const uint32_t fsr3 = c.fsr3 - p->fsr3, mix = c.mix - p->mix, warp = c.warp - p->warp;
+    const uint32_t motion = warp > fsr3 ? warp - fsr3 : 0, by[3] = { motion, fsr3, mix };
     uint32_t most = 0;
-    x->made = 4; /* none */
-    for (uint8_t i = 0; i < 4; i++)
+    x->made = 3; /* none */
+    for (uint8_t i = 0; i < 3; i++)
         if (by[i] > most)
             most = by[i], x->made = i;
     x->paused = s->copy == NG_COPY_PAUSED;
@@ -120,7 +120,7 @@ int ng_timeline_text(char *out, size_t cap)
 {
     if (!T.n)
         return -1;
-    static const char *const made[5] = { "MOTION", "FSR3", "LSFG", "mix", "none" };
+    static const char *const made[4] = { "MOTION", "FSR3", "mix", "none" };
     int n = snprintf(out, cap,
                      "# one line a minute of this game (ps5-mvfg's timeline); each line covers the minute before it\n"
                      "# min | real / gen: frames of the game shown a second / frames NG added a second | frame: the game's "

@@ -1955,9 +1955,8 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
            "no row's description names settings.txt")
     expect(not {"intro", "pause_image", "pause_image_style", "pad_hook"} & set(byp), "no row for the logos or the pad hook")
     # a value-mapped row shows option 0 for a value the menu does not offer (loader/gametab.c to_row); where that value
-    # does something else, the description says so: Generator's 2 (LSFG) and Launch Render Size's 27..40 off the list
-    expect("LSFG shows as MOTION." in byp["generator"]["desc"] and
-           "Other sizes show as As shipped." in byp["render"]["desc"], "the unoffered values said")
+    # does something else, the description says so: Launch Render Size's 27..40 off the list
+    expect("Other sizes show as As shipped." in byp["render"]["desc"], "the unoffered values said")
     # no two rows share a list or a key
     used = [k for r in plain for k, _ in r["options"]]
     expect(len(set(r["list"] for r in plain if r["list"])) == 18 and len(set(used)) == len(used) == 66,

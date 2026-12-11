@@ -10,8 +10,9 @@ line was written by 1.0.0-beta1 with every line active: the loader puts its line
 a `#` once and keeps the lines changed from them. In a file of version 2 or before, and in beta1's, the line
 `report` was a request for one report (set back to 0 after it): the loader puts it behind a `#` once, so
 Write Report takes its default, On. In a file of version 3 or before, the line `web_qr` was set back to 0 by
-the loader itself: it goes behind a `#` once, so Phone Settings (QR Code) takes its default, On (status.txt
-`settings_file=`). The column
+the loader itself: it goes behind a `#` once, so Phone Settings (QR Code) takes its default, On. In a file of
+version 4 or before, `generator=2` was LSFG, which NG no longer has: the loader writes the line as
+`generator=0` once, so Generator is MOTION (status.txt `settings_file=`). The column
 "Pause menu" names the setting's row in the game's own Settings menu (pause menu > Settings > FGNG Settings,
 as section > row); a row changed there writes the same file, and an edit of the file shows in the row. A
 setting without a row is set in the file only. A change in the game's menu takes effect about a second after the
@@ -24,9 +25,7 @@ FGNG Graphics, with the game's own Graphics page, is always there while NG runs 
 | Name | Default | Range | Pause menu | Meaning |
 |---|---|---|---|---|
 | `enabled` | 1 | 0 to 1 | Frame Generation > Frame Generation | Frame generation on (1) or off (0) |
-| `generator` | 0 | 0 to 2 | Frame Generation > Generator | Generator: 0 = MOTION, 1 = FSR3, 2 = LSFG |
-| `lsfg_flow` | 0 | 0 to 100 | - | LSFG optical flow scale in percent: 0 = auto (50 with two added frames, else 100), else 50 to 100 (less counts as 50). Lower is faster and less exact. Read when LSFG starts |
-| `lsfg_perf` | 1 | 0 to 1 | - | LSFG shader set: 1 = performance (two channels, ps5-mvfg's), 0 = quality (four channels, less ghosting, more GPU time). Read when LSFG starts |
+| `generator` | 0 | 0 to 1 | Frame Generation > Generator | Generator: 0 = MOTION, 1 = FSR3 |
 | `mode` | 0 | 0 to 3 | Frame Generation > Frame Rates | Frame rates: 0 = 30 to 60, 1 = 40 to 120, 2 = 60 to 120, 3 = Unlocked: no added frames and no 30 FPS cap, the game's own frames as fast as it runs (ps5-mvfg's UNLOCKED). 1 and 2 need a 120 Hz screen: on a screen without it they run as 30 to 60 (the game's frame limit, the frame rates and the banner; status.txt mode_run= says why). The first start on such a screen learns it: its game frame limit stays lifted (see limit_back), and its upscaler and graphics autos stay as for the mode set until the next start, which is made for 30 to 60 (loader/screen.c). The setting stays as set. Takes effect when the game starts, or with mode_now=1 while the game runs, except to or from Unlocked |
 | `fps_counter` | 0 | 0 to 3 | Overlay > FPS Counter | On screen, top left: 0 = nothing, 1 = frame rates (R = the game's frames, G = added frames, T = shown frames, per second), 2 = also the generator, the game's render size and the size of the display buffers it draws its frames into (3840 x 2160; the console scales them to the TV, also at a 1440p video output), frame time, NG's delay, temperatures, fan and power, 3 = also a graph of the game's last 120 frame times |
 | `counter_box` | 50 | 0 to 100 | Overlay > Counter Background | The dark box behind the lines of fps_counter, sized to them, its opacity in percent: 0 = no box, 100 = opaque. In 8-bit and 10-bit frames. Live |
@@ -106,7 +105,7 @@ FGNG Graphics, with the game's own Graphics page, is always there while NG runs 
 
 | Name | Default | Range | Meaning |
 |---|---|---|---|
-| `guard` | 1 | 0 to 1 | The Character guard of MOTION and LSFG (the player taken from the game's frame inside her outline; LSFG's with the head fix); 0 only to compare |
+| `guard` | 1 | 0 to 1 | The Character guard of MOTION (the player taken from the game's frame inside her outline); 0 only to compare |
 | `fsr3_bits_off` | 0 | 0 to 1073741823 | FSR3's resolve rule bits turned off, to measure their GPU time: the sum of 4 and 32 (HUD rules), 262144 (bit 18 fill_fix), 2097152 (bit 21 shadow edge), 134217728 (bit 27 shadow hold), 268435456 (bit 28 car re-light), 536870912 (bit 29 car road); 0 = all on |
 | `log_level` | 1 | 0 to 3 | Log detail: 0 = errors, 1 = events, 2 = each frame, 3 = each GPU step |
 | `debug_view` | 0 | 0 to 18 | Show a working picture in place of the result (motion, masks, ...; 15 = the UI masks, 16 = UI motion, 17 = the fast-pan fixes' pixels, 18 = the HUD as each added frame used it: what held each pixel as UI, and squares at the top left for the masks, the minimap's rules, the output and hud_fix) |

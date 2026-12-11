@@ -28,7 +28,6 @@ int fail(uint32_t why, int64_t detail)
     g->fail = why;
     g->state = NG_ST_FAILED;
     rate_back(); /* the core is not called again: the game's own frame rate */
-    lsfg_failed(); /* ... and no file of lsfg.ngp stays open */
     return -1;
 }
 

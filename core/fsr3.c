@@ -27,7 +27,7 @@
  * check's boxes (mvfg.comp PASS 7 halves 0 and 1) and UI motion (PASS 13, his bit 14: without it the UI is held, as in
  * his FSR3 without it).
  *
- * HDR (core/hdr.c): his hardware path (fsr3.inc fsr3_hw_hdr_prepare, lsfg_hdr.inc). With 10-bit buffers the frames
+ * HDR (core/hdr.c): his hardware path (fsr3_hw_hdr_prepare). With 10-bit buffers the frames
  * the passes read and write (B's luma, the resolve's A, B and output) get the 2_10_10_10 descriptors: the GPU
  * decodes and encodes, the shaders are the same, and the resolve's bit 7 picks his 10-bit thresholds. His software
  * unpack (bit 0, the resolve variant resolve_sw) is only his way out when his driver cannot take the raw descriptors;
@@ -622,7 +622,7 @@ int fsr3_fits(uint32_t count)
 int fsr3_room(uint32_t count, uint64_t *bytes_out)
 {
     *bytes_out = 0;
-    if (!work || count <= gens_max || generator_setting() != 1)
+    if (!work || count <= gens_max || NG_SW(&cfg, generator) != 1)
         return 1;
     const uint64_t bytes = layout(0, count, 0);
     *bytes_out = bytes;

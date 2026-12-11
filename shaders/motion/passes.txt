@@ -13,8 +13,6 @@ guard_mask guard.comp -DSTEP=1
 guard_grow guard.comp -DSTEP=2
 guard_rec guard.comp -DSTEP=3
 guard_apply guard.comp -DSTEP=4
-# the LSFG Guard's last step, with the head fix (core/guard.c)
-guard_head guard.comp -DSTEP=4 -DHEADFIX=1
 ui_mask uimask.comp
 ui_hud0 uihud.comp -DHALF=0
 ui_hud1 uihud.comp -DHALF=1

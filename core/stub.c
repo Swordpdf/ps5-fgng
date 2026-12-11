@@ -154,15 +154,14 @@ uint64_t ng_stub_flip(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e
             return ((flip_fn)s->fn_flip)(a, b, c, d, e, f); /* a thread of the game is still in the core: next flip */
         s->core_flip = 0;
         if (!s->gpu_busy && !s->gpu_keep) {
-            /* NG's GPU block, the generator's work memory, core/ui.c's buffer, core/guard.c's: one drop in a loop (the
-             * stub's size: STUB_MAX) */
-            const uint64_t blocks[4][3] = { { s->gpu_base, s->gpu_phys, s->gpu_bytes },
+            /* NG's GPU block, the generator's work memory, core/ui.c's buffer: one drop in a loop (the stub's size:
+             * STUB_MAX) */
+            const uint64_t blocks[3][3] = { { s->gpu_base, s->gpu_phys, s->gpu_bytes },
                                             { s->motion_base, s->motion_phys, s->motion_bytes },
-                                            { s->uimask_base, s->uimask_phys, s->uimask_bytes },
-                                            { s->guard_base, s->guard_phys, s->guard_bytes } };
+                                            { s->uimask_base, s->uimask_phys, s->uimask_bytes } };
 #pragma clang loop unroll(disable)
-            for (uint32_t i = 0; i < 4; i++)
-                drop(s, blocks[i][0], blocks[i][1], blocks[i][2], i ? 4u << i : 2u); /* bits 1, 3, 4, 5 */
+            for (uint32_t i = 0; i < 3; i++)
+                drop(s, blocks[i][0], blocks[i][1], blocks[i][2], i ? 4u << i : 2u); /* bits 1, 3, 4 */
         }
         drop(s, s->region, s->region_phys, s->region_bytes, 1);
         s->state = NG_ST_STOPPED;

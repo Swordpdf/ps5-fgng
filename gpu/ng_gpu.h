@@ -66,10 +66,6 @@ enum ng_filter { NG_NEAREST, NG_BILINEAR };
 
 void ng_desc_storage_image(uint32_t out[8], const struct ng_image *image);
 void ng_desc_sampled_image(uint32_t out[12], const struct ng_image *image, enum ng_filter filter); /* clamp to edge */
-/* A separate sampler's entry (48 bytes, its words at 8..11), bilinear. LSFG's three: clamp to a transparent black
- * border, to a white border, to the edge. Border words not yet run by NG on the console */
-enum ng_address { NG_BORDER_BLACK, NG_BORDER_WHITE, NG_EDGE };
-void ng_desc_sampler(uint32_t out[12], enum ng_address address);
 void ng_desc_uniform_buffer(uint32_t out[4], uint64_t address, uint32_t bytes); /* bytes: a multiple of 16 */
 void ng_desc_storage_buffer(uint32_t out[4], uint64_t address, uint32_t bytes);
 

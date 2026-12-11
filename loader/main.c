@@ -33,7 +33,6 @@
 #include "hitch.h"
 #include "inject.h"
 #include "life.h"
-#include "lsfg.h"
 #include "patch.h"
 #include "preset.h"
 #include "screen.h"
@@ -556,8 +555,6 @@ static int write_status(const char *state, int code)
         n += snprintf(text + n, sizeof text - (size_t)n,
                       "fsr3=state %u why %d asked %llu generated %u as_is %u passes %u\n", p->fsr3_state, p->fsr3_why,
                       (unsigned long long)p->fsr3_bytes, p->fsr3_generated, p->fsr3_as_is, p->fsr3_passes);
-    if (n > 0 && (size_t)n < sizeof text - 512) /* core/lsfg.c, loader/lsfg.c */
-        n += ng_lsfg_status(text + n, sizeof text - (size_t)n, p);
     if (n > 0 && (size_t)n < sizeof text)
         n += ng_patch_status(text + n, sizeof text - (size_t)n); /* one line per game patch */
     if (n > 0 && (size_t)n < sizeof text)
@@ -790,14 +787,9 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
     }
     struct ng_cfg shown = *cfg; /* the notification names the frame rates this start runs */
     shown.mode = ng_screen_mode(&screen);
-    char also[400] = ""; /* made only when it goes: why LSFG does not run (loader/lsfg.c), the players' XML patches */
-    if (ng_life_note_due(p->show_flips, p->flips, &shown)) {
-        char xml[300];
-        ng_patch_xml_note(xml, sizeof xml);
-        const char *const lsfg = ng_lsfg_note(p, &shown);
-        snprintf(also, sizeof also, "%s%s%s", lsfg, lsfg[0] && xml[0] ? " " : "", xml);
-    }
-    shown.generator = ng_lsfg_generator(p, &shown); /* ... and the generator it runs: LSFG without its file is MOTION */
+    char also[300] = ""; /* made only when it goes: the players' XML patches */
+    if (ng_life_note_due(p->show_flips, p->flips, &shown))
+        ng_patch_xml_note(also, sizeof also);
     ng_life_shown(p->show_flips, p->flips, &shown, also); /* a good start: the skip marker goes (loader/life.c) */
     if (calls++ % 4 == 0) { /* every 2 s */
         if (flips0 && dt > 0.5) {
@@ -967,10 +959,11 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
      * 1.0.0-beta1's first-run file had every line active: its lines at beta1's defaults go behind a #, so NG's
      * defaults since then reach them; before version 3 the line report was a request for one report, now Write Report
      * On or Off: it goes behind a #, so Write Report takes its default, On; before version 4 the loader set web_qr back
-     * to 0 by itself: its line goes behind a #, so Phone Settings (QR Code) takes its default, On */
+     * to 0 by itself: its line goes behind a #, so Phone Settings (QR Code) takes its default, On; before version 5
+     * Generator 2 was LSFG, which NG no longer has: a line generator=2 is written as generator=0, MOTION */
     const int migrated = ng_settings_migrate(NG_SETTINGS);
     if (migrated)
-        ng_bb("settings.txt of an older version: %d lines put behind a # (-1 = not written)", migrated);
+        ng_bb("settings.txt of an older version: %d lines put behind a # or written anew (-1 = not written)", migrated);
     skipped = load_settings(&boot.cfg);
     NG_LOG(1, &boot.cfg, "loader start, firmware %x, settings: %d lines skipped", boot.firmware, skipped);
     ng_life_quiet(!NG_SW(&boot.cfg, intro));

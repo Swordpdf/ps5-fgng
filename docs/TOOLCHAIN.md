@@ -31,8 +31,7 @@ bash toolchain/build-opengnm-psbc.sh             # needs gcc, g++, python3 with 
 export PSBC_DIR=$PWD/third_party/opengnm-psbc     # holds libpsbc.a and libpsbc/psbc_compile.h
 ```
 
-The compiler runs on the PC only. No release file of NG contains it, except the optional LSFG compiler module,
-which a user needs only for LSFG.
+The compiler runs on the PC only. No release file of NG contains it.
 
 **Not yet proven:** that code from this PC build runs on a console. Sword's build uses an older state of the same
 patch (his `psbc_compile.c` differs from this one in about 300 lines). The first console test of the GPU layer

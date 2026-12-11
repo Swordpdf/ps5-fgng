@@ -23,8 +23,6 @@ enum ngs_binding_type {
     NGS_SAMPLED_IMAGE = 2,  /* 48 bytes: image + sampler */
     NGS_STORAGE_BUFFER = 3, /* 16 bytes */
     NGS_STORAGE_IMAGE = 4,  /* 32 bytes */
-    NGS_SAMPLER = 5,        /* 48 bytes, a combined entry: the sampler words are read (LSFG's modules) */
-    NGS_TEXTURE = 6,        /* 48 bytes, a combined entry: the image words are read (LSFG's modules) */
 };
 
 struct ngs_binding {

@@ -8,12 +8,11 @@
  * part of the frame that has anything.
  *
  * While the stage shows added frames the pass runs after the generator, into each frame shown: the added ones (MOTION,
- * FSR3, LSFG or the mix) and the game's own, so nothing flickers and the generator read the game's newer frame before the
+ * FSR3 or the mix) and the game's own, so nothing flickers and the generator read the game's newer frame before the
  * text was in it. The game's frame keeps the text while it is on screen, and it is still on screen when it is the
  * older frame of the next added ones. So before the text goes into it, the game's frame is copied as it is into block
  * 2 (one pass of shaders/probe/copy over its bytes, any pixel format), and the next frame's generators read that copy
- * as the older frame (text_older): MOTION's resolve and the Guard, FSR3's resolve, LSFG's generate, the mix, 8-bit
- * and 10-bit alike. (LSFG's other passes read the newer frame only, before the text goes into it.)
+ * as the older frame (text_older): MOTION's resolve and the Guard, FSR3's resolve, the mix, 8-bit and 10-bit alike.
  * Neither of their two frames has NG's text then, so no rule of theirs (the UI mark, the exact masks of the game's UI
  * layer, core/ui.c, which do not have NG's text either) has to know it, nothing of it is carried or mixed into an
  * added frame, and each frame shown has the text exactly once. This is ps5-mvfg's way too: its overlays went into a
@@ -81,7 +80,7 @@ _Static_assert(UBO_BYTES <= PROBE_BLOCK && PROBE_BLOCK + UBO_BYTES <= SEEN && SE
                "the counts lie between the frame blocks and the tables");
 _Static_assert((OFF_TEXT_RING - OFF_TABLE2) % TABLE2_STEP == 0 && TEXT_RING_STEP % TABLE2_STEP == 0,
                "the copy's table is one table2() names");
-_Static_assert(TI_GEN_MIX == GEN_MIX && TI_GEN_MOTION == GEN_MOTION && TI_GEN_FSR3 == GEN_FSR3 && TI_GEN_LSFG == GEN_LSFG,
+_Static_assert(TI_GEN_MIX == GEN_MIX && TI_GEN_MOTION == GEN_MOTION && TI_GEN_FSR3 == GEN_FSR3,
                "the text layer names core/show.c's generators");
 
 static struct text_draft draft;
@@ -252,9 +251,7 @@ void text_held(void)
 /* the reasons for a banner that are true now, a bit each */
 static uint32_t reasons(int running, const struct ng_apply *a)
 {
-    const int32_t generator = generator_setting(); /* 2 without lsfg.ngp: 0, banners and all */
-    const uint32_t fmt = (uint32_t)(launch->attribute[4] >> 56);
-    const int ten = hdr_may_be_ten(fmt); /* as core/show.c gen_pick */
+    const int32_t generator = NG_SW(&cfg, generator);
     uint32_t w = running ? 1u << NG_BANNER_START : 0;
     if (g->hdr_paused)
         w |= 1u << NG_BANNER_HDR_PAUSED; /* core/hdr.c: the game's buffers and NG's registration disagree */
@@ -262,10 +259,8 @@ static uint32_t reasons(int running, const struct ng_apply *a)
         w |= 1u << NG_BANNER_FSR3_MEMORY;
     else if (generator == 1 && g->fsr3_state == 5)
         w |= 1u << (g->fsr3_why == 1 ? NG_BANNER_FSR3_4K : NG_BANNER_FSR3_UNUSABLE);
-    if (generator == 2 && (ten || lsfg_fallback()))
-        w |= 1u << NG_BANNER_LSFG; /* MOTION in its place (core/show.c gen_pick) */
-    else if (a->magic != NG_APPLY_MAGIC && generator != 2)
-        w |= 1u << NG_BANNER_NO_MOTION; /* LSFG needs no hook into the game's upscaler */
+    if (a->magic != NG_APPLY_MAGIC)
+        w |= 1u << NG_BANNER_NO_MOTION;
     /* the screen's answer, or the display measured; not while a "no" waits for a display measure that will still come and
      * may find 120 Hz (common/ng_launch.h ng_mode_run_waits, common/ng_inject.h ng_display_measure_gone: the loader's
      * notification waits for it by the same rule) */
@@ -441,7 +436,7 @@ static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
     view.slot = view.fps[2] > 0 ? 100000u / (uint32_t)view.fps[2] : (uint32_t)(g->vblank_ticks * 100000u / g->tsc_hz);
     view.version = version;
     view.mode = (uint32_t)mode_run(); /* the frame rates this start runs: 30 to 60 on an output that is not 120 Hz */
-    view.generator = (uint32_t)generator_setting();
+    view.generator = (uint32_t)NG_SW(&cfg, generator);
     view.hdr = g->hdr_on;
     view.patches_on = t->magic == NG_TEXT_MAGIC ? t->patches_on : 0;
     view.patches_refused = t->magic == NG_TEXT_MAGIC ? t->patches_refused : 0;

@@ -109,21 +109,13 @@ _Static_assert(OFF_HDR_CODE % MOTION_CODE_ALIGN == 0 && OFF_HDR_CODE < OFF_HDR_E
 #define FSR3_RING_STEP   0x6000u /* 0x1000 + 40 tables */
 #define FSR3_END         0x1a0000u
 /* the text layer's second place (core/text.c), 0x1a0000 .. 0x1bffff: the intro's sunset look (intro_style 1), the
- * picture of tools/gen_sunset.py (core/text.h TEXT_PICTURE_BYTES), copied in once with the font */
+ * picture of tools/gen_sunset.py (core/text.h TEXT_PICTURE_BYTES), copied in once with the font. The rest of the
+ * block, 0x1c0000 .. 0x1fffff, is free, and so is 0xf0000 .. 0xfffff between the UI layer's places and HDR's */
 #define OFF_TEXT_PICTURE 0x1a0000u
 #define TEXT_PICTURE_END 0x1c0000u
-/* LSFG's places (core/lsfg.c), 0x1c0000 .. 0x1fffff: fence, constants, its ring of per-frame tables, then the code
- * from the user's lsfg.ngp and the tables written once */
-#define OFF_LSFG         0x1c0000u
-#define LSFG_END         0x200000u
-/* the LSFG Guard's places (core/guard.c), 0xf0000 .. 0xfffff (free before it): its barrier's fence, its snapshot's
- * blocks and tables (two sets of SLOTS), a block of zeros for the UI bindings of the Guard's last step, then a ring of
- * places (FRAME_RING), each with its blocks and the Guard's tables */
-#define OFF_GUARD        0xf0000u
-#define GUARD_END        0x100000u
-/* Every ring of per-frame tables (MOTION, POST, FSR3, LSFG, the LSFG Guard) has this many places, and a frame of NG
- * takes one place of each ring. core/show.c puts no frame of NG's while this many are still on the GPU, so a place is
- * written again only once the GPU has finished the frame that used it (its end marker, OFF_DONE2) */
+/* Every ring of per-frame tables (MOTION, POST, FSR3) has this many places, and a frame of NG takes one place of each
+ * ring. core/show.c puts no frame of NG's while this many are still on the GPU, so a place is written again only once
+ * the GPU has finished the frame that used it (its end marker, OFF_DONE2) */
 #define FRAME_RING  4u
 #define MOTION_DRAIN 12u     /* flips of the game between the last snapshot and the stage's end */
 #define WARP_SETTLE 4u       /* frames after which nothing of NG's work reads tables written before */
@@ -162,7 +154,7 @@ typedef int32_t (*rate_fn)(int32_t, int32_t);
 typedef int32_t (*wait_fn)(int32_t);
 typedef uint64_t (*flip_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
-/* the block of shaders/common/ng_motion.glsl (std140): MOTION's passes and the LSFG Guard's */
+/* the block of shaders/common/ng_motion.glsl (std140): MOTION's passes */
 struct motion_block {
     int32_t render_w, render_h;
     int32_t display_w, display_h;
@@ -261,8 +253,7 @@ void copy_setup(struct ng_shared *s);
 uint32_t flip_status(uint64_t handle);
 void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, uint64_t f, uint32_t now);
 /* the generators of the added frames (core/show.c gen_pick); GEN_MIX: none, the two game frames mixed */
-enum { GEN_MIX, GEN_MOTION, GEN_FSR3, GEN_LSFG };
-int32_t generator_setting(void); /* the setting `generator`, with 2 as 0 while LSFG has no file (lsfg_absent) */
+enum { GEN_MIX, GEN_MOTION, GEN_FSR3 };
 
 /* tests.c */
 void copy_test_send(struct cb_head *cb, uint32_t words, uint32_t now);
@@ -304,7 +295,7 @@ void text_side(struct cb_head *cb, uint32_t index, int ours, uint32_t now);
 int text_side_busy(void); /* 1 = text_side's passes are on the GPU (they own g->gpu_busy then) */
 void text_renewed(uint32_t index);
 void text_held(void); /* a frame core/hdr.c hdr_hold showed as it is: it counts for kind's wait as a 10-bit registered one */
-uint64_t text_older(uint32_t index); /* the older frame of the game for this frame's generators (MOTION, FSR3, LSFG, the mix) */
+uint64_t text_older(uint32_t index); /* the older frame of the game for this frame's generators (MOTION, FSR3, the mix) */
 int text_older_is_copy(uint32_t index);
 
 /* scene.c: camera cuts and frames without new motion. What the added frames of a frame of the game are */
@@ -321,13 +312,12 @@ void hdr_watch(void);
 int hdr_paused(void);
 int hdr_pending(void);
 int hdr_hold(void);
-int hdr_may_be_ten(uint32_t fmt);
 uint32_t hdr_format(void);
 void hdr_tables(void);
 void hdr_runs(struct run *runs, uint32_t count);
 void hdr_shader(const struct ngs_header *sdr, const struct ngs_header **sh, uint64_t *code);
 
-/* motion.c, fsr3.c, lsfg.c: the generators. Each: _ready plans this frame (core/show.c asks the chosen one only),
+/* motion.c, fsr3.c: the generators. Each: _ready plans this frame (core/show.c asks the chosen one only),
  * _emit puts the plan. One of them holds work memory at a time (struct ng_shared motion_*): _holds; _fits says whether
  * this frame's added frames fit what it holds; _drop gives it back once core/show.c saw nothing of it in flight.
  * _fallback: chosen, but it cannot run (MOTION in its place); _unchosen: the setting names another */
@@ -336,16 +326,6 @@ int motion_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int id
 int motion_emit(struct cb_head *cb);
 int motion_holds(void);
 void motion_drop(void);
-enum { MOTION_SNAP, MOTION_GUARD_REF, MOTION_GUARD_MASK, MOTION_GUARD_GROW, MOTION_GUARD_REC, MOTION_GUARD_HEAD,
-       MOTION_GUARD_COUNT };
-const struct ngs_header *motion_guard_shader(uint32_t which, uint64_t *code);
-/* guard.c: the LSFG Guard (with the head fix), run by lsfg.c */
-int guard_start(void);
-void guard_drop(void);
-void lsfg_end(void);
-void lsfg_failed(void); /* core/util.c fail(): the file of a read that had not ended is closed */
-void guard_frame(const uint32_t *buffers, uint32_t count, uint32_t index, int idle, int generated);
-int guard_emit(struct cb_head *cb);
 
 int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle);
 int fsr3_emit(struct cb_head *cb);
@@ -381,16 +361,6 @@ struct ui_masks {
 };
 int ui_fsr3_start(void);
 int ui_masks_now(struct ui_masks *m);
-
-/* lsfg.c: lsfg_ready 1 = planned, 2 = its first frames (its passes fill the history, the mix is shown), 0 = not */
-int lsfg_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle);
-int lsfg_emit(struct cb_head *cb);
-int lsfg_fallback(void);
-int lsfg_holds(void);
-int lsfg_fits(uint32_t count);
-void lsfg_drop(void);
-void lsfg_unchosen(void);
-int lsfg_absent(void);
 
 #pragma GCC visibility pop
 

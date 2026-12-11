@@ -46,9 +46,7 @@
 
 /* --- user --- */
 NG_SWITCH(enabled,     USER,  1, 0,   1, 0, "Frame generation on (1) or off (0)")
-NG_SWITCH(generator,   USER,  0, 0,   2, 0, "Generator: 0 = MOTION, 1 = FSR3, 2 = LSFG")
-NG_SWITCH(lsfg_flow,   USER,  0, 0, 100, 0, "LSFG optical flow scale in percent: 0 = auto (50 with two added frames, else 100), else 50 to 100 (less counts as 50). Lower is faster and less exact. Read when LSFG starts")
-NG_SWITCH(lsfg_perf,   USER,  1, 0,   1, 0, "LSFG shader set: 1 = performance (two channels, ps5-mvfg's), 0 = quality (four channels, less ghosting, more GPU time). Read when LSFG starts")
+NG_SWITCH(generator,   USER,  0, 0,   1, 0, "Generator: 0 = MOTION, 1 = FSR3")
 NG_SWITCH(mode,        USER,  0, 0,   3, 0, "Frame rates: 0 = 30 to 60, 1 = 40 to 120, 2 = 60 to 120, 3 = Unlocked: no added frames and no 30 FPS cap, the game's own frames as fast as it runs (ps5-mvfg's UNLOCKED). 1 and 2 need a 120 Hz screen: on a screen without it they run as 30 to 60 (the game's frame limit, the frame rates and the banner; status.txt mode_run= says why). The first start on such a screen learns it: its game frame limit stays lifted (see limit_back), and its upscaler and graphics autos stay as for the mode set until the next start, which is made for 30 to 60 (loader/screen.c). The setting stays as set. Takes effect when the game starts, or with mode_now=1 while the game runs, except to or from Unlocked")
 NG_SWITCH(fps_counter, USER,  0, 0,   3, 1, "On screen, top left: 0 = nothing, 1 = frame rates (R = the game's frames, G = added frames, T = shown frames, per second), 2 = also the generator, the game's render size and the size of the display buffers it draws its frames into (3840 x 2160; the console scales them to the TV, also at a 1440p video output), frame time, NG's delay, temperatures, fan and power, 3 = also a graph of the game's last 120 frame times")
 NG_SWITCH(counter_box, USER, 50, 0, 100, 0, "The dark box behind the lines of fps_counter, sized to them, its opacity in percent: 0 = no box, 100 = opaque. In 8-bit and 10-bit frames. Live")
@@ -214,7 +212,7 @@ NG_SWITCH(mode_now,    TUNE,  0, 0,   1, 0, "1 = a Frame Rates change while the 
 NG_SWITCH(graphics_keep, TUNE, 1, 0,  1, 0, "1 = a row changed on FGNG Graphics is kept: NG writes it into settings.txt (a gfx_ line, and gfx__ps5preset for the start values it belongs to) and sets it again at each game start through the game's own apply; for a row the game applies only in its device reset NG asks for that reset once the game took the apply. A row the game does not take is not set again in that start. Restore Default gives this start's game value on the rows the game resets and forgets the line (Restore All on this page: not explained yet, docs/GRAPHICS_TITLES.md). A start with other start values (the PS5 preset in or out: Graphics (PS5 Pro), also through Preset or through Frame Rates with Auto) forgets them all. 0 = every row is the game's own at each start (the lines stay in settings.txt, unused). Live; status.txt game_graphics_kept=")
 
 /* --- debug build only --- */
-NG_SWITCH(guard,       DEBUG, 1, 0,   1, 0, "The Character guard of MOTION and LSFG (the player taken from the game's frame inside her outline; LSFG's with the head fix); 0 only to compare")
+NG_SWITCH(guard,       DEBUG, 1, 0,   1, 0, "The Character guard of MOTION (the player taken from the game's frame inside her outline); 0 only to compare")
 NG_SWITCH(fsr3_bits_off, DEBUG, 0, 0, 1073741823, 0, "FSR3's resolve rule bits turned off, to measure their GPU time: the sum of 4 and 32 (HUD rules), 262144 (bit 18 fill_fix), 2097152 (bit 21 shadow edge), 134217728 (bit 27 shadow hold), 268435456 (bit 28 car re-light), 536870912 (bit 29 car road); 0 = all on")
 NG_SWITCH(log_level,   DEBUG, 1, 0,   3, 0, "Log detail: 0 = errors, 1 = events, 2 = each frame, 3 = each GPU step")
 NG_SWITCH(debug_view,  DEBUG, 0, 0,  18, 1, "Show a working picture in place of the result (motion, masks, ...; 15 = the UI masks, 16 = UI motion, 17 = the fast-pan fixes' pixels, 18 = the HUD as each added frame used it: what held each pixel as UI, and squares at the top left for the masks, the minimap's rules, the output and hud_fix)")
@@ -245,14 +243,14 @@ NG_SWITCH(menu_graphics_all, DEBUG, 0, 0, 1, 0, "1 = the tab FGNG Graphics shows
  * own memory proven free, as every row did before; the rows after them live in NG's menu block, which the launch blob
  * takes with NG's other memory at the game's first register call (core/regstub.c). Without that block the tab shows the
  * first rows only, and status.txt game_menu_block= says why. Rows for settings NG does not have yet wait for them:
- * ps5-mvfg's Frame timing, Save as preset and LSFG in HDR. The section Game TAA is his live Upscaling page (new in this
+ * ps5-mvfg's Frame timing and Save as preset. The section Game TAA is his live Upscaling page (new in this
  * build, unproven on a console: TAA Live Sizes is Off by default and the rows under it do nothing while it is Off; the
  * game's menu cannot grey a row, so their descriptions say it) */
 NG_SECTION(fg, "Frame Generation")
 NG_MENU(preset, "Preset", "Sets several rows below at once. Auto: the best for this console. A row you change yourself wins.", "None|Auto|Quality|Balanced|Performance", LIVE)
 NG_MENU(enabled, "Frame Generation", "Adds a frame between two frames of the game.", "", LIVE)
 NG_MENU(mode, "Frame Rates", "40 to 120 and 60 to 120 need a 120 Hz TV. Unlocked: no added frames. Takes effect at the next game start.", "30 to 60|40 to 120|60 to 120|Unlocked", LIVE)
-NG_MENU(generator, "Generator", "How the added frames are made. FSR3 uses the least GPU time. LSFG shows as MOTION.", "0:MOTION|1:FSR3", LIVE)
+NG_MENU(generator, "Generator", "How the added frames are made. FSR3 uses the least GPU time.", "0:MOTION|1:FSR3", LIVE)
 NG_MENU(sharpen, "Sharpening", "In percent: 0 = off, 40 = low, 68 = medium, 92 = high.", "", LIVE)
 NG_MENU(color, "Colour", "Colour and contrast. Off: the game's own.", "Off|Subtle|Vivid|Cinema", LIVE)
 NG_SECTION(tuning, "Tuning")

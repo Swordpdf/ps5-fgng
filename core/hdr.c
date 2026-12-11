@@ -5,9 +5,9 @@
  * alpha, not four bytes. NG's passes read and write those buffers; as 8-bit images they would mix packed words as
  * bytes (green and yellow frames). So with 10-bit buffers the passes get image descriptors with the 2_10_10_10
  * format word (gpu/ng_gpu.h NG_FMT_RGB10A2): the GPU decodes each texel on every read, filtered reads too, and
- * encodes on every write. That is ps5-mvfg's hardware path for FSR3 and LSFG (Sword: lsfg_hdr.inc, format word 50
- * on 3840 x 2160 images in the 64KB_R_X layout, seen working on a base PS5); his MOTION unpacked the words in the
- * shader only because his driver took no 10-bit storage image. NG writes its own descriptors.
+ * encodes on every write. That is ps5-mvfg's hardware path for FSR3 (Sword: his m3b3 fsr3_hw_hdr_prepare,
+ * format word 50 on 3840 x 2160 images in the 64KB_R_X layout, seen working on a base PS5); his MOTION unpacked the
+ * words in the shader only because his driver took no 10-bit storage image. NG writes its own descriptors.
  *
  * Three passes need more than the descriptor, because they tell the game's UI by its 8-bit alpha mark, which a
  * 2-bit alpha cannot carry: the resolve, the sharpening and the counter have 10-bit variants, the same source files
@@ -73,7 +73,6 @@ static uint32_t found;                          /* the test's path before usable
 static uint32_t settled;                        /* a definite answer agreed with the path (or 8-bit registered): hdr_hold */
 static uint32_t hold_frames;                    /* frames hdr_hold held for the settled answer it waits for */
 static uint32_t veto_votes;                     /* 10-bit answers in a row on an 8-bit registration */
-static uint32_t eight_votes;                    /* 8-bit answers in a row on this 0x81 registration (up to VOTES) */
 static int32_t reg_on = -1;                     /* the settled answer for the last registration; -1 = not yet */
 static uint32_t reg_calls, reg_seen;            /* the registration (launch->expand_calls) reg_on belongs to */
 static uint64_t reg_change_at;                  /* when it changed after the first one seen (0 = not since) */
@@ -174,7 +173,7 @@ static void poll(int showing)
             reg_change_at = ticks() | 1;
         reg_seen = 1, reg_calls = launch->expand_calls, reg_on = -1;
         /* the test's answers were about the buffers registered before: none yet for these */
-        sampled = high = full = 0, eight_votes = 0;
+        sampled = high = full = 0;
         /* the trial hdr_rehold=1: hdr_hold holds them as it held the first ones, and reg_on below is learnt only from
          * an answer about them. With 0, as ps5-mvfg, the answer settled before stands: no hold, and reg_on may be
          * learnt SETTLE_S after the registration before the test has answered about the new buffers */
@@ -196,7 +195,6 @@ static void poll(int showing)
         const int d = buffer_test();
         if (d != -2) {
             g->hdr_test = d < 0 ? NG_HDR_TEST_UNSURE : (uint32_t)d;
-            eight_votes = d != 0 ? 0 : eight_votes < VOTES ? eight_votes + 1 : eight_votes;
             if (d < 0 || (uint32_t)d == on)
                 votes = 0;
             else if (++votes >= VOTES)
@@ -206,7 +204,7 @@ static void poll(int showing)
         why = on ? NG_HDR_TESTED : NG_HDR_UNDECIDED;
     } else if (kind == 0x80u) {
         /* never 10-bit; the test only for the veto (his: 8-bit registered, the detector asked all the same) */
-        tested = 1, on = 0, votes = 0, settled = 1, eight_votes = 0;
+        tested = 1, on = 0, votes = 0, settled = 1;
         const int d = buffer_test();
         if (d != -2) {
             g->hdr_test = d < 0 ? NG_HDR_TEST_UNSURE : (uint32_t)d;
@@ -218,7 +216,7 @@ static void poll(int showing)
         why = format ? NG_HDR_UNREADABLE : NG_HDR_NONE;
     }
     if (!tested) {
-        sampled = high = full = 0, eight_votes = 0; /* a test starts afresh when it is asked again */
+        sampled = high = full = 0; /* a test starts afresh when it is asked again */
         g->hdr_test = NG_HDR_TEST_NONE;
     }
     found = on;
@@ -277,13 +275,14 @@ int hdr_pending(void)
  * meanwhile: the likely cause of the yellow flash for 1.2 to 1.6 s at the start of frame generation with HDR on (tester
  * issue 2). His detector reads its 4096 pixels at once, at each poll of his worker (about 0.5 s); his copy mode ends at
  * its first definite answer, and his MOTION then runs 8-bit until the path changes (two polls more over 10-bit frames).
- * NG holds until the path agrees with an answer, as his FSR3 and LSFG show real frames only while votes are pending,
- * "~1 s at a start" (lsfg_hdr.inc `pending`; NG's FSR3 by hdr_pending): 16 frames of the game over 8-bit frames, 48 over
- * 10-bit ones. His copy mode still flips copies of the real frame into his generated slots, so his flips keep their
- * cadence; a frame NG holds is the game's flip alone (core/show.c leaves it out of the measure of the flip rate). Once
- * settled it does not hold again for a dissenting answer, nor for a new registration (his copy mode neither; a 0x80
- * registration settles it too, as it sets his vote): only after a change of the setting, which is learnt anew (poll),
- * and then only while the path is 8-bit (a path left 10-bit by hdr=1 runs on, as his forced switch leaves his vote).
+ * NG holds until the path agrees with an answer, as his FSR3 shows real frames only while votes are pending, "~1 s at a
+ * start" (his fsr3_hw_hdr_prepare `pending`; NG's FSR3 by hdr_pending): 16 frames of the game over 8-bit frames, 48
+ * over 10-bit ones. His copy mode still flips copies of the real frame into his generated slots, so his flips keep
+ * their cadence; a frame NG holds is the game's flip alone (core/show.c leaves it out of the measure of the flip rate).
+ * Once settled it does not hold again for a dissenting answer, nor for a new registration (his copy mode neither; a
+ * 0x80 registration settles it too, as it sets his vote): only after a change of the setting, which is learnt anew
+ * (poll), and then only while the path is 8-bit (a path left 10-bit by hdr=1 runs on, as his forced switch leaves his
+ * vote).
  * The console trial hdr_rehold=1 holds again after a new 0x81 registration too: else, as his MOTION, NG's passes run
  * 8-bit over the frames of a 10-bit registration made mid-session (HDR switched on in the game) for the three answers
  * the path takes to change (tests/host/inject_test.c HDR_TEN_LATE).
@@ -301,18 +300,6 @@ int hdr_hold(void)
     }
     g->hdr_held++;
     return 1;
-}
-
-/* the game's frames are 10-bit, or may be: what keeps a generator with no 10-bit path (LSFG; core/show.c gen_pick)
- * out. `fmt` is the top byte of the registered format. Not with the setting hdr=2 (always 8-bit: his forced switches
- * clear the veto too), nor on a 0x81 registration whose buffer test said 8-bit VOTES times in a row since it was
- * registered (the Pro at 13.00 that registers 0x81 over 8-bit frames): NG's passes read those frames as 8-bit, and
- * so does LSFG. Untested, unsure, one answer only, or an answer about the buffers registered before: may be 10-bit
- * (an answer of 0 is also what the zeroed block and the last registration's test leave in hdr_test) */
-int hdr_may_be_ten(uint32_t fmt)
-{
-    return g->hdr_on || (fmt == 0x81u && g->hdr_why != NG_HDR_FORCED_OFF &&
-                         (eight_votes < VOTES || launch->expand_calls != reg_calls));
 }
 
 uint32_t hdr_format(void)

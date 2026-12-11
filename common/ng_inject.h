@@ -169,7 +169,7 @@ struct ng_shared {
     volatile uint32_t tile_first_bad;  /* x | y << 16 of the first */
     volatile uint32_t tile_stray;      /* words outside the image's texels that changed */
     volatile uint32_t released;    /* S  bit 0 = the core's memory went back, bit 1 = the GPU memory, bit 3 = MOTION's,
-                                    *    bit 4 = the UI layer's buffer (uimask_base), bit 5 = the LSFG Guard's (guard_base) */
+                                    *    bit 4 = the UI layer's buffer (uimask_base) */
     volatile int32_t release_rc;   /* S  the last refusal of a give-back, 0 = none */
 
     /* scene changes (C, core/scene.c): counted per frame of the game while the stage shows (what the added frames
@@ -199,27 +199,8 @@ struct ng_shared {
     /* C  the buffer of the game's UI layer's masks and UI motion (core/ui.c), from the game's free direct memory: taken
      *    only once the loader names a layer; base 0 = none. The stub gives it back with MOTION's (released bit 4) */
     volatile uint64_t uimask_base, uimask_phys, uimask_bytes;
-    /* LSFG: the loader's check of the user's lsfg.ngp (L), then core/lsfg.c (C); its memory is the motion_* fields */
-    char lsfg_path[64];                /* L */
-    uint64_t lsfg_file_bytes, lsfg_file_sum; /* L  the file as checked; the sum is FNV-1a 64. 0 bytes = none */
-    uint32_t lsfg_dll_version;         /* L  the Lossless.dll it was made from: 0x03020200 = 3.2.2.0, 0 = not known */
-    volatile uint32_t lsfg_file;       /* L, C  enum ngp_why (common/ng_lsfg_file.h) */
-    volatile uint32_t lsfg_state;      /* C  as fsr3_state */
-    volatile int32_t lsfg_why;         /* C  see the status line (loader/lsfg.c) */
-    volatile uint64_t lsfg_bytes;      /* C  the work memory it counted (asked for) */
-    volatile uint32_t lsfg_gpu;        /* C  bytes it needs of NG's GPU block (code and tables) */
-    volatile uint32_t lsfg_flow, lsfg_set; /* C  the flow scale in percent and the shader set (enum ngp_set) used */
-    volatile uint32_t lsfg_generated;  /* C  frames of the game with added frames from LSFG */
-    volatile uint32_t lsfg_warmup;     /* C  frames whose passes only filled the history (the mix was shown) */
-    volatile uint32_t lsfg_passes, lsfg_words; /* C  passes and command words of the last frame */
     volatile uint32_t ring_full;       /* C  frames of the game shown without NG's work: FRAME_RING of NG's frames were
                                         *    still on the GPU (core/show.c) */
-    /* C  the LSFG Guard (core/guard.c): 0 off, 1 waiting for the game's motion, 2 on, 3 its memory refused, 4 the
-     *    render size outgrew its memory; frames it ran in */
-    volatile uint32_t guard_state, guard_frames;
-    /* C  its memory (the snapshot's slots and its buffer), apart from LSFG's: base 0 = none. The stub gives it back at
-     *    the stop (released bit 5) */
-    volatile uint64_t guard_base, guard_phys, guard_bytes;
     /* C  Anti-Lag (core/antilag.c, core/show.c), copied at each frame the stage shows: enum ng_al_state, the waits before
      *    the game's controller read (those the GPU bound, those the next flip bound, those the GPU's end cut short),
      *    flips that found the GPU idle after such a wait, and in microseconds: the average wait, the read to the flip,

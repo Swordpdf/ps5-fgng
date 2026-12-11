@@ -44,7 +44,7 @@ CARD_GLYPHS  := assets/card_glyphs.bin
 CARD_LICENCE := assets/card_glyphs.LICENCE.txt
 WEB_SRC    := web/index.html tools/gen_webui.py switches/switches.def
 LIFE_C     := loader/life.c loader/blackbox.c
-LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/lsfg.c loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/game.c $(COMMON_C) $(PATCH_C) \
+LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/game.c $(COMMON_C) $(PATCH_C) \
               $(GAMETAB_C) loader/extras.c $(EXTRAS_C) loader/live.c $(WEB_C)
 
 .PHONY: all test test-inject gen ngsc shaders core loader check-release clean gen-patches gen-gametab gen-vipatch gen-card
@@ -92,7 +92,7 @@ $(BUILD)/host/pause_image_test.ok: tests/host/pause_image_test.py $(PAUSE_BINS) 
 
 # core/layout.h: the test builds as it is, and fails to build with each region moved into its neighbour, by a static
 # assert (not by any other error)
-LAYOUT_BREAKS := 1 2 3 4 5 6 7 8
+LAYOUT_BREAKS := 1 2 3 4 5 6
 $(BUILD)/host/layout_test.ok: tests/host/layout_test.c $(wildcard core/*.h common/*.h gpu/*.h)
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/layout_test.c
@@ -331,20 +331,6 @@ $(NGSC): tools/ngsc.c common/ng_shader_file.h
 	@mkdir -p $(@D)
 	$(NGSC_CC) -O1 -g $(WARN) -I$(PSBC_DIR)/libpsbc -o $@ tools/ngsc.c $(PSBC_DIR)/libpsbc.a -lstdc++ -lm -pthread
 
-# LSFG's importer on a synthetic Lossless.dll (no real one is used anywhere); it writes the stand-in lsfg_test.ngp
-$(BUILD)/host/lsfg_import_test.ok: tests/host/lsfg_import_test.py tools/lsfg_import.py $(NGSC)
-	@mkdir -p $(@D)
-	$(PY) tests/host/lsfg_import_test.py $(NGSC) $(@D)
-	@touch $@
-
-# core/lsfg.c alone against stand-ins of the core's helpers: the GPU sees what it wrote (flush), its memory switches
-$(BUILD)/host/lsfg_unit_test.ok: tests/host/lsfg_unit_test.c core/lsfg.c gpu/ng_gpu_words.c $(wildcard core/*.h common/*.h gpu/*.h) \
-                                 switches/switches.def $(BUILD)/host/lsfg_import_test.ok
-	@mkdir -p $(@D)
-	$(HOSTCC) -O1 -g $(WARN) -DLSFG_READ_STEP=4096u -DNGP_FNV64_COUNTED -o $(@:.ok=) tests/host/lsfg_unit_test.c core/lsfg.c gpu/ng_gpu_words.c
-	$(@:.ok=) $(BUILD)/host/lsfg_test.ngp
-	@touch $@
-
 SHADER_SRC := $(wildcard shaders/*/* shaders/common/*) tools/build_shaders.sh
 shaders: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/shaders/.ok)
 $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/shaders/.ok) &: $(SHADER_SRC) $(NGSC) $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/gen/ng_switches.glsl)
@@ -364,7 +350,7 @@ SIZESTUB_MAX := 0x100
 PADSTUB_MAX := 0x80
 CORE_C     := core/entry.c core/util.c core/probe.c core/show.c core/tests.c core/counter.c core/capture.c \
               core/motion.c core/post.c core/ui.c gpu/ng_gpu_words.c common/ng_switch.c core/scene.c core/hdr.c core/fsr3.c \
-              core/text.c core/textgrid.c core/textinfo.c core/lsfg.c core/guard.c core/hitch.c core/antilag.c
+              core/text.c core/textgrid.c core/textinfo.c core/hitch.c core/antilag.c
 # FSR3's shaders in the core (core/blobs_fsr3.S): -DNG_FSR3_<NAME>=<its .ngs> for one flavour
 FSR3_BLOBS := luma down search scale of_clear of_scatter of_resolve prep skeys swrite down4 resolve clear up
 fsr3_blob_defs = $(foreach p,$(FSR3_BLOBS),-DNG_FSR3_$(shell echo $(p) | tr a-z A-Z)='"$(BUILD)/$(1)/shaders/fsr3/$(p).ngs"')
@@ -441,7 +427,7 @@ $(BUILD)/$(1)/core/core.img: $(CORE_C) core/blobs.S core/blobs_fsr3.S core/core.
 	@mkdir -p $$(@D)
 	for f in $(CORE_C); do $(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIE -fvisibility=hidden -c $$$$f \
 	    -o $$(@D)/$$$$(basename $$$$f .c).o || exit 1; done
-	$(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIE -DNG_PROBE_VIEW='"$(BUILD)/$(1)/shaders/probe/view.ngs"' -DNG_POST_SHARPEN='"$(BUILD)/$(1)/shaders/post/sharpen.ngs"' -DNG_MOTION_RESOLVE='"$(BUILD)/$(1)/shaders/motion/resolve.ngs"' -DNG_MOTION_SNAP='"$(BUILD)/$(1)/shaders/motion/snap.ngs"' -DNG_MOTION_CLEAR='"$(BUILD)/$(1)/shaders/motion/clear.ngs"' -DNG_MOTION_KEYS='"$(BUILD)/$(1)/shaders/motion/keys.ngs"' -DNG_MOTION_WRITE='"$(BUILD)/$(1)/shaders/motion/write.ngs"' -DNG_MOTION_DOWN='"$(BUILD)/$(1)/shaders/motion/down.ngs"' -DNG_MOTION_UP='"$(BUILD)/$(1)/shaders/motion/up.ngs"' -DNG_MOTION_HOLES='"$(BUILD)/$(1)/shaders/motion/holes.ngs"' -DNG_MOTION_GUARD_REF='"$(BUILD)/$(1)/shaders/motion/guard_ref.ngs"' -DNG_MOTION_GUARD_MASK='"$(BUILD)/$(1)/shaders/motion/guard_mask.ngs"' -DNG_MOTION_GUARD_GROW='"$(BUILD)/$(1)/shaders/motion/guard_grow.ngs"' -DNG_MOTION_GUARD_REC='"$(BUILD)/$(1)/shaders/motion/guard_rec.ngs"' -DNG_MOTION_GUARD_APPLY='"$(BUILD)/$(1)/shaders/motion/guard_apply.ngs"' -DNG_MOTION_GUARD_HEAD='"$(BUILD)/$(1)/shaders/motion/guard_head.ngs"' -DNG_PROBE_FILL='"$(BUILD)/$(1)/shaders/probe/fill.ngs"' \
+	$(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIE -DNG_PROBE_VIEW='"$(BUILD)/$(1)/shaders/probe/view.ngs"' -DNG_POST_SHARPEN='"$(BUILD)/$(1)/shaders/post/sharpen.ngs"' -DNG_MOTION_RESOLVE='"$(BUILD)/$(1)/shaders/motion/resolve.ngs"' -DNG_MOTION_SNAP='"$(BUILD)/$(1)/shaders/motion/snap.ngs"' -DNG_MOTION_CLEAR='"$(BUILD)/$(1)/shaders/motion/clear.ngs"' -DNG_MOTION_KEYS='"$(BUILD)/$(1)/shaders/motion/keys.ngs"' -DNG_MOTION_WRITE='"$(BUILD)/$(1)/shaders/motion/write.ngs"' -DNG_MOTION_DOWN='"$(BUILD)/$(1)/shaders/motion/down.ngs"' -DNG_MOTION_UP='"$(BUILD)/$(1)/shaders/motion/up.ngs"' -DNG_MOTION_HOLES='"$(BUILD)/$(1)/shaders/motion/holes.ngs"' -DNG_MOTION_GUARD_REF='"$(BUILD)/$(1)/shaders/motion/guard_ref.ngs"' -DNG_MOTION_GUARD_MASK='"$(BUILD)/$(1)/shaders/motion/guard_mask.ngs"' -DNG_MOTION_GUARD_GROW='"$(BUILD)/$(1)/shaders/motion/guard_grow.ngs"' -DNG_MOTION_GUARD_REC='"$(BUILD)/$(1)/shaders/motion/guard_rec.ngs"' -DNG_MOTION_GUARD_APPLY='"$(BUILD)/$(1)/shaders/motion/guard_apply.ngs"' -DNG_PROBE_FILL='"$(BUILD)/$(1)/shaders/probe/fill.ngs"' \
 	    -DNG_PROBE_COPY='"$(BUILD)/$(1)/shaders/probe/copy.ngs"' \
 	    -DNG_PROBE_BLEND='"$(BUILD)/$(1)/shaders/probe/blend.ngs"' \
 	    -DNG_MOTION_UI_MASK='"$(BUILD)/$(1)/shaders/motion/ui_mask.ngs"' \
@@ -463,19 +449,17 @@ $(BUILD)/$(1)/core/core.img: $(CORE_C) core/blobs.S core/blobs_fsr3.S core/core.
 	$(PY) tools/check_blob.py cut $$(@D)/core.whole $$@
 	$(PY) tools/check_blob.py core $$(@D)/core.elf $$@
 
-$(BUILD)/$(1)/host/inject_test.ok: tests/host/inject_test.c $(wildcard tests/host/*.h) $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/core.img loader/uiscan.c \
-                                    loader/lsfg.c loader/lsfg.h $(BUILD)/host/lsfg_import_test.ok
+$(BUILD)/$(1)/host/inject_test.ok: tests/host/inject_test.c $(wildcard tests/host/*.h) $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/core.img loader/uiscan.c
 	@mkdir -p $$(@D)
-	$(HOSTCC) -O1 -g $(WARN) -o $$(@:.ok=) tests/host/inject_test.c gpu/ng_gpu_words.c loader/uiscan.c loader/lsfg.c games/games.c games/gta6/game.c
-	$$(@:.ok=) $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/core.img $(BUILD)/host/lsfg_test.ngp $(BUILD)/host/lsfg_test_perf.ngp
+	$(HOSTCC) -O1 -g $(WARN) -o $$(@:.ok=) tests/host/inject_test.c gpu/ng_gpu_words.c loader/uiscan.c games/games.c games/gta6/game.c
+	$$(@:.ok=) $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/core.img
 	@touch $$@
 endef
 $(foreach f,$(FLAVOURS),$(eval $(call CORE,$(f))))
 
 # the stub and the core run on the PC against a stand-in game and GPU (needs the shader tools, so not in `test`)
 test-inject: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/inject_test.ok $(BUILD)/$(f)/host/launch_test.ok $(BUILD)/$(f)/host/apply_test.ok \
-             $(BUILD)/$(f)/host/pad_test.ok $(BUILD)/$(f)/host/live_test.ok) \
-             $(BUILD)/host/lsfg_unit_test.ok
+             $(BUILD)/$(f)/host/pad_test.ok $(BUILD)/$(f)/host/live_test.ok)
 
 # --- the loader (payload ELF) ---
 loader: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/ps5-fg-ng.elf)

@@ -10,9 +10,8 @@ SPIR-V --tools/ngsc--> .ngs              finds console, firmware, game -> game p
 switches.def --> C, GLSL, docs,          launch: memory, display buffers, game patches, FGNG's menu tab
                  menu rows               puts the core into the game; settings, status, hitches, report
 ps5-mvfg's patches --> patch table     core (in the game)
-VI-Patch's patches --> optional table
-Lossless.dll (user's) --> lsfg.ngp       flip hook, GPU layer, pacing, the stage, text layer, hitch ring
-                                       generator (in the core): motion | fsr3 | lsfg, one at a time
+VI-Patch's patches --> optional table    flip hook, GPU layer, pacing, the stage, text layer, hitch ring
+                                       generator (in the core): motion | fsr3, one at a time
                                          shader passes and their order; work memory taken when it starts
 ```
 
@@ -150,7 +149,7 @@ GPU:
    (`fg_hold`, see The intro).
 3. **Stage** (`core/show.c`): before each flip of the game the core plans NG's passes into the game's own command
    buffer, then flips one or two added frames and the game's frame. `gen_pick` hands work memory to one generator at
-   a time (MOTION, FSR3, LSFG; the mix when none can run). Every ring of per-frame tables has `FRAME_RING` (4)
+   a time (MOTION, FSR3; the mix when none can run). Every ring of per-frame tables has `FRAME_RING` (4)
    places: while that many of NG's frames are still on the GPU, a frame of the game is shown without NG's work
    (`ring_full` in the status), so no place is written while the GPU reads it. `core/layout.h` asserts that the GPU
    block's regions do not overlap. Pacing first puts each frame of the game on ps5-mvfg's time grid (`pace_grid`, his
@@ -830,7 +829,7 @@ Each one ends with a test. A console test is asked for only when the PC cannot a
 | M3 | MOTION, rule by rule, each with a picture check against the old build; UI masks, scene changes, the three modes | the generator | console (done on Pro, 4K 120 Hz SDR) |
 | M4 | Memory by need, measured; budgets in the build | the reason NG exists | console (open) |
 | M5 | Settings in the game's pause menu (FGNG's tab, no overlay menu), status, sensors; text layer, hitch log, report, presets | the user side | console (tab and two-way sync done on Pro; text layer, hitch log, report, presets not yet) |
-| M6 | FSR3, then LSFG with its separate compiler module (`docs/LSFG.md`) | the other generators | console (FSR3 done on Pro in all three modes; LSFG with real shaders not yet) |
+| M6 | FSR3 | the second generator | console (done on Pro in all three modes) |
 | M7 | Second game profile | "a game is data" | console (open) |
 
 Not yet tested on a console in any milestone: HDR, other output resolutions than 4K, 60 Hz output, the base PS5,

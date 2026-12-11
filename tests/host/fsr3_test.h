@@ -17,7 +17,7 @@
  *     buffer test: until the path first settled the game's frames as they are with nothing of NG's (core/hdr.c
  *     hdr_hold), so no flip is FSR3's 'pending' one; then one dissenting answer once the path is 10-bit: the game's
  *     frames as they are while it is pending (hdr_pending), every resolve still 10-bit; with the UI layer's masks
- *   switched at run time (the review, as LSFG's in lsfg_test.h): to generator 0, back to 1, a pause by `enabled` 0
+ *   switched at run time (the review): to generator 0, back to 1, a pause by `enabled` 0
  *     and back (FSR3 goes on with its memory), then two added frames ("40 to 120") after FSR3 started with one, by a
  *     Frame Rates change while the game runs (the switch mode_now: struct ng_shared change_*, core/show.c
  *     change_step), as the loader asks it: in that pause, with the generator set to MOTION, 40 to 120 is not refused

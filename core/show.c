@@ -297,7 +297,6 @@ static uint32_t skipped_run, lost;
 static void show_end(uint64_t handle, uint32_t how)
 {
     motion_end();
-    lsfg_end(); /* a read of lsfg.ngp still going: closed, its memory back */
     rate_back();
     flip_status(handle);
     g->shown_end = g->flip_status[0];
@@ -400,49 +399,39 @@ static void antilag_status(void)
     g->al_margin_us = (uint32_t)((NG_AL_BASE_MARGIN_NS + al.extra_ns) / 1000u);
 }
 
-/* --- the generator of the added frames: MOTION, FSR3, LSFG, or none (the mix) --- */
+/* --- the generator of the added frames: MOTION, FSR3, or none (the mix) --- */
 
-int32_t generator_setting(void)
-{
-    const int32_t s = NG_SW(&cfg, generator);
-    return s == 2 && lsfg_absent() ? 0 : s; /* LSFG without its file: generator 0 exactly */
-}
-
-static uint32_t gen_last[4]; /* per GEN_*: the stage (show_flips) of the last frame its passes were put in */
+static uint32_t gen_last[3]; /* per GEN_*: the stage (show_flips) of the last frame its passes were put in */
 static uint32_t gen_drain;   /* flips since the holder's snapshots stopped for a switch; 0 = no switch going on */
 
 static int gen_holds(uint32_t gen)
 {
-    return gen == GEN_MOTION ? motion_holds() : gen == GEN_FSR3 ? fsr3_holds() : gen == GEN_LSFG ? lsfg_holds() : 0;
+    return gen == GEN_MOTION ? motion_holds() : gen == GEN_FSR3 ? fsr3_holds() : 0;
 }
 
-/* Which generator's passes run this frame (GEN_MIX: none); *made: they make its added frames (else the mix is shown;
- * LSFG's first frames only fill its history). In this order:
- *   wanted   the setting `generator` (live: show() copies the settings each frame; 2 without lsfg.ngp is 0). LSFG
- *            has no 10-bit path: MOTION with 10-bit frames (FSR3 has, core/fsr3.c). Either that cannot run here: MOTION
+/* Which generator's passes run this frame (GEN_MIX: none); *made: they make its added frames (else the mix is shown).
+ * In this order:
+ *   wanted   the setting `generator` (live: show() copies the settings each frame). FSR3 runs with 10-bit frames too
+ *            (core/fsr3.c). When FSR3 cannot run here: MOTION
  *   memory   one generator holds work memory at a time (struct ng_shared motion_*: the stub gives it back at the stop).
- *            When another is wanted, or what the holder holds does not fit this frame (two added frames asked, LSFG at
- *            a new size), the holder's snapshots stop (motion_end), the mix is shown until the render thread's last
- *            snapshot ran (MOTION_DRAIN flips) and the GPU finished the holder's last passes; then its memory goes back
- *            and the wanted one starts
- *   asked    only the wanted one; MOTION also when FSR3 or LSFG found right now that it cannot run */
+ *            When another is wanted, or what the holder holds does not fit this frame (two added frames asked), the
+ *            holder's snapshots stop (motion_end), the mix is shown until the render thread's last snapshot ran
+ *            (MOTION_DRAIN flips) and the GPU finished the holder's last passes; then its memory goes back and the
+ *            wanted one starts
+ *   asked    only the wanted one; MOTION also when FSR3 found right now that it cannot run */
 static uint32_t gen_pick(const uint32_t *blocks, uint32_t added, uint32_t index, uint32_t sent, uint32_t finished, int *made)
 {
     const int idle = sent == finished;
-    const int ten_bit = hdr_may_be_ten((uint32_t)(g->hdr_format >> 56)); /* core/hdr.c: not with hdr=2, nor tested 8-bit */
-    const int32_t setting = generator_setting();
+    const int32_t setting = NG_SW(&cfg, generator);
     if (setting != 1)
         fsr3_unchosen();
-    if (setting != 2)
-        lsfg_unchosen();
-    /* FSR3 runs with 10-bit buffers (ps5-mvfg's hardware path, core/fsr3.c); LSFG does not yet */
-    const uint32_t want = (setting == 1 && fsr3_fallback()) || (setting == 2 && (ten_bit || lsfg_fallback())) ? GEN_MOTION
-                          : setting == 1 ? GEN_FSR3 : setting == 2 ? GEN_LSFG : GEN_MOTION;
+    /* FSR3 runs with 10-bit buffers (ps5-mvfg's hardware path, core/fsr3.c) */
+    const uint32_t want = setting == 1 && !fsr3_fallback() ? GEN_FSR3 : GEN_MOTION;
     *made = 0;
     uint32_t holder = GEN_MIX;
-    for (uint32_t gen = GEN_MOTION; gen <= GEN_LSFG; gen++)
+    for (uint32_t gen = GEN_MOTION; gen <= GEN_FSR3; gen++)
         holder = gen_holds(gen) ? gen : holder;
-    const int fits = holder == GEN_FSR3 ? fsr3_fits(added) : holder == GEN_LSFG ? lsfg_fits(added) : 1;
+    const int fits = holder == GEN_FSR3 ? fsr3_fits(added) : 1;
     if (holder != GEN_MIX && (holder != want || !fits)) {
         if (!gen_drain)
             gen_drain = motion_end() ? 1 : MOTION_DRAIN + 1; /* no snapshot was on: none can be left to run */
@@ -452,20 +441,13 @@ static uint32_t gen_pick(const uint32_t *blocks, uint32_t added, uint32_t index,
             return GEN_MIX;
         if (holder == GEN_MOTION)
             motion_drop();
-        else if (holder == GEN_FSR3)
-            fsr3_drop();
         else
-            lsfg_drop();
+            fsr3_drop();
     }
     gen_drain = 0;
     if (want == GEN_FSR3 && fsr3_ready(blocks, added, index, idle))
         return *made = 1, GEN_FSR3;
-    if (want == GEN_LSFG) {
-        const int r = lsfg_ready(blocks, added, index, idle);
-        if (r)
-            return *made = r == 1, GEN_LSFG;
-    }
-    const int motion = want == GEN_MOTION || (want == GEN_FSR3 && fsr3_fallback()) || (want == GEN_LSFG && lsfg_fallback());
+    const int motion = want == GEN_MOTION || (want == GEN_FSR3 && fsr3_fallback());
     if (motion && motion_ready(blocks, added, index, idle))
         return *made = 1, GEN_MOTION;
     return GEN_MIX;
@@ -474,7 +456,7 @@ static uint32_t gen_pick(const uint32_t *blocks, uint32_t added, uint32_t index,
 /* the passes gen_pick planned. 0, or fail() was called */
 static int gen_emit(struct cb_head *cb, uint32_t gen)
 {
-    return gen == GEN_MOTION ? motion_emit(cb) : gen == GEN_FSR3 ? fsr3_emit(cb) : gen == GEN_LSFG ? lsfg_emit(cb) : 0;
+    return gen == GEN_MOTION ? motion_emit(cb) : gen == GEN_FSR3 ? fsr3_emit(cb) : 0;
 }
 
 /* --- ps5-mvfg's time grid: his frame limit at the flip (m3b3/loop_label_inline.inc flip_hook, period_for) ---
@@ -767,7 +749,7 @@ static void flip_check_take(void)
  * runs with the mode after:
  *   1. refused, nothing changed: the two added frames of 40 to 120 where FSR3 holds the memory for one and the game
  *      has none free for two (fsr3_room): it would give its own back and MOTION would run in its place. MOTION's
- *      memory and LSFG's do not grow with a second frame (LSFG's flow is halved for it). Unlocked too, as a guard
+ *      memory does not grow with a second frame. Unlocked too, as a guard
  *      only: the loader decides that it waits for the next start and never asks it (loader/screen.c ng_change_next);
  *      the core decides Unlocked once for its life (show_first_rate)
  *   2. change_hz: the system's question and 120 Hz request on the game's display (common/ng_launch.h

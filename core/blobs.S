@@ -174,15 +174,6 @@ ng_motion_guard_apply:
     .globl ng_motion_guard_apply_end
     .hidden ng_motion_guard_apply_end
 ng_motion_guard_apply_end:
-    .section .rodata.ng_motion_guard_head, "a"
-    .balign 16
-    .globl ng_motion_guard_head
-    .hidden ng_motion_guard_head
-ng_motion_guard_head:
-    .incbin NG_MOTION_GUARD_HEAD
-    .globl ng_motion_guard_head_end
-    .hidden ng_motion_guard_head_end
-ng_motion_guard_head_end:
 #include "blobs_fsr3.S"
 /* the 10-bit variants (core/hdr.c) */
     .section .rodata.ng_motion_resolve_hdr, "a"

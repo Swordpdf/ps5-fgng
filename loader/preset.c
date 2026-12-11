@@ -13,7 +13,7 @@
  * the output: the loader tells this file what the core decided (ng_preset_output_hdr, loader/extras.c), and the next
  * read of the settings applies it.
  * What NG does not take from him:
- *   - his Guard (NG: debug only), LSFG flow, anti-lag and timing: not NG settings;
+ *   - his Guard (NG: debug only), anti-lag and timing: not NG settings;
  *   - his base PS5 upscaling (his Upscaling page; NG: live_taa, live_render, live_output, live_keep, loader/live.c):
  *     BALANCED the game's own 1440p, PERFORMANCE the game's TAA from 1080p, kept after a restart. Left out until a
  *     console run proves NG's live render (its reset taken, the size back, a restart with live_keep): until then a
@@ -31,6 +31,8 @@
  * the same form once (ng_settings_migrate). Version 3: the setting report changed its meaning (a request for one
  * report then, set back to 0; Write Report On or Off now): its line in an older file goes behind a # once. Version 4:
  * the same for web_qr, which the loader set back to 0 by itself before (Phone Settings (QR Code) stays as set now).
+ * Version 5: generator 2 was LSFG, which NG no longer has (it ran MOTION wherever its file was missing): an active
+ * line generator=2 in an older file is written as generator=0 once, so MOTION stays the player's choice.
  */
 #include <fcntl.h>
 #include <stddef.h>
@@ -443,7 +445,7 @@ static const struct {
     const char *name;
     int32_t def;
 } beta1[] = {
-    { "enabled", 1 }, { "generator", 0 }, { "lsfg_flow", 0 }, { "lsfg_perf", 1 }, { "mode", 0 }, { "fps_counter", 0 },
+    { "enabled", 1 }, { "generator", 0 }, { "mode", 0 }, { "fps_counter", 0 },
     { "pause_mark", 0 }, { "sharpen", 0 }, { "color", 0 }, { "scenes", 0 }, { "hud", 0 },
     { "ui_masks", 1 }, { "upscaler", 0 }, { "graphics", 0 }, { "shadows", 0 }, { "weather", 0 }, { "fov", 0 },
     { "game_fps", 0 }, { "no_blur", 1 }, { "skip_intro", 1 }, { "xml_patches", 0 }, { "vi_no_bloom", 0 },
@@ -467,6 +469,7 @@ static struct {
     int state, version, lines;
     int from;       /* SF_MOVED, SF_CUT, SF_FAILED: the file's version before (0: no version line, beta1's) */
     int qr;         /* SF_MOVED: the lines of web_qr among `lines` */
+    int gen;        /* SF_MOVED: the lines generator=2 written as generator=0 (not among `lines`) */
     char news[192]; /* the settings that took a new default by it: " name=value" each */
 } sf;
 
@@ -487,6 +490,31 @@ static int file_version(const char *text, unsigned n)
         i = e + 1;
     }
     return 0;
+}
+
+/* where the value of the line s..e is (after its '=' and up to a comment, without the blanks around it: *from, *to
+ * from s), and 1 when it reads as the parser reads the number `want` (a sign, then digits) */
+static int value_is(const char *s, const char *e, int want, unsigned *from, unsigned *to)
+{
+    const char *v = memchr(s, '=', (size_t)(e - s)), *end = memchr(s, '#', (size_t)(e - s));
+    if (!v || (end && end < v))
+        return 0;
+    end = end ? end : e;
+    for (v++; v < end && (*v == ' ' || *v == '\t');)
+        v++;
+    while (end > v && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r'))
+        end--;
+    *from = (unsigned)(v - s), *to = (unsigned)(end - s);
+    const char *d = v < end && *v == '+' ? v + 1 : v;
+    int n = 0;
+    if (d == end)
+        return 0;
+    for (; d < end; d++) {
+        if (*d < '0' || *d > '9' || n > 100000)
+            return 0;
+        n = n * 10 + (*d - '0');
+    }
+    return n == want;
 }
 
 static const struct ng_switch_row *switch_row(const char *name, unsigned len)
@@ -516,7 +544,7 @@ int ng_settings_migrate(const char *path)
             sf.state = version > NG_SETTINGS_VERSION ? SF_LATER : SF_MARKED;
         return 0;
     }
-    sf.version = version, sf.from = version, sf.lines = 0, sf.qr = 0, sf.news[0] = 0;
+    sf.version = version, sf.from = version, sf.lines = 0, sf.qr = 0, sf.gen = 0, sf.news[0] = 0;
     if (n == (ssize_t)sizeof text) { /* a file cut by the read is never written back */
         sf.state = SF_CUT;
         return -1;
@@ -548,7 +576,7 @@ int ng_settings_migrate(const char *path)
         const int valid = sw && *(const int32_t *)((const char *)&one + sw->offset) != UNSET;
         /* Write Report before version 3: a request for one report, set back to 0 after it (so every tester who wrote one
          * has report=0), never the player's choice of the setting it is now (1 = written after each game). Phone
-         * Settings before version 4 (every file here: preset.h NG_SETTINGS_VERSION): set back to 0 by the loader */
+         * Settings before version 4: set back to 0 by the loader */
         const int qr = valid && version < 4 && sw->offset == offsetof(struct ng_cfg, web_qr);
         int hide = qr || (valid && version < 3 && sw->offset == offsetof(struct ng_cfg, report));
         for (unsigned b = 0; !version && sw && b < sizeof beta1 / sizeof beta1[0]; b++)
@@ -560,12 +588,28 @@ int ng_settings_migrate(const char *path)
                     w += (size_t)snprintf(sf.news + w, sizeof sf.news - w, "%s", item);
                 break;
             }
+        /* Generator before version 5: 2 was LSFG, which NG no longer has. Where its file was missing (every player's
+         * console) 2 ran MOTION, exactly as 0. The line is written as generator=0 (the rest of it as it was), so MOTION
+         * stays the player's own choice: a preset does not take the row over. Generator is a preset's row, so `sw` is
+         * NULL here: the line is known by its name */
+        unsigned v0 = 0, v1 = 0;
+        const int gen = version < 5 && len == sizeof "generator" - 1 && !memcmp(at_name, "generator", len) &&
+                        value_is(text + i, text + e, 2, &v0, &v1);
         if (hide)
             out[o++] = '#';
         sf.lines += hide;
         sf.qr += qr;
-        memcpy(out + o, text + i, e - i);
-        o += e - i;
+        sf.gen += gen;
+        if (gen) {
+            memcpy(out + o, text + i, v0);
+            o += v0;
+            out[o++] = '0';
+            memcpy(out + o, text + i + v1, e - i - v1);
+            o += e - i - v1;
+        } else {
+            memcpy(out + o, text + i, e - i);
+            o += e - i;
+        }
         out[o++] = '\n';
         i = e + 1;
     }
@@ -574,7 +618,7 @@ int ng_settings_migrate(const char *path)
         return -1;
     }
     sf.state = SF_MOVED;
-    return sf.lines;
+    return sf.lines + sf.gen;
 }
 
 int ng_settings_file_status(char *out, size_t cap)
@@ -602,25 +646,30 @@ int ng_settings_file_status(char *out, size_t cap)
                 n += snprintf(out + n, cap - (size_t)n, "%d line%s of report put behind a # (before version 3 Write "
                               "Report was a request for one report, set back to Off after it), so Write Report is On "
                               "now, its default; ", report, report == 1 ? "" : "s");
-            if (n > 0 && (size_t)n < cap)
+            if (sf.from < 4 && n > 0 && (size_t)n < cap)
                 n += snprintf(out + n, cap - (size_t)n, "%d line%s of web_qr put behind a # (before version 4 the loader "
                               "set Phone Settings (QR Code) back to Off by itself), so Phone Settings is On now, its "
-                              "default\n", sf.qr, sf.qr == 1 ? "" : "s");
+                              "default; ", sf.qr, sf.qr == 1 ? "" : "s");
         }
         else
             n = snprintf(out, cap, "settings_file=version %d since this loader's start: the file had no version line (1.0.0-"
                          "beta1's first-run file); %d line%s at beta1's default put behind a #, so %s NG's defaults now%s%s; "
-                         "the lines changed from beta1's defaults stay as written\n", NG_SETTINGS_VERSION, sf.lines,
+                         "the lines changed from beta1's defaults stay as written; ", NG_SETTINGS_VERSION, sf.lines,
                          sf.lines == 1 ? "" : "s", sf.lines == 1 ? "it follows" : "they follow",
                          sf.news[0] ? ", new since beta1:" : "", sf.news);
+        if (n > 0 && (size_t)n < cap)
+            n += snprintf(out + n, cap - (size_t)n, "%d line%s of generator=2 written as generator=0 (before version 5 "
+                          "Generator 2 was LSFG, which NG no longer has), so Generator is MOTION\n", sf.gen,
+                          sf.gen == 1 ? "" : "s");
         break;
     default:
         if (sf.from)
             n = snprintf(out, cap, "settings_file=version %d, and it could NOT be brought to version %d: %s. Its lines "
-                         "stay as written, so %sa line web_qr=0 left by the loader before version 4 keeps Phone Settings "
-                         "Off\n", sf.from, NG_SETTINGS_VERSION,
+                         "stay as written, so %s%sa line generator=2 is not read (the preset or the default decides the "
+                         "Generator)\n", sf.from, NG_SETTINGS_VERSION,
                          sf.state == SF_CUT ? "the file is 8 KiB or more" : "it could not be written",
-                         sf.from < 3 ? "a line report=0 left by Write Report before version 3 keeps Write Report Off, and "
+                         sf.from < 3 ? "a line report=0 left by Write Report before version 3 keeps Write Report Off, " : "",
+                         sf.from < 4 ? "a line web_qr=0 left by the loader before version 4 keeps Phone Settings Off, and "
                                      : "");
         else
             n = snprintf(out, cap, "settings_file=no version line (1.0.0-beta1's first-run file), and it could NOT be "

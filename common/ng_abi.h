@@ -4,7 +4,7 @@
  *   loader      its own process. Finds the console, firmware and game, picks the game profile, puts the core and
  *               ONE generator into the game, adds the settings tab, writes the status file.
  *   core        inside the game. Owns the frame hook, the memory, the GPU layer, the pacing and the display.
- *   generator   inside the game, one of motion / fsr3 / lsfg. Turns two game frames into generated frames.
+ *   generator   inside the game, one of motion / fsr3. Turns two game frames into generated frames.
  *               It owns no memory and no thread: it asks the core for images and runs on the core's thread.
  *
  * DRAFT: the GPU types below are placeholders until gpu/ng_gpu.h is written from the audit of the old driver.

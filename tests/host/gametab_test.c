@@ -730,12 +730,10 @@ static void happy_path(void)
     EXPECT(ng_gametab_tick(&cfg) == 0 && word("fov") == 1);
     /* the same for a value-mapped row whose other values do something: the Stepper shows option 0's name and the
      * setting stays until the player steps the row; the description says so (switches.def). Launch Render Size 32 (a
-     * real size, 32/60 of 4K) shows "As shipped", Generator 2 (LSFG) shows "MOTION" */
-    cfg.render = 32, cfg.generator = 2;
-    EXPECT(ng_gametab_tick(&cfg) == 0 && word("render") == 0 && word("generator") == 0 && cfg.render == 32 &&
-           cfg.generator == 2);
-    EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.render == 32 && cfg.generator == 2 && !file_has(settings, "render=0") &&
-           !file_has(settings, "generator=0"));
+     * real size, 32/60 of 4K) shows "As shipped". Generator's row is value-mapped too, its option 0 MOTION */
+    cfg.render = 32, cfg.generator = 0;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && word("render") == 0 && word("generator") == 0 && cfg.render == 32);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.render == 32 && !file_has(settings, "render=0"));
     {
         const uint64_t t0 = text_object(0xca4db2f6), g0 = text_object(0x57d214fa); /* option 0 of each list */
         EXPECT(row("render")->values && row("render")->values[0] == 0 && row("generator")->values &&

@@ -9,9 +9,7 @@
  * fail on the console fails here, at build time.
  *
  * NG shader rules (checked here): one descriptor set (0); no arrays of resources; no push constants. A sampled
- * image is a combined image and sampler, or (LSFG's modules) a separate sampler and texture: each of those takes a
- * 48-byte combined entry, and the instruction reads the sampler words from the one and the image words from the other
- * (ps5-mvfg's driver does the same: driver/ps5vk_descriptor_set_layout.c).
+ * image is a combined image and sampler (a 48-byte entry); a separate sampler or texture is refused.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -33,7 +31,7 @@ __attribute__((noreturn)) static void die(const char *file, const char *what)
 
 /* --- the bindings, from the SPIR-V --- */
 
-enum { K_NONE, K_STORAGE_IMAGE, K_PLAIN_IMAGE, K_SAMPLED_IMAGE, K_STRUCT, K_ARRAY, K_SAMPLER };
+enum { K_NONE, K_STORAGE_IMAGE, K_SAMPLED_IMAGE, K_STRUCT, K_ARRAY };
 
 struct found {
     uint32_t binding;
@@ -65,12 +63,11 @@ static int reflect(const char *file, const uint32_t *w, size_t n, struct found *
                     if (a[1] == 34 && len >= 4) set[a[0]] = a[2];
                     if (a[1] == 3) buffer_block[a[0]] = 1;
                 }
-                /* OpTypeImage: id, sampled type, Dim, Depth, Arrayed, MS, Sampled. A texture is a plain 2D image only
-                 * (Dim 2D, not arrayed, not multisampled): the core binds every one as a 2D T#. A texel buffer (Dim
-                 * Buffer) wants a V#; 3D, cube or array images another T#: none of them is NG's kind (K_NONE) */
+                /* OpTypeImage: id, sampled type, Dim, Depth, Arrayed, MS, Sampled. Sampled 2 is a storage image; any
+                 * other image is used through a combined image and sampler (OpTypeSampledImage) only: a separate texture
+                 * or sampler is not NG's kind (K_NONE) */
                 if (op == 25 && len >= 9 && a[0] < bound)
-                    kind[a[0]] = a[6] == 2 ? K_STORAGE_IMAGE : a[2] == 1 && a[4] == 0 && a[5] == 0 ? K_PLAIN_IMAGE : K_NONE;
-                if (op == 26 && a[0] < bound) kind[a[0]] = K_SAMPLER;
+                    kind[a[0]] = a[6] == 2 ? K_STORAGE_IMAGE : K_NONE;
                 if (op == 27 && a[0] < bound) kind[a[0]] = K_SAMPLED_IMAGE;
                 if (op == 30 && a[0] < bound) kind[a[0]] = K_STRUCT;
                 if ((op == 28 || op == 29) && a[0] < bound) kind[a[0]] = K_ARRAY;
@@ -96,11 +93,9 @@ static int reflect(const char *file, const uint32_t *w, size_t n, struct found *
                 uint8_t t;
                 if (k == K_STORAGE_IMAGE) t = NGS_STORAGE_IMAGE;
                 else if (k == K_SAMPLED_IMAGE) t = NGS_SAMPLED_IMAGE;
-                else if (k == K_SAMPLER) t = NGS_SAMPLER;
-                else if (k == K_PLAIN_IMAGE) t = NGS_TEXTURE;
                 else if (k == K_STRUCT) t = cls == 12 || buffer_block[target] ? NGS_STORAGE_BUFFER : NGS_UNIFORM_BUFFER;
                 else if (k == K_ARRAY) die(file, "an array of resources: NG shaders use one resource per binding");
-                else die(file, "a resource of a kind NG does not use (a texel buffer, or a texture that is not plain 2D?)");
+                else die(file, "a resource of a kind NG does not use (a texel buffer, or a separate texture or sampler?)");
                 if (count == 128)
                     die(file, "too many resources");
                 out[count].binding = binding[id];
@@ -128,18 +123,14 @@ static int reflect(const char *file, const uint32_t *w, size_t n, struct found *
 
 static uint32_t stride_of(uint8_t type)
 {
-    return type == NGS_SAMPLED_IMAGE || type == NGS_SAMPLER || type == NGS_TEXTURE ? 48u
-         : type == NGS_STORAGE_IMAGE                                          ? 32u
-                                                                              : 16u;
+    return type == NGS_SAMPLED_IMAGE ? 48u : type == NGS_STORAGE_IMAGE ? 32u : 16u;
 }
 
 static PsbcDescriptorType psbc_type(uint8_t type)
 {
     switch (type) {
     case NGS_UNIFORM_BUFFER: return PSBC_DESCRIPTOR_UNIFORM_BUFFER;
-    case NGS_SAMPLED_IMAGE:
-    case NGS_SAMPLER:
-    case NGS_TEXTURE: return PSBC_DESCRIPTOR_COMBINED_IMAGE_SAMPLER;
+    case NGS_SAMPLED_IMAGE: return PSBC_DESCRIPTOR_COMBINED_IMAGE_SAMPLER;
     case NGS_STORAGE_BUFFER: return PSBC_DESCRIPTOR_STORAGE_BUFFER;
     default: return PSBC_DESCRIPTOR_STORAGE_IMAGE;
     }

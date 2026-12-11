@@ -120,7 +120,6 @@ const char *ti_banner_text(uint32_t banner)
     case NG_BANNER_FSR3_4K: return "FSR3 NEEDS A 4K OUTPUT: MOTION IS USED";
     case NG_BANNER_FSR3_UNUSABLE: return "FSR3 CANNOT RUN HERE: MOTION IS USED";
     case NG_BANNER_HDR_PAUSED: return "THE GAME'S HDR CHANGED: FRAME GEN PAUSED";
-    case NG_BANNER_LSFG: return "LSFG CANNOT RUN HERE: MOTION IS USED";
     case NG_BANNER_NO_MOTION: return "THE GAME'S MOTION IS NOT REACHABLE: FRAMES ARE ONLY MIXED";
     case NG_BANNER_NO_120HZ: return "THE OUTPUT IS NOT 120 HZ: IT RUNS AS 30 TO 60 FPS";
     case NG_BANNER_REFUSED: return "THE SYSTEM TOOK NO ADDED FRAME: FRAME GEN STOPPED";
@@ -131,7 +130,7 @@ const char *ti_banner_text(uint32_t banner)
 
 static const char *gen_name(uint32_t gen)
 {
-    return gen == TI_GEN_MOTION ? "MOTION" : gen == TI_GEN_FSR3 ? "FSR3" : gen == TI_GEN_LSFG ? "LSFG" : gen == TI_GEN_MIX ? "MIX" : "OFF";
+    return gen == TI_GEN_MOTION ? "MOTION" : gen == TI_GEN_FSR3 ? "FSR3" : gen == TI_GEN_MIX ? "MIX" : "OFF";
 }
 
 /* --- frame times --- */

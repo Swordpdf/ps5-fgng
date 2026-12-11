@@ -56,9 +56,9 @@ void ng_hitch_begin(const char *path, const char *prev_path)
     rename(path, prev_path); /* no file yet: nothing to keep */
     static const char head[] =
         "# hitches of this game: frames of the game that took 1.5 times the frame time the mode aims at, or more\n"
-        "# s from the first frame NG showed | the frame's time | the time aimed at | what NG was doing: MOTION, FSR3 or\n"
-        "# LSFG made the added frames (mix = none could: the two game frames mixed); gpu N = NG frames still on the GPU at\n"
-        "# the flip; queue = the game was held, flips piled up for the display; scene = a camera cut or a frame without\n"
+        "# s from the first frame NG showed | the frame's time | the time aimed at | what NG was doing: MOTION or FSR3\n"
+        "# made the added frames (mix = none could: the two game frames mixed); gpu N = NG frames still on the GPU at the\n"
+        "# flip; queue = the game was held, flips piled up for the display; scene = a camera cut or a frame without\n"
         "# new motion (menu, pause); memory = NG's memory or the game's display buffers taken anew\n";
     const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd >= 0) {
@@ -92,7 +92,7 @@ static void frame(uint32_t at_ms, uint32_t word, const char *path)
     H.sec_n++, H.sec_us += us;
     if (!(word & NG_HITCH_LATE))
         return;
-    static const char *const gen[4] = { "mix", "MOTION", "FSR3", "LSFG" };
+    static const char *const gen[4] = { "mix", "MOTION", "FSR3", "?" }; /* 3: not written (common/ng_hitch.h) */
     char line[160];
     const uint32_t lag = word >> NG_HITCH_LAG_SHIFT & 3u;
     int n = snprintf(line, sizeof line, "%10.3f s | %7.1f ms | aim %5.1f ms | %s", at_ms / 1000.0, us / 1000.0,

@@ -23,16 +23,14 @@
 #include "core.h"
 #include "motion_flags.h"
 
-/* SH_GUARD_HEAD: the LSFG Guard's last step (core/guard.c), last so that MOTION's own code stays where it was */
 enum { SH_RESOLVE, SH_SNAP, SH_CLEAR, SH_KEYS, SH_WRITE, SH_DOWN, SH_UP, SH_HOLES,
-       SH_GUARD_REF, SH_GUARD_MASK, SH_GUARD_GROW, SH_GUARD_REC, SH_GUARD_APPLY, SH_GUARD_HEAD, SH_COUNT };
+       SH_GUARD_REF, SH_GUARD_MASK, SH_GUARD_GROW, SH_GUARD_REC, SH_GUARD_APPLY, SH_COUNT };
 extern const uint8_t ng_motion_resolve[], ng_motion_resolve_end[], ng_motion_snap[], ng_motion_snap_end[],
     ng_motion_clear[], ng_motion_clear_end[], ng_motion_keys[], ng_motion_keys_end[], ng_motion_write[],
     ng_motion_write_end[], ng_motion_down[], ng_motion_down_end[], ng_motion_up[], ng_motion_up_end[],
     ng_motion_holes[], ng_motion_holes_end[], ng_motion_guard_ref[], ng_motion_guard_ref_end[], ng_motion_guard_mask[],
     ng_motion_guard_mask_end[], ng_motion_guard_grow[], ng_motion_guard_grow_end[], ng_motion_guard_rec[],
-    ng_motion_guard_rec_end[], ng_motion_guard_apply[], ng_motion_guard_apply_end[], ng_motion_guard_head[],
-    ng_motion_guard_head_end[];
+    ng_motion_guard_rec_end[], ng_motion_guard_apply[], ng_motion_guard_apply_end[];
 #define FLAG_PREV    1u
 #define FLAG_COUNTER 2u
 #define FLAG_LEVEL0  4u
@@ -188,8 +186,6 @@ static int shaders_fit(void)
         {SH_GUARD_REF, 1, 16}, {SH_GUARD_REF, 2, 16}, {SH_GUARD_MASK, 1, 16}, {SH_GUARD_MASK, 2, 16},
         {SH_GUARD_GROW, 2, 16}, {SH_GUARD_REC, 1, 16}, {SH_GUARD_REC, 2, 16},
         {SH_GUARD_APPLY, 2, 16}, {SH_GUARD_APPLY, 3, 48}, {SH_GUARD_APPLY, 4, 48}, {SH_GUARD_APPLY, 5, 32},
-        {SH_GUARD_HEAD, 1, 16}, {SH_GUARD_HEAD, 2, 16}, {SH_GUARD_HEAD, 3, 48}, {SH_GUARD_HEAD, 4, 48},
-        {SH_GUARD_HEAD, 5, 32}, {SH_GUARD_HEAD, 6, 16}, {SH_GUARD_HEAD, 7, 16},
     };
     uint32_t at = 0;
     for (uint32_t i = 0; i < SH_COUNT; i++) {
@@ -397,13 +393,12 @@ static int code_place(void)
     static const uint8_t *const files[SH_COUNT] = { ng_motion_resolve, ng_motion_snap, ng_motion_clear, ng_motion_keys,
                                                     ng_motion_write, ng_motion_down, ng_motion_up, ng_motion_holes,
                                                     ng_motion_guard_ref, ng_motion_guard_mask, ng_motion_guard_grow,
-                                                    ng_motion_guard_rec, ng_motion_guard_apply, ng_motion_guard_head };
+                                                    ng_motion_guard_rec, ng_motion_guard_apply };
     static const uint8_t *const ends[SH_COUNT] = { ng_motion_resolve_end, ng_motion_snap_end, ng_motion_clear_end,
                                                    ng_motion_keys_end, ng_motion_write_end, ng_motion_down_end,
                                                    ng_motion_up_end, ng_motion_holes_end, ng_motion_guard_ref_end,
                                                    ng_motion_guard_mask_end, ng_motion_guard_grow_end,
-                                                   ng_motion_guard_rec_end, ng_motion_guard_apply_end,
-                                                   ng_motion_guard_head_end };
+                                                   ng_motion_guard_rec_end, ng_motion_guard_apply_end };
     if (!overlay_shader) /* the tile test's shader: the code's high address bits are checked against it */
         return 0;
     if (!code_state) {
@@ -419,18 +414,6 @@ static int code_place(void)
         code_state = 1;
     }
     return code_state == 1;
-}
-
-/* the LSFG Guard (core/guard.c) runs MOTION's snapshot and Guard shaders from MOTION's code: MOTION_SNAP, then the
- * Guard's steps 0..3 and its last step with the head fix. 0 = not usable (the code is placed by the first call) */
-const struct ngs_header *motion_guard_shader(uint32_t which, uint64_t *code)
-{
-    static const uint8_t pick[MOTION_GUARD_COUNT] = { SH_SNAP, SH_GUARD_REF, SH_GUARD_MASK, SH_GUARD_GROW, SH_GUARD_REC,
-                                                      SH_GUARD_HEAD };
-    if (which >= MOTION_GUARD_COUNT || !code_place())
-        return 0;
-    *code = code_at(pick[which]);
-    return sh_of[pick[which]];
 }
 
 int motion_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle)

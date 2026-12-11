@@ -19,11 +19,6 @@
 // The tests run once per render texel (step 3), not per shown pixel and added frame: done per shown pixel the Guard
 // was MOTION's most expensive part on a PS5 Pro (about 2 ms a frame with the player close to the camera).
 //
-// -DHEADFIX=1 (step 4 only): the LSFG Guard (core/guard.c), ps5-mvfg's mvfg.comp PASS 9 (#153, Arctco): the same steps
-// over LSFG's added frames, and after her silhouette LPZ Framegen v1.2.1's head fix (Lilpez, GPL-3.0): on her outline
-// and around her, where the generated pixel is in neither game frame's neighbourhood, the pixel followed along the
-// game's own motion into B (or back into A) in its place. MOTION keeps step 4 as it is (ps5-mvfg: PASS 8 for MOTION).
-//
 // The guard buffer, one word each, laid out for the live render size (n = the blocks, rounded up):
 //   [0]                  her reference depth (float bits): step 0 writes it, the others read it
 //   [1, 1 + n)           the mask
@@ -31,12 +26,9 @@
 //   [1 + 2n, + w * h)    the records (only those inside the grown mask are written, and only those are read)
 #extension GL_GOOGLE_include_directive : require
 #include "ng_motion.glsl"
-#ifndef HEADFIX
-#define HEADFIX 0
-#endif
 
 layout(local_size_x = 8, local_size_y = 8) in;
-#if STEP == 0 || STEP == 1 || STEP == 3 || HEADFIX
+#if STEP == 0 || STEP == 1 || STEP == 3
 layout(set = 0, binding = 1, std430) readonly buffer NgSnap { uint data[]; } snap;
 #endif
 layout(set = 0, binding = 2, std430) buffer NgGuard { uint v[]; } guard;
@@ -70,7 +62,7 @@ uint record(vec2 m, bool ok, float share)
 vec2 record_motion(uint r) { return (vec2(float(r & 4095u), float((r >> 12) & 4095u)) - 2048.0) / 8.0; }
 float record_share(uint r) { return float(r >> 25) / 127.0; }
 
-#if STEP == 0 || STEP == 1 || STEP == 3 || HEADFIX
+#if STEP == 0 || STEP == 1 || STEP == 3
 uint texel(ivec2 q)
 {
     q = clamp(q, ivec2(0), ng.render_size - 1);
@@ -78,160 +70,6 @@ uint texel(ivec2 q)
 }
 float depth_at(ivec2 q) { return uintBitsToFloat(snap.data[texel(q) + 1u]); }
 vec2 motion_at(ivec2 q) { return unpackHalf2x16(snap.data[texel(q)]); }
-#endif
-
-#if HEADFIX
-// A's depth, from A's slot (there only with FLAG_PREV)
-float depth_a(ivec2 q)
-{
-    q = clamp(q, ivec2(0), ng.render_size - 1);
-    return uintBitsToFloat(snap.data[ng.prev + uint(q.y * ng.render_size.x + q.x) * 2u + 1u]);
-}
-// a filtered read at q in shown pixels (texel centres at q + 0.5)
-vec3 at_shown(sampler2D f, vec2 q) { return textureLod(f, (q + 0.5) / vec2(ng.display_size), 0.0).rgb; }
-// opaque UI by the game's alpha mark (texel reads, as below), or by the exact masks
-bool ui_mark(sampler2D f, uint mask, vec2 q)
-{
-    const ivec2 i = clamp(ivec2(round(q)), ivec2(0), ng.display_size - 1);
-    if (texelFetch(f, i, 0).a >= 0.784)
-        return true;
-    return (ui.flags & UI_EXACT) != 0u && uim(mask, ivec2(q * vec2(float(OW), float(OH)) / vec2(ng.display_size)));
-}
-
-// her part of the generated pixel and her colour (step 4's tests, returning 0 where step 4 leaves the pixel)
-float her_part(vec2 r, float s, out vec3 her)
-{
-    her = vec3(0.0);
-    const ivec2 ri = clamp(ivec2(round(r)), ivec2(0), ng.render_size - 1);
-    const uint here = guard.v[record_at(ri)];
-    if ((here & OK) == 0u)
-        return 0.0;
-    const vec2 m = record_motion(here);
-    const vec2 src = r - (1.0 - ng.t) * m;
-    const ivec2 si = clamp(ivec2(round(src)), ivec2(0), ng.render_size - 1);
-    if (!in_grown(si))
-        return 0.0;
-    const uint there = guard.v[record_at(si)];
-    const float share = record_share(there);
-    if (share <= 0.0 || length(record_motion(there) - m) > 1.5 + 0.15 * length(m))
-        return 0.0;
-    const vec2 size = vec2(ng.display_size), sp = (src + 0.5) * s;
-    if (any(lessThan(sp, vec2(1.0))) || any(greaterThanEqual(sp, size - 1.0)) || ui_mark(newer, ui.maskB, sp))
-        return 0.0;
-    her = textureLod(newer, sp / size, 0.0).rgb;
-    return share;
-}
-
-// G within the colours of f's 3x3 around q (1.5 shown pixels apart), with a little room
-bool in_box(sampler2D f, vec2 q, vec3 G)
-{
-    const float TOL = 0.045;
-    vec3 mn = vec3(1.0), mx = vec3(0.0);
-    for (int j = 0; j < 9; j++) {
-        const vec3 c = at_shown(f, q + vec2(float(j % 3 - 1), float(j / 3 - 1)) * 1.5);
-        mn = min(mn, c);
-        mx = max(mx, c);
-    }
-    return all(greaterThanEqual(G, mn - TOL)) && all(lessThanEqual(G, mx + TOL));
-}
-
-// the motion at r, followed three times to the point of B it comes from; ok: it lands where it says
-vec2 follow(vec2 r, vec2 m, out ivec2 sp, out bool ok)
-{
-    sp = clamp(ivec2(round(r)), ivec2(0), ng.render_size - 1);
-    for (int j = 0; j < 3; j++) {
-        sp = clamp(ivec2(round(r - m * (1.0 - ng.t))), ivec2(0), ng.render_size - 1);
-        m = motion_at(sp);
-    }
-    ok = length(r - m * (1.0 - ng.t) - vec2(sp)) <= 1.5;
-    return m;
-}
-
-// LPZ Framegen v1.2.1's head fix, as ps5-mvfg's PASS 9 has it: p shown pixel, r its render place, G the generated
-// colour so far. True with res: the pixel taken along the game's motion from B (or A)
-bool head_fix(ivec2 p, vec2 r, float s, vec3 G, out vec3 res)
-{
-    res = G;
-    const ivec2 osz = ng.display_size;
-    if (p.x > osz.x / 4 && p.x < osz.x * 3 / 4 && p.y > osz.y * 11 / 20)
-        return false; // LPZ's car zone
-    const ivec2 ri = clamp(ivec2(round(r)), ivec2(0), ng.render_size - 1);
-    const float e = float(ng.render_size.x) / 2304.0;
-    const vec2 m0 = motion_at(ri);
-    const float d00 = depth_at(ri);
-    const float rr0 = clamp(length(m0) + 6.0, 6.0, 160.0);
-    // an edge of hers close by: another vector, or a depth step, on three rings
-    bool near_ = false;
-    for (int j = 0; j < 12 && !near_; j++) {
-        const float an = float(j & 3) * 1.5708 + 0.785 + float(j >> 2) * 0.39;
-        const float rj = j < 4 ? rr0 : (j < 8 ? 12.0 : 56.0) * e;
-        const ivec2 q = ivec2(round(r + vec2(cos(an), sin(an)) * rj));
-        const float dq = depth_at(q), rel = length(motion_at(q) - m0);
-        near_ = (rel > 2.0 + 0.2 * length(m0) && (j < 8 || rel * 0.8 + 6.0 > rj)) || dq > d00 * 1.6 + 1e-6 ||
-                d00 > dq * 1.6 + 1e-6;
-    }
-    if (!near_)
-        return false;
-    ivec2 sa;
-    bool oka;
-    const vec2 ma = follow(r, m0, sa, oka);
-    const float da = depth_at(sa);
-    // the nearest point around, followed too: her vector where the one here is the background's
-    float bd = -1.0;
-    vec2 mb = vec2(0.0);
-    for (int j = 0; j < 12; j++) {
-        const float an = float(j & 3) * 1.5708 + float(j >> 2) * 0.5236;
-        const float rj = (j < 4 ? 4.0 : j < 8 ? 9.0 : 18.0) * e;
-        const ivec2 q = ri + ivec2(round(vec2(cos(an), sin(an)) * rj));
-        const float dq = depth_at(q);
-        if (dq > bd) {
-            bd = dq;
-            mb = motion_at(q);
-        }
-    }
-    vec2 mh = ma;
-    float dh = da;
-    if (bd > da * 1.1 + 1e-6 || !oka) {
-        ivec2 sb;
-        bool okb;
-        mb = follow(r, mb, sb, okb);
-        const float db = depth_at(sb);
-        if (okb && (db > da || !oka)) {
-            mh = mb;
-            dh = db;
-        }
-    }
-    const vec2 cr = r - mh * (1.0 - ng.t), pr = r + mh * ng.t; // in B, in A
-    const vec2 co = (cr + 0.5) * s - 0.5, po = (pr + 0.5) * s - 0.5;
-    const vec2 OS = vec2(osz), RL = vec2(ng.render_size) - 1.0;
-    bool c_ok = length(motion_at(ivec2(round(cr))) - mh) < 1.0 + 0.1 * length(mh);
-    bool p_ok = (ng.flags & FLAG_PREV) != 0u && depth_a(ivec2(round(pr))) <= dh * 1.15 + 1e-5;
-    c_ok = c_ok && all(greaterThanEqual(co, vec2(1.0))) && all(lessThan(co, OS - 2.0)) && all(greaterThanEqual(cr, vec2(0.0))) &&
-           all(lessThan(cr, RL)) && !ui_mark(newer, ui.maskB, co);
-    p_ok = p_ok && all(greaterThanEqual(po, vec2(1.0))) && all(lessThan(po, OS - 2.0)) && all(greaterThanEqual(pr, vec2(0.0))) &&
-           all(lessThan(pr, RL)) && !ui_mark(older, ui.maskA, po);
-    if (!(c_ok || p_ok))
-        return false;
-    if ((c_ok && in_box(newer, co, G)) || (p_ok && in_box(older, po, G)))
-        return false; // what LSFG made is there already
-    if (in_box(newer, vec2(p), G) && in_box(older, vec2(p), G))
-        return false;
-    const vec3 cs = at_shown(newer, co), ps = at_shown(older, po);
-    res = c_ok ? cs : ps;
-    if (c_ok && p_ok) { // a depth step on three sides of the point in B: half of each
-        const ivec2 ci = ivec2(round(cr));
-        const float d0 = depth_at(ci);
-        int flips = 0;
-        for (int j = 0; j < 4; j++) {
-            const float dq = depth_at(ci + ivec2(j == 0 ? 1 : j == 1 ? -1 : 0, j == 2 ? 1 : j == 3 ? -1 : 0));
-            if (dq > d0 * 1.3 + 1e-6 || d0 > dq * 1.3 + 1e-6)
-                flips++;
-        }
-        if (flips >= 3)
-            res = (cs + ps) * 0.5;
-    }
-    return true;
-}
 #endif
 
 void main()
@@ -313,30 +151,6 @@ void main()
         rec = record(bm, ok, smoothstep(3.0, 6.0, float(n)));
     }
     guard.v[record_at(q0)] = rec;
-#elif STEP == 4 && HEADFIX
-    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(p, ng.display_size)))
-        return;
-    const vec2 size = vec2(ng.display_size);
-    const vec2 k = size / vec2(3840.0, 2160.0); // the compass bar, as below
-    if (all(greaterThanEqual(vec2(p), vec2(1320.0, 30.0) * k)) && all(lessThan(vec2(p), vec2(2520.0, 170.0) * k)))
-        return;
-    const float s = size.x / float(ng.render_size.x);
-    const vec2 r = (vec2(p) + 0.5) / s - 0.5;
-    if (!in_grown(clamp(ivec2(round(r)), ivec2(0), ng.render_size - 1)))
-        return;
-    // opaque UI here in either game frame: left as LSFG made it
-    if (ui_mark(older, ui.maskA, vec2(p)) || ui_mark(newer, ui.maskB, vec2(p)))
-        return;
-    const vec4 gen = imageLoad(dst, p);
-    vec3 her;
-    const float share = her_part(r, s, her);
-    vec3 G = mix(gen.rgb, her, share);
-    vec3 fixed_;
-    if (share < 0.999 && head_fix(p, r, s, G, fixed_))
-        G = fixed_;
-    if (share > 0.0 || G != gen.rgb)
-        imageStore(dst, p, vec4(G, gen.a));
 #elif STEP == 4
     const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p, ng.display_size)))
@@ -380,7 +194,7 @@ void main()
         texelFetch(newer, clamp(ivec2(sp), ivec2(0), ng.display_size - 1), 0).a >= 0.784)
         return;
     // with the exact masks also UI the alpha above misses (see-through text, soft edges), here in either game frame
-    // or where her pixel comes from: the resolve held it, the Guard must not undo that (ps5-mvfg's LSFG Guard, PASS 9,
+    // or where her pixel comes from: the resolve held it, the Guard must not undo that (ps5-mvfg's mvfg.comp PASS 9
     // asks the masks the same way)
     if ((ui.flags & UI_EXACT) != 0u) {
         const vec2 k4 = vec2(float(OW), float(OH)) / size;

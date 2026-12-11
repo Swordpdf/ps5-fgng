@@ -1,7 +1,7 @@
 /* inject_test.c - the real stub blob and the real core image, run on the PC against a stand-in game.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- *   inject_test <stub.bin> <core.img> <lsfg_test.ngp> <lsfg_test_perf.ngp>
+ *   inject_test <stub.bin> <core.img>
  *
  * The test plays three roles:
  *   the game     calls the stub once per "frame" with a command buffer, as the game calls its flip function
@@ -113,7 +113,7 @@ static uint64_t rdtsc_now(void)
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     return (uint64_t)hi << 32 | lo;
 }
-/* A drawn processor counter, for the sessions whose numbers must not depend on the host's speed or load (lsfg_run).
+/* A drawn processor counter, for the sessions whose numbers must not depend on the host's speed or load (inject_grid.h).
  * prctl(PR_SET_TSC) makes the processor's rdtsc fault; the handler answers it with a counter that goes up by `step`
  * at each read, the core's and the test's alike, and runs the instruction on. Off again: the real counter */
 static uint64_t drawn_tsc, drawn_step;
@@ -314,12 +314,7 @@ static int32_t fake_release(int64_t phys, uint64_t bytes)
     return (uint64_t)phys == bytes ? 0 : -1; /* the token fake_alloc gave */
 }
 
-static int lsfg_opens; /* opens of LSFG's file (core/lsfg.c reads it once, at its first start) */
-static int fake_open(const char *path, int flags)
-{
-    lsfg_opens += strstr(path, ".ngp") != 0;
-    return open(path, flags);
-}
+static int fake_open(const char *path, int flags) { return open(path, flags); }
 static int64_t fake_read(int fd, void *buf, uint64_t n) { return read(fd, buf, n > 3000 ? 3000 : n); /* short reads */ }
 static int fake_close(int fd) { return close(fd); }
 
@@ -346,10 +341,6 @@ static int debug_flavour;
 /* FSR3's part of the stand-in GPU and its sessions: tests/host/fsr3_test.h */
 static int fsr3_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups, const uint32_t *threads);
 static void fsr3_wait(void);
-/* LSFG's: tests/host/lsfg_test.h */
-static int lsfg_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups, const uint32_t *threads);
-static int guard_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups, const uint32_t *threads);
-static void lsfg_wait(void);
 static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups, const uint32_t *threads);
 static int text_passes, text_hdr_passes, text_n, text_resolves[4]; /* the text layer's passes (inject_text.h) */
 static uint64_t text_into[4];
@@ -439,13 +430,6 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                 w = body + count;
                 continue;
             }
-            if ((code & 0x1fffff) >= 0x1c0000) { /* LSFG's passes (core/lsfg.c) */
-                const int rc = lsfg_gpu(code, user, groups, threads);
-                if (rc < 0)
-                    return rc;
-                w = body + count;
-                continue;
-            }
             if ((code & 0x1fffff) == 0xc000) { /* shaders/probe/blend */
                 const struct { uint32_t ubo[4], a[8], b[8], dst[8]; } *t = (void *)(uintptr_t)(0x200000000ull | user[2]);
                 const uint64_t a_at = (uint64_t)t->a[0] << 8 | (uint64_t)(t->a[1] & 0xff) << 40;
@@ -476,14 +460,6 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                 blends_hdr += f == 50;
                 blends += f == 56;
                 blend_dst = to;
-                w = body + count;
-                continue;
-            }
-            if ((code & 0x1fffff) > 0x58000 && (code & 0x1fffff) < 0x98000 && (user[2] & 0x1fffff) >= 0xf0000 &&
-                (user[2] & 0x1fffff) < 0x100000) { /* the LSFG Guard (core/guard.c): MOTION's code, its tables in 0xf0000 */
-                const int rc = guard_gpu(code, user, groups, threads);
-                if (rc < 0)
-                    return rc;
                 w = body + count;
                 continue;
             }
@@ -746,7 +722,6 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
             if (count != 8 || body[0] != 0x06000115)
                 return -11;
             fsr3_wait();
-            lsfg_wait();
             hz_barrier(); /* a barrier's wait: what the passes before it wrote is seen from here on */
             const uint64_t fence = *(volatile uint64_t *)(uintptr_t)(body[1] | (uint64_t)body[2] << 32);
             const uint64_t ref = body[3] | (uint64_t)body[4] << 32, mask = body[5] | (uint64_t)body[6] << 32;
@@ -1170,7 +1145,6 @@ static void hdr_print(const char *what, const struct hdr_result *r)
 
 #include "fsr3_test.h"
 #include "inject_text.h" /* the text layer: stats, banner, intro, in SDR and 10-bit, with MOTION, FSR3 and scene changes */
-#include "lsfg_test.h"
 
 /* a session with MOTION, as scene_session starts it: the upscaler's blob reports a 96 x 64 motion image each frame.
  * `hz`: the display's rate the core measures (0 = a vblank takes no time). motion_force: the start's force_120hz as the
@@ -1294,7 +1268,7 @@ static void fix_tests(struct session *t, const char *stub, const char *core, str
         printf("  fail: state %u fail %u/%lld rate %d restore %d released %u after %#llx\n", t->s->state, t->s->fail,
                (long long)t->s->detail, flip_rate, t->s->rate_restore, t->s->released, (unsigned long long)a->fn_after);
 
-    /* 1b. a GPU some frames behind (int2-textlsfg open item): every ring of tables has FRAME_RING (4) places, so no
+    /* 1b. a GPU some frames behind: every ring of tables has FRAME_RING (4) places, so no
      * frame of NG's is put while four are still on the GPU; the game's frames are shown as they are meanwhile. Then the
      * GPU catches up, runs every held frame as it was written, and MOTION goes on */
     motion_start(t, stub, core, l, &r, 0, 0);
@@ -1315,6 +1289,31 @@ static void fix_tests(struct session *t, const char *stub, const char *core, str
             printf("  ring: put %u while held, ring_full %u, held %d, warps %u -> %u\n", put, t->s->ring_full - full0,
                    held_count, warps0, t->s->warp_frames);
         t->s->cfg.sharpen = 0;
+    }
+    t->s->stop = 1;
+    for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
+        frame(t, core);
+    EXPECT(t->s->state == NG_ST_STOPPED);
+
+    /* 1c. a registration NG cannot ride (the system refused the larger one: expanded 0) for 170 flips while MOTION
+     * shows: after LOST_FLIPS of them the stage pauses with the game's flip rate back, and it shows again once a
+     * registration rides (core/show.c lost; before, the stage stayed SHOWING at NG's rate with nothing of NG's shown) */
+    motion_start(t, stub, core, l, &r, 0, 0);
+    {
+        l->expanded = 0;
+        for (int i = 0; i < 170; i++)
+            scene_step(&r, 1, 0, 1.0f, -1);
+        const uint32_t lost_copy = t->s->copy;
+        const int lost_rate = flip_rate;
+        l->expanded = 1;
+        const uint32_t warps0 = t->s->warp_frames;
+        for (int i = 0; i < 60; i++)
+            scene_step(&r, 1, 0, 1.0f, -1);
+        EXPECT(lost_copy == NG_COPY_PAUSED && lost_rate == (int)t->s->rate_restore && t->s->copy == NG_COPY_SHOWING);
+        EXPECT(t->s->state == NG_ST_RUNNING && t->s->fail == 0 && t->s->warp_frames > warps0 + 20);
+        if (fails)
+            printf("  lost: copy %u rate %d (restore %d) back %u warps %u -> %u\n", lost_copy, lost_rate,
+                   (int)t->s->rate_restore, t->s->copy, warps0, t->s->warp_frames);
     }
     t->s->stop = 1;
     for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
@@ -1691,8 +1690,8 @@ static void fix_tests(struct session *t, const char *stub, const char *core, str
 
 int main(int argc, char **argv)
 {
-    if (argc != 5) {
-        printf("usage: inject_test <stub.bin> <core.img> <lsfg_test.ngp> <lsfg_test_perf.ngp>\n");
+    if (argc != 3) {
+        printf("usage: inject_test <stub.bin> <core.img>\n");
         return 2;
     }
     static struct session t;
@@ -2713,10 +2712,6 @@ int main(int argc, char **argv)
 
     /* 10. the text layer: tests/host/inject_text.h */
     text_tests(&t, argv[1], argv[2]);
-
-    /* 11. LSFG (generator 2): tests/host/lsfg_test.h */
-    lt_ngp = argv[3], lt_ngp_perf = argv[4];
-    lsfg_tests(&t, argv[1], argv[2]);
 
     /* 10. every group of passes in every session above: nothing read that the group wrote, nothing written beside a
      * pass that uses it (tests/host/hazard_test.h) */

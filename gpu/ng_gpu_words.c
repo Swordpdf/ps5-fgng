@@ -126,22 +126,6 @@ void ng_desc_sampled_image(uint32_t out[12], const struct ng_image *image, enum 
     out[11] = 0;
 }
 
-/* a separate sampler (LSFG's modules): its words where a combined entry has them, the image words zero. Border:
- * word 11's BORDER_COLOR_TYPE, bits 30-31 (0 transparent black, 2 opaque white); clamp to border is 6 in word 8
- * (ps5-mvfg's driver, ps5vk_image.c, run on the console there) */
-#define SMP_BORDER     (6u | (6u << 3) | (6u << 6))
-#define SMP_WHITE      0x80000000u
-
-void ng_desc_sampler(uint32_t out[12], enum ng_address address)
-{
-    for (int i = 0; i < 8; i++)
-        out[i] = 0;
-    out[8] = address == NG_EDGE ? SMP_CLAMP : SMP_BORDER;
-    out[9] = SMP_LOD_RANGE;
-    out[10] = SMP_BILINEAR;
-    out[11] = address == NG_BORDER_WHITE ? SMP_WHITE : 0u;
-}
-
 /* buffers: address, then (uniform) element size 16 and element count, or (storage) the size in bytes */
 #define BUF_UNIFORM_FLAGS 0x0004dfacu
 #define BUF_STORAGE_FLAGS 0x31016facu
@@ -198,10 +182,8 @@ int ng_shader_check(const void *file, uint32_t file_bytes)
         return -7;
     const struct ngs_binding *b = bindings_of(s);
     for (uint32_t i = 0; i < s->binding_count; i++) {
-        const unsigned want = b[i].type == NGS_SAMPLED_IMAGE || b[i].type >= NGS_SAMPLER ? 48
-                              : b[i].type == NGS_STORAGE_IMAGE                         ? 32
-                                                                                       : 16;
-        if (b[i].type < NGS_UNIFORM_BUFFER || b[i].type > NGS_TEXTURE || b[i].stride != want ||
+        const unsigned want = b[i].type == NGS_SAMPLED_IMAGE ? 48 : b[i].type == NGS_STORAGE_IMAGE ? 32 : 16;
+        if (b[i].type < NGS_UNIFORM_BUFFER || b[i].type > NGS_STORAGE_IMAGE || b[i].stride != want ||
             b[i].offset % 16 != 0 || (uint64_t)b[i].offset + b[i].stride > s->table_bytes)
             return -8;
         if (i && b[i].binding <= b[i - 1].binding)

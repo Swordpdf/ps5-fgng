@@ -499,7 +499,8 @@ static void test_presets(void)
     (void)def;
 }
 
-/* 1.0.0-beta1's defaults (tester builds 25cb2de and 207b5bf), for its first-run file */
+/* 1.0.0-beta1's defaults (tester builds 25cb2de and 207b5bf), for its first-run file. lsfg_flow and lsfg_perf were
+ * LSFG's settings, which NG no longer has: their lines are unknown to this build, skipped and left as written */
 static const struct {
     const char *name;
     int32_t def;
@@ -590,7 +591,7 @@ static void test_migrate(void)
     EXPECT(n > 0);
     put_file("settings.txt", text);
     EXPECT(ng_settings_migrate(path("settings.txt")) == 0 && file_text("settings.txt", out, sizeof out) == n && !strcmp(out, text));
-    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && !strcmp(line, "settings_file=version 4\n"));
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && !strcmp(line, "settings_file=version 5\n"));
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.vi_no_vignette == 1 &&
            cfg.vi_no_dark_edges == 1 && cfg.vi_no_motion_blur == 1 && cfg.mode == 1 && cfg.preset == 1);
 
@@ -600,10 +601,11 @@ static void test_migrate(void)
     EXPECT(ng_settings_migrate(path("settings.txt")) == 0 && file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, text));
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.vi_no_vignette == 0 && cfg.vi_no_dark_edges == 1);
     /* ... a later NG's too */
-    put_file("settings.txt", "# NG settings file version 5: newer\nvi_no_vignette=0\nreport=0\nweb_qr=0\n");
+    put_file("settings.txt", "# NG settings file version 6: newer\nvi_no_vignette=0\nreport=0\nweb_qr=0\ngenerator=2\n");
     EXPECT(ng_settings_migrate(path("settings.txt")) == 0);
-    EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, "# NG settings file version 5: newer\nvi_no_vignette=0\nreport=0\nweb_qr=0\n"));
-    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "settings_file=version 5, of a later NG"));
+    EXPECT(file_text("settings.txt", out, sizeof out) > 0 &&
+           !strcmp(out, "# NG settings file version 6: newer\nvi_no_vignette=0\nreport=0\nweb_qr=0\ngenerator=2\n"));
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "settings_file=version 6, of a later NG"));
 
     /* beta1's first-run file, the player's changes in it: the menu changed fov, No Bloom, No Dark Edges and the Frame
      * Rates row (a preset's setting: beta1 wrote it behind a #, so its active line is the player's, kept even at the
@@ -611,27 +613,30 @@ static void test_migrate(void)
     const char *const mine[] = { "fov=140", "vi_no_bloom=1", "vi_no_dark_edges=1", "mode=0" };
     const int at_def = beta1_file(text, sizeof text, mine, 4);
 #ifdef NG_DEBUG_BUILD
-    const int unknown = 0;
+    const int intro_unknown = 0;
 #else
-    const int unknown = 1; /* intro=1: the logo is always on in a release build, which knows no such line */
+    const int intro_unknown = 1; /* intro=1: the logo is always on in a release build, which knows no such line */
 #endif
+    const int unknown = intro_unknown + 2; /* lsfg_flow and lsfg_perf: no such settings any more */
     put_file("settings.txt", text);
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == unknown && cfg.vi_no_vignette == 0 &&
            cfg.vi_no_motion_blur == 0);
-    EXPECT(ng_settings_migrate(path("settings.txt")) == at_def && at_def > 40);
+    EXPECT(ng_settings_migrate(path("settings.txt")) == at_def && at_def > 38);
     EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strncmp(out, NG_SETTINGS_MARK_LINE, sizeof NG_SETTINGS_MARK_LINE - 1));
     EXPECT(strstr(out, "\n#vi_no_vignette=0\n") && strstr(out, "\n#vi_no_motion_blur=0\n") && strstr(out, "\n#pan_fix=10\n") &&
            strstr(out, "\n#preset=1\n") && strstr(out, "\nvi_no_dark_edges=1\n") && strstr(out, "\nfov=140\n") &&
            strstr(out, "\nvi_no_bloom=1\n") && strstr(out, "\nmode=0\n") && strstr(out, "\n#sharpen=0\n") &&
            strstr(out, "\n#report=0\n") && !strstr(out, "\nreport=") &&
            !strstr(out, "##") && count_lines(out, "#") == count_lines(text, "#") + at_def + 1);
-    EXPECT(strstr(out, unknown ? "\nintro=1\n" : "\n#intro=1\n")); /* a release build leaves it as written */
+    EXPECT(strstr(out, intro_unknown ? "\nintro=1\n" : "\n#intro=1\n")); /* a release build leaves it as written */
+    EXPECT(strstr(out, "\nlsfg_flow=0\nlsfg_perf=1\n")); /* left as written */
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == unknown);
     EXPECT(cfg.vi_no_vignette == 1 && cfg.vi_no_dark_edges == 1 && cfg.vi_no_motion_blur == 1 && cfg.fov == 140 &&
            cfg.vi_no_bloom == 1 && cfg.mode == 0 && cfg.preset == 1 && cfg.pan_fix == def.pan_fix && cfg.ui_masks == 1 &&
            cfg.report == 1);
-    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "settings_file=version 4 since this loader's start") &&
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "settings_file=version 5 since this loader's start") &&
            strstr(line, " line") && strstr(line, "new since beta1: vi_no_vignette=1 vi_no_motion_blur=1 report=1;") &&
+           strstr(line, "stay as written; 0 lines of generator=2 written as generator=0") &&
            !strstr(line, "vi_no_dark_edges") && line[strlen(line) - 1] == '\n');
     {
         char count[32];
@@ -678,7 +683,7 @@ static void test_migrate(void)
             k += snprintf(big + k, sizeof big - (size_t)k, "# a long comment line of the player's own, to make the file big\n");
         put_file("settings.txt", big);
         EXPECT(ng_settings_migrate(path("settings.txt")) == -1 && file_text("settings.txt", out, sizeof out) == k);
-        EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "could NOT be brought to version 4: the file is 8 KiB or more"));
+        EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "could NOT be brought to version 5: the file is 8 KiB or more"));
     }
 
     /* a file of version 2: report was a request for one report then, set back to 0 after it (every tester who wrote
@@ -693,8 +698,9 @@ static void test_migrate(void)
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 1 && cfg.report == 1 && cfg.fov == 0 &&
            cfg.vi_no_vignette == 1);
     EXPECT(ng_settings_file_status(line, sizeof line) > 0 &&
-           strstr(line, "settings_file=version 4 since this loader's start, from version 2: 1 line of report put behind a #") &&
-           strstr(line, "Write Report is On now") && strstr(line, "; 0 lines of web_qr put behind a #") && line[strlen(line) - 1] == '\n');
+           strstr(line, "settings_file=version 5 since this loader's start, from version 2: 1 line of report put behind a #") &&
+           strstr(line, "Write Report is On now") && strstr(line, "; 0 lines of web_qr put behind a #") &&
+           strstr(line, "; 0 lines of generator=2 written as generator=0") && line[strlen(line) - 1] == '\n');
     /* once: Write Report turned Off afterwards (the menu's row writes report=0) stays Off at every later start */
     EXPECT(ng_settings_set(path("settings.txt"), "report", 0) == 0);
     const long off_len = file_text("settings.txt", text, sizeof text);
@@ -715,8 +721,9 @@ static void test_migrate(void)
         put_file("settings.txt", big);
         EXPECT(ng_settings_migrate(path("settings.txt")) == -1 && file_text("settings.txt", out, sizeof out) == k);
         EXPECT(ng_settings_file_status(line, sizeof line) > 0 &&
-               strstr(line, "settings_file=version 2, and it could NOT be brought to version 4: the file is 8 KiB or more") &&
-               strstr(line, "keeps Write Report Off, and a line web_qr=0") && strstr(line, "keeps Phone Settings Off"));
+               strstr(line, "settings_file=version 2, and it could NOT be brought to version 5: the file is 8 KiB or more") &&
+               strstr(line, "keeps Write Report Off, a line web_qr=0") &&
+               strstr(line, "keeps Phone Settings Off, and a line generator=2 is not read"));
     }
 
     /* a file of version 3: the loader set web_qr back to 0 by itself (at each game start and with no address to show;
@@ -734,7 +741,7 @@ static void test_migrate(void)
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 1 && cfg.web_qr == 1 && def.web_qr == 1 &&
            cfg.report == 0 && cfg.fov == 0);
     EXPECT(ng_settings_file_status(line, sizeof line) > 0 &&
-           strstr(line, "settings_file=version 4 since this loader's start, from version 3: 1 line of web_qr put behind a #") &&
+           strstr(line, "settings_file=version 5 since this loader's start, from version 3: 1 line of web_qr put behind a #") &&
            !strstr(line, "of report") && strstr(line, "Phone Settings is On now") && line[strlen(line) - 1] == '\n');
     /* once: Phone Settings turned Off afterwards (the menu's row writes web_qr=0) stays Off at every later start */
     EXPECT(ng_settings_set(path("settings.txt"), "web_qr", 0) == 0);
@@ -751,9 +758,46 @@ static void test_migrate(void)
         put_file("settings.txt", big);
         EXPECT(ng_settings_migrate(path("settings.txt")) == -1 && file_text("settings.txt", out, sizeof out) == k);
         EXPECT(ng_settings_file_status(line, sizeof line) > 0 &&
-               strstr(line, "settings_file=version 3, and it could NOT be brought to version 4") &&
+               strstr(line, "settings_file=version 3, and it could NOT be brought to version 5") &&
                strstr(line, "so a line web_qr=0 left by the loader before version 4 keeps Phone Settings Off") &&
                !strstr(line, "Write Report"));
+    }
+
+    /* a file of version 4: Generator 2 was LSFG, which NG no longer has; where its file was missing it ran MOTION. Read
+     * as it is, such a line is out of range now (refused: the preset would decide, FSR3 with PERFORMANCE). Each active
+     * line generator=2 is written as generator=0 once, the rest of the line as it was (blanks, a sign, a comment), so
+     * MOTION stays the player's choice over any preset; a line behind #, another value and a damaged line stay as
+     * written, and so does web_qr=0, the player's since version 4 */
+    static const char v4[] = "# NG settings file version 4. A line behind # follows NG's default, also a later one. Keep this line.\n";
+    snprintf(text, sizeof text, "%s#generator=2\ngenerator=2\n  generator = +2  # mine\nweb_qr=0\ngenerator=1x\n", v4);
+    put_file("settings.txt", text);
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 3);
+    EXPECT(ng_settings_migrate(path("settings.txt")) == 2);
+    EXPECT(file_text("settings.txt", out, sizeof out) > 0 &&
+           !strcmp(out, NG_SETTINGS_MARK_LINE "#generator=2\ngenerator=0\n  generator = 0  # mine\nweb_qr=0\n"
+                        "generator=1x\n"));
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 1 && cfg.generator == 0 && cfg.web_qr == 0);
+    EXPECT(ng_settings_file_status(line, sizeof line) > 0 &&
+           strstr(line, "settings_file=version 5 since this loader's start, from version 4: 2 lines of generator=2 "
+                        "written as generator=0") &&
+           strstr(line, "so Generator is MOTION\n") && !strstr(line, "web_qr") && !strstr(line, "of report"));
+    /* once: FSR3 chosen afterwards (the menu's row writes generator=1) stays at every later start */
+    EXPECT(ng_settings_set(path("settings.txt"), "generator", 1) == 0);
+    const long gen_len = file_text("settings.txt", text, sizeof text);
+    EXPECT(ng_settings_migrate(path("settings.txt")) == 0 && file_text("settings.txt", out, sizeof out) == gen_len &&
+           !strcmp(out, text));
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) >= 0 && cfg.generator == 1);
+    /* ... and one of version 4 that cannot be written: the status says the line is not read */
+    {
+        static char big[9000];
+        int k = snprintf(big, sizeof big, "%sgenerator=2\n", v4);
+        while (k < 8300)
+            k += snprintf(big + k, sizeof big - (size_t)k, "# a long comment line of the player's own, to make the file big\n");
+        put_file("settings.txt", big);
+        EXPECT(ng_settings_migrate(path("settings.txt")) == -1 && file_text("settings.txt", out, sizeof out) == k);
+        EXPECT(ng_settings_file_status(line, sizeof line) > 0 &&
+               strstr(line, "settings_file=version 4, and it could NOT be brought to version 5") &&
+               strstr(line, "so a line generator=2 is not read") && !strstr(line, "web_qr") && !strstr(line, "Write Report"));
     }
     unlink(path("settings.txt"));
 }

@@ -37,7 +37,6 @@
 #include "blackbox.h"
 #include "life.h"
 #include "live.h"
-#include "lsfg.h"
 #include "web.h"
 #include "patch.h"
 #include "screen.h"
@@ -1707,7 +1706,6 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     if (strlen(image_path) >= sizeof s.image_path)
         STOP(NG_INJ_INTERNAL, "the core image path is too long");
     strcpy(s.image_path, image_path);
-    ng_lsfg_hand(&s, image_path, cfg); /* generator 2: the user's lsfg.ngp, checked (loader/lsfg.c) */
     s.state = NG_ST_ARMED;
 
     /* the core image, as a file the game reads itself */

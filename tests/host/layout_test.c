@@ -16,24 +16,18 @@
 #elif BREAK == 2 /* HDR's code and FSR3's */
 #undef OFF_FSR3_CODE
 #define OFF_FSR3_CODE (OFF_HDR_END - 0x1000u)
-#elif BREAK == 3 /* FSR3's places and LSFG's */
-#undef OFF_LSFG
-#define OFF_LSFG (FSR3_END - 0x1000u)
-#elif BREAK == 4 /* the debug view's code and MOTION's */
+#elif BREAK == 3 /* the debug view's code and MOTION's */
 #undef OFF_MOTION_CODE
 #define OFF_MOTION_CODE (OFF_CODE5 + 0x1000u)
-#elif BREAK == 5 /* the LSFG Guard's places and HDR's */
-#undef GUARD_END
-#define GUARD_END (OFF_HDR_TABLE + 0x100u)
-#elif BREAK == 6 /* more ring places than POST's region holds */
+#elif BREAK == 4 /* more ring places than POST's region holds */
 #undef FRAME_RING
 #define FRAME_RING 16u
-#elif BREAK == 7 /* the intro's picture and FSR3's places */
+#elif BREAK == 5 /* the intro's picture and FSR3's places */
 #undef OFF_TEXT_PICTURE
 #define OFF_TEXT_PICTURE (FSR3_END - 0x1000u)
-#elif BREAK == 8 /* the intro's picture and LSFG's places */
+#elif BREAK == 6 /* the intro's picture past the end of NG's GPU block */
 #undef TEXT_PICTURE_END
-#define TEXT_PICTURE_END (OFF_LSFG + 0x1000u)
+#define TEXT_PICTURE_END (GPU_BYTES_WANT + 0x1000u)
 #else
 #error "no such BREAK"
 #endif
