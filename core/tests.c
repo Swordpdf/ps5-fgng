@@ -108,21 +108,26 @@ void tile_test_check(uint32_t words, uint32_t done, uint32_t now)
 
 /* The display frame the core runs on and the flip check, from the display measure (vblank_measured) and the mode the
  * start runs now (mode_run): at the measure below, and again at a Frame Rates change while the game runs (core/show.c
- * change_step). The core runs on the measure, or on 119.88 Hz with force_120hz=2 (common/ng_launch.h
- * ng_display_taken). With force_120hz=1 a granted 120 Hz whose bare vblanks came slow is checked by the flips from the
- * stage's first frame on (core/show.c flip_check_look) */
+ * change_step). The core runs on the measure, or on 119.88 Hz with force_120hz=2, or with force_120hz=1 where a granted
+ * 120 Hz shows a screen with VRR, one wait a 120 Hz frame and the other slow, not as an output at 60 Hz gives them
+ * (common/ng_launch.h ng_display_taken, ng_display_vrr). With force_120hz=1 a granted 120 Hz whose bare vblanks came
+ * slow and that the VRR rule did not take is checked by the flips from the stage's first frame on (core/show.c
+ * flip_check_look) */
 void display_take(void)
 {
     const int32_t run = mode_run();
-    const uint64_t vblank = ng_display_taken(g->vblank_measured, g->tsc_hz, run, g->run_force);
+    const uint64_t vblank = ng_display_taken(g->vblank_measured, g->vblank_wait[0], g->vblank_wait[1], g->vblank_wait_rc,
+                                             g->tsc_hz, launch, run, g->run_force);
     g->vblank_forced = vblank != g->vblank_measured;
     g->vblank_ticks = vblank;
     g->flip_check_runs = 0, g->flip_check_short = 0, g->flip_check_min = 0;
-    g->flip_check = ng_display_check(g->vblank_measured, g->tsc_hz, launch, run, g->run_force) ? 1u : 0u;
+    g->flip_check = ng_display_check(g->vblank_measured, g->vblank_wait[0], g->vblank_wait[1], g->vblank_wait_rc,
+                                     g->tsc_hz, launch, run, g->run_force) ? 1u : 0u;
 }
 
 /* The display's frame over two of its own. Each wait and the measure kept, for mode_run (with force_120hz=1 a "no" is
- * overruled only by two answered waits of 120 Hz each) and for status.txt output_decision=; then display_take, the
+ * overruled only by two answered waits of 120 Hz each), for display_take (the VRR rule takes one wait alone) and for
+ * status.txt output_decision=; then display_take, the
  * game's own flip rate for the end (rate_restore, by the game's frame time base_ticks, measured before), and the
  * output's own status. At the start of frame generation, and after a 120 Hz request while the game runs
  * (core/show.c change_step): an output that went from 60 to 120 Hz gets the restore a start at 120 Hz would measure,

@@ -80,18 +80,33 @@ GPU:
    (`status.txt` `frame_step_count=`) until the console shows what it is. An error code from the system's question is
    kept as "no 120 Hz": one failed question makes the next start a 30 to 60 one, and the start after it asks again.
    `force_120hz` decides what the display measure may change; 0 is the rule from before it, exactly. 1 (the default,
-   an owner's decision) adds two cases, both ps5-mvfg's way of deciding by what the display does, and both unproven on
-   the console: (a) a display the core measures at 120 Hz wins over a "no" at a start made for the mode with the frame
-   limit still lifted, when both vblank waits of the measure were answered and each is 120 Hz alone
+   an owner's decision) adds two cases of deciding by what the display does, as ps5-mvfg does: (a) a display the core
+   measures at 120 Hz wins over a "no" at a start made for the mode with the frame limit still lifted, when both vblank waits of the measure were answered and each is 120 Hz alone
    (`ng_mode_run_why` `NG_RUN_NO_MEASURED`, `ng_display_120hz_sure`; ps5-mvfg decides his added frames by the measured
    display and only logs the request's answer), and that start keeps "120 Hz" in `state/screen.txt`; there the
    notification, the banner and the "no" in `state/screen.txt` wait for the measure, and go as the answer says when it
    will not come (`ng_display_measure_gone`: the core's tests failed or the stage ended first; the loader also gives up
-   2 minutes after its waits are over). (b) ps5-mvfg's driver rule for a screen with VRR, which idles at its lowest
-   rate while nothing flips: when the system granted 120 Hz but the bare vblanks came 10 ms or more apart, the core
-   times the game's flips while frames are added, only while the game flips at the next vblank (`NG_FLIP_MODE_VSYNC`;
-   `core/show.c` `flip_check_look`), and runs of 12.5 ms a flip or less (15.0 with the trial switch `flip_wide`=1),
-   which no 60 Hz output shows with such flips, make the display 119.88 Hz. 2 takes 119.88 Hz always (a console trial
+   2 minutes after its waits are over). (b) A screen with VRR, which refreshes at 120 Hz while flips come and idles at
+   its lowest rate (about 20.9 ms) while none do, when the system granted 120 Hz but the bare vblanks came 10 ms or
+   more apart. The measure runs in the game's flip call, so a flip of the game's that still waits goes up in one of its
+   two waits and the screen idles in the other: a PS5 Pro with VRR on measured 8.319 and 20.884 ms, and their mean of
+   14.60 ms gave 40 to 120 one added frame for the whole start. So where both waits were answered and one alone is a
+   120 Hz frame while the other is 10 ms or more, the core runs on 119.88 Hz from the measure on (the VRR rule,
+   `ng_display_vrr` in `ng_display_taken`; `status.txt` `output_decision=` names it). An output at a fixed 60 Hz ends
+   each wait at one of its vblanks, 16.68 ms apart, so one of its waits is a 120 Hz frame only with a fault of about
+   8 ms in the measure, and then the other wait is a 60 Hz frame, or the two together are two of them; the rule takes
+   neither (`ng_display_waits_vrr`), so a screen at 60 Hz needs two such faults in one measure to run at 119.88 Hz. The
+   rule is NG's own: ps5-mvfg measures over 240 vblanks instead. Where it does not apply, ps5-mvfg's driver rule
+   decides: the core times the game's flips while frames are added, only while the game flips at the next vblank
+   (`NG_FLIP_MODE_VSYNC`; `core/show.c` `flip_check_look`), and runs of 12.5 ms a flip or less (15.0 with the trial
+   switch `flip_wide`=1), which no 60 Hz output shows with such flips, make the display 119.88 Hz. This check cannot
+   undo a slow measure on a screen with VRR: with one frame added each frame of the game is two flips half a frame of
+   the game apart, so a run comes to 12.5 ms a flip only at 40 FPS or more, and the time grid, fitted to those flips at
+   two display frames (16.68 ms), holds the game at 30 FPS (the PS5 Pro above: 3848 runs, none under 13.4 ms). A start
+   whose two waits both came slow (about 20.9 ms each) therefore keeps one added frame in 40 to 120; the VRR rule does
+   not depend on the check. The mode a start runs stays the grant's either way
+   (`NG_RUN_GRANTED`): the two rules change only the display frame the core, the time grid's first fit and the flip
+   rate's reading run on. Neither (a) nor (b) is proven on the console yet. 2 takes 119.88 Hz always (a console trial
    for testers). A frame limit the loader put back (`limit_back`) always means 30 to 60. The core takes the start's
    `mode`, `force_120hz`, `flip_wide` and the `limit_back` result from the loader at the start (`ng_shared`
    `run_mode`, `run_force`, `run_flip_wide`, `run_limit_back`), as `status.txt` does: a Frame

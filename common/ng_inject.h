@@ -279,7 +279,8 @@ struct ng_shared {
      *    NG showed) and its event word (common/ng_hitch.h NG_HITCH_EV_*); jump_ms 0 and jump_now 0 = none yet */
     volatile uint32_t jump_was, jump_now, jump_ms, jump_word;
     /* C  the display measure at the start of frame generation (core/tests.c): the frame as measured (vblank_ticks is
-     *    what the core runs on: the same, or 119.88 Hz by the switch force_120hz, then vblank_forced 1), its two
+     *    what the core runs on: the same, or 119.88 Hz by the switch force_120hz (2, or 1's VRR rule:
+     *    common/ng_launch.h ng_display_taken), then vblank_forced 1), its two
      *    vblank waits in ticks and the last refusal of a wait (0 = none) */
     volatile uint64_t vblank_measured;
     volatile uint64_t vblank_wait[2];

@@ -29,7 +29,8 @@ struct ng_screen_seen {
     uint64_t measured;          /* the display measure (vblank_measured); 0 = not yet */
     uint64_t wait[2];           /* its two vblank waits */
     int32_t wait_rc;            /* the last refusal of a wait, 0 = none */
-    int forced;                 /* 1 = the core runs on 119.88 Hz in the measure's place (force_120hz=2) */
+    int forced;                 /* 1 = the core runs on 119.88 Hz in the measure's place (common/ng_launch.h
+                                 * ng_display_taken: force_120hz=2, or the VRR rule of force_120hz=1) */
     uint32_t flip_check;        /* the flip check (force_120hz=1): 0 = none, 1 = timing, 2 = 120 Hz shown by the flips */
     uint32_t flip_runs, flip_short; /* its runs timed, and those at the flip check's limit (ng_flip_limit_us) */
     uint64_t flip_min;          /* the shortest time a flip of a run; 0 = none yet */
@@ -59,7 +60,7 @@ struct ng_screen_run {
     int unlock;                 /* struct ng_launch_result unlock and limit_back */
     int limit_back;
     double display_ms;          /* the display's frame time the core runs on (the measure, or 119.88 Hz by
-                                 * force_120hz=2 or the flip check); 0 = not yet */
+                                 * force_120hz=2, the VRR rule or the flip check); 0 = not yet */
     const struct ng_launch *l;  /* this start's launch block (NULL = none) */
     int force;                  /* the switch force_120hz at the start */
     int back_on;                /* the switch limit_back at the start (a Frame Rates change while the game runs takes

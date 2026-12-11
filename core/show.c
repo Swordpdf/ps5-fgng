@@ -249,7 +249,8 @@ void rate_back(void)
 }
 
 /* The flip check (force_120hz=1; common/ng_launch.h ng_display_check): the system granted 120 Hz, but the bare vblanks
- * of the measure came 10 ms or more apart, as on a screen with a variable refresh rate while nothing flips. ps5-mvfg's
+ * of the measure came 10 ms or more apart, as on a screen with a variable refresh rate while nothing flips, and the VRR
+ * rule did not take 119.88 Hz at the measure (ng_display_vrr: one wait alone a 120 Hz frame, not as at 60 Hz). ps5-mvfg's
  * driver times flips then (driver/ps5vk_wsi.c ps5vk_output_flip_period_ns, 133r57e); his are his own, in the mode "at
  * the next vblank". NG times the flips of the game's display (launch->handle: the game's and NG's added ones) at every
  * read of the flip status while the stage shows, in runs of two flips or more (ng_flip_run), and only while the game
@@ -784,8 +785,9 @@ static void flip_check_take(void)
  * mode_change=, says how long), and the stage stays ended through the 2 s, no added frames while the output
  * changes. (b) He measures again with a fit over 240 vblanks, retried up to 4 times against the screens' known rates
  * (fit_vblank_checked); NG cannot wait that long in the game's flip: the measure of the start (two vblanks,
- * display_measure) is taken up to CHANGE_MEASURES times until it is a known rate (refresh_known), and the grid's
- * display frame is fitted again from the flips (grid_measure), as at a start */
+ * display_measure) is taken up to CHANGE_MEASURES times until the display frame the core runs on by it is a known
+ * rate (refresh_known: the measure, or 119.88 Hz where the VRR rule or force_120hz=2 took it, core/tests.c
+ * display_take), and the grid's display frame is fitted again from the flips (grid_measure), as at a start */
 #define CHANGE_MEASURES 4u
 static uint64_t change_asked; /* when the 120 Hz request of the change went (ticks, never 0); 0 = none waits */
 static int change_due(void)
@@ -829,7 +831,7 @@ static int change_step(uint64_t handle)
     if (ng_mode_asks_120hz(m))
         g->run_limit_back = ng_mode_change_back(m, launch, g->run_force, g->change_back_on > 0);
     if (change_asked && ng_display_120hz(g->vblank_ticks, g->tsc_hz) != 1) {
-        for (uint32_t i = 0; i < CHANGE_MEASURES && (!i || !refresh_known(g->vblank_measured)); i++)
+        for (uint32_t i = 0; i < CHANGE_MEASURES && (!i || !refresh_known(g->vblank_ticks)); i++)
             display_measure(handle);
         display_anew();
         g->change_did |= NG_CHANGE_DID_MEASURED;
@@ -1026,8 +1028,8 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
      * earliest, so it is not written while it is on screen */
     const uint32_t have = ng_launch_shown_count(launch->display_want, launch->blocks);
     /* 120 Hz by what was measured (a display frame under 10 ms), not by the answer to NG's request: the output may
-     * have been 120 Hz before. force_120hz=2 may have put 119.88 Hz in the measure's place (core/tests.c), and the flip
-     * check (force_120hz=1) puts it there once the flips show a 120 Hz output */
+     * have been 120 Hz before. force_120hz=2 or the VRR rule (force_120hz=1) may have put 119.88 Hz in the measure's
+     * place (core/tests.c), and the flip check (force_120hz=1) puts it there once the flips show a 120 Hz output */
     flip_check_take();
     const int fast = ng_display_adds_two(g->vblank_ticks, g->tsc_hz);
     const uint32_t added = show_mode == 1 && have >= 4 && fast ? 2 : 1;

@@ -14,6 +14,7 @@ static int grid_clock_us; /* the next start's flip status gives its times in mic
 static uint64_t grid_rel[64]; /* the release of each of the game's own flips (its call), the last 64 */
 static unsigned grid_rel_n;
 static int32_t grid_force, grid_wide; /* the start's force_120hz, flip_wide (struct ng_shared run_force, run_flip_wide) */
+static uint64_t grid_waits[2]; /* the next start's two timed waits of the display measure (sim_wait_ns); 0 = as the display runs */
 
 static void grid_begin(uint64_t v_ns, uint64_t gpu_ns)
 {
@@ -24,6 +25,8 @@ static void grid_begin(uint64_t v_ns, uint64_t gpu_ns)
     sim_head = sim_tail = 0, sim_timing = 0;
     sim_delay_sum = sim_delay_n = sim_delay_min = sim_delay_max = 0;
     grid_rel_n = 0;
+    memset(sim_wait_ns, 0, sizeof sim_wait_ns);
+    sim_wait_ns[0] = grid_waits[0], sim_wait_ns[1] = grid_waits[1], sim_wait_at = grid_waits[0] ? 0 : 3 * SIM_MEASURES;
     sim_on = 1;
 }
 
@@ -536,6 +539,48 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         *l = keep;
     }
 
+    /* 6e. the console's case (a PS5 Pro with VRR on, 120 Hz granted, 40 to 120): the display runs at 119.88 Hz while
+     * flips come, and the measure's two timed waits are 8.319 ms (a flip of the game's still waiting went up) and
+     * 20.884 ms (the screen at its lowest rate while nothing flips), their mean 14.60 ms. By the VRR rule
+     * (force_120hz=1, common/ng_launch.h ng_display_vrr) the core runs on 119.88 Hz: two added frames at flip rate 0,
+     * no flip check, and the time grid fits the display's own frame (8.342 ms, a period of 25.0 ms), not the mean nor
+     * two display frames. With force_120hz=0, the rule from before, the console's 2x start: the mean, one added frame,
+     * and the grid fitted to two display frames (16.68 ms, a period of 33.4 ms, as its pace_grid= showed). Then a
+     * granted output really at 60 Hz (both waits 16.68 ms): as before, the measure, the flip check, one added frame */
+    {
+        const struct ng_launch keep = *l;
+        l->hz_want = 1, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = 0;
+        for (int c = 0; c < 3; c++) {
+            const uint64_t v = c < 2 ? 8341675 : 16683350;
+            grid_force = c == 1 ? 0 : 1;
+            grid_waits[0] = c < 2 ? 8319000 : 0, grid_waits[1] = c < 2 ? 20884000 : 0;
+            grid_start(t, stub, core, l, &r, 1, v, 1, 15000000, 0);
+            grid_force = 0, grid_waits[0] = grid_waits[1] = 0;
+            grid_delay(&r, 15000000, 300, 0);
+            const struct ng_shared *p = t->s;
+            const uint64_t fit = c == 1 ? 2 * v : v; /* the grid's display frame expected */
+            const int measure = c < 2 ? ng_display_waits_vrr(p->vblank_wait[0], p->vblank_wait[1], p->vblank_wait_rc, p->tsc_hz) &&
+                                            p->vblank_measured > 14550000 && p->vblank_measured < 14700000
+                                      : ng_display_120hz(p->vblank_measured, p->tsc_hz) == 0 && !ng_display_waits_vrr(
+                                            p->vblank_wait[0], p->vblank_wait[1], p->vblank_wait_rc, p->tsc_hz);
+            const int core_ok = c == 0 ? p->vblank_ticks == ng_vblank_119hz(p->tsc_hz) && p->vblank_forced == 1 &&
+                                             p->flip_check == 0 && p->added_per_frame == 2
+                                       : p->vblank_ticks == p->vblank_measured && p->vblank_forced == 0 &&
+                                             p->flip_check == (c == 2 ? 1u : 0u) && p->added_per_frame == 1;
+            const int grid_ok = p->grid_fits >= 1 && p->grid_vblank + fit / 500 >= fit && p->grid_vblank <= fit + fit / 500 &&
+                                p->grid_period + p->grid_vblank / 100 >= (p->added_per_frame + 1) * p->grid_vblank &&
+                                p->grid_period <= (p->added_per_frame + 1) * p->grid_vblank + p->grid_vblank / 100;
+            EXPECT(measure && core_ok && grid_ok && flip_rate == 0 && p->mode_live == 2 && p->copy == NG_COPY_SHOWING);
+            if (fails || c < 2)
+                printf("  VRR grant %s: waits %.3f and %.3f ms, measured %.3f, runs on %.3f ms, check %u, added %u, grid "
+                       "frame %.3f ms, period %.3f ms, fits %u\n", c == 0 ? "(force_120hz=1)" : c == 1 ? "(force_120hz=0)" : "at 60 Hz",
+                       p->vblank_wait[0] / 1e6, p->vblank_wait[1] / 1e6, p->vblank_measured / 1e6, p->vblank_ticks / 1e6,
+                       p->flip_check, p->added_per_frame, p->grid_vblank / 1e6, p->grid_period / 1e6, p->grid_fits);
+            grid_stop(t, core);
+        }
+        *l = keep;
+    }
+
     /* 7. a flip status whose time is not the processor's clock: no fit, no grid, the hold alone as before. Once the
      * times are good the fit comes in the middle of the stage, with the hold's pile of flips waiting: the grid starts
      * when the pile has gone up, and from then on the delay is the grid's */
@@ -615,6 +660,48 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
                "grid %.3f ms, the game's own rate %d -> %d\n", (double)measured / 1e6, (double)t->s->grid_vblank / 1e6,
                restore60, t->s->rate_restore);
         grid_stop(t, core);
+        *l = keep;
+        output_switch = 0;
+    }
+    /* 9b. the same change on a screen with VRR (force_120hz=1): the first measure after the 120 Hz request catches a 120
+     * Hz frame beside the screen's lowest rate (8.319 and 20.884 ms, the console's), and a measure after it, with the
+     * game's flip held all the while, finds only the lowest rate (20.884 ms twice). The VRR rule takes 119.88 Hz at the
+     * first, which is a known rate, so the core measures no more (change_step stops on the display frame it runs on, not
+     * on the measure alone): two added frames, no flip check, the grid fitted to 120 Hz */
+    {
+        const struct ng_launch keep = *l;
+        l->fn_output_supported = (uint64_t)(uintptr_t)fake_output_supported;
+        l->fn_configure_output = (uint64_t)(uintptr_t)fake_configure_output;
+        l->hz_want = 0, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = -1;
+        output_offer = 1, output_switch = 1, output_tsc_hz = 1000000000ull;
+        grid_force = 1;
+        grid_start(t, stub, core, l, &r, 0, 1000000000ull / 60, 1, 20000000, 0);
+        grid_force = 0;
+        for (int i = 0; i < 100; i++)
+            grid_step(&r, 20000000);
+        for (unsigned i = 0; i < 2 * SIM_MEASURES; i++)
+            sim_wait_ns[i] = i == 0 ? 8319000 : 20884000;
+        sim_wait_at = 0; /* the next measure's waits are the VRR screen's (no wait of the core's comes before it) */
+        t->s->change_mode = 1, t->s->change_hz = 1, t->s->change_back_on = 0;
+        const uint32_t seq = t->s->change_done + 1;
+        t->s->change_seq = seq;
+        for (int i = 0; i < 2000 && t->s->change_done != seq; i++)
+            grid_step(&r, 15000000);
+        const struct ng_shared *p = t->s;
+        const int took = p->change_done == seq && p->change_why == NG_CHANGE_APPLIED && p->vblank_wait[0] / 10000 == 832 &&
+                         p->vblank_wait[1] / 10000 == 2088 && p->vblank_ticks == ng_vblank_119hz(p->tsc_hz) &&
+                         p->vblank_forced == 1 && p->flip_check == 0;
+        for (int i = 0; i < 300; i++)
+            grid_step(&r, 15000000);
+        const uint64_t v120 = ng_vblank_119hz(p->tsc_hz);
+        EXPECT(took && p->added_per_frame == 2 && flip_rate == 0 && p->copy == NG_COPY_SHOWING && p->grid_fits >= 1 &&
+               p->grid_vblank + v120 / 500 >= v120 && p->grid_vblank <= v120 + v120 / 500);
+        if (fails || !took)
+            printf("  grid, Frame Rates changed on a screen with VRR: waits %.3f and %.3f ms, runs on %.3f ms, forced %u, "
+                   "check %u, added %u, grid %.3f ms\n", p->vblank_wait[0] / 1e6, p->vblank_wait[1] / 1e6,
+                   p->vblank_ticks / 1e6, p->vblank_forced, p->flip_check, p->added_per_frame, p->grid_vblank / 1e6);
+        grid_stop(t, core);
+        sim_wait_at = 3 * SIM_MEASURES;
         *l = keep;
         output_switch = 0;
     }

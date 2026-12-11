@@ -162,8 +162,9 @@ int main(void)
                NG_SW(&c, pad_hook) == 1);
     }
 #endif
-    /* 120 Hz under VRR (common/ng_launch.h ng_display_check): the flip check (1) by default, 0 to 2; the output's own
-     * status read (core/show.c output_look): off until the console shows it, changes nothing NG decides */
+    /* 120 Hz under VRR (common/ng_launch.h ng_display_vrr, ng_display_check): the VRR rule and the flip check (1) by
+     * default, 0 to 2; the output's own status read (core/show.c output_look): off until the console shows it, changes
+     * nothing NG decides */
     EXPECT(NG_DEF_force_120hz == 1 && cfg.force_120hz == 1 && ng_cfg_set(&cfg, "force_120hz", 11, "2", 1) == 0 &&
            cfg.force_120hz == 2 && ng_cfg_set(&cfg, "force_120hz", 11, "3", 1) == -3 && cfg.force_120hz == 2);
     cfg.force_120hz = 1;

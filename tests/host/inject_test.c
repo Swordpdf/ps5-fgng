@@ -165,6 +165,14 @@ static unsigned sim_head, sim_tail;
 static int sim_timing; /* 1 = the delays below are summed, and the vblanks the display had no flip for counted */
 static uint64_t sim_delay_sum, sim_delay_n, sim_delay_min, sim_delay_max, sim_starved;
 static int sim_clock_us; /* 1 = the flip status gives the time of the last flip in microseconds: not the processor's clock */
+/* A screen with VRR at the display measure (core/tests.c display_measure: a wait to the next vblank, then two it times),
+ * over up to SIM_MEASURES measures in a row (core/show.c change_step measures again up to 4 times): the timed waits of
+ * measure n take sim_wait_ns[2n] and [2n + 1], as the console's did while the screen idled at its lowest rate; 0 = to the
+ * next vblank. sim_wait_at counts the measures' waits gone; 3 * SIM_MEASURES = none of these left, every wait goes to
+ * the next vblank of the display */
+#define SIM_MEASURES 4u
+static uint64_t sim_wait_ns[2 * SIM_MEASURES];
+static unsigned sim_wait_at = 3 * SIM_MEASURES;
 static void sim_run(uint64_t now)
 {
     while (sim_vblank + sim_v <= now) {
@@ -215,6 +223,13 @@ static int32_t fake_wait_vblank(int32_t handle)
     output_switch_due(); /* a 120 Hz request's switch, in time (change_run, inject_grid.h) */
     if (sim_on) { /* to the next vblank */
         sim_run(drawn_tsc);
+        const unsigned at = sim_wait_at < 3 * SIM_MEASURES ? sim_wait_at++ : 3 * SIM_MEASURES;
+        const uint64_t idle = at < 3 * SIM_MEASURES && at % 3 ? sim_wait_ns[at / 3 * 2 + at % 3 - 1] : 0;
+        if (idle) { /* a timed wait of a measure on a screen with VRR */
+            drawn_tsc += idle;
+            sim_run(drawn_tsc);
+            return 0;
+        }
         drawn_tsc = sim_vblank + sim_v;
         sim_run(drawn_tsc);
         return 0;
