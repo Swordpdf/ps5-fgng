@@ -69,6 +69,8 @@ struct Fsr3Block {
  * bit and his exact ids (test_shared checks the lines these come from) */
 static const uint FLAGS = 4u | 32u | 262144u | 2097152u | 134217728u | 268435456u | 536870912u | 512u | 1048576u;
 static const uint F_NG_VIEW = 32768u, F_IDS = 524288u;
+/* the setting hold_fix's bit 8, on by default (NG's own) */
+static const uint F_HOLD_LONE = 2147483648u;
 
 static const int OW = 3840, OH = 2160, MW = 1280, MH = 720;
 /* the part of the frame the resolve runs on: the car, its shadow, the road below it down to the screen's edge */
@@ -283,12 +285,12 @@ struct Region {
 };
 
 /* one added frame of a scene: the picture and the classes, the counts printed */
-static void measure(const Scene &s, float t)
+static long measure(const Scene &s, float t, uint flags = FLAGS | F_HOLD_LONE)
 {
     field_at(t);
-    resolve(true, FLAGS, t, s);
+    resolve(true, flags, t, s);
     const std::vector<uint8_t> pic = out;
-    resolve(true, FLAGS | F_NG_VIEW | F_IDS, t, s);
+    resolve(true, flags | F_NG_VIEW | F_IDS, t, s);
     const std::vector<uint8_t> ids = out;
     const double n = t * s.frames;
     const int reach = (int)(0.5 * 480.0 * s.frames); /* about what the road near the shadow moves from A to B, halved */
@@ -340,6 +342,7 @@ static void measure(const Scene &s, float t)
         if (speck_by[k])
             printf(", %s %ld", CLASS_NAME[k], speck_by[k]);
     printf("\n");
+    return specks;
 }
 
 static const Scene BASE = { "the car 2.0 m wide, render 2560 x 1440", true, 1.0, 2560, 1440, 1.0 };
@@ -405,8 +408,14 @@ static void test_scene()
         build(s);
         field_at(s.frames == 1.0 ? 0.5f : 1.0f / 3.0f);
         printf("  %s: in_car() %s\n", s.name, in_car_square(0.5f, s) ? "yes" : "no");
-        if (s.frames == 1.0)
-            measure(s, 0.5f);
+        if (s.frames == 1.0) {
+            const long with = measure(s, 0.5f);
+            if (s.car) { /* hold_fix 8 against ps5-mvfg's rule alone */
+                printf("    the same without hold_fix 8:\n");
+                const long without = measure(s, 0.5f, FLAGS);
+                EXPECT(without > 1000 && 4 * with < without, "hold_fix 8: %ld specks with it, %ld without", with, without);
+            }
+        }
         else
             measure(s, 1.0f / 3.0f), measure(s, 2.0f / 3.0f);
     }
@@ -438,6 +447,8 @@ static void test_shared(char **argv)
     EXPECT(strstr(r, "bool ng_view() { return (pc.flags & 32768u) != 0u; }") && strstr(c, "#define F_NG_VIEW    32768u"),
            "the view's bit");
     EXPECT(strstr(r, "bool dbg_ids() { return (pc.flags & 524288u) != 0u; }"), "his exact ids' bit");
+    EXPECT(strstr(r, "bool hold_lone() { return (pc.flags & 2147483648u) != 0u; }") && strstr(c, "#define F_HOLD_LONE  2147483648u"),
+           "hold_fix 8's bit");
     EXPECT(strstr(c, "#define FLAGS_ON (F_HUD | F_HUD_EXTRA | F_FILL_FIX | F_SHADOW_EDGE | F_SHADOW_HOLD | F_CAR_RELIGHT | F_CAR_ROAD)") &&
            strstr(c, "#define F_HUD        4u") && strstr(c, "#define F_HUD_EXTRA  32u") && strstr(c, "#define F_ACTIVE     512u") &&
            strstr(c, "#define F_B_PREPPED  1048576u") && strstr(c, "#define F_FILL_FIX   262144u") &&

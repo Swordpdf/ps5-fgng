@@ -119,6 +119,9 @@ _Static_assert(sizeof(struct fsr3_block) == UBO_BYTES, "fsr3 block size");
 /* NG's own (bit 16, free in his resolve): the shadow hold not on a thin thing passing over a still place (the setting
  * pan_fix, its bit 32; shaders/fsr3/fi_resolve.comp) */
 #define F_PASSING    65536u
+/* NG's own (bit 31, free in his resolve): the shadow hold's test with one sample only, as MOTION's FLAG_HOLD_LONE (the
+ * setting hold_fix, its bit 8; shaders/fsr3/fi_resolve.comp) */
+#define F_HOLD_LONE  2147483648u
 #ifdef NG_DEBUG_BUILD
 /* the resolve's views (the setting debug_view; shaders/fsr3/fi_resolve.comp): NG's own (bit 15, compiled in the debug
  * build only), and his two as they are (his switches fsr3-dbg, bit 11, and exitdebug, bit 23) */
@@ -839,6 +842,7 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
     pc.flags = (FLAGS_ON & ~(uint32_t)NG_SW(&cfg, fsr3_bits_off) & (hud == 2 ? ~F_HUD : ~0u)) |
                (hud == 1 ? F_HUD_ALWAYS : 0) | (active ? F_ACTIVE | F_B_PREPPED : F_FIRST) |
                (stale || cut ? F_STALE : 0) | (cut ? F_CUT : 0) | (NG_SW(&cfg, pan_fix) & 32 ? F_PASSING : 0) |
+               (NG_SW(&cfg, hold_fix) & 8 ? F_HOLD_LONE : 0) |
                (hdr_format() == NG_FMT_RGB10A2 ? F_10BIT : 0);
 #ifdef NG_DEBUG_BUILD
     /* debug_view 19: the added frame tinted by the rule that made each pixel (as MOTION's 19); 20: his own tints */
