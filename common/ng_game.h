@@ -42,6 +42,19 @@ struct ng_game {
     uint32_t budget_at[12];
     uint64_t budget_value, budget_lowered;
 
+    /* The game's own count of its GPU memory against that budget, read only, for a report (loader/budget.c): the
+     * 64 bits its budget check adds a request to (the bytes in use), the 64 bits it keeps the most of that count in,
+     * the byte without which the check takes the budget as 0, and the byte the check sets to 1 when a request does
+     * not fit (other code of the game clears it). Read only when each `proof` holds its bytes: the check's code that reads
+     * and writes those places, as the game ships it (bytes = 0 ends the list). in_use = 0: not known for this game */
+    struct ng_budget_use {
+        uint32_t in_use, most, on, refused;
+        struct ng_budget_proof {
+            uint32_t at, bytes;
+            uint8_t was[8];
+        } proof[8];
+    } budget_use;
+
     /* The game's upscalers: where the pointer to the one in use is, and for each one NG knows its object, its
      * table of functions and the function that runs it once a frame (entry upscaler_slot of the table). That
      * function gets the frame's colour, depth and motion images: what a generator needs. 0 = not known */

@@ -840,10 +840,16 @@ static void test_report(void)
     EXPECT(ng_heat_status(text, sizeof text) == 0);
 
     /* the bundle: NG's files by name, a long debug.txt cut to its last 2 MiB, XML files named, nothing else */
-    put_file("status.txt", "version=ng-test\nbuild=release\nfirmware=11.60\ngame=Grand Theft Auto VI\nstate=running\ncode=0\n");
+    put_file("status.txt", "version=ng-test\nbuild=release\nfirmware=11.60\ngame=Grand Theft Auto VI\nstate=running\ncode=0\n"
+                           "live=on: this game\nfx_fix=on; this game\nfx_memory=none of NG's; this game\n"
+                           "game_graphics_kept=1 row off this start's game value: Hair 2\ngpu_budget=this game\n");
     put_file("settings.txt", "# my own note: Jane Doe, jane@example.com\npreset=3\n  #sharpen = 40\nsharpen=x\n");
     put_file("hitches.txt", "# hitches\n");
-    put_file("status-prev.txt", "version=ng-test\nstate=stopped\ncode=8\nwhy=the core stopped: reason 3, detail 0\n");
+    put_file("status-prev.txt", "version=ng-test\nstate=stopped\ncode=8\nwhy=the core stopped: reason 3, detail 0\n"
+                                "lived=1\nlive=on: images made with 1080p\nlive_start=x\nfx_fix=on; the effect on (3 starts seen)\n"
+                                "fx_memory=NG's memory kept there after a reset NG did not see coming; kept after a reset 1\n"
+                                "game_graphics_kept=2 rows off this start's game value; apply 1 time (applied)\n"
+                                "gpu_budget=in use 4990 MiB\n");
     unlink(path("hitches-prev.txt"));
     put_file("blackbox.txt", "launch: game process seen, pid 77 (Grand Theft Auto VI)\n");
     unlink(path("blackbox-prev.txt"));
@@ -884,6 +890,20 @@ static void test_report(void)
         /* the game before: its status kept (loader/life.c) is bundled, and its state and why head report.txt */
         EXPECT(strstr(rt, "the game before (status-prev.txt):\nversion=ng-test\nstate=stopped\nwhy=the core stopped: reason 3") &&
                strstr(rt, "  status-prev.txt, "));
+        /* ... and what a game that ended by itself needs looked at first: the live render, the L3+R3 effect's fix with
+         * NG's memory under its image, the kept FGNG Graphics rows NG applied, the game's count of its GPU memory. No
+         * other line of it (they are in status-prev.txt) */
+        EXPECT(strstr(rt, "why=the core stopped: reason 3, detail 0\nlive=on: images made with 1080p\n"
+                          "fx_fix=on; the effect on (3 starts seen)\n"
+                          "fx_memory=NG's memory kept there after a reset NG did not see coming; kept after a reset 1\n"
+                          "game_graphics_kept=2 rows off this start's game value; apply 1 time (applied)\n"
+                          "gpu_budget=in use 4990 MiB\nconsole: PS5 Pro"));
+        EXPECT(!strstr(rt, "lived=1") && !strstr(rt, "live_start=x"));
+        /* this game's: the kept rows and the GPU memory head it; its live render lines are the loader's own head's
+         * (loader/extras.c), not said twice */
+        EXPECT(strstr(rt, "state=running\ngame_graphics_kept=1 row off this start's game value: Hair 2\ngpu_budget=this game\n"
+                          "the game before (status-prev.txt):\n"));
+        EXPECT(!strstr(rt, "this game\nfx_") && !strstr(rt, "live=on: this game"));
         EXPECT(strstr(rt, "  settings.txt, 25, ") && strstr(rt, "(its setting lines only: 2 comment lines left out"));
     }
     /* settings.txt in the bundle: its setting lines only, the player's own text left out */

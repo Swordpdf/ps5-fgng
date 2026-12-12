@@ -43,7 +43,7 @@ static int refuse_sys;   /* the system's debugger call refuses writes (the page-
 static int bump_on_hold; /* a reset goes through the blob right before the next hold */
 static int reset_skips_entry; /* the stand-in game's reset does not call the size entry (a reset that takes nothing) */
 static uint64_t frames;
-static char notes[4096][300];
+static char notes[4096][512];
 static int note_n;
 
 static uint64_t A(uint32_t rva) { return (uint64_t)(uintptr_t)(mem + rva); }
@@ -549,6 +549,121 @@ static void test_fx(void)
     memset(r, 0, sizeof *r);
 }
 
+static int noted_times(const char *part)
+{
+    int n = 0;
+    for (int i = 0; i < note_n; i++)
+        n += strstr(notes[i], part) != NULL;
+    return n;
+}
+
+/* the core's record in the black box (tester row B5-27: a game that ended minutes after a live render change, and no
+ * line said whether NG's memory was under the effect's image then): one line at each change of the colour image's
+ * memory, none while the record stays as it is, starts of the effect alone at most every 10 s */
+static void test_fx_lines(void)
+{
+    static const char line[] = "live: the L3+R3 effect: ";
+    struct ng_apply a;
+    struct ng_cfg cfg;
+    ng_cfg_defaults(&cfg);
+    fresh_game(NG_LIVE_TWO_THIRDS);
+    struct ng_fx_report *const r = (struct ng_fx_report *)(void *)(mem + FX_RECORD);
+    memset(r, 0, sizeof *r);
+    r->magic = NG_FX_MAGIC;
+    r->gate = NG_FX_AS_STARTED;
+    fx_core_answers = 0;
+    EXPECT(begin(1, &a) == 1);
+    struct ng_fx_block *const fb = (struct ng_fx_block *)(void *)(mem + FXBLOCK);
+    fb->report = A(FX_RECORD);
+    /* a record that says nothing yet (the game's images at the size it started with): no line */
+    ticks(&cfg, 4);
+    EXPECT(noted_times(line) == 0);
+    /* the effect started, entries re-pointed, the image left alone (a base PS5 whose image shares no memory): one line */
+    r->gate = NG_FX_ACTING;
+    r->starts = 1, r->repointed[0] = 4, r->mem_why = NG_FX_WHY_ALONE;
+    ticks(&cfg, 1);
+    EXPECT(noted_times(line) == 1 &&
+           noted("live: the L3+R3 effect: 1 starts seen, 4 entries re-pointed; its colour image: none of NG's; NG's memory "
+                 "put in 0 times, put back 0, lost 0, kept after a reset 0; last left alone: no other mapping shares its "
+                 "memory (rc 0)"));
+    /* the same record again: nothing */
+    r->checks = 40, r->waits = 3; /* numbers that are not the line's */
+    ticks(&cfg, 5);
+    EXPECT(noted_times(line) == 1);
+    /* NG's memory put in: an ordinary change, not before 20 ticks after the last line, then with what changed since */
+    r->mem_state = NG_FX_MEM_HELD, r->swaps_frame = 1, r->mem_why = NG_FX_WHY_NONE;
+    ticks(&cfg, 14); /* 19 ticks after the first line */
+    EXPECT(noted_times(line) == 1);
+    ticks(&cfg, 1);
+    EXPECT(noted_times(line) == 2 && noted("its colour image: NG's memory under the effect's colour image; NG's memory put "
+                                           "in 1 times, put back 0, lost 0, kept after a reset 0; last left alone: - (rc 0); "
+                                           "since the line before: 0 starts, 1 put in, 0 put back"));
+    ticks(&cfg, 3);
+    EXPECT(noted_times(line) == 2);
+    /* a reset the core did not see coming: NG's stays in, said at once (the evidence), and only once */
+    r->mem_state = NG_FX_MEM_KEPT, r->kept = 1;
+    ticks(&cfg, 1);
+    EXPECT(noted_times(line) == 3 && noted("its colour image: NG's memory kept there after a reset NG did not see coming; "
+                                           "NG's memory put in 1 times, put back 0, lost 0, kept after a reset 1"));
+    ticks(&cfg, 2);
+    EXPECT(noted_times(line) == 3);
+    /* starts of the effect alone (the player's L3+R3): not before 20 ticks after the last ordinary line (the kept line
+     * does not count), then the counts since the line before */
+    r->starts = 2;
+    ticks(&cfg, 1);
+    r->starts = 3, r->repointed[1] = 2;
+    ticks(&cfg, 12); /* 19 ticks after the put-in line */
+    EXPECT(noted_times(line) == 3);
+    ticks(&cfg, 1);
+    EXPECT(noted_times(line) == 4 && noted("live: the L3+R3 effect: 3 starts seen, 6 entries re-pointed; its colour image: "
+                                           "NG's memory kept there") &&
+           noted("since the line before: 2 starts, 0 put in, 0 put back"));
+    /* ... NG's memory lost right after it is said all the same (the game mapped the addresses again itself), with the
+     * start that waited */
+    r->starts = 4;
+    ticks(&cfg, 1);
+    EXPECT(noted_times(line) == 4);
+    r->mem_state = NG_FX_MEM_NONE, r->lost = 1;
+    ticks(&cfg, 1);
+    EXPECT(noted_times(line) == 5 && noted("4 starts seen, 6 entries re-pointed; its colour image: none of NG's; NG's "
+                                           "memory put in 1 times, put back 0, lost 1, kept after a reset 1") &&
+           noted("put back 0, lost 1, kept after a reset 1; last left alone: - (rc 0); since the line before: 1 starts"));
+    /* the system refused NG's map: an ordinary change, its answer in the line 20 ticks after the last ordinary one */
+    r->mem_why = NG_FX_WHY_SWAP, r->mem_rc = (int32_t)0x80020016;
+    ticks(&cfg, 17); /* 19 ticks after the starts line */
+    EXPECT(noted_times(line) == 5);
+    ticks(&cfg, 1);
+    EXPECT(noted_times(line) == 6 && noted("last left alone: NG's memory could not be mapped over it (rc 0x80020016)"));
+    /* a player who uses L3+R3 all the time, NG's memory put in and back each time: one line per 20 ticks, never more;
+     * 32 such lines a run (4 were said above), then one for every 64th change, with the count left out before it. The
+     * loop's 2800 ticks take changes 5 to 144, one each 20 ticks */
+    int most = 0, since = 0;
+    for (int i = 0; i < 20 * 140; i++) {
+        r->starts++, r->repointed[0] += 2, r->swaps_frame += i & 1, r->backs += !(i & 1);
+        r->mem_state = i & 1 ? NG_FX_MEM_HELD : NG_FX_MEM_NONE;
+        const int had = noted_times(line);
+        ticks(&cfg, 1);
+        if (noted_times(line) > had) {
+            EXPECT(noted_times(line) == had + 1 && (!most || since >= 20));
+            most++, since = 0;
+        }
+        since++;
+    }
+    /* changes 5 to 32 said, the 32nd says what follows; 33 to 63 left out, the 64th said with their count, 65 to 127
+     * left out, the 128th said with theirs; 129 to 144 left out */
+    EXPECT(noted_times(line) == 6 + 28 + 2 && noted("; from here on a line for every 64th change only") &&
+           noted("; 31 changes left out before it") && noted("; 63 changes left out before it"));
+    EXPECT(noted("since the line before: 20 starts, 10 put in, 10 put back"));
+    char st[8192];
+    EXPECT(ng_live_status(st, sizeof st) > 0 && strstr(st, "black box lines 36, changes left out of them 110"));
+    /* a record that cannot be read (the core gone): no line, whatever it holds */
+    fb->report = 0;
+    r->backs = 7;
+    ticks(&cfg, 3);
+    EXPECT(noted_times(line) == 36);
+    memset(r, 0, sizeof *r);
+}
+
 static void test_leave_stuck(void)
 {
     struct ng_apply a;
@@ -873,6 +988,7 @@ int main(int argc, char **argv)
     test_blob();
     test_live();
     test_fx();
+    test_fx_lines();
     test_leave_stuck();
     test_other_starts();
     test_haze();

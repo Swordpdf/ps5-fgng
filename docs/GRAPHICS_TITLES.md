@@ -141,6 +141,13 @@ default; plan in `work/reports/engine/02.md` section 3):
   why one waits (the request bytes, the Settings menu, a change being read, the pending copy differing at an offset),
   the device resets asked, what the game set back or did not take, the lines written and forgotten, the lines refused
   (out of the row's range), a `settings.txt` of 8 KiB or more, and every refusal with its reason.
+- `blackbox.txt` has the times (`graphics_keep: ...`): NG's apply asked for at a start, with each row's word the game
+  had and the kept one (`(reset)`: a row the game applies only inside its device reset); what the game took; the
+  device reset asked for; a change of the player's kept or forgotten; a kept row whose write into the game's pending
+  settings failed, with the rows that went in before it (the apply is not asked for then). And `graphics: the game holds a change of its
+  own for its device reset ...` when a look finds the game's own deferred apply waiting (the whole page goes in inside
+  the reset; NG writes nothing there; a look twice a second can miss it). A game that ends after rows were raised:
+  these lines say whether it ended after NG's apply at its start or after the game's own apply in the menu.
 
 ## Restore Default and Restore All
 

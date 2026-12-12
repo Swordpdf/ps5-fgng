@@ -26,9 +26,11 @@
  * hand-made HUD rule. Without them the resolve keeps the game's UI by its own alpha rule (fi_resolve's ui_at, the same
  * rule as shaders/motion/ui.glsl), which his HUD flag turns on, and by the HUD check's answers (his pass 7 with his
  * FSR3's rules, ARC_HUD: shaders/fsr3/hud.comp): the minimap and the compass up, and which of the money, status bars,
- * vehicle popup, phone, notification and vehicle stats boxes hold. It runs as his, whenever the HUD flag is on (the
- * setting hud 0 or 1), and its half 1 only with his element boxes (F_HUD_EXTRA). Not here yet, its place marked
- * "ATTACH": UI motion (PASS 13, his bit 14: without it the UI is held, as in his FSR3 without it).
+ * vehicle popup, phone and notification boxes hold (it counts the vehicle stats panel's votes too, but the resolve
+ * holds that panel only with his bit 30, hud_panels: opt-in in his since TEST 5U, not set here). It runs as his,
+ * whenever the HUD flag is on (the setting hud 0 or 1), and its half 1 only with his element boxes (F_HUD_EXTRA). Not
+ * here yet, its place marked "ATTACH": UI motion (PASS 13, his bit 14: without it the UI is held, as in his FSR3
+ * without it).
  *
  * HDR (core/hdr.c): his hardware path (fsr3_hw_hdr_prepare). With 10-bit buffers the frames
  * the passes read and write (B's luma, the resolve's A, B and output) get the 2_10_10_10 descriptors: the GPU
@@ -376,8 +378,13 @@ static int work_take(uint32_t gens)
     uint32_t *const tags = (uint32_t *)(work + tags_at);
     for (uint32_t i = 0; i < TAGS_BYTES / 4; i++)
         tags[i] = (i >= 4 && i <= 11) || i == 15 || (i >= 23 && i <= 30 && i != 28) || (i >= 224 && i <= 227) ? 0 : ~0u;
-    for (uint32_t i = 0; i < (0x100 + MASKS_BYTES) / 4; i++)
+    /* the scene change state (0x100 bytes before the tags) and the masks' zeros (after them): two runs, so that
+     * neither runs over the tags (one run of 0x100 + MASKS_BYTES from scd_at once wrote 0 over tags 0..63, the frame
+     * tags among them, and left the zeros the resolve binds without masks as the memory came) */
+    for (uint32_t i = 0; i < 0x100 / 4; i++)
         ((uint32_t *)(work + scd_at))[i] = 0;
+    for (uint32_t i = 0; i < MASKS_BYTES / 4; i++)
+        ((uint32_t *)(work + masks_at))[i] = 0;
     flush(work + scd_at, 0x100 + TAGS_BYTES + MASKS_BYTES);
     return 0;
 }

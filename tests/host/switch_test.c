@@ -279,12 +279,13 @@ int main(void)
            ng_cfg_set(&cfg, "same_place", 10, "3", 1) == -3 && NG_SW(&cfg, same_place) == 2 &&
            ng_cfg_set(&cfg, "hold_fix", 8, "7", 1) == 0 && NG_SW(&cfg, hold_fix) == 7 &&
            ng_cfg_set(&cfg, "hold_fix", 8, "8", 1) == -3 && NG_SW(&cfg, hold_fix) == 7);
-    /* hud_fix: MOTION's HUD trials (shaders/common/ng_hud.glsl), settable in every build, off by default, bits 2, 4 and
-     * 8 (ps5-mvfg's nearhudskip, the undo of his TEST 5Y); bit 1 not used, still taken (a value from the earlier trial
-     * stays valid; inject_test: 3 does what 2 does) */
-    EXPECT(NG_DEF_hud_fix == 0 && ng_cfg_set(&cfg, "hud_fix", 7, "15", 2) == 0 && NG_SW(&cfg, hud_fix) == 15 &&
+    /* hud_fix: MOTION's HUD rules (shaders/common/ng_hud.glsl), settable in every build, bits 2, 4 and 8 (ps5-mvfg's
+     * nearhudskip, the undo of his TEST 5Y); bit 1 not used, still taken (a value from the earlier trial stays valid;
+     * inject_test: 3 does what 2 does). Default 4: ps5-mvfg's element boxes with 10-bit frames, his default there
+     * (mvfg.inc g_fg_hud_extra); 2 and 8 off */
+    EXPECT(NG_DEF_hud_fix == 4 && ng_cfg_set(&cfg, "hud_fix", 7, "15", 2) == 0 && NG_SW(&cfg, hud_fix) == 15 &&
            ng_cfg_set(&cfg, "hud_fix", 7, "16", 2) == -3 && NG_SW(&cfg, hud_fix) == 15);
-    cfg.hud_fix = 0;
+    cfg.hud_fix = NG_DEF_hud_fix;
     EXPECT(ng_cfg_set(&cfg, "fsr3_cost", 9, "0", 1) == 0 && NG_SW(&cfg, fsr3_cost) == 0 &&
            ng_cfg_set(&cfg, "fsr3_cost", 9, "7", 1) == 0 && NG_SW(&cfg, fsr3_cost) == 7 &&
            ng_cfg_set(&cfg, "fsr3_cost", 9, "8", 1) == -3);

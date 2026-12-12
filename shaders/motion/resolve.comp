@@ -16,8 +16,9 @@
 // thrown out for its motion.
 // The rules and their numbers are ps5-mvfg's (Sword and contributors), found on the console; see its mvfg.comp.
 // Then the game's UI (ui.glsl): a sample that read UI is thrown out, UI stays where the nearer game frame has it,
-// and see-through UI is put over the generated world. And pixels that are the same in both game frames while the
-// field says they move (overlays the game's vectors do not describe) stay as they are.
+// and see-through UI is put over the generated world; the compass bar per pixel by its alpha and its letters' colour
+// (8-bit buffers, ps5-mvfg's). And pixels that are the same in both game frames while the field says they move
+// (overlays the game's vectors do not describe) stay as they are.
 // Before all that the field at the pixel is corrected where it is not the motion of what is seen (fill.glsl).
 // And a pixel whose warped samples do not belong to it (a car's shadow) is held (hold.glsl).
 // With the masks of the game's own UI layer (uiexact.glsl) the UI is known exactly: the rules by the mark are left out
@@ -192,6 +193,7 @@ void main()
     // there is an overexposed sky or wall, which looks the same held.)
     const float K = size.y / 2160.0;
     bool exactKeep = false; // the exact masks threw out both samples (or the only visible one): the nearer game frame
+    bool cmpKeep = false;   // the compass's rule did (8-bit buffers): the nearer game frame too
     const bool hudRules = (ui.flags & UI_HUD) != 0u && !exact;
 #if NG_HDR
     bool uiA = false, uiB = false;
@@ -218,7 +220,37 @@ void main()
     const bool map_on = (mapRules & MAP_ON) != 0u;
     const bool strip = hudRules && all(greaterThanEqual(c, vec2(1320.0, 30.0) * K)) && all(lessThan(c, vec2(2520.0, 170.0) * K));
     const bool mapHold = map_on && on_minimap(c, 40.0, K), mapRej = map_on && on_minimap(c, 110.0, K), mapIn = map_on && on_minimap(c, 34.0, K);
+    // ps5-mvfg's compass per pixel (his cmp8, ui.glsl in_compass): while the HUD check sees it up (or with hud 1), the
+    // HUD rules on and the exact masks not in use, at a 4K output only (ng_hud.glsl)
+    const bool cmp8 = hud_compass_px(ui.flags, ui_hud(), K);
     bool uiA = false, uiB = false;
+    // A sample in the bar's box that read an opaque piece of it (a marker, the centre disc) carries it: thrown out, only
+    // where the two samples differ (a blown-out sky is 255 too, and the same in both). The letters: where the two
+    // disagree in colour or alpha, one with nothing like it around the other's place is not the world; neither found:
+    // nothing to warp from, the nearer game frame. The line's veil does not belong on a pixel that is not on the line (a
+    // second, shifted line): after the letters' test, not instead of it (with one sample thrown out there and the other
+    // not looked at, pieces of a letter came through beside it: his console captures). Before the rules by the mark,
+    // as his: what "the other is not visible" means here is the same as for him
+    if (cmp8 && moving && ((inA && in_compass(qA, K)) || (inB && in_compass(qB, K)))) {
+        const bool differ = mx3(ad3(cA, cB)) > 24.0 || !inA || !inB;
+        bool sA = differ && inA && in_compass(qA, K) && ui_opaque_at(older, qA);
+        bool sB = differ && inB && in_compass(qB, K) && ui_opaque_at(newer, qB);
+        if (!sA && !sB && inA && inB) {
+            const vec4 tA = vec4(cA.rgb, px(older, ivec2(qA)).a), tB = vec4(cB.rgb, px(newer, ivec2(qB)).a);
+            if (differ || abs(tA.a - tB.a) > 10.0) {
+                sA = !like_near(newer, tA, ivec2(qB), 24.0);
+                sB = !like_near(older, tB, ivec2(qA), 24.0);
+            }
+        }
+        if (!on_compass_line(c, K)) {
+            sA = sA || (inA && on_compass_line(qA, K));
+            sB = sB || (inB && on_compass_line(qB, K));
+        }
+        visA = visA && !sA;
+        visB = visB && !sB;
+        cmpKeep = (sA && sB) || (sA && !visB) || (sB && !visA);
+        uiA = sA, uiB = sB;
+    }
     if (moving && hudRules) {
         // asked only where the two samples disagree (the filtered alpha of a sample is not its texels')
         const bool differ = mx3(ad3(cA, cB)) > 12.0 || !inA || !inB;
@@ -231,8 +263,8 @@ void main()
             tA = touched_at(older, rqA);
         if (inB && off_level(cB.a) && cB.a - refB > 24.0)
             tB = touched_at(newer, rqB);
-        uiA = inA && ((differ && ui_at(older, newer, qA)) || ((strip || mapRej) && cA.a > 200.0) || tA);
-        uiB = inB && ((differ && ui_at(newer, older, qB)) || ((strip || mapRej) && cB.a > 200.0) || tB);
+        uiA = uiA || (inA && ((differ && ui_at(older, newer, qA)) || ((strip || mapRej) && cA.a > 200.0) || tA));
+        uiB = uiB || (inB && ((differ && ui_at(newer, older, qB)) || ((strip || mapRej) && cB.a > 200.0) || tB));
         visA = visA && !uiA;
         visB = visB && !uiB;
     }
@@ -283,7 +315,7 @@ void main()
     } else if (uiA && uiB) {
         keep = true;
     }
-    keep = keep || exactKeep;
+    keep = keep || exactKeep || cmpKeep;
     // NG's counter is in both game frames and has no motion: a sample that lands on it would carry it along
     if ((ng.flags & FLAG_COUNTER) != 0u && !keep) {
         const bool onA = all(greaterThanEqual(qA, vec2(COUNTER_AT) - 2.0)) && all(lessThan(qA, vec2(COUNTER_AT + COUNTER_SIZE) + 2.0));
@@ -393,6 +425,32 @@ void main()
         if (mx3(ad3(nr, other)) > 40.0 || mx3(ad3(cA, cB)) > 40.0) {
             o = nr;
             rule = 14;
+        }
+    } else if (cmp8 && strip) {
+        // --- the compass per pixel while it is up (ps5-mvfg's rule 11, his cmp8): the nearer game frame's pixel where
+        // the world's motion does not explain it. The fixed line while the samples come from other rows (it is see-
+        // through: a sample from its own rows carries it, one from above or below does not); opaque UI by its alpha,
+        // unless the other frame has its colour where the motion says it was (a blown-out sky is 255 too); a letter by
+        // its colour and alpha, with nothing like it around that place ---
+        bool held = false;
+        if (moving) {
+            if (on_compass_line(c, K) && abs(m.y) * max(t, 1.0 - t) > 0.75) {
+                held = true;
+            } else {
+                const vec2 qo = t < 0.5 ? c - m : c + m;
+                const ivec2 iqo = ivec2(qo);
+                const vec4 other = t < 0.5 ? vec4(255.0 * textureLod(newer, qo / size, 0.0).rgb, px(newer, iqo).a)
+                                           : vec4(255.0 * textureLod(older, qo / size, 0.0).rgb, px(older, iqo).a);
+                const bool otherColour = mx3(ad3(nr, other)) > 24.0;
+                if (nr.a >= 200.0)
+                    held = otherColour;
+                else if (otherColour || abs(nr.a - other.a) > 10.0)
+                    held = t < 0.5 ? !like_near(newer, nr, iqo, 24.0) : !like_near(older, nr, iqo, 24.0);
+            }
+        }
+        if (held) {
+            o = nr;
+            rule = 16;
         }
     }
 #endif
@@ -513,7 +571,8 @@ void main()
         // 12: the field. red, green = its motion (grey = none, 64 render pixels = full); blue = empty 0, filled half, scattered full
         // 13: the rule that drew the pixel over the game's frame, dimmed. orange = the exit band, red = kept as the game's frame, yellow = still
         // overlay, green = shadow rules, cyan = both differ, white = held (not this pixel's motion), blue = UI kept, magenta = UI over the generated world
-        // (blue also: 11 the exact masks, 12 UI moved with the world, 13 and 14 the minimap, 15 an element's box)
+        // (blue also: 11 the exact masks, 12 UI moved with the world, 13 and 14 the minimap, 15 an element's box, 16 the
+        // compass per pixel)
         if (view == 13u)
             o = vec4(nr.rgb / 255.0 * 0.3, 1.0) + (pt.band && rule == 0 ? vec4(0.7, 0.35, 0.0, 0.0) : rule == 0 ? vec4(0.0) : rule == 1 ? vec4(0.7, 0.0, 0.0, 0.0) : rule == 2 ? vec4(0.7, 0.7, 0.0, 0.0) :
                 rule <= 4 ? vec4(0.0, 0.7, 0.0, 0.0) : rule == 5 ? vec4(0.0, 0.7, 0.7, 0.0) : rule == 10 ? vec4(0.7) : rule == 7 ? vec4(0.7, 0.0, 0.7, 0.0) : vec4(0.0, 0.0, 0.7, 0.0));
@@ -547,8 +606,8 @@ void main()
         }
         // 18: the HUD as this added frame used it, over the nearer frame, dimmed. Per pixel, what held it as UI: blue =
         // the exact masks (11), cyan = UI moved with the world (12), green = the minimap's panel (13), yellow = its rim
-        // (14), magenta = UI over the generated world by the mark (6, 7), orange = still UI by the mark (8, 9), white =
-        // an element's box (15, hud_fix 4); dark red = a world pixel one of whose samples was thrown out as UI. Five
+        // (14), magenta = UI over the generated world by the mark (6, 7), orange = still UI by the mark (8, 9) and the
+        // compass's own pixels (16), white = an element's box (15, hud_fix 4); dark red = a world pixel one of whose samples was thrown out as UI. Five
         // squares at the top left say what the frame ran by: 1 the masks (green = exact, in use; yellow = both there,
         // the self-check not agreeing; red = not both there), 2 the minimap (green = up by the check or hud 1, yellow =
         // only its rings by place (no layer in use), red = not up, white = 10-bit: by its place, black = no HUD rule),
@@ -559,7 +618,7 @@ void main()
             o = vec4(nr.rgb / 255.0 * 0.3, 1.0);
             const vec4 add = rule == 11 ? vec4(0.0, 0.0, 0.7, 0.0) : rule == 12 ? vec4(0.0, 0.7, 0.7, 0.0) :
                              rule == 13 ? vec4(0.0, 0.7, 0.0, 0.0) : rule == 14 ? vec4(0.7, 0.7, 0.0, 0.0) :
-                             (rule == 6 || rule == 7) ? vec4(0.7, 0.0, 0.7, 0.0) : (rule == 8 || rule == 9) ? vec4(0.7, 0.35, 0.0, 0.0) :
+                             (rule == 6 || rule == 7) ? vec4(0.7, 0.0, 0.7, 0.0) : (rule == 8 || rule == 9 || rule == 16) ? vec4(0.7, 0.35, 0.0, 0.0) :
                              rule == 15 ? vec4(0.7) : (uiA || uiB || sxA || sxB) ? vec4(0.4, 0.0, 0.0, 0.0) : vec4(0.0);
             o += add;
             const vec2 L = (c / K - vec2(16.0)) / 48.0;

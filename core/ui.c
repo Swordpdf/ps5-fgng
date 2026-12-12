@@ -18,10 +18,11 @@
  *     from an earlier one is checked like any other (the console cannot be restarted when a guess is wrong).
  * Without a layer, or with the setting ui_masks 0, no pass reads the game's layer; the resolves get a block saying so,
  * and with hud 0 their HUD rules run by the HUD check, with the minimap's rings by its place as well.
- * The setting hud_fix: console trials of the HUD rules (shaders/common/ng_hud.glsl), all off by default: 2 the check's
- * "minimap up" held, 4 ps5-mvfg's element boxes with 10-bit buffers (the HUD check's halves 0 and 1 run there then),
- * 8 ps5-mvfg's nearhudskip (the resolve's HUD corners skipped with the exact masks too, as before his TEST 5Y);
- * bit 1 is not used, a value with it still taken.
+ * The setting hud_fix, the HUD rules' bits (shaders/common/ng_hud.glsl, core/motion_flags.h): 4 ps5-mvfg's element
+ * boxes with 10-bit buffers (the HUD check's halves 0 and 1 run there then), on by default as his (mvfg.inc
+ * g_fg_hud_extra: the boxes in HDR); console trials, off by default: 2 the check's "minimap up" held, 8 ps5-mvfg's
+ * nearhudskip (the resolve's HUD corners skipped with the exact masks too, as before his TEST 5Y); bit 1 is not used,
+ * a value with it still taken.
  * ps5-mvfg's nostillmean is the setting same_place 2 (core/motion_flags.h). status.txt hud_frames= counts which HUD
  * rules the added frames ran by.
  *
@@ -38,6 +39,7 @@
  * HUD check and UI motion after the field and before the resolves, the Guard after them.
  */
 #include "core.h"
+#include "motion_flags.h"
 
 extern const uint8_t ng_motion_ui_mask[], ng_motion_ui_mask_end[], ng_motion_ui_check[], ng_motion_ui_check_end[],
     ng_motion_ui_hud0[], ng_motion_ui_hud0_end[], ng_motion_ui_hud1[], ng_motion_ui_hud1_end[], ng_motion_ui_motion0[],
@@ -81,10 +83,9 @@ _Static_assert(OFF_UI_END <= GPU_BYTES_WANT, "the UI region is outside NG's GPU 
 #define UI_HDR    256u /* 10-bit buffers: the self-check by brightness alone (uihud.comp) */
 #define UI_MAP_HOLD 512u   /* hud_fix 2: the HUD check's "minimap up" held (shaders/common/ng_hud.glsl) */
 #define UI_NEARHUD_SKIP 1024u /* hud_fix 8: the resolve's HUD corners skipped with the exact masks too (as before 5Y) */
-/* the setting hud_fix's bits (switches/switches.def) */
-#define HUD_FIX_HOLD  2u
-#define HUD_FIX_BOXES 4u
-#define HUD_FIX_NEARHUD 8u
+/* the flags the setting hud_fix sets are core/motion_flags.h's: the same bits as these */
+_Static_assert(MOTION_UI_HUD == UI_HUD && MOTION_UI_EXACT == UI_EXACT && MOTION_UI_BOXES == UI_BOXES &&
+               MOTION_UI_MAP_HOLD == UI_MAP_HOLD && MOTION_UI_NEARHUD_SKIP == UI_NEARHUD_SKIP, "hud_fix's flags");
 #define HUD_GROUPS 128u /* uihud.comp half 1's work groups of 8 x 8 (shaders/common/ng_hud.glsl, tests/host/hud_test.c) */
 #define AGREE_ON  2u  /* checks in a row that agree: the masks on */
 #define GAP_DROP  8u  /* game frames MOTION did not plan (FSR3, a pause, its memory taken anew): the layer is dropped */
@@ -547,18 +548,11 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
         flags |= UI_MARKS_ONLY;
     if (ten)
         flags |= UI_HDR;
-    /* the setting hud_fix: trials of the HUD rules (shaders/common/ng_hud.glsl). 4: ps5-mvfg's element boxes, only
-     * where his run them and NG's mark rules cannot (10-bit buffers), and only while the exact masks do not hold the UI */
-    const uint32_t fix = (uint32_t)NG_SW(&cfg, hud_fix);
-    if (fix & HUD_FIX_HOLD)
-        flags |= UI_MAP_HOLD;
-    if ((fix & HUD_FIX_BOXES) && ten && (flags & UI_HUD) && !(flags & UI_EXACT))
-        flags |= UI_BOXES;
-    /* 8: ps5-mvfg's nearhudskip, the undo of his TEST 5Y. With the exact masks the resolve's off-screen rule, its motion
-     * check on A and the exit band's seam work run in the top rows and the corner beside the minimap too; this skips
-     * them there again, as before 5Y. Without the exact masks they are skipped either way */
-    if (fix & HUD_FIX_NEARHUD)
-        flags |= UI_NEARHUD_SKIP;
+    /* the setting hud_fix, the HUD rules' bits (core/motion_flags.h motion_hud_flags, which the host test of the
+     * shaders shares): 4, on by default, ps5-mvfg's element boxes, only where his run them and NG's mark rules cannot
+     * (10-bit buffers), and only while the exact masks do not hold the UI; 2 the check's "minimap up" held; 8
+     * ps5-mvfg's nearhudskip, the undo of his TEST 5Y */
+    flags |= motion_hud_flags(NG_SW(&cfg, hud_fix), ten, flags);
     /* status (hud_frames=): which HUD rules the added frames of this game frame ran by. MOTION's only: FSR3 (which
      * passes no snapshot) has HUD rules of its own */
     if (!real && snap_at) {
@@ -649,8 +643,8 @@ uint32_t ui_passes(uint32_t stage, uint32_t place, uint32_t j, struct ui_pass ou
          * it reads no mark there */
         if (flags & UI_HUD)
             out[n++] = (struct ui_pass){ UI_HUD0, 1, 1 };
-        /* half 1, the element boxes' votes: only where the game's mark cannot do their job (ps5-mvfg: HDR); in NG a
-         * trial (hud_fix 4). After half 0, which clears the votes (each pass behind a barrier, motion.c) */
+        /* half 1, the element boxes' votes: only where the game's mark cannot do their job (ps5-mvfg: HDR; hud_fix 4,
+         * the default). After half 0, which clears the votes (each pass behind a barrier, motion.c) */
         if (flags & UI_BOXES)
             out[n++] = (struct ui_pass){ UI_HUD1, HUD_GROUPS * 8u, 8 };
         if (flags & UI_MOTION) {

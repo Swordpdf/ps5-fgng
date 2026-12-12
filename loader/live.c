@@ -49,6 +49,10 @@
  * gives it the profile's places in struct ng_fx_block (common/ng_fx.h), reads what it did for status.txt, holds NG's
  * reset requests until the game's memory is back under the effect's colour image (at most FX_WAIT_TICKS: the core puts
  * it back within a second once it sees the new mode), and asks for the same before NG's core leaves (ng_live_leave).
+ * What the core did with the colour image's memory also goes into the black box, one line at each change (fx_said):
+ * when a game ends by itself, the last such line says whether NG's memory was under the image then, and since when
+ * (a crash minutes after a live render change on a base PS5, tester row B5-27, could not be told from the game's own
+ * without it).
  *
  * Writes into the game (the size entry, the reset byte, the haze's image) are made with the game held. Every place is
  * the profile's, used only when the profile's proofs hold (games/gta6/game.c).
@@ -69,6 +73,9 @@
 #define END_WAIT_MS 6000u
 #define FX_WAIT_TICKS 6u     /* a reset of NG's waits at most 3 s for the game's memory under the effect's image */
 #define FX_LEAVE_MS   1500u  /* NG leaves: the wait for the same */
+#define FX_SAY_TICKS  20u    /* 10 s: the least time between two black box lines for ordinary changes of the effect */
+#define FX_SAY_LINES  32u    /* lines for ordinary changes in one run; from then on one for every FX_SAY_EVERY-th */
+#define FX_SAY_EVERY  64u
 
 static struct {
     int usable;               /* the proofs held, the size entry was the game's, struct ng_live went in */
@@ -109,6 +116,14 @@ static struct {
     unsigned fx_waits;        /* ticks a reset of NG's waited for the game's memory under the effect's image */
     unsigned fx_forced;       /* resets asked for after that wait ran out */
     char fx_left[160];        /* what became of it when NG left */
+    struct fx_said {          /* the record's numbers in the black box's last line of it (fx_say) */
+        uint32_t starts, repointed, mem_state, mem_why, mem_rc, swaps, backs, lost, kept;
+    } fx_said, fx_seen;       /* fx_seen: the numbers fx_say last took, said or left out */
+    unsigned fx_said_tick;    /* the tick of the last ordinary change taken, said or left out */
+    unsigned fx_lines;        /* such lines in this run */
+    unsigned fx_changes;      /* ordinary changes taken in this run (FX_SAY_LINES, FX_SAY_EVERY) */
+    unsigned fx_left_out;     /* ordinary changes left out since the last line */
+    unsigned fx_left_all;     /* and in this run */
     /* the start */
     char start_said[200];
 } L;
@@ -118,7 +133,7 @@ static void note(const struct ng_live_io *io, const char *fmt, ...)
 {
     if (!io->note)
         return;
-    char line[300];
+    char line[440]; /* the black box takes about 470 characters of text (loader/blackbox.c); fx_say's line needs 440 */
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(line, sizeof line, fmt, ap);
@@ -265,6 +280,63 @@ static int fx_holds(const struct ng_live_io *io)
 {
     struct ng_fx_report r;
     return fx_record(io, &r) == 0 && r.mem_state == NG_FX_MEM_HELD;
+}
+
+/* the colour image's own memory, and why the core left an image alone, in words (enum ng_fx_mem, enum ng_fx_why) */
+static const char *const fx_state[] = { "none of NG's", "NG's memory taken, not in yet",
+                                        "NG's memory under the effect's colour image",
+                                        "NG's memory kept there after a reset NG did not see coming" };
+static const char *const fx_why[] = { "-",
+                                      "not a texture object NG knows",
+                                      "not the layout NG knows",
+                                      "not inside one mapping of the game's direct memory",
+                                      "the game's memory there is of another type",
+                                      "no other mapping shares its memory",
+                                      "the game has too little direct memory free",
+                                      "the system gave no memory",
+                                      "NG's memory could not be mapped over it",
+                                      "the switch fx_memory is 0" };
+
+/* The core's record as this tick read it, for the black box: one line when its numbers are not those last taken.
+ * NG's memory lost or kept after a reset (the evidence when a game ends by itself) is said at once: the core does each
+ * a few times a game at most. Every other change (NG's memory put in or put back, an image left alone, starts of the
+ * effect and re-pointed entries: the player's L3+R3 each time) is said at most every FX_SAY_TICKS, with what changed
+ * since the line before, and of those only the first FX_SAY_LINES in a run, then every FX_SAY_EVERY-th: the next line
+ * and status.txt say how many were left out. So a game played with the effect does not fill the file; status.txt has
+ * the counts of the last tick. A record that says nothing yet (no live render below the start's size: all of it 0)
+ * gives no line */
+static void fx_say(const struct ng_live_io *io)
+{
+    const struct ng_fx_report *r = &L.fx;
+    const struct fx_said now = { r->starts, r->repointed[0] + r->repointed[1], r->mem_state, r->mem_why, (uint32_t)r->mem_rc,
+                                 r->swaps_frame + r->swaps_off, r->backs, r->lost, r->kept };
+    const struct fx_said *was = &L.fx_said;
+    if (!memcmp(&now, &L.fx_seen, sizeof now))
+        return;
+    const int evidence = now.lost != L.fx_seen.lost || now.kept != L.fx_seen.kept;
+    if (!evidence && L.fx_lines && L.tick - L.fx_said_tick < FX_SAY_TICKS)
+        return; /* taken at a later tick: the record keeps its numbers */
+    L.fx_seen = now;
+    char cap[64] = "";
+    if (!evidence) {
+        L.fx_said_tick = L.tick, L.fx_changes++;
+        if (L.fx_changes > FX_SAY_LINES && L.fx_changes % FX_SAY_EVERY) {
+            L.fx_left_out++, L.fx_left_all++;
+            return;
+        }
+        if (L.fx_changes == FX_SAY_LINES)
+            snprintf(cap, sizeof cap, "; from here on a line for every %uth change only", FX_SAY_EVERY);
+    }
+    char left[48] = "";
+    if (L.fx_left_out)
+        snprintf(left, sizeof left, "; %u changes left out before it", L.fx_left_out);
+    note(io, "live: the L3+R3 effect: %u starts seen, %u entries re-pointed; its colour image: %s; NG's memory put in %u "
+             "times, put back %u, lost %u, kept after a reset %u; last left alone: %s (rc %#x); since the line before: %u "
+             "starts, %u put in, %u put back%s%s",
+         now.starts, now.repointed, now.mem_state < sizeof fx_state / sizeof fx_state[0] ? fx_state[now.mem_state] : "?",
+         now.swaps, now.backs, now.lost, now.kept, now.mem_why < sizeof fx_why / sizeof fx_why[0] ? fx_why[now.mem_why] : "?",
+         (unsigned)now.mem_rc, now.starts - was->starts, now.swaps - was->swaps, now.backs - was->backs, left, cap);
+    L.fx_said = now, L.fx_lines++, L.fx_left_out = 0;
 }
 
 /* the game's own reset asked for, as its setter does: with the game held, the conditions read again first */
@@ -501,8 +573,10 @@ void ng_live_tick(const struct ng_game *g, const struct ng_live_io *io, const st
         return;
     L.fx_core = 1;
     struct ng_fx_report fx;
-    if (fx_record(io, &fx) == 0)
+    if (fx_record(io, &fx) == 0) {
         L.fx = fx, L.fx_read = 1;
+        fx_say(io);
+    }
     haze(g, io, cfg, &n);
     if (!L.ready)
         read_start(g, io, &n);
@@ -711,19 +785,6 @@ static int fx_status(char *out, size_t cap)
                                         "off: the system's sceKernelVirtualQuery was not found",
                                         "waiting: the game's images are at the size it started with",
                                         "waiting: the game's device reset is asked for or runs" };
-    static const char *const state[] = { "none of NG's", "NG's memory taken, not in yet",
-                                         "NG's memory under the effect's colour image",
-                                         "NG's memory kept there after a reset NG did not see coming" };
-    static const char *const why[] = { "-",
-                                       "not a texture object NG knows",
-                                       "not the layout NG knows",
-                                       "not inside one mapping of the game's direct memory",
-                                       "the game's memory there is of another type",
-                                       "no other mapping shares its memory",
-                                       "the game has too little direct memory free",
-                                       "the system gave no memory",
-                                       "NG's memory could not be mapped over it",
-                                       "the switch fx_memory is 0" };
     const struct ng_fx_report *r = &L.fx;
     int n = 0;
     n = add(n, snprintf(out, cap, "fx_fix=%s; the effect %s (%u starts seen); ",
@@ -744,14 +805,16 @@ static int fx_status(char *out, size_t cap)
                         "fx_memory=%s; image at %#llx (format %u), %#llx bytes, the game's direct memory %#llx, %u other "
                         "mappings of it (%u walked%s); NG's direct %#llx; put in %u times at a finished frame, %u with the effect off "
                         "(%llu bytes remapped); put back %u (%u without a finished frame), lost %u, kept after a reset %u; "
-                        "GPU waits %u (%u saw no end); last left alone: %s (rc %#x); resets asked with it in %u%s%s\n",
-                        r->mem_state < sizeof state / sizeof state[0] ? state[r->mem_state] : "?", (unsigned long long)r->mem_base,
+                        "GPU waits %u (%u saw no end); last left alone: %s (rc %#x); resets asked with it in %u; black box "
+                        "lines %u, changes left out of them %u%s%s\n",
+                        r->mem_state < sizeof fx_state / sizeof fx_state[0] ? fx_state[r->mem_state] : "?",
+                        (unsigned long long)r->mem_base,
                         r->mem_format, (unsigned long long)r->mem_bytes, (unsigned long long)r->mem_orig, r->mem_others,
                         r->mem_walked & 0x7fffffffu, (r->mem_walked & 0x80000000u) ? ", the walk's limit" : "",
                         (unsigned long long)r->mem_phys, r->swaps_frame, r->swaps_off, (unsigned long long)r->bytes_mapped,
                         r->backs, r->backs_now, r->lost, r->kept, r->waits, r->waits_out,
-                        r->mem_why < sizeof why / sizeof why[0] ? why[r->mem_why] : "?", (unsigned)r->mem_rc, L.fx_forced,
-                        L.fx_left[0] ? "; NG left: " : "", L.fx_left), cap);
+                        r->mem_why < sizeof fx_why / sizeof fx_why[0] ? fx_why[r->mem_why] : "?", (unsigned)r->mem_rc, L.fx_forced,
+                        L.fx_lines, L.fx_left_all, L.fx_left[0] ? "; NG left: " : "", L.fx_left), cap);
     return n;
 }
 

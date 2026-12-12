@@ -381,7 +381,12 @@ nofxown), only to compare.
 `status.txt` `fx_fix=` gives the gate, the effect's state and its starts seen, and per image how many checks searched
 the heap, how many entries were re-pointed, the sizes last read and the copies left; `fx_memory=` whether NG's memory is
 in (or kept), the image's address, format and bytes, the other mappings found, the swaps at a finished frame and with
-the effect off, the bytes remapped, the puts back, and why it was last left alone. Read on the console: the four
+the effect off, the bytes remapped, the puts back, and why it was last left alone. `blackbox.txt` has a line (`live: the L3+R3
+effect: ...`: starts seen, entries re-pointed, NG's memory in, back, lost or kept, why an image was left alone) at once
+when NG's memory was lost or kept after a reset, and for every other change at most one every 10 s, with what changed
+since the line before; of those only the first 32 in a run, then every 64th, the next line and `fx_memory=` saying how
+many were left out (`loader/live.c` fx_say): when a game ends by itself, the last such line says whether NG's memory
+was under the image then, and since when. Read on the console: the four
 globals, the views and texture objects, their offsets and virtual tables, the sizes at 720p, the entries' word 0 and
 the effect's state byte; that the fix engages and the picture is right at 720p and 1080p with the effect on (a PS5
 Pro, firmware 11.60). To be confirmed on the console: the memory type 12, the colour image's format (only formats 20 to 61, 4 bytes a texel, are
@@ -578,7 +583,25 @@ took the apply; a row the game does not take is not applied again in that start.
 the tab on it writes this start's value as the member record's default of the 38 rows the game resets, so the game's
 Restore Default gives it; the game's bytes go back when the menu closes (the record default is also what the game's
 defaults fill 0x3F71D00 writes at a sign-out). Restore All on this page is not explained yet. `status.txt`
-`game_graphics_kept=`.
+`game_graphics_kept=`. `blackbox.txt` has the times: a line when NG's apply is asked for (each row's word the game had
+and the kept one, `(reset)` on a row the game applies only inside its device reset), when the game took it, when the
+device reset for it is asked for, when a change of the player's is kept or forgotten, when a kept row's write into the
+pending settings failed (the rows that went in before it, the row that failed; no apply asked), and when the game is
+seen holding
+a change of its own for its device reset (the whole page goes in inside that reset then; NG writes nothing there; a
+look twice a second can miss it). So a report shows whether a game ended after NG's apply at its start or after the
+game's own in the menu (`loader/gametab.c` gx_say, `ng_gametab_said`).
+
+The game's own count of its GPU memory (`loader/budget.c`, read only). NG lowers the game's budget at launch
+(`struct ng_game` budget_at). The game's budget check adds each request to its count of bytes in use, compares the sum
+with the budget, and refuses a request that does not fit (it sets a mark byte and returns 0); it keeps the most the
+count was. The loader reads the count, the most so far, the mark and the budget twice a second, behind proofs of the
+check's code (`struct ng_game` budget_use; from the dump, not read on a console yet). `status.txt` `gpu_budget=` has
+the last look; `blackbox.txt` gets `gpu_budget: ...` when the most so far grew by 256 MiB and when the mark is seen, at
+most one every 10 s, and only the first 32 in a game, then every 64th (the next line and `gpu_budget=` say how many
+were left out), so a count the game begins anew and fills again cannot write the file at each look. Each game's start
+reads the check's proofs again (`ng_budget_reset`). The game clears the mark itself, so a look can miss a refusal: for a game that ended by itself the
+count's last numbers say how near the budget it was, and a mark seen proves a refusal.
 
 The game's Restore Default and Restore All on FGNG Settings: NG's field table leaves out the attribute word 0xE79938C,
 so the game's reset (0x8D4B090) visits NG's rows and writes the record's default, which the generator sets to NG's

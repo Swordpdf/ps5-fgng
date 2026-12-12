@@ -350,17 +350,27 @@ static void list_xml(const struct ng_report_in *in)
     add("%s\n", n || over || longs ? "" : " none");
 }
 
-/* the lines of status.txt that say what ran: they head report.txt */
-static void status_head(const uint8_t *s, uint32_t len)
+/* the lines of a status file that say what ran: they head report.txt. `before`: status-prev.txt, the game before,
+ * often the one that ended by itself. Its lines of the live render and of the L3+R3 effect's fix (loader/live.c:
+ * whether NG's memory was under the effect's image at the end) head the report too; this game's are in the loader's
+ * own head below (loader/extras.c ng_extras_report). The kept FGNG Graphics rows and what NG applied of them at the
+ * start (loader/gametab.c), and the game's count of its GPU memory (loader/budget.c), are in no other part of the head */
+static void status_head(const uint8_t *s, uint32_t len, int before)
 {
-    static const char *const keys[] = { "version=", "build=", "firmware=", "game=", "state=", "why=" };
+    static const char *const keys[] = { "version=", "build=", "firmware=", "game=", "state=", "why=",
+                                        "game_graphics_kept=", "gpu_budget=" };
+    static const char *const keys_before[] = { "live=", "fx_fix=", "fx_memory=" };
     for (uint32_t i = 0; i < len;) {
         uint32_t e = i;
         while (e < len && s[e] != '\n')
             e++;
+        int head = 0;
         for (unsigned k = 0; k < sizeof keys / sizeof keys[0]; k++)
-            if (e - i >= strlen(keys[k]) && !memcmp(s + i, keys[k], strlen(keys[k])))
-                add("%.*s\n", (int)(e - i), (const char *)s + i);
+            head |= e - i >= strlen(keys[k]) && !memcmp(s + i, keys[k], strlen(keys[k]));
+        for (unsigned k = 0; before && k < sizeof keys_before / sizeof keys_before[0]; k++)
+            head |= e - i >= strlen(keys_before[k]) && !memcmp(s + i, keys_before[k], strlen(keys_before[k]));
+        if (head)
+            add("%.*s\n", (int)(e - i), (const char *)s + i);
         i = e + 1;
     }
 }
@@ -592,10 +602,10 @@ int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
         "an old report: report.zip changes only at a game's end, at a problem and with Write Report, so one copied while a "
         "game runs is from before that game\n", number, build_said);
     if (data[0])
-        status_head(data[0], len[0]);
+        status_head(data[0], len[0], 0);
     if (data[STATUS_PREV]) { /* the game before (loader/life.c keeps it): often the one the problem was in */
         add("the game before (status-prev.txt):\n");
-        status_head(data[STATUS_PREV], len[STATUS_PREV]);
+        status_head(data[STATUS_PREV], len[STATUS_PREV], 1);
     }
     add("%s", in->head ? in->head : "");
     list_xml(in);

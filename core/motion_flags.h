@@ -9,6 +9,9 @@
  *               tests on means also need one side 20 % darker (both bsk193's, shaders/motion/hold.glsl), 4 = the hold
  *               without the travel cue, everywhere (ps5-mvfg's holdalways)
  *   pan_fix     NG's fast-pan fixes, its bits 1 to 16 and 64 (32 is FSR3's: core/fsr3.c)
+ *   hud_fix     the HUD rules' bits, for the UI block's `flags` (shaders/common/ng_hud.glsl; core/ui.c):
+ *               4 = ps5-mvfg's element boxes (his default with 10-bit frames, so NG's), 2 = the HUD check's
+ *               "minimap up" held, 8 = his nearhudskip
  */
 #ifndef NG_MOTION_FLAGS_H
 #define NG_MOTION_FLAGS_H
@@ -30,6 +33,35 @@ static inline uint32_t motion_rule_flags(int32_t same_place, int32_t hold_fix, i
            ((hold_fix & 1) ? MOTION_FLAG_HOLD_EDGE : 0u) | ((hold_fix & 2) ? MOTION_FLAG_HOLD_DARK : 0u) |
            ((hold_fix & 4) ? MOTION_FLAG_HOLD_ALWAYS : 0u) | ((pan_fix & 64) ? MOTION_FLAG_PASS_RING : 0u) |
            ((uint32_t)pan_fix & MOTION_FLAG_PAN_BITS) << MOTION_FLAG_PAN_SHIFT;
+}
+
+/* the UI block's flags (shaders/common/ng_hud.glsl's UI_*; core/ui.c asserts its own are the same) */
+#define MOTION_UI_EXACT        2u
+#define MOTION_UI_HUD          16u
+#define MOTION_UI_BOXES        64u
+#define MOTION_UI_MAP_HOLD     512u
+#define MOTION_UI_NEARHUD_SKIP 1024u
+/* the setting hud_fix's bits (switches/switches.def) */
+#define HUD_FIX_HOLD    2u
+#define HUD_FIX_BOXES   4u
+#define HUD_FIX_NEARHUD 8u
+
+/* the flags hud_fix adds to the UI block's `flags` (the others already set): ten = 10-bit display buffers.
+ *   4: ps5-mvfg's element boxes only where his run them and NG's rules by the game's UI mark cannot (10-bit buffers
+ *      have no mark), only with the HUD rules on, and only while the exact masks do not hold the UI (his exact masks
+ *      drop the boxes too: mvfg.comp's hud_mask). With 8-bit buffers nothing: the boxes showed as rectangles in fast
+ *      pans there, and ps5-mvfg took them out
+ *   2: the HUD check's "minimap up" held (NG's own)
+ *   8: with the exact masks, the resolve's HUD corners skipped again (his nearhudskip, the undo of his TEST 5Y). With
+ *      them the off-screen rule, the motion check on A and the exit band's seam work run in the top rows and the
+ *      corner beside the minimap too; without them they are skipped either way */
+static inline uint32_t motion_hud_flags(int32_t hud_fix, int ten, uint32_t flags)
+{
+    const uint32_t fix = (uint32_t)hud_fix;
+    return ((fix & HUD_FIX_HOLD) ? MOTION_UI_MAP_HOLD : 0u) |
+           ((fix & HUD_FIX_BOXES) && ten && (flags & MOTION_UI_HUD) && !(flags & MOTION_UI_EXACT) ? MOTION_UI_BOXES
+                                                                                                 : 0u) |
+           ((fix & HUD_FIX_NEARHUD) ? MOTION_UI_NEARHUD_SKIP : 0u);
 }
 
 #endif

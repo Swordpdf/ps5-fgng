@@ -37,6 +37,26 @@ const struct ng_game ng_game_gta6 = {
                    0x08480de4, 0x084811d7, 0x085443a4, 0x08b032ec, 0x08b03968 },
     .budget_value = 0x185c00000ull,
     .budget_lowered = 0x145c00000ull,
+    /* The game's count against that budget, from the dump of this version (read 2026-12-12). Its check 0x8480d40 adds
+     * the request to the 64 bits at 0xe55d3a0 (0x8480dd2), takes the budget (the constant at 0x8480de4, one of
+     * budget_at) only while the byte 0xe55d398 is not 0 (0x8480ddb; else 0), and when the sum is above it stores 1 into
+     * the byte 0xe55d390 and returns 0 (0x8480df5): a request that does not fit is refused, not fatal there. After one
+     * that fits, the count is kept at 0xe3bd3f8 when it is the most so far (0x8481527 .. 0x8481537). Other code of
+     * the game reads the byte 0xe55d390 and stores 0 (0x797ab8 .. 0x797ac7; how often it runs was not read). A second
+     * check does the same with the same four places (0xc7a615 .. 0xc7a643, 0xc7a7e4 .. 0xc7a7f4). The proofs: the bytes
+     * of the first check's reads and writes.
+     * Not read on a console yet: status.txt and the black box give the numbers as they are read (loader/budget.c) */
+    .budget_use = {
+        .in_use = 0x0e55d3a0, .most = 0x0e3bd3f8, .on = 0x0e55d398, .refused = 0x0e55d390,
+        .proof = {
+            { 0x08480dd2, 7, { 0x48, 0x03, 0x15, 0xc7, 0xc5, 0x0d, 0x06 } }, /* add rdx, [0xe55d3a0] */
+            { 0x08480ddb, 7, { 0x80, 0x3d, 0xb6, 0xc5, 0x0d, 0x06, 0x00 } }, /* cmpb [0xe55d398], 0 */
+            { 0x08480df5, 7, { 0xc6, 0x05, 0x94, 0xc5, 0x0d, 0x06, 0x01 } }, /* movb [0xe55d390], 1 */
+            { 0x08481527, 7, { 0x48, 0x8b, 0x05, 0x72, 0xbe, 0x0d, 0x06 } }, /* mov rax, [0xe55d3a0] */
+            { 0x0848152e, 7, { 0x48, 0x39, 0x05, 0xc3, 0xbe, 0xf3, 0x05 } }, /* cmp [0xe3bd3f8], rax */
+            { 0x08481537, 7, { 0x48, 0x89, 0x05, 0xba, 0xbe, 0xf3, 0x05 } }, /* mov [0xe3bd3f8], rax */
+        },
+    },
 
     /* The live render and output: ps5-mvfg's places (Sword: m3b3/upscale_live.inc, lod_bias.inc, mvview.inc), each
      * checked in a dump of this version (2026-12-09). The fallback upscaler (the game's TAA): table 0xa34c4e0, entry 10

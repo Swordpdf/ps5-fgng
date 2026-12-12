@@ -46,8 +46,10 @@ other output resolutions than 4K, 60 Hz output, and the base PS5. Each of these 
   their HUD rules (HUD Rules). Up to beta6 FSR3 had no HUD check (ps5-mvfg's pass 7): it held the minimap and the
   compass only with HUD Rules Always (the presets' choice with HDR), and never the phone, the money, the status bars
   or the vehicle boxes, so they could break up in its added frames (the phone in a car, the minimap on a bike). This
-  build runs his FSR3 HUD check (not yet run on a console). MOTION holds the phone and those boxes in 10-bit only with
-  the trial `hud_fix` 4 (off). The large minimap is held by neither: the rules know the normal minimap's place only.
+  build runs his FSR3 HUD check (not yet run on a console). MOTION with HDR output now holds the phone, the money, the
+  status bars, the vehicle popup and the notifications by their boxes while they are up, as ps5-mvfg does (not yet run
+  on a console); while one is up, the scene inside its box may step at the game's frame rate. The large minimap is
+  held by neither: the rules know the normal minimap's place only.
   Keep UI Masks On.
 - **Ghosting while driving** (at the back of the car) **and at the screen's edges** (base PS5): not explained yet;
   ps5-mvfg has the same rules there.
@@ -56,7 +58,17 @@ other output resolutions than 4K, 60 Hz output, and the base PS5. Each of these 
   does not keep these values over a restart on the PS5, FGNG does (`graphics_keep`), also when Graphics (PS5 Pro)
   changes. To go back: FGNG Settings > Tools > **Forget Graphics Changes** On (also on the settings page while no game
   runs), then close the game and start it again: it starts with its own values on FGNG Graphics. On a row whose
-  Restore Default lights, Restore Default does it for that row.
+  Restore Default lights, Restore Default does it for that row. Not known yet: whether such a game ends at the game's
+  own apply in the menu, or at FGNG's apply of the kept rows at the next start. `blackbox.txt` now has a line with
+  the time for each (`graphics_keep: apply 1 of this start asked for ...`, `graphics: the game holds a change of its
+  own for its device reset ...`): send `report.zip` after such a crash.
+- **A game that ends by itself on a base PS5** (to the home screen, some with CE-108255-1; one tester minutes after a
+  TAA Render change with TAA Live Sizes On and TAA Output On, 1.0.0-beta5; one with 1.0.0-beta1): not explained. No
+  write of FGNG's failed before any of them. Two things no file recorded before are now in `blackbox.txt` and
+  `status.txt`, and they head `report.txt` for the game before: what FGNG's fix for the L3+R3 effect did with the effect's
+  image (`live: the L3+R3 effect: ...`, `fx_memory=`), and the game's own count of its GPU memory against its budget
+  (`gpu_budget`). Send `report.zip` after the next start. With TAA Live Sizes Off (the default) the game keeps its
+  own sizes, and FGNG's fix for the effect does nothing.
 - **A yellow flash for about a second when frame generation starts with HDR on** (reported on beta2). Since beta3
   FGNG shows the game's own frames until its test of the HDR buffers settles (`status.txt` `hdr=` `held=`); no
   tester with HDR has confirmed yet that the flash is gone.
@@ -105,8 +117,8 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
   - **FSR3**: AMD FidelityFX FSR 3.1 frame interpolation and optical flow, as ps5-mvfg runs it (`core/fsr3.c`,
     `shaders/fsr3/`, adapted from the AMD FidelityFX SDK, MIT). With `ui_masks` the game's UI is kept out of the
     interpolation by its own UI layer's masks, as for MOTION; without them by its HUD rules and his FSR3 HUD check
-    (`shaders/fsr3/hud.comp`: the minimap, the compass, the money, status bars, vehicle popup, phone, notifications
-    and the vehicle stats panel).
+    (`shaders/fsr3/hud.comp`: the minimap, the compass, the money, status bars, vehicle popup, phone and
+    notifications; not the vehicle stats panel, as in ps5-mvfg's default).
 
   An LSFG-only build of FGNG is planned as a separate build.
 - **Frame rates** (`mode`): 30 to 60, 40 to 120 (two added frames), 60 to 120. The two 120 modes need a 120 Hz
@@ -211,7 +223,8 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
   (`upscaler_watch=`, `upscaler_last_jump=`, `snapshots_per_frame=`) counts them.
 - **Report bundle**: `/data/ps5-fg-ng/report.zip` (or `report-prev.zip`, the one before), the one file a tester sends
   back: a summary (versions, console model, game version, settings not at their default, patch files by name and size,
-  the state of this game and of the game before), `status.txt`, `status-prev.txt`, `settings.txt` (its setting lines
+  the state of this game and of the game before, with the kept FGNG Graphics rows, the game's GPU memory count and,
+  for the game before, its live render and L3+R3 lines), `status.txt`, `status-prev.txt`, `settings.txt` (its setting lines
   only), `patches.txt`, `hitches.txt`, `hitches-prev.txt`, the sensor history of the last ten minutes, the timeline of
   the last game, and `debug.txt` in the debug build. It holds no personal data: no account or user name, no user id,
   no IP address, no console id; files are taken by fixed name, never a folder, and a player's own comments in
@@ -418,7 +431,7 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 | `state/loader.pid` | the running loader: its process and start time |
 | `state/unhealthy` | NG is in a start that has not run well yet; still there at the next start, that start is left alone |
 | `stop` | make it to end NG: the core leaves the game and gives its memory back, the loader ends |
-| `blackbox.txt`, `blackbox-prev.txt` | the log that survives a console crash: loader start, each step of a game start and a game end, the stop file, the exits. Each line is on the disk before the step it names, with the milliseconds since the console started and the console's clock (UTC). At 64 KiB the file becomes `blackbox-prev.txt` |
+| `blackbox.txt`, `blackbox-prev.txt` | the log that survives a console crash: loader start, each step of a game start and a game end, the stop file, the exits. Each line is on the disk before the step it names, with the milliseconds since the console started and the console's clock (UTC). While a game runs: the live render's steps, what the L3+R3 effect's fix did with the effect's image (memory lost or kept at once, other changes at most every 10 s), the game's count of its GPU memory when it grew by 256 MiB or its budget check refused a request (at most every 10 s), the kept FGNG Graphics rows applied at the start and changed in the menu, each turn of the UI masks. At 64 KiB the file becomes `blackbox-prev.txt` |
 | `debug.txt`, `capture.raw` | debug build only: the log, a captured working picture (`capture=1`) |
 
 Outside it NG reads only the PS Patch System's `/data/user/patches/xml_prospero/PPSA38500.xml` (`xml_patches=2`)

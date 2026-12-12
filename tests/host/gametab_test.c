@@ -3381,6 +3381,19 @@ static void keep_start(struct ng_cfg *cfg, const char *file)
     built(1);
 }
 
+/* the kept rows' lines for the black box the last ticks made (ng_gametab_said), one after another with a line end
+ * each, taken out; returns how many */
+static char said[8 * 440];
+static unsigned said_lines(void)
+{
+    unsigned n = 0;
+    size_t at = 0;
+    said[0] = 0;
+    for (char one[440]; ng_gametab_said(one, sizeof one) > 0; n++)
+        at += (size_t)snprintf(said + at, sizeof said - at, "%s\n", one);
+    return n;
+}
+
 static void keep_graphics(void)
 {
     struct ng_cfg cfg;
@@ -3419,6 +3432,7 @@ static void keep_graphics(void)
     for (int k = 0; k < 4; k++)
         EXPECT(ng_gametab_tick(&cfg) == 0);
     EXPECT(m_same());
+    EXPECT(said_lines() == 0); /* and nothing for the black box */
     for (unsigned k = 0; k < T->keeps; k++)
         EXPECT(!memcmp(mem + T->keep[k].record + 0x24, T->keep[k].was, 8));
     ng_gametab_status(status, sizeof status);
@@ -3466,13 +3480,23 @@ static void keep_graphics(void)
     /* a kept line: applied once the manager is idle on two ticks: C2's word, then the request byte */
     keep_start(&cfg, MARK "gfx_pomquality=0\nsharpen=40\n");
     EXPECT(ng_gametab_tick(&cfg) == 0 && *mgr(E->apply) == 0); /* the values taken; idle once */
+    EXPECT(said_lines() == 0);
     EXPECT(ng_gametab_tick(&cfg) == 0 && *mgr(E->apply) == 1 && mem[G->live.reset_pending] == 0);
     uint32_t c2w;
     memcpy(&c2w, mgr(E->c2 + E->root + 0x130), 4);
     EXPECT(c2w == 0 && e1("pomquality") == 1);
+    /* the black box (tester row B5-31: a game that ended after rows were raised, and no line told NG's apply at the
+     * start from the game's own in the menu): NG's apply is one line when its request byte went in, with each row's
+     * word the game had and the kept one */
+    EXPECT(said_lines() == 1 &&
+           !strcmp(said, "graphics_keep: apply 1 of this start asked for (the kept rows into the game's pending settings, "
+                         "then its request byte): Parallax Occlusion Mapping Quality 1 -> 0\n"));
     EXPECT(ng_gametab_tick(&cfg) == 0); /* the game has not run its update yet: nothing more */
+    EXPECT(said_lines() == 0);
     game_update();
     EXPECT(ng_gametab_tick(&cfg) == 0 && e1("pomquality") == 0 && file_has(settings, "gfx_pomquality=0"));
+    EXPECT(said_lines() == 1 && !strcmp(said, "graphics_keep: the game took apply 1: applied\n")); /* no reset for this row */
+    EXPECT(ng_gametab_tick(&cfg) == 0 && said_lines() == 0);
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "game_graphics_kept=1 row off this start's game value: Parallax Occlusion Mapping Quality 0; "
                           "apply 1 time (applied), 0 device resets asked"));
@@ -3486,18 +3510,114 @@ static void keep_graphics(void)
     }
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "apply 4 times") && strstr(status, "3 set back by the game and set again"));
+    /* ... each of them a line, and what the game took. Lines nobody took meanwhile: the first 6 wait, the next one that
+     * finds room says how many did not */
+    EXPECT(said_lines() == 6 &&
+           strstr(said, "graphics_keep: apply 2 of this start asked for (the kept rows into the game's pending settings, "
+                        "then its request byte): Parallax Occlusion Mapping Quality 1 -> 0; the game had set them back\n"
+                        "graphics_keep: the game took apply 2: applied\n") == said &&
+           strstr(said, "graphics_keep: the game took apply 4: applied\n") && !strstr(said, "not said"));
+    set_gword(1, gword(1) + 1); /* the player sets the row to 2 on FGNG Graphics: kept, said */
+    set_root(E->c1, "pomquality", 2);
+    set_root(E->c2, "pomquality", 2);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(file_has(settings, "gfx_pomquality=2"));
+    EXPECT(said_lines() == 1 &&
+           !strcmp(said, "graphics_keep: 1 change of the player's on FGNG Graphics kept for the next starts (this start's "
+                         "game value -> the new one): Parallax Occlusion Mapping Quality 1 -> 2\n"));
+
+    /* ... more lines than wait at once (nobody took them over an apply and 3 set-backs): the first 6 stay, and the
+     * next line that finds room says how many were not said */
+    keep_start(&cfg, MARK "gfx_pomquality=0\nsharpen=40\n");
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    game_update();
+    ng_gametab_tick(&cfg);
+    for (int k = 0; k < 3; k++) {
+        set_root(E->c1, "pomquality", 1);
+        set_root(E->c2, "pomquality", 1);
+        ng_gametab_tick(&cfg), ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+        game_update();
+        ng_gametab_tick(&cfg);
+    }
+    EXPECT(said_lines() == 6 && strstr(said, "graphics_keep: apply 1 of this start asked for") == said &&
+           strstr(said, "the game took apply 3: applied\n") && !strstr(said, "apply 4") && !strstr(said, "not said"));
+    set_gword(1, gword(1) + 1);
+    set_root(E->c1, "pomquality", 3);
+    set_root(E->c2, "pomquality", 3);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(said_lines() == 1 &&
+           !strcmp(said, "graphics_keep: 1 change of the player's on FGNG Graphics kept for the next starts (this start's "
+                         "game value -> the new one): Parallax Occlusion Mapping Quality 1 -> 3 (2 lines before it not "
+                         "said)\n"));
+    /* a new start: lines of the one before that nobody took are not this start's */
+    set_gword(1, gword(1) + 1);
+    set_root(E->c1, "pomquality", 2);
+    set_root(E->c2, "pomquality", 2);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    keep_start(&cfg, "sharpen=40\n");
+    EXPECT(said_lines() == 0);
+
+    /* a kept row's write into C2 fails after another went in (the review: with no line, "no apply line" did not mean
+     * NG wrote nothing): one line with the rows in before it and the row that failed, not again while the same fails
+     * at each tick; the apply is not asked for */
+    {
+        unsigned first = 0, second = 0;
+        const struct ng_gametab_keep *ks = keep_row("directionalshadowquality", &first),
+                                     *kp = keep_row("pomquality", &second);
+        EXPECT(first < second); /* the apply writes the rows in the table's order */
+        /* the first row fails: nothing went in, the tick tries again at each tick; one line */
+        keep_start(&cfg, MARK "gfx_pomquality=0\ngfx_directionalshadowquality=1\nsharpen=40\n");
+        fail_lo = M_AT + E->c2 + E->root + ks->off, fail_hi = fail_lo + ks->bytes, fail_left = 1000, fail_keep = 1;
+        const unsigned tried = (unsigned)fail_left;
+        for (int k = 0; k < 6; k++)
+            ng_gametab_tick(&cfg);
+        EXPECT(tried - (unsigned)fail_left >= 3 && *mgr(E->apply) == 0);
+        EXPECT(said_lines() == 1 &&
+               !strcmp(said, "graphics_keep: the write of the kept row Shadow Quality into the game's pending settings "
+                             "failed, after 0 rows went in; the apply is not asked for (failed writes at this start: 1)\n"));
+        /* the second fails after the first went in */
+        fail_left = 0;
+        keep_start(&cfg, MARK "gfx_pomquality=0\ngfx_directionalshadowquality=1\nsharpen=40\n");
+        fail_lo = M_AT + E->c2 + E->root + kp->off, fail_hi = fail_lo + kp->bytes, fail_left = 1000, fail_keep = 1;
+        for (int k = 0; k < 5; k++)
+            ng_gametab_tick(&cfg);
+        uint32_t w = 0;
+        memcpy(&w, mgr(E->c2 + E->root + ks->off), 4);
+        EXPECT(*mgr(E->apply) == 0 && w == 1); /* Shadow Quality went into C2, nothing asked */
+        EXPECT(said_lines() == 1 &&
+               strstr(said, "graphics_keep: the write of the kept row Parallax Occlusion Mapping Quality into the game's "
+                            "pending settings failed, after 1 row went in: Shadow Quality 0 -> 1") == said &&
+               strstr(said, "; the apply is not asked for (failed writes at this start: 1)\n"));
+        for (int k = 0; k < 5; k++)
+            ng_gametab_tick(&cfg);
+        EXPECT(*mgr(E->apply) == 0 && said_lines() == 0);
+        fail_left = 0, fail_keep = 0;
+        keep_start(&cfg, "sharpen=40\n");
+        EXPECT(said_lines() == 0);
+    }
 
     /* not idle, each said in status.txt: a request byte set, C2 not C1, the Settings menu open, a row pool not as NG
      * reads it (the menu may be open): no write */
     keep_start(&cfg, MARK "gfx_pomquality=0\n");
     ng_gametab_tick(&cfg); /* this start's values taken */
     *mgr(E->deferred) = 1;
+    memcpy(mgr(E->c3 + 0x10), mgr(E->c1 + 0x10), E->container_bytes - 0x10);
+    set_root(E->c3, "motionblur", 1); /* tester row 91: four rows applied at once, one of them only inside the reset */
+    set_root(E->c3, "pomquality", 3);
+    set_root(E->c3, "rtlocalshadows", 2);
     m_keep();
+    EXPECT(said_lines() == 0);
     for (int k = 0; k < 3; k++)
         ng_gametab_tick(&cfg);
     EXPECT(m_same());
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "apply 0 times (waiting: the game is applying settings of its own)"));
+    /* the black box: the game's own change that waits for its device reset, once, with the rows that differ; no apply
+     * of NG's in it */
+    EXPECT(said_lines() == 1 &&
+           !strcmp(said, "graphics: the game holds a change of its own for its device reset (NG wrote none of it); 3 FGNG "
+                         "Graphics rows differ from the applied ones: Motion Blur 0 -> 1 (reset), Parallax Occlusion "
+                         "Mapping Quality 1 -> 3, Ray-Traced Local Shadows 0 -> 2\n"));
     *mgr(E->deferred) = 0;
     mgr(E->c2 + 0x300)[0] ^= 1;
     m_keep();
@@ -3574,11 +3694,17 @@ static void keep_graphics(void)
     keep_start(&cfg, MARK "gfx_directionalshadowquality=2\n");
     ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
     EXPECT(*mgr(E->apply) == 1 && mem[G->live.reset_pending] == 0);
+    EXPECT(said_lines() == 1 && strstr(said, "apply 1 of this start asked for") &&
+           strstr(said, "request byte): Shadow Quality 0 -> 2 (reset)\n")); /* marked: applied only inside the reset */
     ng_gametab_tick(&cfg);
-    EXPECT(mem[G->live.reset_pending] == 0);
+    EXPECT(mem[G->live.reset_pending] == 0 && said_lines() == 0);
     game_update();
     ng_gametab_tick(&cfg);
     EXPECT(e1("directionalshadowquality") == 2 && mem[G->live.reset_pending] == 1);
+    EXPECT(said_lines() == 2 &&
+           !strcmp(said, "graphics_keep: the game took apply 1: applied; its device reset is asked for next\n"
+                         "graphics_keep: the game's device reset asked for: it builds with the kept rows the game applies "
+                         "only inside it (apply 1)\n"));
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "apply 1 time (applied), 1 device reset asked (0 more done by a reset of the game's)"));
     /* ... with the renderer not up yet: asked once it is */
@@ -3588,9 +3714,12 @@ static void keep_graphics(void)
     game_update();
     ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
     EXPECT(mem[G->live.reset_pending] == 0);
+    EXPECT(said_lines() == 2 && strstr(said, "the game took apply 1: applied; its device reset is asked for next\n") &&
+           !strstr(said, "device reset asked for:"));
     mem[G->live.renderer_up] = 1;
     ng_gametab_tick(&cfg);
     EXPECT(mem[G->live.reset_pending] == 1);
+    EXPECT(said_lines() == 1 && strstr(said, "graphics_keep: the game's device reset asked for:") == said);
     /* ... a reset already running when the game took the apply: it comes after the apply, no other asked */
     keep_start(&cfg, MARK "gfx_directionalshadowquality=2\n");
     ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
@@ -3599,6 +3728,9 @@ static void keep_graphics(void)
     ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
     ng_gametab_status(status, sizeof status);
     EXPECT(mem[G->live.reset_pending] == 0 && strstr(status, "0 device resets asked (1 more done by a reset of the game's)"));
+    EXPECT(said_lines() == 3 &&
+           strstr(said, "graphics_keep: a device reset of the game's is asked for or runs already: it builds with the kept "
+                        "rows the game applies only inside it, NG asks for none (apply 1)\n"));
     mem[G->live.in_reset] = 0;
     /* a row the game does not take from NG's apply: no reset for it, not applied again at this start, said */
     keep_start(&cfg, MARK "gfx_directionalshadowquality=2\n");
@@ -3613,6 +3745,8 @@ static void keep_graphics(void)
            strstr(status, "apply 1 time (applied, 1 row not taken by the game), 0 device resets asked") &&
            strstr(status, "1 not taken by the game (not applied again at this start: Shadow Quality)") &&
            file_has(settings, "gfx_directionalshadowquality=2"));
+    EXPECT(said_lines() == 2 && strstr(said, "graphics_keep: the game took apply 1: applied, 1 row not taken by the game\n") &&
+           !strstr(said, "device reset"));
 
     /* learning: only after a build of the Graphics page, on two equal reads; back at this start's value forgets */
     keep_start(&cfg, "sharpen=40\n");
@@ -3627,14 +3761,20 @@ static void keep_graphics(void)
     set_root(E->c2, "shadowlongshadows", 1);
     ng_gametab_tick(&cfg);
     EXPECT(!file_has(settings, "gfx_shadowlongshadows=1"));
+    EXPECT(said_lines() == 0); /* the game's own change, and the player's read once: no line */
     ng_gametab_tick(&cfg);
     EXPECT(!strcmp(file_text(), "sharpen=40\n" MARK "gfx_shadowlongshadows=1\n"));
+    EXPECT(said_lines() == 1 &&
+           !strcmp(said, "graphics_keep: 1 change of the player's on FGNG Graphics kept for the next starts (this start's "
+                         "game value -> the new one): Long Shadows 0 -> 1\n"));
     ng_gametab_tick(&cfg), ng_gametab_tick(&cfg); /* settled */
     set_gword(1, gword(1) + 1);
     set_root(E->c1, "shadowlongshadows", 0); /* Restore Default: this start's value */
     set_root(E->c2, "shadowlongshadows", 0);
     ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
     EXPECT(!strcmp(file_text(), "sharpen=40\n" MARK));
+    EXPECT(said_lines() == 1 && !strcmp(said, "graphics_keep: 1 row of FGNG Graphics back at this start's game value, no "
+                                              "longer kept: Long Shadows 0\n"));
     ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
     /* ... a word out of the row's range, or the page's counter dropping (a game that is closing), is not the player's */
     set_gword(1, gword(1) + 1);
@@ -3664,8 +3804,14 @@ static void keep_graphics(void)
     *mgr(E->deferred) = 1;
     memcpy(mgr(E->c3 + 0x10), mgr(E->c1 + 0x10), E->container_bytes - 0x10);
     set_root(E->c3, "directionalshadowquality", 3);
+    said_lines();
     ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
     EXPECT(file_has(settings, "gfx_directionalshadowquality=3"));
+    EXPECT(said_lines() == 2 &&
+           !strcmp(said, "graphics: the game holds a change of its own for its device reset (NG wrote none of it); 1 FGNG "
+                         "Graphics row differs from the applied ones: Shadow Quality 0 -> 3 (reset)\n"
+                         "graphics_keep: 1 change of the player's on FGNG Graphics kept for the next starts (this start's "
+                         "game value -> the new one): Shadow Quality 0 -> 3 (reset)\n"));
     *mgr(E->deferred) = 0;
     set_root(E->c1, "directionalshadowquality", 3);
     set_root(E->c2, "directionalshadowquality", 3);
@@ -3742,6 +3888,86 @@ static void keep_graphics(void)
     ng_gametab_status(status, sizeof status);
     EXPECT(m_same() && !strcmp(file_text(), "sharpen=40\n") &&
            strstr(status, "3 times all forgotten by Forget Graphics Changes"));
+    /* ... the row turned On (loader/main.c forget_step: ng_gametab_forget_step, its blackbox.txt line and notification):
+     * the setting back to 0 in the file and in cfg, the lines out, every other line as it was; one change is one, not
+     * "1 changes"; with none a note that says so. The status counts a Forget with no line too (the times the row was
+     * turned On), as it does today. A file that cannot be written: nothing forgotten, said once, not again at the next
+     * tick for the same file. After a Forget the file says 0: the next tick has nothing to do, the row shows Off */
+    {
+        struct ng_cfg fc;
+        struct ng_once once = { 0 };
+        char bb[160], note[160];
+        ng_gametab_status(status, sizeof status);
+        const char *const times_at = strstr(status, " times all forgotten");
+        unsigned times = 0;
+        if (times_at) {
+            const char *n = times_at;
+            while (n > status && n[-1] >= '0' && n[-1] <= '9')
+                n--;
+            times = (unsigned)atoi(n);
+        }
+        static const struct { const char *text, *after, *bb, *note; } cases[] = {
+            { "graphics_forget=1\nsharpen=40\ngfx__ps5preset=1\ngfx_pomquality=0\n#fov=120\ngfx_grasslod=3\n gfx_hair = 1\n",
+              "graphics_forget=0\nsharpen=40\n#fov=120\n",
+              "graphics_forget: 3 FGNG Graphics lines forgotten: the next game start has the game's own values",
+              "FGNG Graphics: 3 changes forgotten. The next game start has the game's own values." },
+            { "sharpen=40\ngraphics_forget=1\ngfx_pomquality=0\n", "sharpen=40\ngraphics_forget=0\n",
+              "graphics_forget: 1 FGNG Graphics line forgotten: the next game start has the game's own values",
+              "FGNG Graphics: 1 change forgotten. The next game start has the game's own values." },
+            { "graphics_forget=1\nsharpen=40\n", "graphics_forget=0\nsharpen=40\n",
+              "graphics_forget: 0 FGNG Graphics lines forgotten: the next game start has the game's own values",
+              "FGNG Graphics: no change was kept. Nothing to forget." },
+        };
+        for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+            put_file(settings, cases[k].text);
+            memset(&once, 0, sizeof once);
+            ng_settings_load(settings, &fc, NG_MODEL_PRO);
+            bb[0] = note[0] = 0;
+            EXPECT(NG_SW(&fc, graphics_forget) == 1);
+            EXPECT(ng_gametab_forget_step(&fc, settings, &once, bb, sizeof bb, note, sizeof note) == 1);
+            EXPECT(fc.graphics_forget == 0 && once.stuck == 0 && !strcmp(file_text(), cases[k].after));
+            EXPECT(!strcmp(bb, cases[k].bb) && !strcmp(note, cases[k].note));
+            if (strcmp(bb, cases[k].bb) || strcmp(note, cases[k].note) || strcmp(file_text(), cases[k].after))
+                printf("  forget %u: file \"%s\", bb \"%s\", note \"%s\"\n", k, file_text(), bb, note);
+            /* the next tick: the file says 0, nothing to do, no second note */
+            ng_settings_load(settings, &fc, NG_MODEL_PRO);
+            bb[0] = note[0] = 0;
+            EXPECT(NG_SW(&fc, graphics_forget) == 0 &&
+                   ng_gametab_forget_step(&fc, settings, &once, bb, sizeof bb, note, sizeof note) == 0 && !bb[0] && !note[0]);
+        }
+        /* each of the three counted, the one with no line too (the owner's question: a Forget with nothing kept is a
+         * "time all forgotten" today) */
+        ng_gametab_status(status, sizeof status);
+        EXPECT(times && strstr(status, " times all forgotten"));
+        {
+            char want[40];
+            snprintf(want, sizeof want, "%u times all forgotten", times + 3);
+            EXPECT(strstr(status, want) != NULL);
+        }
+        /* the file cannot be written (8 KiB or more): nothing forgotten, said once; the same file at the next ticks
+         * asks for nothing more, even with the setting still 1 in it */
+        {
+            static char big[10000];
+            snprintf(big, sizeof big, "graphics_forget=1\ngfx_pomquality=0\n#");
+            memset(big + strlen(big), 'x', 9000);
+            strcat(big, "\n");
+            put_file(settings, big);
+            memset(&once, 0, sizeof once);
+            memset(&fc, 0, sizeof fc);
+            fc.graphics_forget = 1;
+            EXPECT(ng_gametab_forget_step(&fc, settings, &once, bb, sizeof bb, note, sizeof note) == 1 && once.stuck == 1);
+            EXPECT(!strcmp(bb, "graphics_forget: settings.txt could NOT be written: the FGNG Graphics lines stay") &&
+                   !strcmp(note, "Forget Graphics Changes: the settings file could not be written. Nothing was forgotten."));
+            EXPECT(file_has(settings, "gfx_pomquality=0") && file_has(settings, "graphics_forget=1"));
+            for (int tick = 0; tick < 3; tick++) {
+                fc.graphics_forget = 1;
+                bb[0] = note[0] = 0;
+                EXPECT(ng_gametab_forget_step(&fc, settings, &once, bb, sizeof bb, note, sizeof note) == 0 && !bb[0] &&
+                       !note[0]);
+            }
+            EXPECT(file_has(settings, "gfx_pomquality=0"));
+        }
+    }
     /* ... after it: the game keeps the value it took, the next start has its own */
     keep_start(&cfg, "gfx__ps5preset=0\ngfx_pomquality=0\nsharpen=40\n");
     ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);

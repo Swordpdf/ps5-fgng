@@ -45,7 +45,7 @@ CARD_LICENCE := assets/card_glyphs.LICENCE.txt
 WEB_SRC    := web/index.html tools/gen_webui.py switches/switches.def
 LIFE_C     := loader/life.c loader/blackbox.c
 LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/game.c $(COMMON_C) $(PATCH_C) \
-              $(GAMETAB_C) loader/extras.c $(EXTRAS_C) loader/live.c $(WEB_C)
+              $(GAMETAB_C) loader/extras.c $(EXTRAS_C) loader/live.c loader/budget.c $(WEB_C)
 
 .PHONY: all test test-inject gen ngsc shaders core loader check-release clean gen-patches gen-gametab gen-vipatch gen-card
 all: gen test shaders core test-inject loader check-release
@@ -67,7 +67,7 @@ $(BUILD)/debug/gen/ng_switches.glsl: switches/switches.def tools/gen_switches.py
 # --- host tests ---
 test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/gpu_test.ok $(BUILD)/host/place_test.ok \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/patch_test.ok) $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/gametab_test.ok) \
-      $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/hold_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(BUILD)/host/hud_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
+      $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/hold_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(BUILD)/host/budget_test.ok $(BUILD)/host/hud_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
       $(BUILD)/host/qr_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/web_test.ok) \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok \
       $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok
@@ -155,6 +155,14 @@ $(BUILD)/host/uiscan_test.ok: tests/host/uiscan_test.c loader/uiscan.c loader/ui
 	$(@:.ok=)
 	@touch $@
 
+# the game's own count of its GPU memory (loader/budget.c) against a stand-in game: read only behind the profile's
+# proofs, a line when the most so far grew or the check's mark was seen
+$(BUILD)/host/budget_test.ok: tests/host/budget_test.c loader/budget.c loader/budget.h games/gta6/game.c common/ng_game.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/budget_test.c loader/budget.c games/gta6/game.c
+	$(@:.ok=)
+	@touch $@
+
 # the settings page's QR code (common/ng_qr.c): every length read back by the test's own reader, and a few codes by a
 # library's (OpenCV, when this PC's Python has it)
 $(BUILD)/host/qr_test.ok: tests/host/qr_test.c tests/host/qr_decode.py common/ng_qr.c common/ng_qr.h
@@ -235,7 +243,8 @@ $(BUILD)/host/gpu_test.ok: tests/host/gpu_test.c gpu/ng_gpu_words.c gpu/ng_gpu.h
 # $(BUILD)/host/motion. The generated code is the shader's own, so it is built without warnings; the test with them
 MOTION_HOST := snap:snap.comp prep:clear.comp:-DPREP=1 keys:scatter.comp write:scatter.comp:-DWRITE=1 \
                down:down.comp up:up.comp holes:holes.comp resolve:resolve.comp:-DNG_DEBUG_BUILD=1 hud0:uihud.comp:-DHALF=0 \
-               uimo0:uimotion.comp:-DHALF=0 uimo1:uimotion.comp:-DHALF=1
+               uimo0:uimotion.comp:-DHALF=0 uimo1:uimotion.comp:-DHALF=1 resolveh:resolve.comp:-DNG_HDR=1 \
+               hud1:uihud.comp:-DHALF=1
 $(BUILD)/host/motion_test.ok: tests/host/motion_test.cpp tests/host/glsl.hpp tools/glsl2cpp.py core/motion_flags.h $(SWITCH_SRC) \
                               $(wildcard shaders/motion/*.comp shaders/motion/*.glsl shaders/common/*.glsl)
 	@mkdir -p $(BUILD)/host/motion

@@ -120,6 +120,7 @@ int main(int argc, char **argv)
     {
         const char *res = read_text(argv[2]), *hdr = read_text(argv[3]), *hud = read_text(argv[4]), *exa = read_text(argv[5]);
         must_call(res, argv[2], "hud_map_rules(ui.flags, ui_hud())");
+        must_call(res, argv[2], "hud_compass_px(ui.flags, ui_hud(), K)");
         must_call(res, argv[2], "hud_same_rules((ng.flags & FLAG_SAME) != 0u, (ng.flags & FLAG_SAME_UNKNOWN) != 0u, ui.flags, NG_HDR != 0)");
         EXPECT(!strstr(res, "bool uiKnown")); /* the same-place rules decided by hud_same_rules alone: no copy in the resolve */
         must_call(res, argv[2], "hdr_elements_up()");
@@ -191,6 +192,26 @@ int main(int argc, char **argv)
         EXPECT(hud_map_rules(UI_MARKS_ONLY, HUD_MAP) == 0u && hud_map_rules(0u, HUD_MAP | HUD_COMPASS) == 0u);
         /* hud 1 through the answer */
         EXPECT(hud_map_rules(none | UI_ALWAYS, hud_answer(none | UI_ALWAYS, 7u, 0u)) == (MAP_UP | MAP_ON));
+    }
+
+    /* --- the compass per pixel (8-bit resolve) --- */
+    {
+        const uint layer = UI_HUD, none = UI_HUD | UI_MARKS_ONLY;
+        /* PORT (ps5-mvfg's cmp8 = compass_up && !hdr && hm bit 0): the check sees it, with or without a layer in use */
+        EXPECT(hud_compass_px(none, HUD_COMPASS, 1.0f) && hud_compass_px(layer, HUD_COMPASS | HUD_MAP, 1.0f));
+        EXPECT(!hud_compass_px(none, 0u, 1.0f) && !hud_compass_px(layer, HUD_MAP, 1.0f));
+        /* hud 1 through the answer; not with the exact masks, hud 2 or 10-bit buffers (his bar as one box there) */
+        EXPECT(hud_compass_px(none | UI_ALWAYS, hud_answer(none | UI_ALWAYS, 7u, 0u), 1.0f));
+        EXPECT(!hud_compass_px(layer | UI_MASKS | UI_EXACT, HUD_COMPASS, 1.0f) &&
+               !hud_compass_px(UI_MARKS_ONLY, HUD_COMPASS, 1.0f) && !hud_compass_px(none | UI_HDR, HUD_COMPASS, 1.0f) &&
+               !hud_compass_px(none | UI_HDR | UI_BOXES, HUD_COMPASS, 1.0f));
+        /* an answer of an older frame: none */
+        EXPECT(!hud_compass_px(none, hud_answer(none, 9u, (7u << HUD_SHIFT) | HUD_COMPASS), 1.0f) &&
+               hud_compass_px(none, hud_answer(none, 8u, (7u << HUD_SHIFT) | HUD_COMPASS), 1.0f));
+        /* a 4K output only (his code is for 4K alone, its taps are his pixels): not on a 1080p or 1440p output, nor on
+         * motion_test's 960 x 540, whatever the check says (as before the port) */
+        EXPECT(!hud_compass_px(none, HUD_COMPASS, 0.5f) && !hud_compass_px(layer, HUD_COMPASS, 1440.0f / 2160.0f) &&
+               !hud_compass_px(none | UI_ALWAYS, hud_answer(none | UI_ALWAYS, 7u, 0u), 0.25f));
     }
 
     /* --- ps5-mvfg's same-place rules (his 4 and 6): off at the default as in g-base, same_place 2 his nostillmean --- */

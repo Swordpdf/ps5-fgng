@@ -18,7 +18,7 @@ const uint UI_MOTION = 4u;      // UI motion's tiles and lists are this frame's
 const uint UI_TINT = 8u;        // debug build: masked pixels magenta, moved UI cyan
 const uint UI_HUD = 16u;        // the HUD rules (setting hud 0 and 1; 2 = soft: none)
 const uint UI_ALWAYS = 32u;     // hud 1: the minimap and the compass count as up, no check
-const uint UI_BOXES = 64u;      // the element boxes (money, bars, popup, phone, notification): hud_fix 4, 10-bit only
+const uint UI_BOXES = 64u;      // the element boxes (money, bars, popup, phone, notification): hud_fix 4 (default), 10-bit only
 const uint UI_MARKS_ONLY = 128u; // hud 0 with no layer in use: the minimap's place rules run without the check's answer
 const uint UI_HDR = 256u;       // 10-bit display buffers: the self-check by brightness alone, the layer's on PQ's curve
 const uint UI_MAP_HOLD = 512u;  // hud_fix 2: the HUD check's "minimap up" held HUD_HOLD game frames (NG's own)
@@ -61,6 +61,18 @@ uint hud_map_rules(uint flags, uint answer)
     const bool up = rules && (answer & HUD_MAP) != 0u;
     const bool on = rules && ((flags & UI_MARKS_ONLY) != 0u || up);
     return (up ? MAP_UP : 0u) | (on ? MAP_ON : 0u);
+}
+
+// The compass per pixel (shaders/motion/ui.glsl in_compass; the resolve's source test and its rule 16): ps5-mvfg's
+// cmp8 = compass_up && !hdr && (hm & 1), compass_up = always || fresh && HUD_COMPASS. So: the HUD rules on, the exact
+// masks not in use (his hm without bit 0), 8-bit buffers (with 10-bit ones he holds the bar as one box), and the check
+// sees the compass (or hud 1). And a 4K output only (k, the shown height / 2160, is 1): his code is for 4K alone, and
+// its taps (ui.glsl like_near, ui_opaque_at) are his pixels, not scaled. MOTION also runs on a smaller output (a 1080p
+// display); there the rule does not run, as before the port
+bool hud_compass_px(uint flags, uint answer, float k)
+{
+    const bool rules = (flags & UI_HUD) != 0u && (flags & UI_EXACT) == 0u && (flags & UI_HDR) == 0u;
+    return rules && k == 1.0 && (answer & HUD_COMPASS) != 0u;
 }
 
 // ps5-mvfg's two same-place rules (his rule 4, the unwarped mean of a pixel that is the same in both frames while the

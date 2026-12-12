@@ -37,6 +37,7 @@
 #include "inject.h"
 #include "access.h"
 #include "blackbox.h"
+#include "budget.h"
 #include "life.h"
 #include "live.h"
 #include "web.h"
@@ -172,6 +173,17 @@ static int live_rd(pid_t pid, uint64_t at, void *buf, size_t n)
     return ng_access_rd(&live_acc, pid, at, buf, n) == 0 ? 0 : -1;
 }
 
+/* rd for the game's own count of its GPU memory (loader/budget.c): the same rules, its own counts, no black box line,
+ * so the live render's counts (game_access_live=) stay its own */
+static struct ng_access budget_acc = { .os = &access_os };
+
+static int budget_rd(pid_t pid, uint64_t at, void *buf, size_t n)
+{
+    if (pid == gone_pid)
+        return -1;
+    return ng_access_rd(&budget_acc, pid, at, buf, n) == 0 ? 0 : -1;
+}
+
 /* rd for the game's watch line (loader/patch.c ng_patch_watch: weather=): the same rules, its own counts, no black box
  * line. It follows the game's heap pointers, which may lead nowhere for a moment while a save loads */
 static struct ng_access watch_acc = { .os = &access_os };
@@ -227,7 +239,11 @@ int ng_inject_access_status(char *out, size_t cap)
                                                       "status watch line's, read only: a pointer of the game may lead "
                                                       "nowhere while a save loads)\n", watch_acc.reads,
                                                       watch_acc.read_fails) : 0;
-    return (int)at2 + (e > 0 && (size_t)e < left2 ? e : 0);
+    const size_t at3 = at2 + (e > 0 && (size_t)e < left2 ? (size_t)e : 0), left3 = cap - at3;
+    const int f = left3 && budget_acc.reads ? snprintf(out + at3, left3, "game_access_budget=reads %u, read failures %u "
+                                                       "(the game's count of its GPU memory, read only)\n",
+                                                       budget_acc.reads, budget_acc.read_fails) : 0;
+    return (int)at3 + (f > 0 && (size_t)f < left3 ? f : 0);
 }
 
 /* a write never crosses a page border in one piece, and is read back. Into a fenced game (one whose core may run:
@@ -2166,6 +2182,12 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 char turn[480];
                 if (ng_ui_turn(&r->ui, turn, sizeof turn) > 0)
                     ng_bb("%s", turn); /* the masks on or off: why, for a report (loader/uiscan.h) */
+            }
+            { /* the game's own count of its GPU memory, for a report (loader/budget.h): read only, by its own reader
+               * (its own counts, game_access_budget=; a failed read is no black box line and ends nothing) */
+                char said[400];
+                if (ng_budget_tick(game, pid, base, budget_rd, said, sizeof said) > 0)
+                    ng_bb("%s", said);
             }
             rd(pid, shared_at + NG_HITCH_OFFSET, &r->hitch, sizeof r->hitch); /* loader/hitch.c */
             if (change.seq && s.change_done == change.seq) { /* the core answered: with the launch block as it is now */

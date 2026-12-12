@@ -126,7 +126,26 @@ void ng_gametab_wait_refused(int (*waits)(const char *name), const char *why);
  * was. status.txt game_graphics_kept= counts the times */
 int ng_gametab_forget(const char *settings);
 
+/* Forget Graphics Changes turned On (its row, or the settings page): the setting goes back to 0 in the settings file
+ * (so the row shows Off again: ng_settings_once, with `once`) and cfg's with it, and the FGNG Graphics lines go
+ * (ng_gametab_forget). Returns 1 with a blackbox.txt line in bb and a notification in note that say how many (or that
+ * the file could not be written: then nothing is forgotten), 0 when there is nothing to do: the setting is 0, or the
+ * same unwritable file asked already (once->stuck). loader/main.c writes the two */
+struct ng_once; /* loader/preset.h */
+int ng_gametab_forget_step(struct ng_cfg *cfg, const char *settings, struct ng_once *once, char *bb, size_t bb_cap,
+                           char *note, size_t note_cap);
+
 int ng_gametab_status(char *out, size_t cap);
+
+/* FGNG Graphics' kept rows, for blackbox.txt: the next line the last tick made, into out; returns its length, 0 = no
+ * more. A line each time NG's apply of the kept rows is asked for at a game's start (each row: the word the game had
+ * and the kept one; "(reset)" marks a row the game applies only inside its device reset), when the game took it, when
+ * the device reset for it is asked for, when a change of the player's is kept or forgotten, when a kept row's write
+ * into the pending settings failed (how many rows went in before it, and which one failed: the apply is not asked for
+ * then), and when the game is seen holding a change of its own for its device reset. status.txt game_graphics_kept= has the counts but no times: with
+ * these lines a report shows whether a game ended right after NG's apply at its start, or after the game's own apply
+ * in the menu, where NG wrote nothing. Called after each tick until it returns 0 (loader/main.c) */
+int ng_gametab_said(char *out, size_t cap);
 
 /* The game's Settings menu, by its row pool (read only, now): 1 open (rows in use), 0 closed, -1 not known (no table for
  * this game, the pool not made yet or not as NG reads it, the game going). The Settings screen takes its rows from the

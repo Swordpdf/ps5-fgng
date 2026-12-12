@@ -50,10 +50,11 @@ static int copies, blends, overlays, tile_copies, tile_fault, warps, motion_pass
 static uint64_t blend_dst; /* where the last mix went */
 static int ui_masks_run, ui_checks_run, ui_huds_run, ui_motions_run; /* core/ui.c's passes */
 /* the HUD check's half 1 (the element boxes' votes: 1024 x 8 threads), the UI flags (shaders/common/ng_hud.glsl) the HUD
- * check's blocks and the resolves' UI blocks carried, and the setting hud_fix the 10-bit sessions run with */
+ * check's blocks and the resolves' UI blocks carried, and the setting hud_fix the 10-bit sessions run with (its
+ * default unless a session says otherwise) */
 static int ui_hud1_run;
 static uint32_t ui_hud_flags_or, resolve_ui_flags_or;
-static int hud_fix_now;
+static int hud_fix_now = NG_DEF_hud_fix;
 static uint32_t ui_layer_words[8]; /* the UI layer the stand-in game names */
 static int ui_check_bad;           /* 1: the stand-in GPU's self-check answers "the layer and the frame disagree" */
 static int ui_check_few;           /* 1: it answers "too little UI to judge" (no point in B's opaque mask) */
@@ -2701,17 +2702,23 @@ int main(int argc, char **argv)
         /* hdr=2: back to the 8-bit passes at once, the Guard with them (its five passes again) */
         EXPECT(r.warps_hdr_after == 0 && r.warps_after == r.warp_frames_after && r.warp_frames_after > 600);
         EXPECT(r.passes_after > 26 * r.warp_frames_after && r.passes_after <= 27 * r.warp_frames_after);
-        /* no UI layer is named here (core/ui.c): with 10-bit buffers the HUD check's half 0 each frame for the travel
-         * cue alone (the check itself reads the game's 8-bit mark); with 8-bit ones the HUD check each frame. Never
-         * paused (core/hdr.c) */
-        EXPECT(r.ui == r.warp_frames && r.ui_after == r.warp_frames_after);
+        /* no UI layer is named here (core/ui.c): with 10-bit buffers and hud_fix at its default 4, ps5-mvfg's element
+         * boxes (his default in HDR: the phone, the money, the bars, the popup and the notifications held while up),
+         * the HUD check's half 0 (the travel cue and the holds) and half 1 (the votes) each frame, UI_BOXES and UI_HDR
+         * in their blocks and the 10-bit resolve's; with 8-bit ones (hdr=2 from 2200) the HUD check each frame, no
+         * half 1 and no UI_BOXES (the mark does their job there). Never paused (core/hdr.c) */
+        EXPECT(r.hud1 == r.warp_frames && r.ui == 2 * r.warp_frames && r.ui_after == r.warp_frames_after);
+        EXPECT((r.hud_flags & (64u | 256u)) == (64u | 256u) && (r.res_flags & 64u) && !(r.res_flags & 2u));
+        EXPECT(r.hud1_after == 0 && !((r.hud_flags_after | r.res_flags_after) & 64u));
+        /* status hud_frames=: each game frame with added frames counted once, here all "10-bit by the minimap's place" */
+        EXPECT(r.hud_by[2] == (uint32_t)r.warp_frames && !r.hud_by[0] && !r.hud_by[1] && !r.hud_by[3] && !r.hud_by[4] && !r.hud_by[5]);
         EXPECT(r.pauses == 0 && r.first_paused < 0 && r.copy == NG_COPY_SHOWING);
         if (fails)
             hdr_print("10-bit", &r);
         /* the same with hdr=1 (always 10-bit): on from the first frame shown, no buffer test, nothing held */
         hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 1, 1, &r, 4);
         EXPECT(r.on == 1 && r.why == NG_HDR_FORCED_ON && r.test == NG_HDR_TEST_NONE && r.warps == 0 && r.warps_hdr > 1500 &&
-               r.ui == r.warp_frames);
+               r.ui == 2 * r.warp_frames && r.hud1 == r.warp_frames && (r.hud_flags & r.res_flags & 64u));
         EXPECT(r.held == 0 && r.early_8bit == 0);
         if (fails)
             hdr_print("hdr=1", &r);
@@ -2719,6 +2726,7 @@ int main(int argc, char **argv)
          * and 5) takes the 10-bit tables too, so every mix shown is the mean of each 10-bit channel */
         hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 1, 1, &r, 6);
         EXPECT(r.on == 1 && r.blends == 0 && r.mixes_checked > 100 && r.mixes_high > 50 && r.wrong_mix == 0);
+        EXPECT(r.ui == 2 * r.warp_frames && r.hud1 == r.warp_frames && (r.hud_flags & r.res_flags & 64u));
         if (fails)
             hdr_print("hdr=1, four NG buffers", &r);
         /* registered 8-bit and the frames are: 8-bit, the buffer test asked only for the veto and saying 8-bit */
@@ -2729,23 +2737,20 @@ int main(int argc, char **argv)
         EXPECT(r.passes > 26 * r.warp_frames && r.passes <= 27 * r.warp_frames && r.ui == r.warp_frames);
         if (fails)
             hdr_print("registered 8-bit", &r);
-        /* hud_fix (shaders/common/ng_hud.glsl), MOTION's HUD trials. Off (above): no hud_fix flag in any block, no
-         * half 1. 4 with 10-bit buffers and no exact masks (no UI layer here): ps5-mvfg's element boxes, the HUD check's
-         * half 0 (the holds) and half 1 (the votes) each added frame, UI_BOXES and UI_HDR in their blocks and the 10-bit
-         * resolve's; with 8-bit buffers again (hdr=2 from 2200) half 0 alone, as before, and no UI_BOXES (the mark does
-         * their job there) */
+        /* hud_fix (shaders/common/ng_hud.glsl), MOTION's HUD rules. At its default 4 with 8-bit buffers (above): no
+         * hud_fix flag in any block, no half 1. 0 with 10-bit buffers: no element boxes, the HUD check's half 0 each
+         * frame for the travel cue alone, as before 4 was the default */
         EXPECT(!((r.hud_flags | r.res_flags | r.hud_flags_after | r.res_flags_after) & (64u | 512u | 1024u)) && r.hud1 == 0);
-        hud_fix_now = 4;
-        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 1, 0, &r, 4);
         hud_fix_now = 0;
-        EXPECT(r.on == 1 && r.warp_frames > 1500 && r.hud1 == r.warp_frames && r.ui == 2 * r.warp_frames);
-        EXPECT((r.hud_flags & (64u | 256u)) == (64u | 256u) && (r.res_flags & 64u) && !(r.res_flags & 2u));
-        EXPECT(r.passes > 21 * r.warp_frames && r.passes <= 22 * r.warp_frames); /* MOTION's own, as without */
-        EXPECT(r.hud1_after == 0 && r.ui_after == r.warp_frames_after && !((r.hud_flags_after | r.res_flags_after) & 64u));
-        /* status hud_frames=: each game frame with added frames counted once, here all "10-bit by the minimap's place" */
+        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 1, 0, &r, 4);
+        hud_fix_now = NG_DEF_hud_fix;
+        EXPECT(r.on == 1 && r.warp_frames > 1500 && r.hud1 == 0 && r.ui == r.warp_frames);
+        EXPECT((r.hud_flags & 256u) && !((r.hud_flags | r.res_flags | r.hud_flags_after | r.res_flags_after) & 64u));
+        EXPECT(r.passes > 21 * r.warp_frames && r.passes <= 22 * r.warp_frames); /* MOTION's own, as with 4 */
+        EXPECT(r.hud1_after == 0 && r.ui_after == r.warp_frames_after);
         EXPECT(r.hud_by[2] == (uint32_t)r.warp_frames && !r.hud_by[0] && !r.hud_by[1] && !r.hud_by[3] && !r.hud_by[4] && !r.hud_by[5]);
         if (fails)
-            hdr_print("10-bit, hud_fix=4", &r);
+            hdr_print("10-bit, hud_fix=0", &r);
         /* 3 with 8-bit buffers: the flag of bit 2 in the HUD check's and the resolves' blocks, no half 1; bit 1 is not
          * used (ps5-mvfg's nostillmean is same_place 2): every flag and pass as with 2 */
         static struct hdr_result r2;
@@ -2753,7 +2758,7 @@ int main(int argc, char **argv)
         hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, 0, 0, &r2, 4);
         hud_fix_now = 3;
         hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, 0, 0, &r, 4);
-        hud_fix_now = 0;
+        hud_fix_now = NG_DEF_hud_fix;
         EXPECT(r.on == 0 && r.warps > 1500 && r.hud1 == 0 && r.ui == r.warp_frames);
         EXPECT((r.hud_flags & 512u) && (r.res_flags & 512u) && !((r.hud_flags | r.res_flags) & 64u));
         EXPECT(r.hud_flags == r2.hud_flags && r.res_flags == r2.res_flags && r.hud_flags_after == r2.hud_flags_after &&
@@ -2766,7 +2771,7 @@ int main(int argc, char **argv)
          * as with 2 (the HUD check's half 0 alone) */
         hud_fix_now = 8;
         hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, 0, 0, &r, 4);
-        hud_fix_now = 0;
+        hud_fix_now = NG_DEF_hud_fix;
         EXPECT(r.on == 0 && r.warps > 1500 && r.hud1 == 0 && r.ui == r.warp_frames && r.passes == r2.passes);
         EXPECT((r.res_flags & 1024u) && (r.res_flags_after & 1024u) && !((r.hud_flags | r.res_flags) & (64u | 512u)));
         if (fails)

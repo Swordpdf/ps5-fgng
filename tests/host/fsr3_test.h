@@ -72,6 +72,23 @@ static int fsr3_ten;       /* ... resolves with bit 7 (10-bit) */
 static uint64_t fsr3_resolve_masks;              /* the last resolve's binding 9 (the UI masks' buffer) */
 static uint64_t fsr3_resolve_tags;               /* ... and its binding 7 (the tags) */
 static uint32_t fsr3_resolve_ui[3];              /* ... and its block's mask_b, mask_a, ui */
+/* the tags and the masks' zeros as the session's first resolve finds them: what core/fsr3.c work_take wrote (the
+ * stand-in runs no shader, so nothing else writes them). f3_start_masks only when binding 9 is FSR3's own zeros */
+static uint32_t f3_start_tags[256], f3_start_masks[64];
+static int f3_start_seen, f3_start_masks_seen;
+
+/* core/fsr3.c work_take's start values of the tags: ps5-mvfg's (mvfg.inc: 0xff, then 0 where he counts) in NG's
+ * layout. 0: the HUD check's votes and holds (4..8, 15) and the stats panel's votes (227) - 0xff there read as every
+ * element held for 63 game frames from the first check on (the P3 report) -, the motion vectors' counts (9..11), UI
+ * motion's counters (23..30 but 28: his FG_TAG_UIMO + 1..8 without + 6) and the MV-corruption counters (224..226).
+ * Every other word ~0: no frame has a tag yet (MOTION's 0..2, FSR3's 12..14, the masks' 16..18, UI motion's 22) and
+ * the HUD check's answer (3) is no frame's */
+static uint32_t f3_start_word(uint32_t i)
+{
+    const int zero = (i >= 4 && i <= 8) || i == 15 || i == 227 || (i >= 9 && i <= 11) || (i >= 23 && i <= 30 && i != 28) ||
+                     (i >= 224 && i <= 226);
+    return zero ? 0u : ~0u;
+}
 
 static uint64_t f3_image_at(const uint32_t *e) { return (uint64_t)e[0] << 8 | (uint64_t)(e[1] & 0xff) << 40; }
 static uint64_t f3_buffer_at(const uint32_t *e) { return e[0] | (uint64_t)(e[1] & 0xffff) << 32; }
@@ -130,6 +147,14 @@ static int fsr3_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
         fsr3_resolve_masks = f3_buffer_at(t + 88); /* 9 masks @352 */
         fsr3_resolve_tags = f3_buffer_at(t + 76);
         fsr3_resolve_ui[0] = block[11], fsr3_resolve_ui[1] = block[12], fsr3_resolve_ui[2] = block[13];
+        if (!f3_start_seen && fsr3_resolve_tags) {
+            f3_start_seen = 1;
+            memcpy(f3_start_tags, (const void *)(uintptr_t)fsr3_resolve_tags, sizeof f3_start_tags);
+            if (fsr3_resolve_masks && !(block[0] & (4096u | 8192u)) && block[13] == 0) {
+                f3_start_masks_seen = 1;
+                memcpy(f3_start_masks, (const void *)(uintptr_t)fsr3_resolve_masks, sizeof f3_start_masks);
+            }
+        }
         fsr3_resolves++;
         if (!(block[0] & F3_FIRST) && (fsr3_resolve_dm[1] != fsr3_dm_of[block[7] % 3] ||
                                        fsr3_resolve_dm[0] != fsr3_dm_of[(block[7] + 2) % 3] || !f3_buffer_at(t + 76)))
@@ -301,6 +326,7 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
     const int side0 = hz_side_by_side - hz_side_motion, hazards0 = hz_hazards;
     blends = warps = motion_passes = 0;
     fsr3_bad = 0, fsr3_resolves = 0, text_in_inputs = 0, fsr3_lag_n = 0, fsr3_late_bad = 0;
+    f3_start_seen = f3_start_masks_seen = 0;
     fsr3_huds[0] = fsr3_huds[1] = fsr3_hud_bad = 0;
     int hud_wrong = 0;
     int text_before = 0; /* the frame before drew the text into the game's frame: the older one is its copy */
@@ -452,6 +478,18 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
         EXPECT(t->s->motion_bytes == t->s->fsr3_bytes && t->s->motion_base && t->s->snap_refused == 0);
         EXPECT(t->s->fsr3_passes == passes_want + (fsr3_ui_set == 1 ? 2u : 0u)); /* the mask pass and its check (core/ui.c) */
         EXPECT(t->s->fsr3_passes <= 40u); /* core/fsr3.c PLAN_PASSES: the most a frame plans, UI passes counted */
+        /* the tags and the masks' zeros (bound while core/ui.c has none in use) as work_take left them: the first
+         * resolve's (no shader ran here, so they are those before the first flip) */
+        int start_wrong = 0;
+        for (uint32_t i = 0; i < 256; i++)
+            if (f3_start_tags[i] != f3_start_word(i)) {
+                if (start_wrong++ < 8)
+                    printf("  fsr3 start: tag %u is %08x, not %08x\n", i, f3_start_tags[i], f3_start_word(i));
+            }
+        for (uint32_t i = 0; i < 64; i++)
+            if (f3_start_masks[i] != 0u && start_wrong++ < 8)
+                printf("  fsr3 start: masks' word %u is %08x, not 0\n", i, f3_start_masks[i]);
+        EXPECT(f3_start_seen && f3_start_masks_seen && start_wrong == 0);
         if (fsr3_ui_set == 1) {
             EXPECT(ui_masks_run > 800 && ui_checks_run == ui_masks_run && ui_huds_run == 0 && ui_motions_run == 0);
             EXPECT(u->on == 1 && u->used_gen == u->gen && u->checks > 100 && u->agree == u->checks && t->s->uimask_base);
@@ -544,6 +582,7 @@ static void fsr3_switch_session(struct session *t, const char *stub_path, const 
     motion_words[1] = 0xc1d00000u, motion_words[2] = 63u | 143u << 14;
     blends = warps = motion_passes = 0;
     fsr3_bad = 0, fsr3_resolves = 0, text_in_inputs = 0;
+    f3_start_seen = f3_start_masks_seen = 0;
     uint64_t bases[16], one = 0;
     int nbases = 0, apply_from = -1, on = -1, to_motion = -1, to_fsr3 = -1, stale = 0, two = 0, motion_mid = 0;
     uint32_t generated_back = 0, generated_refused = 0, generated_paused = 0;

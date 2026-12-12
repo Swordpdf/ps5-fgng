@@ -12,8 +12,8 @@
 //      its centre marker, a dark ring with a flat grey fill, in A or B -> ST_HUD
 //   1  the elements (money, status bars, vehicle popup, phone, notification): their still edges, as votes. Only
 //      where the game's mark cannot do their job (UI_BOXES): with 8-bit buffers it can, and the boxes showed as
-//      rectangles in fast pans. ps5-mvfg runs it with 10-bit buffers; NG there with the setting hud_fix 4 (a trial
-//      until the console has run it), and then half 0 runs with 10-bit buffers too, for the holds
+//      rectangles in fast pans. ps5-mvfg runs it with 10-bit buffers by default; NG there with the setting hud_fix 4
+//      (the default, as his), and then half 0 runs with 10-bit buffers too, for the holds
 //   2  the self-check of B's mask, one group: at the grid points where the opaque mask has UI, is the newer game
 //      frame marked UI (alpha 255) there, and do the layer's and the frame's brightness rise and fall together?
 //      core/ui.c reads the counts and sums and turns the masks on and off. With 10-bit buffers (UI_HDR) there is no

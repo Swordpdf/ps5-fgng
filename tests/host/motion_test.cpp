@@ -5,7 +5,9 @@
  * it needs): snap for each game frame, then for the added frame prep (the clear with the dilation, as a game frame's
  * first added frame has it), keys, write, the pyramid down and up, holes and the resolve, with the blocks and flags
  * core/motion.c gives them (core/motion_flags.h for the rule settings); the HUD check's half 0 (uihud.comp) for
- * the travel cue the resolve reads; and UI motion's two halves (uimotion.comp) on masks of the game's UI layer. The resolve is built with NG_DEBUG_BUILD, so a run with debug view 13 shows which
+ * the travel cue the resolve reads; and UI motion's two halves (uimotion.comp) on masks of the game's UI layer. With
+ * 10-bit frames (Run.ten) the HUD check's half 1 (the element boxes' votes) and the 10-bit resolve (NG_HDR=1) in
+ * place of the 8-bit one, with the UI flags core/ui.c sets (motion_hud_flags). The resolve is built with NG_DEBUG_BUILD, so a run with debug view 13 shows which
  * rule drew each pixel: the tests read that picture (white = held by hold.glsl, yellow = the still overlay rule)
  * besides the real one.
  * The scenes are at 960 x 540 shown from a 480 x 270 render (s = 2), a quarter of 4K, at driving speed (120 shown
@@ -36,6 +38,8 @@ PASS(pass_resolve)
 PASS(pass_hud0)
 PASS(pass_uimo0)
 PASS(pass_uimo1)
+PASS(pass_resolveh)
+PASS(pass_hud1)
 
 static int fails;
 #define EXPECT(cond, ...) \
@@ -69,11 +73,15 @@ struct NgUi {
     uint sampB, result;
 };
 enum : uint { FLAG_PREV = 1u, FLAG_LEVEL0 = 4u, FLAG_VIEW = 16u };
-/* ng_hud.glsl's UI flags: the masks of A and B there, the exact masks in use, the HUD rules, hud 0 with no UI layer in
- * use, hud_fix 8 (ps5-mvfg's nearhudskip) */
-enum : uint { UI_MASKS = 1u, UI_EXACT = 2u, UI_HUD = 16u, UI_MARKS_ONLY = 128u, UI_NEARHUD_SKIP = 1024u };
+/* ng_hud.glsl's UI flags: the masks of A and B there, the exact masks in use, the HUD rules, hud 1 (always up), the
+ * element boxes, hud 0 with no UI layer in use, 10-bit buffers, hud_fix 8 (ps5-mvfg's nearhudskip) */
+enum : uint { UI_MASKS = 1u, UI_EXACT = 2u, UI_HUD = 16u, UI_ALWAYS = 32u, UI_BOXES = 64u, UI_MARKS_ONLY = 128u,
+              UI_HDR = 256u, UI_NEARHUD_SKIP = 1024u };
 static const uint UI_WORDS = 6u * 120u * 2160u + 3u * 4096u + 2u * 8160u + 3u * 8160u * 8u, ST_WORDS = 32u + 256u;
 static const uint ST_DRIVE = 18u; /* ng_ui.glsl: the travel cue's state word (ng_hud.glsl drive_next) */
+/* ng_ui.glsl: the HUD check's answer, the elements' votes (1..5); ng_hud.glsl: its bits */
+static const uint ST_HUD = 0u, ST_VOTES = 1u, HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_SHIFT = 5u, HUD_ELEMENTS = 5u;
+static const uint HUD_GROUPS = 128u; /* core/ui.c: half 1's work groups of 8 x 8, dispatched HUD_GROUPS * 8 x 8 */
 
 static const int W = 960, H = 540, RW = 480, RH = 270, S = 2, LEVELS = 10;
 
@@ -89,10 +97,18 @@ static float q8(float v) { return (float)(int)(clamp(v, 0.0f, 255.0f) + 0.5f) / 
 /* the settings a run takes (their defaults unless a test says otherwise) and what it gives */
 struct Run {
     int32_t same_place = NG_DEF_same_place, hold_fix = NG_DEF_hold_fix, pan_fix = NG_DEF_pan_fix;
-    uint ui_flags = UI_HUD | UI_MARKS_ONLY; /* hud 0, no UI layer: the rules by the game's mark */
+    int32_t hud_fix = NG_DEF_hud_fix;
+    bool ten = false;                       /* 10-bit frames: the HUD check's half 1 and the 10-bit resolve */
+    uint ui_flags = UI_HUD | UI_MARKS_ONLY; /* hud 0, no UI layer: the rules by the game's mark; with ten UI_HDR too.
+                                             * hud_fix's flags are added as core/ui.c adds them (motion_hud_flags) */
+    uint votes[5] = {};                     /* ten: the elements' votes half 1 left (ST_VOTES) */
     uint view = 0;                          /* debug view (13: the rule per pixel) */
     uint drive = 0;                         /* the travel cue's word (ST_DRIVE) as the HUD check left it; 0: none for
                                              * this frame (the hold runs, as before the cue) */
+    bool compass = false;                   /* the HUD check saw the compass up (ST_HUD's HUD_COMPASS for this frame) */
+    bool check = false;                     /* 8-bit: the HUD check's half 0 runs on the frames before the resolve, its
+                                             * answer in place of `compass` (the travel cue stays `drive`) */
+    uint hud_word = 0;                      /* ST_HUD as the resolve read it */
     std::vector<uint8_t> out = std::vector<uint8_t>(W * H * 4);
 };
 
@@ -150,13 +166,36 @@ static void generate(const Frame &A, const Frame &B, Run &run)
     pair(0);
     pass_holes::run(env, RW, RH);
     NgUi ui = {};
-    ui.flags = run.ui_flags, ui.frame = 2, ui.ntimes = 1, ui.t0 = 0.5f, ui.t1 = 0.5f;
+    ui.flags = run.ui_flags | motion_hud_flags(run.hud_fix, run.ten, run.ui_flags);
+    ui.frame = 2, ui.ntimes = 1, ui.t0 = 0.5f, ui.t1 = 0.5f;
     ui.render_size = ivec2(RW, RH), ui.display_size = ivec2(W, H), ui.to_render = (float)RW / 3840.0f;
     env.NgUi = &ui, env.NgUi_size = sizeof ui;
     env.older = sampler2D{ A.rgba.data(), W, H };
     env.newer = sampler2D{ B.rgba.data(), W, H };
     env.dst = image2D{ run.out.data(), W, H };
-    pass_resolve::run(env, W, H);
+    if (run.ten) {
+        /* what the HUD check's half 0 leaves with 10-bit buffers in a first frame: no holds, no votes, the minimap up
+         * (the 10-bit resolve holds it by its place); then half 1's votes when the boxes are on, as core/ui.c plans it */
+        uist[ST_HUD] = (ui.frame << HUD_SHIFT) | HUD_MAP | ((ui.flags & UI_ALWAYS) ? HUD_COMPASS : 0u);
+        if (ui.flags & UI_BOXES)
+            pass_hud1::run(env, (int)(HUD_GROUPS * 8u), 8);
+        for (uint e = 0; e < HUD_ELEMENTS; e++)
+            run.votes[e] = uist[ST_VOTES + e];
+        if (run.compass)
+            uist[ST_HUD] |= HUD_COMPASS;
+        run.hud_word = uist[ST_HUD];
+        pass_resolveh::run(env, W, H);
+    } else {
+        /* the HUD check's answer (0: none for this frame, as no check ran) */
+        if (run.compass)
+            uist[ST_HUD] = (ui.frame << HUD_SHIFT) | HUD_COMPASS;
+        if (run.check) {
+            pass_hud0::run(env, 1, 1);
+            uist[ST_DRIVE] = run.drive;
+        }
+        run.hud_word = uist[ST_HUD];
+        pass_resolve::run(env, W, H);
+    }
     sum_add(&sum_field, field.data(), field.size() * 4);
     sum_add(&sum_picture, run.out.data(), run.out.size());
     sum_runs++;
@@ -970,6 +1009,74 @@ static void ring_only(const Frame &A, const Frame &B, Run base, const char *name
     printf("  pan_fix 64 on %s: %d pixels changed, %d the rule's (view 17 cyan)\n", name, differ, cyan);
 }
 
+/* Where B shows a near surface at the ring's own place, the ring rule must leave the pixel (fill.glsl: "where B shows a
+ * clearly farther surface at this place too"): bars one render texel wide 4 m away, VT texels a game frame to the
+ * right, each with a twin of its kind VT / 2 + 1 texels behind it, so that in B the twin is on the bar's left ring
+ * texel at t = 1/2. A and B elsewhere there (the samples of that texel's pixels) show the far background (60 m), so
+ * every other test of the rule passes: the left ring texel is the rule's, but for B's near twin. Its right ring texel
+ * (B far there) is the rule's own, the proof the scene reaches it */
+static const int TWIN_G = 48, TWIN_VT = 36;
+static void scene_twin(Frame &F, float n)
+{
+    const float vb = 6.0f;
+    auto near = [&](int xr, int yr, bool *twin) {
+        const float b = (float)xr - (float)TWIN_VT * n; /* the bar's own frame */
+        const int k = (int)floor(b), m = ((k % TWIN_G) + TWIN_G) % TWIN_G;
+        *twin = m == TWIN_G - (TWIN_VT / 2 + 1);
+        return yr >= FENCE_Y0 && yr < FENCE_Y1 && (m == 0 || *twin);
+    };
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const float u = (float)x - 2.0f * vb * n, n0 = noise(u, (float)y);
+            float r = 40 + 150 * n0, g = 70 + 120 * noise(u + 700.0f, (float)y), b = 60 + 60 * n0;
+            bool twin;
+            if (near(x / 2, y / 2, &twin))
+                r = twin ? 200.0f : 225.0f, g = twin ? 80.0f : 220.0f, b = twin ? 60.0f : 190.0f;
+            set_px(F, x, y, r, g, b);
+        }
+    for (int y = 0; y < RH; y++)
+        for (int x = 0; x < RW; x++) {
+            bool twin;
+            const bool bar = near(x, y, &twin);
+            F.motion[y * RW + x] = vec4(bar ? -(float)TWIN_VT : -vb, 0.0f, 0, 0);
+            F.depth[y * RW + x] = vec4(0.05f / (bar ? 4.0f : 60.0f), 0, 0, 0);
+        }
+}
+static void test_ring_near_b(void)
+{
+    Frame A, B;
+    scene_twin(A, 0.0f);
+    scene_twin(B, 1.0f);
+    const int32_t off = NG_DEF_pan_fix & ~64;
+    Run base, on, v17;
+    base.pan_fix = off, on.pan_fix = v17.pan_fix = off | 64, v17.view = 17;
+    base.ui_flags = on.ui_flags = v17.ui_flags = 0;
+    generate(A, B, base);
+    generate(A, B, on);
+    generate(A, B, v17);
+    int left = 0, left_cyan = 0, left_changed = 0, right_cyan = 0;
+    for (int k = 1; k * TWIN_G + TWIN_VT / 2 + 1 < RW - 8; k++)
+        for (int side = -1; side <= 1; side += 2) {
+            const int xr = k * TWIN_G + TWIN_VT / 2 + side; /* the bar's ring texels at t = 1/2 */
+            for (int y = 2 * FENCE_Y0 + 4; y < 2 * FENCE_Y1 - 4; y++)
+                for (int x = 2 * xr; x < 2 * xr + 2; x++) {
+                    const uint8_t *v = &v17.out[4 * (y * W + x)];
+                    const bool cyan = v[0] < 80 && v[1] >= 176 && v[2] >= 176;
+                    if (side < 0) {
+                        left++, left_cyan += cyan;
+                        left_changed += memcmp(&base.out[4 * (y * W + x)], &on.out[4 * (y * W + x)], 4) != 0;
+                    } else
+                        right_cyan += cyan;
+                }
+        }
+    EXPECT(left_cyan == 0 && left_changed == 0, "pan_fix 64 with B near at the ring: %d of %d pixels taken by the ring rule, %d "
+           "changed", left_cyan, left, left_changed);
+    EXPECT(right_cyan > left / 2, "pan_fix 64, the twins: only %d ring pixels where B is far: the scene no longer reaches the rule",
+           right_cyan);
+    printf("  pan_fix 64 with B near at the ring: %d of %d pixels the rule's (%d changed); beside it, B far: %d\n", left_cyan,
+           left, left_changed, right_cyan);
+}
+
 static void test_ring(void)
 {
     const float vf = 37.0f, vb = 6.0f;
@@ -1036,6 +1143,264 @@ static void test_ring(void)
     ring_only(A, B, Run(), "the fence");
     ring_only(CA, CB, Run(), "the crossing car");
     ring_only(DA, DB, Run(), "the car in a pan");
+    test_ring_near_b();
+}
+
+/* ---- 10-bit frames: the phone in a moving car (tester issue #3, HDR, the UI masks off) ----
+ * With 10-bit buffers the game's frames carry no UI mark (alpha 3 of 3 everywhere), so the resolve's rules by the mark
+ * cannot hold the phone; ps5-mvfg holds it by its element box there, by default (mvfg.inc g_fg_hud_extra; NG's hud_fix
+ * 4). The scene: the world (noise) panning right at V shown pixels a game frame, and a still frosted panel with text
+ * inside the phone's box (2990..3780 x 1560..2112 of 3840 x 2160: 747.5..945 x 390..528 here). Without the boxes the
+ * world's motion drags the panel's text; with them the panel comes from the nearer game frame, exactly. */
+static const int PH_X0 = 760, PH_X1 = 935, PH_Y0 = 445, PH_Y1 = 522; /* the panel */
+static const int BOX_X0 = 747, BOX_X1 = 945, BOX_Y0 = 390, BOX_Y1 = 528; /* the phone's box, whole pixels around it */
+
+static float phone_world(float u, int y, int c)
+{
+    return c == 0 ? 40 + 170 * noise(u, (float)y) : c == 1 ? 60 + 140 * noise(u + 300, (float)y) : 80;
+}
+static void scene_phone(Frame &A, Frame &B, float V)
+{
+    for (int k = 0; k < 2; k++) {
+        Frame &f = k ? B : A;
+        const float shift = k ? V : 0.0f;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                const float u = (float)x - shift;
+                float r = phone_world(u, y, 0), g = phone_world(u, y, 1), b = phone_world(u, y, 2);
+                if (x >= PH_X0 && x < PH_X1 && y >= PH_Y0 && y < PH_Y1) { /* the panel, text in 3 x 9 glyph cells */
+                    const bool ink = y >= 452 && y < 515 && (y - 452) % 9 < 6 && hash((x - PH_X0) / 3, (y - 452) / 9) > 0.45f &&
+                                     (x % 3) != 2;
+                    r = g = b = ink ? 30.0f : 190.0f;
+                }
+                f.rgba[y * W + x] = vec4(q8(r), q8(g), q8(b), 1.0f); /* 10-bit: alpha 3 of 3 everywhere */
+            }
+        set_field(f, vec2(-V / S, 0.0f), 30.0f);
+    }
+}
+static double dabs(double v) { return v < 0 ? -v : v; } /* (no <cmath>: its abs would clash with glsl.hpp's) */
+/* mean error per channel (0..255) of the panel against the newer game frame's (it is still: either frame's) */
+static double panel_err(const Run &r, const Frame &B)
+{
+    double e = 0;
+    int n = 0;
+    for (int y = PH_Y0; y < PH_Y1; y++)
+        for (int x = PH_X0; x < PH_X1; x++, n++) {
+            const uint8_t *o = &r.out[4 * (y * W + x)];
+            const vec4 t = B.rgba[y * W + x];
+            e += dabs(o[0] - t.x * 255.0) + dabs(o[1] - t.y * 255.0) + dabs(o[2] - t.z * 255.0);
+        }
+    return e / (3.0 * n);
+}
+/* mean error of the world in a rectangle against the world at t = 1/2 (the panel and a 5 px rim left out) */
+static double world_err(const Run &r, float V, int x0, int y0, int x1, int y1)
+{
+    double e = 0;
+    int n = 0;
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) {
+            if (x >= PH_X0 - 5 && x < PH_X1 + 5 && y >= PH_Y0 - 5 && y < PH_Y1 + 5)
+                continue;
+            const uint8_t *o = &r.out[4 * (y * W + x)];
+            for (int c = 0; c < 3; c++)
+                e += dabs(o[c] - q8(phone_world((float)x - V * 0.5f, y, c)) * 255.0);
+            n++;
+        }
+    return e / (3.0 * n);
+}
+static void test_phone(void)
+{
+    for (float V : { 120.0f, 40.0f }) {
+        Frame A, B;
+        scene_phone(A, B, V);
+        /* hud 0 without a UI layer (UI Masks Off) and hud 1 (the presets with HDR output); hud_fix at its default and 0 */
+        for (int always = 0; always < 2; always++) {
+            Run def, off;
+            def.ten = off.ten = true;
+            def.ui_flags = off.ui_flags = always ? UI_HUD | UI_ALWAYS | UI_HDR : UI_HUD | UI_MARKS_ONLY | UI_HDR;
+            off.hud_fix = 0;
+            generate(A, B, def);
+            generate(A, B, off);
+            const double e_def = panel_err(def, B), e_off = panel_err(off, B);
+            EXPECT(e_def < 1.0, "V %.0f, hud %d: the phone's panel off by %.2f a channel with hud_fix %d (without the boxes %.2f)",
+                   V, always, e_def, NG_DEF_hud_fix, e_off);
+            EXPECT(e_off > 5.0, "V %.0f, hud %d: the panel without the boxes off by only %.2f: the scene does not show the case",
+                   V, always, e_off);
+            /* only the phone voted (half 1 in its votes' boxes: the money's text, the bars, the popup and the
+             * notifications see the panning world, no still edge) */
+            EXPECT(def.votes[3] != 0u && !def.votes[0] && !def.votes[1] && !def.votes[2] && !def.votes[4],
+                   "V %.0f, hud %d: votes %08x %08x %08x %08x %08x, the phone's alone wanted", V, always, def.votes[0],
+                   def.votes[1], def.votes[2], def.votes[3], def.votes[4]);
+            EXPECT(!off.votes[0] && !off.votes[1] && !off.votes[2] && !off.votes[3] && !off.votes[4],
+                   "V %.0f, hud %d: half 1 ran with hud_fix 0", V, always);
+            /* outside the phone's box a pixel changes only within V of it across (a warped sample thrown out because
+             * it lands in the box: the other one taken); the far world not at all */
+            int beside = 0, far = 0;
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++) {
+                    if (x >= BOX_X0 && x < BOX_X1 && y >= BOX_Y0 && y < BOX_Y1)
+                        continue;
+                    if (!memcmp(&def.out[4 * (y * W + x)], &off.out[4 * (y * W + x)], 4))
+                        continue;
+                    if (x >= BOX_X0 - (int)V && x < BOX_X1 + (int)V && y >= BOX_Y0 && y < BOX_Y1)
+                        beside++;
+                    else
+                        far++;
+                }
+            EXPECT(far == 0, "V %.0f, hud %d: %d pixels away from the phone's box changed by the boxes", V, always, far);
+            /* the trade-off, ps5-mvfg's too (his hudBoth: the nearer frame): while the phone is up, the world inside its
+             * box whose two samples both land in it comes from the nearer game frame, a box stepping at the game's rate */
+            printf("  10-bit phone panel at %3.0f px a game frame, hud %d: mean error %.2f with hud_fix %d, %.2f with 0; "
+                   "%d pixels beside the box changed; the world in the box %.2f / %.2f, far %.2f / %.2f\n",
+                   V, always, e_def, NG_DEF_hud_fix, e_off, beside, world_err(def, V, BOX_X0, BOX_Y0, BOX_X1, BOX_Y1),
+                   world_err(off, V, BOX_X0, BOX_Y0, BOX_X1, BOX_Y1), world_err(def, V, 200, 100, 600, 300),
+                   world_err(off, V, 200, 100, 600, 300));
+        }
+    }
+}
+
+/* ---- 11. the compass per pixel with 8-bit frames (ps5-mvfg's cmp8 and his rule 11; ui.glsl in_compass) ----
+ * The compass bar at the top centre (1320..2520 x 30..170 of 4K: 330..630 x 7.5..42.5 here) over a world panning 40
+ * shown px right and 10 down a game frame (160 and 40 at 4K). Its pixels, at fixed places: the centre disc (opaque,
+ * the black ring and flat grey fill the HUD check's compass_in looks for), two opaque markers, the see-through line
+ * (rows 64..78 of 4K: a dark veil, the world's alpha) and four see-through letters, two with the world's alpha ("their
+ * alpha tells nothing", his captures) and two that raise it off the world's levels. Without the rule (the check not
+ * seeing the compass: NG before the port) the letters with the world's alpha are warped with the world, torn at
+ * their place and copied beside it, and the line's veil is carried into the rows above and below it. His rule is for a
+ * 4K output alone (its taps are his pixels, not scaled: ng_hud.glsl hud_compass_px): on this test's 960 x 540 it does
+ * not run, with the check seeing the compass or with hud 1: the picture is the one without it, as before the port
+ * (the rule's own picture at 4K needs a 4K run, which this test does not make). Nothing with 10-bit frames either. */
+static const float CMP_VX = 40.0f, CMP_VY = 10.0f;
+enum { CMP_WORLD, CMP_LINE, CMP_LETTER, CMP_LETTER_MARKED, CMP_OPAQUE };
+/* what of the bar is at shown pixel x, y (it does not move) */
+static int cmp_kind(int x, int y)
+{
+    const float dx = (float)(x - 480), dy = (float)(y - 17), d = dx * dx + dy * dy;
+    if (d <= 6.0f * 6.0f)
+        return CMP_OPAQUE; /* the centre disc: its fill (to 4.2 px) and its black ring */
+    if (y >= 26 && y < 32 && ((x >= 455 && x < 461) || (x >= 505 && x < 511)))
+        return CMP_OPAQUE; /* the markers */
+    for (int k = 0; k < 4; k++) { /* the letters: 8 x 10 outlines, strokes 2 px */
+        const int x0 = 370 + 60 * k + (k >= 2 ? 50 : 0), y0 = 24;
+        if (x >= x0 && x < x0 + 8 && y >= y0 && y < y0 + 10 && (x < x0 + 2 || x >= x0 + 6 || y < y0 + 2 || y >= y0 + 8))
+            return (k & 1) ? CMP_LETTER_MARKED : CMP_LETTER;
+    }
+    if (y >= 16 && y < 20 && x >= 335 && x < 625)
+        return CMP_LINE;
+    return CMP_WORLD;
+}
+static float cmp_world(float u, float v, int c)
+{
+    return 110.0f + 50.0f * noise(u + 400.0f * (float)c, v);
+}
+/* the frame at time n (0 = A, 1 = B, 1/2 = the truth); alpha in the world's 0 except where the bar raises it */
+static void scene_compass(Frame &F, float n)
+{
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const float u = (float)x - CMP_VX * n, v = (float)y - CMP_VY * n;
+            float c[3] = { cmp_world(u, v, 0), cmp_world(u, v, 1), cmp_world(u, v, 2) }, a = 0.0f;
+            const int kind = cmp_kind(x, y);
+            const float dx = (float)(x - 480), dy = (float)(y - 17);
+            if (kind == CMP_OPAQUE) {
+                const bool disc = dx * dx + dy * dy <= 36.0f, fill = dx * dx + dy * dy <= 4.2f * 4.2f;
+                const float o[3] = { disc ? (fill ? 128.0f : 0.0f) : 20.0f, disc ? (fill ? 128.0f : 0.0f) : 20.0f,
+                                     disc ? (fill ? 128.0f : 0.0f) : 250.0f };
+                c[0] = o[0], c[1] = o[1], c[2] = o[2], a = 255.0f;
+            } else if (kind == CMP_LETTER || kind == CMP_LETTER_MARKED) {
+                for (int i = 0; i < 3; i++)
+                    c[i] = 0.85f * 245.0f + 0.15f * c[i];
+                a = kind == CMP_LETTER_MARKED ? 120.0f : 0.0f;
+            } else if (kind == CMP_LINE) {
+                for (int i = 0; i < 3; i++)
+                    c[i] *= 0.35f;
+            }
+            F.rgba[y * W + x] = vec4(q8(c[0]), q8(c[1]), q8(c[2]), q8(a));
+        }
+    set_field(F, vec2(-CMP_VX / S, -CMP_VY / S), 80.0f);
+}
+struct CmpCount {
+    int bar_off = 0;    /* the bar's own pixels more than 8 off the newer game frame's */
+    int letter_off = 0; /* of them the letters' */
+    int line_off = 0;   /* of them the line's */
+    int copies = 0;     /* pixels off the bar that show a piece of it: a letter's white, the line's veil, a marker's blue */
+    double world = 0;   /* the mean error of the world in the bar's box against the truth */
+};
+static CmpCount cmp_count(const Run &r, const Frame &B, const Frame &T)
+{
+    CmpCount n;
+    int nw = 0;
+    for (int y = 0; y < 70; y++)
+        for (int x = 270; x < 690; x++) {
+            const uint8_t *o = &r.out[4 * (y * W + x)];
+            const int kind = cmp_kind(x, y);
+            if (kind != CMP_WORLD) {
+                const vec4 b = B.rgba[y * W + x];
+                const float bc[3] = { b.x, b.y, b.z };
+                int e = 0;
+                for (int c = 0; c < 3; c++)
+                    e = max(e, abs((int)o[c] - (int)(bc[c] * 255.0f + 0.5f)));
+                n.bar_off += e > 8;
+                n.letter_off += e > 8 && kind != CMP_LINE && kind != CMP_OPAQUE;
+                n.line_off += e > 8 && kind == CMP_LINE;
+                continue;
+            }
+            const int lo = min((int)o[0], min((int)o[1], (int)o[2]));
+            n.copies += lo > 200 || max((int)o[0], max((int)o[1], (int)o[2])) < 80 || (o[2] > 220 && o[0] < 60);
+            if (y >= 8 && y < 42 && x >= 330 && x < 630)
+                n.world += px_error(r, T, x, y), nw++;
+        }
+    n.world /= nw;
+    return n;
+}
+static void test_compass(void)
+{
+    Frame A, B, T;
+    scene_compass(A, 0.0f);
+    scene_compass(B, 1.0f);
+    scene_compass(T, 0.5f);
+    /* hud 0 without a UI layer (UI Masks Off), the HUD check run on the frames: it finds the compass */
+    Run up, before;
+    up.check = true;
+    generate(A, B, up);
+    EXPECT((up.hud_word & HUD_COMPASS) != 0u && (up.hud_word >> HUD_SHIFT) == 2u,
+           "the HUD check did not see the scene's compass (word %08x)", up.hud_word);
+    generate(A, B, before); /* no answer for this frame: the compass not up, the resolve as before the port */
+    const CmpCount cu = cmp_count(up, B, T), cb = cmp_count(before, B, T);
+    EXPECT(cb.letter_off > 50 && cb.line_off > 500 && cb.copies > 50, "without the rule only %d letter and %d line pixels "
+           "off, %d copies: the scene no longer shows the case", cb.letter_off, cb.line_off, cb.copies);
+    /* below a 4K output the rule does not run: the compass up, the picture as without it */
+    int changed = 0;
+    for (size_t i = 0; i < up.out.size(); i++)
+        changed += up.out[i] != before.out[i];
+    EXPECT(changed == 0, "below 4K: the compass rule changed %d bytes", changed);
+    /* hud 1 (the HDR presets' setting, without HDR here): the same, without the check (the letters and the line
+     * stay as torn as without the rule; with it every one of the bar's pixels was the newer frame's) */
+    Run always;
+    always.ui_flags = UI_HUD | UI_ALWAYS;
+    generate(A, B, always);
+    const CmpCount ca = cmp_count(always, B, T);
+    EXPECT(ca.letter_off > 50 && ca.line_off > 500, "below 4K, hud 1: the compass rule ran (%d letter, %d line pixels "
+           "off)", ca.letter_off, ca.line_off);
+    /* hud 2 (no HUD rule) and the exact masks: no compass rule, as his (cmp8 needs his bit 0) */
+    Run soft, soft_up;
+    soft.ui_flags = soft_up.ui_flags = 0;
+    soft_up.compass = true;
+    generate(A, B, soft);
+    generate(A, B, soft_up);
+    EXPECT(soft.out == soft_up.out, "hud 2: the compass rule ran");
+    /* 10-bit frames: the bar is one box there (his v0.8), the rule does not run (cmp8 needs 8-bit buffers) */
+    Run ten, ten_up;
+    ten.ten = ten_up.ten = true;
+    ten.ui_flags = ten_up.ui_flags = UI_HUD | UI_MARKS_ONLY | UI_HDR;
+    ten_up.compass = true;
+    generate(A, B, ten);
+    generate(A, B, ten_up);
+    EXPECT((ten_up.hud_word & HUD_COMPASS) != 0u && ten.out == ten_up.out, "10-bit: the compass rule changed the picture");
+    printf("  compass at %.0f / %.0f px a game frame, 960 x 540 (below 4K: no rule): bar pixels off the newer frame %d "
+           "(letters %d, line %d), copies %d, world in the box %.2f; as without the rule %d (%d, %d), %d, %.2f\n", CMP_VX,
+           CMP_VY, cu.bar_off, cu.letter_off, cu.line_off, cu.copies, cu.world, cb.bar_off, cb.letter_off, cb.line_off,
+           cb.copies, cb.world);
 }
 
 int main(int argc, char **argv)
@@ -1044,7 +1409,8 @@ int main(int argc, char **argv)
     struct { const char *name; void (*fn)(void); } tests[] = {
         { "pan", test_plain_pan }, { "same_place", test_same_place }, { "hold_edge", test_hold_edge }, { "hold_dark", test_hold_dark },
         { "nearhud", test_nearhud }, { "sky", test_sky }, { "still_ui", test_still_ui }, { "travel", test_travel },
-        { "ui_motion", test_ui_motion }, { "ring", test_ring },
+        { "ui_motion", test_ui_motion }, { "ring", test_ring }, { "phone", test_phone },
+        { "compass", test_compass },
     };
     for (auto &t : tests)
         if (!only || !strcmp(only, t.name))
@@ -1055,6 +1421,6 @@ int main(int argc, char **argv)
         printf("FAILED motion_test: %d\n", fails);
     else
         printf("ok motion_test: the MOTION shaders on the PC (a pan, same_place, hold_fix 1 and 2, nearhud, the travel cue, UI motion, "
-               "pan_fix 64's ring; a sky and a still place for the sums)\n");
+               "pan_fix 64's ring, the phone's box with 10-bit frames, the compass per pixel; a sky and a still place for the sums)\n");
     return fails != 0;
 }

@@ -28,6 +28,7 @@
 #include "../common/ng_debug.h"
 #include "../common/ng_switch.h"
 #include "blackbox.h"
+#include "budget.h"
 #include "extras.h"
 #include "gametab.h"
 #include "hitch.h"
@@ -252,27 +253,17 @@ static void prepare_patches(const struct ng_cfg *cfg)
 static struct ng_once forget_once; /* graphics_forget's line set back to 0: stuck while settings.txt cannot be written */
 
 /* Forget Graphics Changes turned On (its row, or the settings page): the setting goes back to 0 in settings.txt, so the
- * row shows Off again, and the FGNG Graphics lines go (loader/gametab.c ng_gametab_forget); a blackbox.txt line and a
- * notification say how many. Before the wait for a game, in the wait when settings.txt changed, and at each tick while
- * the core stays. When settings.txt cannot be written, the same file asks for nothing more (ng_settings_once) */
+ * row shows Off again, and the FGNG Graphics lines go; a blackbox.txt line and a notification say how many
+ * (loader/gametab.c ng_gametab_forget_step, tests/host/gametab_test.c). Before the wait for a game, in the wait when
+ * settings.txt changed, and at each tick while the core stays. When settings.txt cannot be written, the same file asks
+ * for nothing more (ng_settings_once) */
 static void forget_step(struct ng_cfg *cfg)
 {
-    if (!NG_SW(cfg, graphics_forget) || !ng_settings_once(NG_SETTINGS, "graphics_forget", 0, &forget_once))
-        return;
-    cfg->graphics_forget = 0;
-    const int rows = forget_once.stuck ? -1 : ng_gametab_forget(NG_SETTINGS);
-    if (rows < 0) {
-        ng_bb("graphics_forget: settings.txt could NOT be written: the FGNG Graphics lines stay");
-        ng_note(NG_NOTE_ALWAYS, "Forget Graphics Changes: the settings file could not be written. Nothing was forgotten.");
-        return;
+    char bb[160], note[160];
+    if (ng_gametab_forget_step(cfg, NG_SETTINGS, &forget_once, bb, sizeof bb, note, sizeof note)) {
+        ng_bb("%s", bb);
+        ng_note(NG_NOTE_ALWAYS, "%s", note);
     }
-    ng_bb("graphics_forget: %d FGNG Graphics line%s forgotten: the next game start has the game's own values", rows,
-          rows == 1 ? "" : "s");
-    if (rows)
-        ng_note(NG_NOTE_ALWAYS, "FGNG Graphics: %d change%s forgotten. The next game start has the game's own values.",
-                rows, rows == 1 ? "" : "s");
-    else
-        ng_note(NG_NOTE_ALWAYS, "FGNG Graphics: no change was kept. Nothing to forget.");
 }
 
 /* While the loader waits for the game to be started (called about once a second): the status, written at the wait's
@@ -624,6 +615,8 @@ static int write_status(const char *state, int code)
         n += ng_gametab_status(text + n, sizeof text - (size_t)n); /* FGNG's rows in the game's Settings menu */
     if (n > 0 && (size_t)n < sizeof text - 256)
         n += ng_inject_access_status(text + n, sizeof text - (size_t)n); /* loader/fence.h, loader/access.h */
+    if (n > 0 && (size_t)n < sizeof text - 640) /* the game's own count of its GPU memory (loader/budget.c) */
+        n += ng_budget_status(text + n, sizeof text - (size_t)n);
     if (n > 0 && (size_t)n < sizeof text - 512) { /* HDR (core/hdr.c) */
         static const char *const hdr_why[] = { "nothing registered", "registered 8-bit", "registered 10-bit, buffer test not sure yet",
                                                "registered 10-bit, buffer test agreed", "forced by hdr=1", "forced by hdr=2",
@@ -925,6 +918,8 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
         *cfg = fresh;
     ng_gametab_model(ng_extras_model()); /* the rows' defaults: the preset on this console */
     ng_gametab_tick(cfg); /* FGNG's rows in the game's menu, both ways */
+    for (char said[440]; ng_gametab_said(said, sizeof said) > 0;)
+        ng_bb("%s", said); /* FGNG Graphics' kept rows: what NG applied, what the game did (loader/gametab.h) */
     forget_step(cfg);     /* after the rows: Forget Graphics Changes turned On in the menu acts in this tick */
     web_tick(cfg);        /* the settings page: the setting web, and its address for the screen (web_qr) */
     if (res->captures != captures) { /* the picture is taken: the setting goes back to 0, in the file too */
@@ -1157,6 +1152,7 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     /* the settings card's count is this game's (status.txt is per game); the address block itself stays */
     ng_webqr_block.frames = 0, ng_webqr_block.menu = NG_WEBQR_MENU_UNKNOWN, qr_was = -1;
     ng_ui_reset(); /* the UI layer's search (loader/uiscan.c) starts afresh with each game: r.ui is cleared above */
+    ng_budget_reset(); /* the game's count of its GPU memory (loader/budget.c): its proofs read again in this game */
     boot.abi = NG_ABI_VERSION;
     boot.firmware = kernel_get_fw_version() >> 16; /* 0x13000000 -> 0x1300 */
     boot.console = NG_CONSOLE_UNKNOWN;

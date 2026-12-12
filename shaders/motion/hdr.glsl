@@ -6,9 +6,9 @@
 // AUTO preset sets "HUD ALWAYS" with HDR output, as NG's: loader/preset.c; NG's HUD check reads the 8-bit mark, so it
 // does not run with 10-bit buffers, and his 10-bit one, the rim tests, is not ported: NG holds the panel always).
 // His boxes for the money, the bars, the pop-up, the phone and the notifications (mvfg.comp pass 7 half 1, the
-// resolve's in_up_box and its rule 12): with the setting hud_fix 4 (UI_BOXES, a trial in NG). Not with the exact UI
-// masks on, nor with the setting hud 2 (resolve.comp: hudRules). The numbers are his (mvfg.comp, the minimap rules
-// with map_up, the boxes), in positions of a 3840 x 2160 picture scaled by k.
+// resolve's in_up_box and its rule 12): with the setting hud_fix 4 (UI_BOXES; his default in HDR, so NG's). Not with
+// the exact UI masks on, nor with the setting hud 2 (resolve.comp: hudRules). The numbers are his (mvfg.comp, the
+// minimap rules with map_up, the boxes), in positions of a 3840 x 2160 picture scaled by k.
 // Needs: older / newer, on_minimap() (hold.glsl), mx3(), ad3(), px(), ui_element_up() (uiexact.glsl).
 
 const float HDR_WHITE = 166.0; // the UI's paper white in 10-bit units of 255 (ps5-mvfg), not 10000 nits

@@ -55,6 +55,7 @@
  * writes the game's bytes instead (every row, for console probes); a change of it is taken while the menu is closed.
  */
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -195,13 +196,81 @@ static struct gx {
     int idle;                     /* ticks in a row the manager was idle */
     int asked;                    /* an apply was asked for: its result is read once the game took the request byte */
     int reset_due;                /* a deferred row was applied: its device reset is not asked for yet */
+    int deferred_seen;            /* the last look found a change of the game's own waiting for its device reset */
     int cut;                      /* settings.txt is 8 KiB or more: read up to its last whole line */
     unsigned applies, set_back, by_game, learned, forgot, carried, resets, resets_game, not_taken, refused_lines, failed;
     char result[120];             /* the last apply's result */
+    unsigned row_fails;           /* writes of a kept row into C2 that failed (the apply not asked for then) */
+    unsigned fail_said[2];        /* the last such line's failed row (plus 1; 0 none yet) and rows in before it */
     char wait[160];               /* why a kept row is not applied now */
     char bad[120];                /* the lines refused (out of range) */
 } G;
 #define GX_WHY(...) snprintf(G.why, sizeof G.why, __VA_ARGS__)
+
+/* The kept rows in the black box (ng_gametab_said). A game ended after Global Illumination Quality and Hair Quality were
+ * raised on FGNG Graphics (tester row B5-31), and one when four rows were applied at once (row 91); status.txt has
+ * counts but no times, so nothing told NG's apply at a game's start from the game's own apply in the menu. gx_step
+ * makes a line here at each step, main's tick writes them: NG's apply asked for (each row's word before and after),
+ * what the game took of it, the device reset for it, a change of the player's kept or forgotten, and a change of the
+ * game's own that waits for its device reset (the whole page then goes in inside that reset; NG writes none of it).
+ * No kept row and no change: no line. Words are the raw ones of the gfx_ lines */
+#define GX_SAID 6
+static struct {
+    char line[GX_SAID][440]; /* the black box takes about 470 characters of text (loader/blackbox.c) */
+    unsigned n, dropped; /* lines waiting; lines that found no room since the last one that did */
+} gx_said;
+
+static void gx_say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void gx_say(const char *fmt, ...)
+{
+    if (gx_said.n == GX_SAID) {
+        gx_said.dropped++;
+        return;
+    }
+    char *const line = gx_said.line[gx_said.n++];
+    va_list ap;
+    va_start(ap, fmt);
+    const int k = vsnprintf(line, sizeof gx_said.line[0] - 40, fmt, ap); /* room for the dropped lines' count */
+    va_end(ap);
+    if (k < 0)
+        line[0] = 0;
+    if (gx_said.dropped) {
+        snprintf(line + strlen(line), sizeof gx_said.line[0] - strlen(line), " (%u lines before it not said)", gx_said.dropped);
+        gx_said.dropped = 0;
+    }
+}
+
+int ng_gametab_said(char *out, size_t cap)
+{
+    if (!gx_said.n || !cap)
+        return 0;
+    const int n = snprintf(out, cap, "%s", gx_said.line[0]);
+    gx_said.n--;
+    memmove(gx_said.line[0], gx_said.line[1], (size_t)gx_said.n * sizeof gx_said.line[0]);
+    return n < 0 ? 0 : (size_t)n < cap ? n : (int)cap - 1;
+}
+
+/* a row for such a line, added to `list` while it has room (*shown counts those): "Title <was> -> <now>" ("Title
+ * <now>" when both are the same), and " (reset)" for a row the game applies only inside its device reset */
+#define GX_LIST 240
+static void gx_row(char *list, size_t cap, unsigned *shown, const struct ng_gametab_keep *k, uint32_t was, uint32_t now)
+{
+    const size_t at = strlen(list);
+    char from[16] = "";
+    if (at + strlen(k->title) + 56 >= cap)
+        return;
+    if (was != now)
+        snprintf(from, sizeof from, "%u -> ", (unsigned)was);
+    snprintf(list + at, cap - at, "%s%s %s%u%s", at ? ", " : "", k->title, from, (unsigned)now, k->deferred ? " (reset)" : "");
+    ++*shown;
+}
+
+/* ... and the rows that found no room in it */
+static void gx_more(char *list, size_t cap, unsigned rows, unsigned shown)
+{
+    if (rows > shown)
+        snprintf(list + strlen(list), cap - strlen(list), "%s%u more", shown ? ", " : "", rows - shown);
+}
 
 /* the pause image's hook: not asked for (pause_image = 0), not put in (img_why says why), put in at this start, put in
  * by an earlier run of the loader, taken out at NG's stop, left in at NG's stop (img_why says why) */
@@ -290,6 +359,7 @@ void ng_gametab_reset(void)
 {
     memset(&S, 0, sizeof S);
     memset(&G, 0, sizeof G);
+    memset(&gx_said, 0, sizeof gx_said);
 }
 
 static void pool_look(const struct ng_gametab *t);
@@ -320,6 +390,7 @@ void ng_gametab_prepare(const struct ng_cfg *cfg, const char *settings_path)
     plan_clear(); /* an earlier start's plan, not taken: not this start's */
     memset(&S, 0, sizeof S);
     memset(&G, 0, sizeof G);
+    memset(&gx_said, 0, sizeof gx_said);
     S.prepared = 1;
     S.cfg = *cfg;
     snprintf(S.settings, sizeof S.settings, "%s", settings_path ? settings_path : "");
@@ -485,6 +556,7 @@ static void begin(const struct ng_patch_io *io)
     memcpy(settings, S.settings, sizeof settings);
     memset(&S, 0, sizeof S);
     memset(&G, 0, sizeof G);
+    memset(&gx_said, 0, sizeof gx_said);
     S.prepared = prepared, S.cfg = keep;
     memcpy(S.settings, settings, sizeof settings);
     if (!S.prepared)
@@ -2793,10 +2865,15 @@ static int gx_learn(const struct ng_gametab_keep *k, unsigned i, uint32_t w, int
 static void gx_reset(void)
 {
     const int rc = ng_reset_request(S.io.pid, S.io.base, &S.game->live, S.io.rd, S.io.wr);
-    if (rc == 1)
+    if (rc == 1) {
         G.resets++, G.reset_due = 0;
-    else if (rc == 2)
+        gx_say("graphics_keep: the game's device reset asked for: it builds with the kept rows the game applies only "
+               "inside it (apply %u)", G.applies);
+    } else if (rc == 2) {
         G.resets_game++, G.reset_due = 0;
+        gx_say("graphics_keep: a device reset of the game's is asked for or runs already: it builds with the kept rows "
+               "the game applies only inside it, NG asks for none (apply %u)", G.applies);
+    }
 }
 
 static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
@@ -2837,6 +2914,25 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
         G.idle = 0;
         return;
     }
+    /* a change of the game's own that waits for its device reset, seen first at this look: said for the black box. The
+     * game puts the whole page into its third container and applies it inside that reset (the player applied a row of
+     * that kind in the menu). NG writes nothing there. A look twice a second can miss a short wait */
+    if (deferred && !G.deferred_seen) {
+        char list[GX_LIST] = "";
+        unsigned rows = 0, shown = 0;
+        for (unsigned i = 0; i < t->keeps; i++) {
+            const uint32_t was = gx_word(&t->keep[i], e1), now = gx_word(&t->keep[i], r3);
+            if (was == now)
+                continue;
+            rows++;
+            gx_row(list, sizeof list, &shown, &t->keep[i], was, now);
+        }
+        gx_more(list, sizeof list, rows, shown);
+        gx_say("graphics: the game holds a change of its own for its device reset (NG wrote none of it); %u FGNG Graphics "
+               "row%s differ%s from the applied ones%s%s", rows, rows == 1 ? "" : "s", rows == 1 ? "s" : "", rows ? ": " : "",
+               list);
+    }
+    G.deferred_seen = deferred != 0;
     /* the Settings menu: open, closed (the row pool read with no row in use, or not made yet), or not known (a pool
      * not as NG reads it, or no answer): then nothing is applied */
     pool_look(t);
@@ -2934,6 +3030,8 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
             snprintf(G.result, sizeof G.result, "applied, %u row%s not taken by the game", off, off == 1 ? "" : "s");
         else
             snprintf(G.result, sizeof G.result, "applied");
+        gx_say("graphics_keep: the game took apply %u: %s%s", G.applies, G.result,
+               G.reset_due ? "; its device reset is asked for next" : "");
     }
     if (G.reset_due)
         gx_reset();
@@ -2941,6 +3039,8 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
      * was closed on two ticks and the game applied what it left with */
     const int built = (gw && w[GW_CALLS] > G.gcalls) || menu_open;
     unsigned changes = 0;
+    char kept[GX_LIST] = "", back[GX_LIST] = "";
+    unsigned kept_n = 0, kept_shown = 0, back_n = 0, back_shown = 0;
     for (unsigned i = 0; i < t->keeps; i++) {
         const struct ng_gametab_keep *k = &t->keep[i];
         const uint32_t v = gx_word(k, now);
@@ -2962,9 +3062,25 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
         G.pend_set[i] = 0;
         G.seen[i] = v;
         G.refused[i] = 0;
+        const unsigned learned = G.learned, forgot = G.forgot;
         if (gx_learn(k, i, v, marked && mark == (uint32_t)G.preset))
             marked = 1, mark = (uint32_t)G.preset;
+        if (G.learned != learned)
+            kept_n++, gx_row(kept, sizeof kept, &kept_shown, k, G.base[i], v);
+        else if (G.forgot != forgot)
+            back_n++, gx_row(back, sizeof back, &back_shown, k, v, v);
         has[i] = !(G.base_known[i] && v == G.base[i]), want[i] = v;
+    }
+    /* the player's changes this look took, for the black box: the game has applied them (or holds them for its reset) */
+    if (kept_n) {
+        gx_more(kept, sizeof kept, kept_n, kept_shown);
+        gx_say("graphics_keep: %u change%s of the player's on FGNG Graphics kept for the next starts (this start's game "
+               "value -> the new one): %s", kept_n, kept_n == 1 ? "" : "s", kept);
+    }
+    if (back_n) {
+        gx_more(back, sizeof back, back_n, back_shown);
+        gx_say("graphics_keep: %u row%s of FGNG Graphics back at this start's game value, no longer kept: %s", back_n,
+               back_n == 1 ? "" : "s", back);
     }
     unsigned waiting = 0;
     for (unsigned i = 0; i < t->keeps; i++)
@@ -3001,13 +3117,28 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
     if (G.idle < 2)
         return;
     int any = 0;
+    char list[GX_LIST] = "";
+    unsigned rows = 0, shown = 0;
     for (unsigned i = 0; i < t->keeps; i++) {
         const struct ng_gametab_keep *k = &t->keep[i];
         if (!has[i] || G.refused[i] || gx_word(k, e1) == want[i])
             continue;
-        if (S.io.wr(S.io.pid, m + e->c2 + e->root + k->off, &want[i], k->bytes) != 0)
+        if (S.io.wr(S.io.pid, m + e->c2 + e->root + k->off, &want[i], k->bytes) != 0) {
+            /* rows may be in C2 already: a line says so (once for the same row and the same rows before it; the
+             * tick tries again) */
+            G.row_fails++;
+            if (G.fail_said[0] != i + 1 || G.fail_said[1] != rows) {
+                G.fail_said[0] = i + 1, G.fail_said[1] = rows;
+                gx_more(list, sizeof list, rows, shown);
+                gx_say("graphics_keep: the write of the kept row %s into the game's pending settings failed, after %u "
+                       "row%s went in%s%s; the apply is not asked for (failed writes at this start: %u)", k->title, rows,
+                       rows == 1 ? "" : "s", rows ? ": " : "", list, G.row_fails);
+            }
             return;
+        }
         any = 1, G.wrote[i] = 1;
+        rows++;
+        gx_row(list, sizeof list, &shown, k, gx_word(k, e1), want[i]);
     }
     uint8_t a = 1, d = 1;
     if (!any || S.io.rd(S.io.pid, m + e->apply, &a, 1) != 0 || S.io.rd(S.io.pid, m + e->deferred, &d, 1) != 0 || a || d) {
@@ -3023,6 +3154,10 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
         G.set_back++;
     G.applies++;
     G.asked = 1, G.idle = 0;
+    gx_more(list, sizeof list, rows, shown);
+    gx_say("graphics_keep: apply %u of this start asked for (the kept rows into the game's pending settings, then its "
+           "request byte): %s%s", G.applies, list,
+           G.applies > 1 ? "; the game had set them back" : "");
     for (unsigned i = 0; i < t->keeps; i++)
         if (has[i] && !G.refused[i])
             G.seen[i] = want[i]; /* NG's own write: not a change of the player's */
@@ -3037,6 +3172,28 @@ int ng_gametab_forget(const char *settings)
         return -1;
     forget_acts++;
     return lines - mark;
+}
+
+int ng_gametab_forget_step(struct ng_cfg *cfg, const char *settings, struct ng_once *once, char *bb, size_t bb_cap,
+                           char *note, size_t note_cap)
+{
+    if (!NG_SW(cfg, graphics_forget) || !ng_settings_once(settings, "graphics_forget", 0, once))
+        return 0;
+    cfg->graphics_forget = 0;
+    const int rows = once->stuck ? -1 : ng_gametab_forget(settings);
+    if (rows < 0) {
+        snprintf(bb, bb_cap, "graphics_forget: settings.txt could NOT be written: the FGNG Graphics lines stay");
+        snprintf(note, note_cap, "Forget Graphics Changes: the settings file could not be written. Nothing was forgotten.");
+        return 1;
+    }
+    snprintf(bb, bb_cap, "graphics_forget: %d FGNG Graphics line%s forgotten: the next game start has the game's own values",
+             rows, rows == 1 ? "" : "s");
+    if (rows)
+        snprintf(note, note_cap, "FGNG Graphics: %d change%s forgotten. The next game start has the game's own values.", rows,
+                 rows == 1 ? "" : "s");
+    else
+        snprintf(note, note_cap, "FGNG Graphics: no change was kept. Nothing to forget.");
+    return 1;
 }
 
 static int gx_status(char *out, size_t cap)

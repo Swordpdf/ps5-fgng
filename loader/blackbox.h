@@ -11,8 +11,11 @@
  * console started), the wall clock as the console has it (UTC), the text.
  *
  * It stays small: at NG_BB_LIMIT bytes the file becomes blackbox-prev.txt (the one before is dropped) and a new one
- * begins. It is in both builds: a crash with the release build needs the same evidence. The loader writes a few dozen lines per game start, none
- * while a game simply runs.
+ * begins. It is in both builds: a crash with the release build needs the same evidence. The loader writes a few dozen
+ * lines per game start, and while a game runs only where something of NG's or of the game's changed that a report
+ * needs with its time: the live render's steps and the L3+R3 effect's memory (loader/live.c), the UI masks' turns
+ * (loader/uiscan.h), the kept FGNG Graphics rows (loader/gametab.h), the game's count of its GPU memory when it grew
+ * (loader/budget.h). Each of them is limited in its own file.
  */
 #ifndef NG_LOADER_BLACKBOX_H
 #define NG_LOADER_BLACKBOX_H
