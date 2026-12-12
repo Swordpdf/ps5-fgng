@@ -1020,6 +1020,13 @@ static int hdr_unforce_at; /* > 0: the setting hdr becomes 0 at this frame */
 static int hdr_force_at;   /* > 0: the setting hdr becomes 1 at this frame */
 static int hdr_rehold_now; /* the trial hdr_rehold (core/hdr.c poll) for the next session */
 static uint64_t hdr_tsc_step; /* > 0: the next session runs on the drawn counter, this many ticks a read */
+static int hdr_small_gpu;     /* the next session: 1 MiB of direct memory free, the core takes its small GPU block */
+static int32_t hdr_avail_small(int64_t lo, int64_t hi, uint64_t align, int64_t *at, uint64_t *bytes)
+{
+    (void)lo, (void)hi, (void)align;
+    *at = 0, *bytes = 0x100000; /* under the 2 MiB block and what must stay free: core/entry.c asks for 0x80000 */
+    return 0;
+}
 struct hdr_result {
     int first_on;                     /* the frame at which the 10-bit path came on, -1 = never */
     uint32_t on, why, test, frames;   /* the core's report at frame 2199 */
@@ -1038,6 +1045,7 @@ struct hdr_result {
                                        * came on, from frame 0, on a 10-bit registration with the frames 10-bit */
     int early_shown;                  /* frames before 600 with an added frame of NG's shown */
     uint32_t held, held_out;          /* hdr_held, hdr_held_out at frame 2199 (core/hdr.c hdr_hold) */
+    uint64_t gpu_bytes;               /* the core's GPU block */
 };
 
 static void hdr_session(struct session *t, const char *stub_path, const char *core_path, uint64_t format, int ten, int hdr,
@@ -1074,6 +1082,8 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
     if (hdr_tsc_step)
         drawn_tsc_set(hdr_tsc_step);
     start(t, stub_path, core_path);
+    if (hdr_small_gpu)
+        t->s->fn_avail_direct = (uint64_t)(uintptr_t)hdr_avail_small;
     t->s->launch_at = (uint64_t)(uintptr_t)&l;
     t->s->tsc_hz = 3000000; /* the counter is drawn */
     t->s->stay = 1;
@@ -1146,6 +1156,7 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
                 out->hud_by[k] += ((const struct ng_ui *)((const uint8_t *)t->s + NG_UI_OFFSET))->hud_frames[k];
             out->copy = t->s->copy, out->pauses = t->s->hdr_pauses;
             out->held = t->s->hdr_held, out->held_out = t->s->hdr_held_out;
+            out->gpu_bytes = t->s->gpu_bytes;
             t->s->cfg.hdr = 2; /* always 8-bit from here */
         }
         if (i == 2300) {
@@ -2927,6 +2938,35 @@ int main(int argc, char **argv)
         EXPECT(r.on == 0 && r.first_on < 0 && r.warps_hdr == 0 && r.warps == 0 && r.blends == 0 && r.passes == 0);
         if (fails)
             hdr_print("unreadable", &r);
+        /* The small GPU block (core/entry.c: a game with under 2 MiB + 128 KiB of direct memory free gives the core
+         * 0x80000, which has no room for the 10-bit shaders). Registered 10-bit and the frames are, hdr=0: the buffer
+         * test says 10-bit, and no pass of NG's can read such frames here, so the game's frames are shown as they are,
+         * the stage stays (found by the sweep: the test's answer was set back to 8-bit, which the next frame took
+         * for a change of the game's HDR: "THE GAME'S HDR CHANGED" on screen, 38 pauses in 1600 frames, and an 8-bit mix
+         * over the 10-bit frames each time the stage came back). hdr=2 at 2200: 8-bit by the setting, the mix again */
+        hdr_small_gpu = 1;
+        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 1, 0, &r, 4);
+        EXPECT(r.gpu_bytes == 0x80000 && r.on == 0 && r.why == NG_HDR_NO_VARIANTS && r.test == 1 && r.frames == 0);
+        EXPECT(r.pauses == 0 && r.first_paused < 0 && r.paused_frames == 0 && r.copy == NG_COPY_SHOWING);
+        EXPECT(r.blends == 0 && r.warps == 0 && r.overlays == 0 && r.sharpens == 0 && r.doubles == 0 && r.held > 1600 &&
+               r.held_out == 0);
+        /* the 8-bit passes of the whole session: the 800 mixes after hdr=2, none over the 10-bit frames before it */
+        EXPECT(r.blends_hdr == 0 && r.warps_hdr == 0 && r.overlays_hdr == 0 && r.sharpens_hdr == 0 && r.early_8bit == 800);
+        if (fails)
+            hdr_print("10-bit, the small GPU block", &r);
+        /* the same with hdr=1 (always 10-bit): the frames are taken as 10-bit, so nothing of NG's over them either */
+        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 1, 1, &r, 4);
+        EXPECT(r.gpu_bytes == 0x80000 && r.on == 0 && r.why == NG_HDR_NO_VARIANTS && r.pauses == 0 && r.paused_frames == 0);
+        EXPECT(r.blends == 0 && r.overlays == 0 && r.blends_hdr == 0 && r.doubles == 0 && r.held > 1600);
+        if (fails)
+            hdr_print("hdr=1, the small GPU block", &r);
+        /* registered 8-bit and the frames are: the small block changes nothing, the mix each frame */
+        hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, 0, 0, &r, 4);
+        EXPECT(r.gpu_bytes == 0x80000 && r.on == 0 && r.why == NG_HDR_REGISTERED_8 && r.pauses == 0 && r.held == 0 &&
+               r.doubles == 1600 && r.blends == r.doubles && r.blends_hdr == 0);
+        if (fails)
+            hdr_print("registered 8-bit, the small GPU block", &r);
+        hdr_small_gpu = 0;
     }
 
     /* 9. FSR3 (generator 1): tests/host/fsr3_test.h */

@@ -1235,6 +1235,67 @@ static void test_timeline(void)
         printf("  timeline:\n%.2000s\n", text);
 }
 
+/* A core started again in the same game (loader/main.c run_once: the next try after a core that ended): its counters
+ * began at 0. By the next line the new core may have passed the old one's frames shown and added, while another counter
+ * the line subtracts is still lower: such a minute gives no line either, whichever counter it is (a line across the two
+ * cores read "full 4294967294, dropped 4294967295 | ring 4294967293"). The old core: 300 frames in its first seconds,
+ * then the pause menu; `which` is what it alone counted. The new core: MOTION at 30 FPS */
+static void test_timeline_restart(void)
+{
+    static char text[NG_TL_LINES * 200 + 1024];
+    static const char *const names[6] = { "full", "dropped", "ring", "FSR3", "mix", "the frames' time" };
+    char hp[512], pp[512];
+    snprintf(hp, sizeof hp, "%s", path("hitches.txt"));
+    snprintf(pp, sizeof pp, "%s", path("hitches-prev.txt"));
+    static struct ng_shared sh;
+    const struct ng_sensors sn = { 70, 60, 40, 50, 2230, 180 };
+    for (int which = 0; which < 6; which++) {
+        ng_hitch_begin(hp, pp);
+        ng_timeline_begin();
+        memset(&sh, 0, sizeof sh);
+        memset(&ring, 0, sizeof ring);
+        ring.aim_us = 33333;
+        sh.copy = NG_COPY_SHOWING;
+        /* the old core, taken twice a second as the loader does. which 5: its frames took 40 ms (25 FPS), no hitch */
+        const uint32_t old_us = which == 5 ? 40000 : 33333;
+        uint32_t at = 0, old_frames = 0;
+        for (long long t = 0; t <= 60000; t += 500) {
+            for (int i = 0; t && old_frames < 300 && i < (which == 5 ? 12 : 15); i++, at += old_us / 1000, old_frames++) {
+                core_frame(at, old_us, 0);
+                sh.show_flips++, sh.extra_flips++;
+                sh.warp_frames += which != 4, sh.fsr3_generated += which == 3, sh.mix_frames += which == 4;
+            }
+            if (t == 2000)
+                sh.pace_full += which == 0 ? 2 : 0, sh.pair_drops += which == 1, sh.ring_full += which == 2 ? 3 : 0;
+            ng_hitch_take(&ring, hp, pp);
+            ng_timeline_take(&sh, &sn, t);
+        }
+        /* the new core: its block and its hitch ring from 0 (loader/inject.c ng_inject_probe). In the game 10.5 s
+         * before the line of minute 2: 330 frames by then, more than the old core's 300, in less time than its 12 s */
+        memset(&sh, 0, sizeof sh);
+        memset(&ring, 0, sizeof ring);
+        ring.aim_us = 33333;
+        sh.copy = NG_COPY_SHOWING;
+        at = 0;
+        for (long long t = 109500; t <= 180000; t += 500) {
+            for (int i = 0; i < 15; i++, at += 33) {
+                core_frame(at, 33333, 0);
+                sh.show_flips++, sh.extra_flips++, sh.warp_frames++;
+            }
+            ng_hitch_take(&ring, hp, pp);
+            ng_timeline_take(&sh, &sn, t);
+        }
+        const int ok = ng_timeline_text(text, sizeof text) > 0 && strstr(text, "\n  1 min | real   5.0 gen   5.0 |") &&
+                       !strstr(text, "\n  2 min |") && count_lines(text, "  ") == 2 &&
+                       strstr(text, "\n  3 min | real  30.0 gen  30.0 | frame  33.3 ms, slowest   33.3 ms | hitches 0 | hold 0 | "
+                                    "full 0, dropped 0 | ring 0 | pending 0 | made by MOTION | 60 C 2230 MHz 180 W\n");
+        EXPECT(ok);
+        if (!ok)
+            printf("  timeline, a core started again, the old core alone counted %s:\n%.1500s\n", names[which],
+                   strstr(text, "\n  1 min") ? strstr(text, "\n  1 min") + 1 : text);
+    }
+}
+
 /* a launch block as the blob leaves it (core/regstub.c): want = hz_want; supported < -1000 = no answer */
 static struct ng_launch answered(uint32_t want, int32_t supported, int32_t rc)
 {
@@ -2641,6 +2702,7 @@ int main(int argc, char **argv)
     test_report();
     test_report_head();
     test_timeline();
+    test_timeline_restart();
     test_screen();
     test_screen_kept();
     test_hz_ask();

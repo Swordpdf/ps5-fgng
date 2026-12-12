@@ -87,8 +87,12 @@ void ng_timeline_take(const struct ng_shared *s, const struct ng_sensors *sn, lo
         return;
     const struct snap c = take(s, now_ms, &worst_us);
     const struct snap *p = &T.prev;
+    /* One core's counters never go down: any of those the line subtracts lower than before is a core started again.
+     * All of them are looked at: by the line, the new core may have passed the old one's frames shown and added, not
+     * yet its ring_full or the time its frames took */
     if (c.shown < p->shown || c.added < p->added || c.warp < p->warp || c.frames < p->frames || c.hold < p->hold ||
-        c.late < p->late) {
+        c.late < p->late || c.full < p->full || c.drops < p->drops || c.ring < p->ring || c.fsr3 < p->fsr3 ||
+        c.mix < p->mix || c.us < p->us) {
         T.prev = c; /* a core started again: its counters began at 0 */
         return;
     }

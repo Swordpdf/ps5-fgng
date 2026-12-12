@@ -69,6 +69,8 @@ enum { V_RESOLVE, V_SHARPEN, V_OVERLAY, V_COUNT };
 static uint32_t state; /* 0 = not looked at, 1 = the variants are usable, 2 = not usable here */
 static uint32_t code_off[V_COUNT];
 static uint32_t on, votes, sampled, high, full; /* high: top bytes >= 0xc0; full: top bytes 0xff */
+static uint32_t path;                           /* what NG's passes take: on, but 8-bit where the variants are not usable.
+                                                 * `on` stays the test's answer: its votes, found and reg_on go by it */
 static uint32_t found;                          /* the test's path before usable(): what the game's frames are */
 static uint32_t settled;                        /* a definite answer agreed with the path (or 8-bit registered): hdr_hold */
 static uint32_t reg_settled;                    /* the same, about the buffers of the game's last registration: reg_on */
@@ -237,14 +239,18 @@ static void poll(int showing)
         (!reg_change_at || (g->tsc_hz && ticks() - reg_change_at > SETTLE_S * g->tsc_hz)))
         reg_on = (int32_t)found;
     pause = want ? 0 : veto_votes >= VOTES ? NG_HDR_VETO : reg_on >= 0 && (uint32_t)reg_on != found ? NG_HDR_CHANGED : 0;
-    if (on && !usable()) {
-        on = 0;
+    /* 10-bit frames and no 10-bit shaders in this GPU block: hdr_hold shows the game's frames as they are. `on` is
+     * left as it is: set back to 8-bit here, the next poll took the test's own answer for a change of the game's
+     * (NG_HDR_CHANGED: a pause for a reason that is not true, ended and begun again with every third answer) */
+    path = on;
+    if (path && !usable()) {
+        path = 0;
         why = NG_HDR_NO_VARIANTS;
     }
     g->hdr_votes = votes;
     g->hdr_why = pause ? pause : why;
-    g->hdr_on = on;
-    g->hdr_frames += showing && on;
+    g->hdr_on = path;
+    g->hdr_frames += showing && path;
     g->hdr_pauses += pause && !g->hdr_paused;
     g->hdr_paused = pause != 0;
 }
@@ -298,9 +304,16 @@ int hdr_pending(void)
  * The text layer draws nothing into such frames (core/text.c kind: 10-bit registered and not taken as 10-bit, no 8-bit
  * answer); they count for its wait all the same (text_held). His copy mode has no end but an answer; NG's ends after
  * HOLD_MAX frames of the game, so a picture the test never settles does not keep frame generation off: then the 8-bit
- * path as before (struct ng_shared hdr_held_out). Called after hdr_poll, in the frames the stage shows */
+ * path as before (struct ng_shared hdr_held_out). Called after hdr_poll, in the frames the stage shows.
+ * The same for frames taken as 10-bit where the 10-bit shaders are not usable (NG_HDR_NO_VARIANTS: the small GPU
+ * block): no pass of NG's can read them, an 8-bit one would mix their words as bytes. Those are held for as long as
+ * that lasts (counted in hdr_held too) */
 int hdr_hold(void)
 {
+    if (on && !path) {
+        g->hdr_held++;
+        return 1;
+    }
     if (NG_SW(&cfg, hdr) || (uint32_t)(launch->attribute[4] >> 56) != 0x81u || on || settled || hold_frames > HOLD_MAX)
         return 0;
     if (++hold_frames > HOLD_MAX) {
@@ -313,7 +326,7 @@ int hdr_hold(void)
 
 uint32_t hdr_format(void)
 {
-    return on ? NG_FMT_RGB10A2 : NG_FMT_RGBA8;
+    return path ? NG_FMT_RGB10A2 : NG_FMT_RGBA8;
 }
 
 /* the mix's and the counter's tables over 10-bit buffers, next to the 8-bit ones: written when the path is first
@@ -359,7 +372,7 @@ static void tables_write(void)
 /* this frame's runs of show.c on the 10-bit path: the counter's variant and both their tables */
 void hdr_runs(struct run *runs, uint32_t count)
 {
-    if (!on)
+    if (!path)
         return;
     for (uint32_t i = 0; i < count; i++) {
         if (runs[i].sh == overlay_shader && runs[i].table >= TABLE_OVERLAY && runs[i].table < TABLE_OVERLAY + 2) {
@@ -379,7 +392,7 @@ void hdr_runs(struct run *runs, uint32_t count)
 /* the shader a pass of MOTION or POST runs: on the 10-bit path its variant, where it has one */
 void hdr_shader(const struct ngs_header *sdr, const struct ngs_header **sh, uint64_t *code)
 {
-    if (!on)
+    if (!path)
         return;
     const uint32_t v = sdr == (const struct ngs_header *)ng_motion_resolve ? V_RESOLVE
                        : sdr == (const struct ngs_header *)ng_post_sharpen ? V_SHARPEN

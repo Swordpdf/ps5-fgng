@@ -71,7 +71,7 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
       $(BUILD)/host/qr_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/web_test.ok) \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok \
       $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok \
-      $(BUILD)/host/fsr3_uimo_test.ok
+      $(BUILD)/host/fsr3_uimo_test.ok $(BUILD)/host/sensors_test.ok
 
 # the pause image's texels (tools/gen_pause_image.py checks its own output), as C arrays for the loader
 $(PAUSE_BINS) &: tools/gen_pause_image.py tools/gen_sunset.py tools/gen_font.py
@@ -121,6 +121,15 @@ $(BUILD)/host/fence_test.ok: tests/host/fence_test.c loader/fence.h loader/acces
 $(BUILD)/host/undo_test.ok: tests/host/undo_test.c loader/undo.h common/ng_inject.h common/ng_game.h
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/undo_test.c
+	$(@:.ok=)
+	@touch $@
+
+# the console's readings (loader/sensors.c): CPU use over the time since the sample before, none over a pause in
+# sampling. The system calls are the test's; the SDK header's two lookups come from tests/host/stub, and the link puts
+# the test's clock in clock_gettime's place
+$(BUILD)/host/sensors_test.ok: tests/host/sensors_test.c tests/host/stub/ps5/kernel.h loader/sensors.c loader/sensors.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -Itests/host/stub -Wl,--wrap=clock_gettime -o $(@:.ok=) tests/host/sensors_test.c loader/sensors.c
 	$(@:.ok=)
 	@touch $@
 

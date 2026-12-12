@@ -621,13 +621,14 @@ static int write_status(const char *state, int code)
     if (n > 0 && (size_t)n < sizeof text - 512) { /* HDR (core/hdr.c) */
         static const char *const hdr_why[] = { "nothing registered", "registered 8-bit", "registered 10-bit, buffer test not sure yet",
                                                "registered 10-bit, buffer test agreed", "forced by hdr=1", "forced by hdr=2",
-                                               "registered as a format NG cannot read", "10-bit wanted but its shaders do not fit",
+                                               "registered as a format NG cannot read", "10-bit frames but the 10-bit shaders do not fit: the game's frames as they are",
                                                "paused: registered 8-bit, the buffers look 10-bit",
                                                "paused: the game's buffers changed depth since NG's registration" };
         static const char *const hdr_test[] = { "8-bit", "10-bit", "cannot tell", "not run" };
         n += snprintf(text + n, sizeof text - (size_t)n,
                       "hdr=%u (%s) format=%#llx test=%s votes=%u frames=%u pauses=%u held=%u (the game's frames shown "
-                      "as they are while registered 10-bit and the buffer test not settled yet; %u holds ran out)\n",
+                      "as they are while registered 10-bit and the buffer test not settled yet, or 10-bit with no 10-bit "
+                      "shaders; %u holds ran out)\n",
                       p->hdr_on, p->hdr_why < sizeof hdr_why / sizeof hdr_why[0] ? hdr_why[p->hdr_why] : "?",
                       (unsigned long long)p->hdr_format, p->hdr_test < 4 ? hdr_test[p->hdr_test] : "?", p->hdr_votes,
                       p->hdr_frames, p->hdr_pauses, p->hdr_held, p->hdr_held_out);
@@ -679,7 +680,7 @@ static int write_status(const char *state, int code)
     return write_file(NG_STATUS, text, (size_t)n);
 }
 
-/* what tick() keeps from call to call; cleared for each game */
+/* what tick() keeps from call to call; cleared for each game, the rates' counts (flips0, shown0) for each core */
 static uint64_t flips0, shown0;
 static struct timespec t0;
 static unsigned calls, captures;
@@ -1334,6 +1335,9 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
             if (!early && !screen_wait_from)
                 screen_wait_from = now_ms(); /* the waits are over: the display measure's 2 minutes count from here */
             ng_bb("probe try %d: about to put the core in%s", tries, early ? " for the logo, frame generation held" : "");
+            /* each try's core counts its flips from 0 (its block is new: loader/inject.c): tick() takes its rates anew
+             * from this core's first counts, not from the counts of the core before */
+            flips0 = shown0 = 0;
             code = ng_inject_probe(&r, NG_CORE_IMG, &boot.cfg, tick, early ? held_step : NULL);
             core_in |= r.core_in;
             told_seen(&r);

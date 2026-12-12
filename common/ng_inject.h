@@ -297,7 +297,8 @@ struct ng_shared {
     volatile uint32_t flip_check, flip_check_runs, flip_check_short, flip_mode;
     volatile uint64_t flip_check_min;
     /* C  core/hdr.c hdr_hold (ps5-mvfg's copy mode): frames of the game shown as they are, nothing of NG's, while a
-     *    10-bit registration waited for the buffer test's first settled answer; holds that ran out at their limit */
+     *    10-bit registration waited for the buffer test's first settled answer, or 10-bit ones with no 10-bit shaders
+     *    (NG_HDR_NO_VARIANTS); holds that ran out at their limit */
     volatile uint32_t hdr_held, hdr_held_out;
     /* A Frame Rates change while the game runs (the switch mode_now; loader/main.c mode_change, core/show.c
      * change_step). L  the mode to run from now on (0 to 2: Unlocked is never asked), change_back_on the switch
@@ -415,7 +416,7 @@ enum ng_hdr_why {
     NG_HDR_FORCED_ON,    /* 10-bit: the setting hdr = 1 */
     NG_HDR_FORCED_OFF,   /* 8-bit: the setting hdr = 2 */
     NG_HDR_UNREADABLE,   /* 8-bit: a format NG's passes cannot read (16-bit float?) */
-    NG_HDR_NO_VARIANTS,  /* 8-bit: 10-bit wanted, but its shaders do not fit this GPU block */
+    NG_HDR_NO_VARIANTS,  /* 10-bit frames, but the 10-bit shaders do not fit this GPU block: the game's frames as they are */
     NG_HDR_VETO,         /* paused: registered 8-bit, the buffer test said 10-bit three times */
     NG_HDR_CHANGED,      /* paused: the game's buffers changed depth since NG's were registered */
 };

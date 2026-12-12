@@ -26,6 +26,7 @@ _Static_assert(sizeof(struct usage_entry) == 0x28, "sceKernelGetCpuUsage's entry
 
 #define THREADS_MAX 3072
 #define CORES 8
+#define PAUSE_S 5.0 /* longer than this since the sample before: a pause in sampling, no interval of CPU use */
 
 static struct usage_entry threads[THREADS_MAX];
 static int (*cpu_temp)(int *);
@@ -101,7 +102,12 @@ static void sample_cpu_use(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     const double now = (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
-    if (time_before > 0 && now - time_before > 0.2) {
+    /* The loader samples only while NG's core is in a game. Over the time between two games, or between two tries of
+     * the core, the share would be the mean of that whole time, not of the last second: a pause in sampling is not
+     * one long interval. No value then, and the next sample counts from here */
+    if (time_before > 0 && now - time_before > PAUSE_S) {
+        cpu_pct = -1;
+    } else if (time_before > 0 && now - time_before > 0.2) {
         double busy = 0;
         int cores = 0;
         for (int core = 0; core < CORES; core++)
