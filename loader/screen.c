@@ -865,6 +865,18 @@ int ng_screen_step_lift(const uint8_t have[4], const uint8_t lifted[4], const ui
     return !memcmp(have, stock, 4) || ng_screen_step_back(own, have, lifted, n) == 0 ? 1 : -1;
 }
 
+int ng_screen_off_holds(double frame_ms, double wait0_ms, double wait1_ms, int32_t rate, int32_t n)
+{
+    if (n < 1 || n > 240 || rate < 0 || rate > 3 || frame_ms < 4.0 || frame_ms > 17.5)
+        return 0;
+    /* a steady output: each of the measure's two waits one display frame (a screen with VRR idles slower, and the
+     * frame forced to 119.88 Hz on an output that waits 60 Hz frames is not what the game's rate runs on) */
+    if (wait0_ms < frame_ms - 1.0 || wait0_ms > frame_ms + 1.0 || wait1_ms < frame_ms - 1.0 || wait1_ms > frame_ms + 1.0)
+        return 0;
+    /* the game's shortest frame under its own rate against its step: 2 frames of 59.94 Hz are 33.37 ms, 1/30 s 33.33 */
+    return (double)(rate + 1) * frame_ms >= 1000.0 / (double)n - 0.25;
+}
+
 int ng_screen_off_step(int off, int unlock, int limit_back, int off_back)
 {
     const int lifted = unlock > 0 && limit_back <= 0; /* NG's step is meant to be in the game */

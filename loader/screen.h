@@ -307,6 +307,17 @@ int ng_screen_step_back(uint8_t put[4], const uint8_t have[4], const uint8_t lif
 enum { NG_OFF_STEP_NONE, NG_OFF_STEP_BACK, NG_OFF_STEP_LIFT };
 int ng_screen_off_step(int off, int unlock, int limit_back, int off_back);
 
+/* Whether the game's own frame step may go back for Frame Generation Off (loader/main.c tick): the game's time step is
+ * the longer of its frame step (1/N s, 1/30 as it ships) and the time its frame took (0x113f246..0x113f274), so where its
+ * frames come sooner than 1/N s the game runs fast. As it ships it asks a 60 Hz output for its 30 FPS lock (flip rate 1,
+ * interval 60 / N: its present, 0x8522282); on the 120 Hz output a 120 Hz mode leaves (or a screen with VRR) that same
+ * rate lets it run up to 60 FPS, and with its step back each frame moved the game 1/30 s: game speed followed the frame
+ * rate (beta6). 1 = the game's own flip rate `rate` (what the core puts back at Off, struct ng_shared rate_restore) on a
+ * steady output of `frame_ms` (the core's display measure: vblank_ticks, the two waits) holds the game at or under N
+ * FPS, so its step may go back; 0 = it does not, or that is not known (no measure yet, a frame above 17.5 ms as a screen
+ * with VRR idles, waits that differ from the frame): NG's step stays, the game's time is the time its frames take */
+int ng_screen_off_holds(double frame_ms, double wait0_ms, double wait1_ms, int32_t rate, int32_t n);
+
 /* --- the console's model (common/ng_patch.h NG_MODEL_*), decided at each game start ---
  * The loader reads the console's direct memory (loader/patch.c ng_patch_model): before a game runs this process sees
  * another budget and the answer is "not known"; at the launch stop, with the game there, it is the console's. So the

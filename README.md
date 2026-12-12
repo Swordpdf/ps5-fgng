@@ -130,8 +130,10 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
   UNLOCKED): no added frames, the frame limit lifted and the game's own frames shown as fast as the game makes them;
   the text layer still draws on them. A change in the game's own graphics settings sets the game's 30 FPS lock again;
   Unlocked takes it back within about a second. Frame Generation Off gives the
-  game as it ships: its own frame limit and its own frame rate lock, as the game had set them, until Frame Generation
-  is On again.
+  game its own frame rate lock, as the game had set it, until Frame Generation is On again, and on a 60 Hz output its
+  own frame limit too. On a 120 Hz output (40 to 120, Unlocked) or a screen with VRR the game's own lock lets it run
+  up to 60 FPS, and its own frame limit would then make the game run fast (each frame is 1/30 s of game time): there
+  NG's frame limit stays, so the game runs at its real speed at any frame rate.
 - **Render size** (the row Launch Render Size, read at the game's start): ps5-mvfg's render profiles, the game's
   render size as NN/60 of 4K (NN 27 to 40: 35 = 2240 x 1260, 33 = 2112 x 1188, 31 = 1984 x 1116, his Balanced, Fast
   and Perf; the row offers 1260p, 1188p, 1116p and 1080p). Written into the game's own upscaler (TAA2U) and, on a Pro

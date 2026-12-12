@@ -1599,6 +1599,26 @@ static void test_off_step(void)
     EXPECT(ng_screen_off_step(0, 1, 1, 1) == NG_OFF_STEP_NONE);
 }
 
+/* beta6: Frame Generation Off put the game's step (1/30 s) back on the 120 Hz output of 40 to 120, where the game's
+ * own flip rate 1 lets it run up to 60 FPS: game speed followed the frame rate. The step goes back only where the
+ * game's own rate on a steady output holds it at or under its N FPS */
+static void test_off_holds(void)
+{
+    EXPECT(ng_screen_off_holds(16.683, 16.68, 16.69, 1, 30) == 1); /* 59.94 Hz, rate 1: 30 FPS at most */
+    EXPECT(ng_screen_off_holds(16.667, 16.66, 16.67, 1, 30) == 1); /* 60 Hz */
+    EXPECT(ng_screen_off_holds(16.683, 16.68, 16.69, 2, 30) == 1); /* rate 2 at 60 Hz: 20 FPS */
+    EXPECT(ng_screen_off_holds(16.683, 16.68, 16.69, 0, 30) == 0); /* rate 0: 60 FPS on a 1/30 step */
+    EXPECT(ng_screen_off_holds(8.342, 8.34, 8.34, 1, 30) == 0);    /* 120 Hz, rate 1: 60 FPS (the beta6 report) */
+    EXPECT(ng_screen_off_holds(8.342, 8.34, 8.34, 2, 30) == 0);    /* 120 Hz, rate 2: 40 FPS */
+    EXPECT(ng_screen_off_holds(8.342, 8.34, 8.34, 3, 30) == 1);    /* 120 Hz, interval 4: 30 FPS */
+    EXPECT(ng_screen_off_holds(0.0, 0.0, 0.0, 1, 30) == 0);        /* not measured yet */
+    EXPECT(ng_screen_off_holds(20.9, 20.9, 20.9, 1, 30) == 0);     /* a VRR screen idling */
+    EXPECT(ng_screen_off_holds(8.342, 16.68, 16.69, 1, 30) == 0);  /* forced to 119.88 Hz, the output waits 60 Hz */
+    EXPECT(ng_screen_off_holds(16.683, 8.34, 20.9, 1, 30) == 0);   /* waits of a VRR screen (the mean looks 60 Hz) */
+    EXPECT(ng_screen_off_holds(16.683, 16.68, 16.69, 1, -1) == 0 && ng_screen_off_holds(16.683, 16.68, 16.69, 1, 0) == 0);
+    EXPECT(ng_screen_off_holds(16.683, 16.68, 16.69, 1, 60) == 1); /* a step of 1/60 s under a 30 FPS rate: fine */
+}
+
 /* What state/screen.txt keeps (ng_screen_keep): an answer that says something of the screen, written when the file
  * says otherwise; a question that failed or was not put keeps nothing. *kept follows the file */
 static void test_screen_kept(void)
@@ -2708,6 +2728,7 @@ int main(int argc, char **argv)
     test_hz_ask();
     test_hz_cases();
     test_off_step();
+    test_off_holds();
     test_added();
     test_change();
     test_console();

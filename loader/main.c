@@ -382,6 +382,8 @@ static struct ng_restart restart; /* the rows whose change waits for the next st
 /* The waits after the launch (loader/life.c): with intro=1 the core goes in early, for the logo (it looks from the
  * game's first frames for the black after its loading screens), and frame generation waits for their end (loader/inject.c ng_inject_probe `held`) */
 static struct ng_life_hold hold_wait;
+/* 1 = Frame Generation is Off and NG's frame step stays in the game (tick, loader/screen.c ng_screen_off_holds) */
+static int off_kept;
 
 static int write_status(const char *state, int code)
 {
@@ -411,6 +413,9 @@ static int write_status(const char *state, int code)
     if (lr.off_back && strlen(limit) + 80 < sizeof limit) /* ng_inject_limit_off */
         snprintf(limit + strlen(limit), sizeof limit - strlen(limit), "; %s", lr.off_back > 0
                  ? "the game's own while Frame Generation is Off" : "Frame Generation is Off, and it could NOT be put back");
+    else if (off_kept && strlen(limit) + 96 < sizeof limit) /* tick: ng_screen_off_holds */
+        snprintf(limit + strlen(limit), sizeof limit - strlen(limit), "; NG's while Frame Generation is Off: the game's "
+                 "own flip rate is not a 30 FPS lock on this output");
     int n = snprintf(text, sizeof text,
                      "version=" NG_VERSION "\n"
                      "build=" NG_FLAVOUR "\n"
@@ -962,8 +967,25 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
     const int relift = ng_inject_limit_hold(&lr); /* a frame step lifted while the game runs stays lifted */
     if (relift > 0 && (lr.step_relifts <= 8 || lr.step_relifts % 100 == 0))
         ng_bb("mode_change: the game put its own frame step back: NG's written again (%u so far)", lr.step_relifts);
-    /* Frame Generation Off gives the game as it ships: its own frame step here, its own flip rate by the core */
-    const int off_rc = ng_inject_limit_off(&lr, !NG_SW(cfg, enabled));
+    /* Frame Generation Off gives the game as it ships: its own flip rate by the core, and its own frame step here where
+     * that rate holds the game at or under the step's frame rate on this output (loader/screen.c ng_screen_off_holds: a
+     * steady 60 Hz). On the 120 Hz output of a 120 Hz mode, or a screen with VRR, the game's own rate lets it run up to
+     * 60 FPS, and with its 1/30 s step back the game ran fast (beta6): NG's step stays, the game's time follows the
+     * time its frames take */
+    const int off = !NG_SW(cfg, enabled);
+    const double tick_ms = p->tsc_hz ? 1000.0 / (double)p->tsc_hz : 0.0;
+    const int holds = off && ng_screen_off_holds(screen.display_ms, (double)p->vblank_wait[0] * tick_ms,
+                                                 (double)p->vblank_wait[1] * tick_ms, p->rate_restore,
+                                                 ng_inject_step_count(&lr));
+    const int kept = off && !holds && lr.unlock > 0 && lr.limit_back <= 0; /* NG's step stays for Off */
+    if (kept != off_kept)
+        ng_bb("frame generation %s: %s", off ? "off" : "on",
+              kept ? "NG's frame step stays: the game's own flip rate lets it run above its step's frame rate on this "
+                     "output (or that is not measured yet), and with its own step back game speed would follow the frame "
+                     "rate"
+                   : "the step follows the row again");
+    off_kept = kept;
+    const int off_rc = ng_inject_limit_off(&lr, off && holds);
     if (off_rc)
         ng_bb("frame generation %s: the game's frame step %s (N %d)", NG_SW(cfg, enabled) ? "on" : "off",
               off_rc == 1           ? "is its own again"
@@ -1188,7 +1210,7 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
      * prepared here is the console as known before the game runs; the launch stop decides it again (decided()) */
     memset(&screen, 0, sizeof screen);
     screen_measure_done = 0, screen_note_due = 0, screen_keep_due = 0, screen_wait_from = 0;
-    change = (struct ng_change)NG_CHANGE_INIT, change_want = -1;
+    change = (struct ng_change)NG_CHANGE_INIT, change_want = -1, off_kept = 0;
     hz_ask = (struct ng_hz_ask)NG_HZ_ASK_INIT;
     ng_inject_hz_drop();
     screen.known = screen.kept = ng_screen_read(NG_SCREEN);
