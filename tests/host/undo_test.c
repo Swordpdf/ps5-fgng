@@ -291,7 +291,18 @@ static void test_stop(void)
     /* the block cannot be read: no answer, nothing of it taken */
     reset();
     rd_fails = -1;
-    EXPECT(ng_stop_wait(rd, wr, 1, SHARED, 150, nap, &end, &asked) == 0 && asked && end.magic == 0);
+    naps = 0;
+    EXPECT(ng_stop_wait(rd, wr, 1, SHARED, 150, nap, &end, &asked) == 0 && asked && end.magic == 0 && naps == 150);
+    /* one read of the block refused (the first, which comes before the core's answer on the console): read again on the
+     * next pass, the core's STOPPED is seen. Before, the wait ended there and the hook came out under a running core */
+    reset();
+    memcpy(mem + SHARED, &magic, 8);
+    memcpy(mem + SHARED + offsetof(struct ng_shared, state), &running, 4);
+    memcpy(mem + SHARED + offsetof(struct ng_shared, released), &released, 4);
+    rd_fails = 1;
+    naps = 0;
+    EXPECT(ng_stop_wait(rd, wr, 1, SHARED, 150, nap, &end, &asked) == 1 && asked && end.state == NG_ST_STOPPED &&
+           end.released == released && naps == 2 && writes == 1);
 }
 
 /* the probe's flip slot left UNKNOWN: the stub told to pass flips on before the slot is put back */

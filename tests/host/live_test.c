@@ -893,6 +893,16 @@ static void test_start(const char *dir)
     EXPECT(strstr(text, "live_taa") == NULL);
     ng_live_status(st, sizeof st);
     EXPECT(strstr(st, "PS5 Pro") == NULL);
+    /* the next game is one NG leaves alone (no ng_live_start, no ng_live_begin): its status has no line of this one,
+     * neither the start's nor the probe's */
+    {
+        struct ng_apply a;
+        fresh_game(NG_LIVE_TWO_THIRDS);
+        EXPECT(begin(0, &a) == 0); /* PSSR in use: live=off, and the start's line kept through the probe */
+        EXPECT(ng_live_status(st, sizeof st) > 0 && strstr(st, "live_start=") && strstr(st, "live=off: "));
+        ng_live_reset();
+        EXPECT(ng_live_status(st, sizeof st) == 0 && !st[0]);
+    }
     /* no preset turns the live render on (ps5-mvfg's base PS5 PERFORMANCE is left out until a console run proves it) */
     WRITE("preset=4\n");
     EXPECT(ng_settings_load(path, &cfg, NG_MODEL_BASE) == 0);

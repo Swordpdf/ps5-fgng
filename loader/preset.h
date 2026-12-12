@@ -45,8 +45,9 @@ int ng_preset_status(char *out, size_t cap);
 int ng_preset_print(const struct ng_cfg *cfg, const char *text, unsigned len, char *out, unsigned cap);
 
 /* One setting of the settings file set to `value` on every line that sets it (the parser takes the last), every other
- * line kept as it is (a line is added when the file has none). Returns 0, or -1 when the file is 8192 bytes or more
- * or cannot be written (then it is unchanged) */
+ * line kept as it is (a line is added when the file has none; with no file, or an empty one, the file is made with the
+ * version line first). Returns 0, or -1 when the file is 8192 bytes or more or cannot be read or written (then it is
+ * unchanged) */
 int ng_settings_set(const char *path, const char *name, int value);
 
 /* The same for a line of a word (a gfx_ line of FGNG Graphics, common/ng_switch.h ng_cfg_gfx_entry) */

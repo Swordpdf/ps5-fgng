@@ -802,6 +802,47 @@ static void test_migrate(void)
                strstr(line, "settings_file=version 4, and it could NOT be brought to version 5") &&
                strstr(line, "so a line generator=2 is not read") && !strstr(line, "web_qr") && !strstr(line, "Write Report"));
     }
+    /* a file damaged into many old version lines: each would become the new, longer one, 126 of them more than the
+     * loader has room for (the file itself is below 8 KiB). Left as written, and said; 125 still fit */
+    for (int lines = 125; lines <= 280; lines += lines == 125 ? 1 : 154) {
+        static char many[8192];
+        int k = 0;
+        for (int i = 0; i < lines; i++)
+            k += snprintf(many + k, sizeof many - (size_t)k, "# NG settings file version 4\n");
+        put_file("settings.txt", many);
+        const int rc = ng_settings_migrate(path("settings.txt"));
+        const long now = file_text("settings.txt", out, sizeof out);
+        EXPECT(ng_settings_file_status(line, sizeof line) > 0);
+        if (lines == 125)
+            EXPECT(rc == 0 && now == 125 * (long)(sizeof NG_SETTINGS_MARK_LINE - 1) && !strncmp(out, NG_SETTINGS_MARK_LINE,
+                   sizeof NG_SETTINGS_MARK_LINE - 1) && strstr(line, "settings_file=version 5 since this loader's start"));
+        else
+            EXPECT(rc == -1 && now == k && !strcmp(out, many) &&
+                   strstr(line, "settings_file=version 4, and it could NOT be brought to version 5"));
+    }
+    unlink(path("settings.txt"));
+
+    /* no settings.txt while the loader runs (deleted to start over): the file a changed setting makes begins with the
+     * version line, so the next start does not take its lines for beta1's (report=0 and web_qr=0 would go behind a #
+     * and the player's Off be lost) */
+    EXPECT(ng_settings_set(path("settings.txt"), "report", 0) == 0 && ng_settings_set(path("settings.txt"), "web_qr", 0) == 0);
+    EXPECT(file_text("settings.txt", out, sizeof out) > 0 && !strcmp(out, NG_SETTINGS_MARK_LINE "report=0\nweb_qr=0\n"));
+    EXPECT(ng_settings_migrate(path("settings.txt")) == 0 && file_text("settings.txt", out, sizeof out) > 0 &&
+           !strcmp(out, NG_SETTINGS_MARK_LINE "report=0\nweb_qr=0\n"));
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.report == 0 && cfg.web_qr == 0);
+    put_file("settings.txt", ""); /* an empty one: the same */
+    EXPECT(ng_settings_set(path("settings.txt"), "report", 0) == 0 && file_text("settings.txt", out, sizeof out) > 0 &&
+           !strcmp(out, NG_SETTINGS_MARK_LINE "report=0\n"));
+    /* nothing to leave out of no file: none is made */
+    unlink(path("settings.txt"));
+    EXPECT(ng_settings_unset(path("settings.txt"), "report", 0) == 0 && file_text("settings.txt", out, sizeof out) < 0);
+    /* a file that is there and cannot be opened is not replaced by the one line (root opens any file: not shown then) */
+    put_file("settings.txt", "sharpen=7\nfov=120\n");
+    if (geteuid() != 0 && chmod(path("settings.txt"), 0) == 0) {
+        EXPECT(ng_settings_set(path("settings.txt"), "report", 0) == -1);
+        EXPECT(chmod(path("settings.txt"), 0644) == 0 && file_text("settings.txt", out, sizeof out) > 0 &&
+               !strcmp(out, "sharpen=7\nfov=120\n"));
+    }
     unlink(path("settings.txt"));
 }
 
@@ -1037,6 +1078,21 @@ static void test_report(void)
         EXPECT(!ng_report_turned_on(&seen, 0, 0) && ng_report_turned_on(&seen, 1, 0));
         /* the settings not read at the turn: still the report, once */
         EXPECT(ng_report_turned_on(&seen, -1, 1) && !ng_report_turned_on(&seen, 1, 0));
+    }
+    /* a settings.txt of setting lines only whose last line has no line end (a file made by hand): the bundle has its
+     * bytes as written, none more than the file holds (the filter works in the file's own memory) */
+    {
+        put_file("settings.txt", "generator=1\nmode=1");
+        const struct ng_report_in bare = { dir, path("patches"), path("none.xml"), "", NG_REPORT_ASKED, NULL };
+        EXPECT(ng_report_write(&bare, said, sizeof said) == 0);
+        const long bn = file_text("report.zip", zip, sizeof zip);
+        EXPECT(bn > 0 && has(zip, (size_t)bn, "\n  settings.txt, 18, ") && has(zip, (size_t)bn, "settings.txtgenerator=1\nmode=1PK") &&
+               !has(zip, (size_t)bn, "its setting lines only"));
+        put_file("settings.txt", "generator=1\r\n# mine\r\nmode=1\r\n\r\nsharpen=7");
+        EXPECT(ng_report_write(&bare, said, sizeof said) == 0);
+        const long cn = file_text("report.zip", zip, sizeof zip);
+        EXPECT(cn > 0 && has(zip, (size_t)cn, "settings.txtgenerator=1\r\nmode=1\r\nsharpen=7PK") &&
+               has(zip, (size_t)cn, "(its setting lines only: 2 comment lines left out"));
     }
     unlink(path("debug.txt"));
 }

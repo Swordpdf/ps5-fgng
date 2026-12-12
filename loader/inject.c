@@ -1027,6 +1027,9 @@ int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*wa
     acc = (struct ng_access){ .os = &access_os, .raw_running = 1 };
     ui_acc = (struct ng_access){ .os = &access_os };
     watch_acc = (struct ng_access){ .os = &access_os };
+    live_acc = (struct ng_access){ .os = &access_os };
+    budget_acc = (struct ng_access){ .os = &access_os };
+    sys_acc = (struct ng_access){ .os = &sys_only_os };
     ticks_cut = 0;
     watch_pid = gone_pid = 0, watch_failed = 0;
     last_wr.n = 0, last_wr.ms = 0;

@@ -7,9 +7,13 @@
       only relative relocations, a sane head
   check_blob.py cut <whole.bin> <core.img>
       cut the flat copy of the core ELF at the end of the image (its head says where)
+  check_blob.py room <core.h> <first define> <end define> <align> <table define> <a.ngs> ...
+      the shaders' code, placed one after the other on <align> bytes as the core places it, fits the room between the
+      two offsets of core.h, and no shader's table is longer than the table step there
 
-Needs llvm-readelf and llvm-objdump on PATH.
+The first two need llvm-readelf and llvm-objdump on PATH.
 """
+import re
 import struct
 import subprocess
 import sys
@@ -71,9 +75,35 @@ def cut(whole, out):
     open(out, "wb").write(data[:image])
 
 
+def define(header, name):
+    m = re.search(r"^#define\s+%s\s+(0x[0-9a-fA-F]+|\d+)u?\b" % re.escape(name), open(header).read(), re.M)
+    if not m:
+        sys.exit(f"{header}: no #define {name} with a plain number")
+    return int(m.group(1), 0)
+
+
+def room(header, first, end, align, table, files):
+    limit, step, align = define(header, end) - define(header, first), define(header, table), int(align, 0)
+    at = longest = 0
+    for path in files:
+        head = open(path, "rb").read(64)
+        if len(head) < 64 or struct.unpack_from("<I", head)[0] != 0x3153474E:
+            sys.exit(f"{path}: no shader file (common/ng_shader_file.h)")
+        code_bytes, table_bytes = struct.unpack_from("<I", head, 8)[0], struct.unpack_from("<I", head, 48)[0]
+        if table_bytes > step:
+            sys.exit(f"{path}: its table is {table_bytes} bytes, more than {table} ({step})")
+        longest = max(longest, table_bytes)
+        at += (code_bytes + align - 1) & ~(align - 1)
+    if at > limit:
+        sys.exit(f"{len(files)} shaders take {at:#x} bytes of code, more than {end} - {first} ({limit:#x}): {header}")
+    print(f"check_blob: room ok, {len(files)} shaders, code {at:#x} of {limit:#x} bytes, longest table {longest} of {step}")
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "cut":
         cut(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) >= 8 and sys.argv[1] == "room":
+        room(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7:])
     elif len(sys.argv) >= 5 and sys.argv[1] == "stub":
         stub(sys.argv[2], sys.argv[3], sys.argv[4],
              struct.pack("<Q", int(sys.argv[5], 0)) if len(sys.argv) > 5 else PLACEHOLDER)

@@ -70,7 +70,8 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
       $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/hold_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(BUILD)/host/budget_test.ok $(BUILD)/host/hud_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
       $(BUILD)/host/qr_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/web_test.ok) \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok \
-      $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok
+      $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok \
+      $(BUILD)/host/fsr3_uimo_test.ok
 
 # the pause image's texels (tools/gen_pause_image.py checks its own output), as C arrays for the loader
 $(PAUSE_BINS) &: tools/gen_pause_image.py tools/gen_sunset.py tools/gen_font.py
@@ -258,9 +259,11 @@ $(BUILD)/host/motion_test.ok: tests/host/motion_test.cpp tests/host/glsl.hpp too
 	$(@:.ok=)
 	@touch $@
 
-# FSR3's HUD check (shaders/fsr3/hud.comp) on the PC, both halves by tools/glsl2cpp.py as MOTION's above
+# FSR3's HUD check (shaders/fsr3/hud.comp) on the PC, both halves by tools/glsl2cpp.py as MOTION's above; and the
+# MV-corruption counters' place in the tags (shaders/fsr3/fsr3_mvc.glsl) with the prep a frame ahead of the flip
 $(BUILD)/host/fsr3_hud_test.ok: tests/host/fsr3_hud_test.cpp tests/host/glsl.hpp tools/glsl2cpp.py shaders/fsr3/hud.comp \
-                                shaders/fsr3/fsr3_block.glsl shaders/fsr3/fi_resolve.comp core/fsr3.c
+                                shaders/fsr3/fsr3_block.glsl shaders/fsr3/fsr3_mvc.glsl shaders/fsr3/fi_resolve.comp \
+                                shaders/fsr3/fi_mv_prep.comp core/fsr3.c
 	@mkdir -p $(BUILD)/host/fsr3
 	@set -e; for n in 0 1; do \
 	    $(PY) tools/glsl2cpp.py shaders/fsr3/hud.comp pass_hud$$n $(BUILD)/host/fsr3/hud$$n.cpp -DHALF=$$n; \
@@ -268,7 +271,7 @@ $(BUILD)/host/fsr3_hud_test.ok: tests/host/fsr3_hud_test.cpp tests/host/glsl.hpp
 	done
 	$(HOSTCXX) -std=gnu++20 -O2 -g $(WARN) -Itests/host -o $(@:.ok=) tests/host/fsr3_hud_test.cpp \
 	    $(BUILD)/host/fsr3/hud0.o $(BUILD)/host/fsr3/hud1.o
-	$(@:.ok=) shaders/fsr3/fi_resolve.comp core/fsr3.c
+	$(@:.ok=) shaders/fsr3/fi_resolve.comp core/fsr3.c shaders/fsr3/fi_mv_prep.comp
 	@touch $@
 
 define HOST_TEST
@@ -375,6 +378,24 @@ $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/shaders/.ok) &: $(SHADER_SRC) $(NGSC) $(fo
 	NGSC=$(NGSC) tools/build_shaders.sh $(BUILD)
 	@touch $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/shaders/.ok)
 
+# FSR3's UI motion (shaders/fsr3/uimotion.comp, both halves) and its resolve (shaders/fsr3/fi_resolve.comp) on the PC,
+# by tools/glsl2cpp.py as above: the tiles of a scene with a still HUD and moving prompts, and the added frames the
+# resolve draws from them
+$(BUILD)/host/fsr3_uimo_test.ok: tests/host/fsr3_uimo_test.cpp tests/host/glsl.hpp tools/glsl2cpp.py shaders/fsr3/uimotion.comp \
+                                 shaders/fsr3/fi_resolve.comp shaders/fsr3/fsr3_block.glsl shaders/fsr3/fsr3_mvc.glsl \
+                                 shaders/common/ng_ui.glsl core/ui.c core/fsr3.c
+	@mkdir -p $(BUILD)/host/fsr3
+	@set -e; for n in 0 1; do \
+	    $(PY) tools/glsl2cpp.py shaders/fsr3/uimotion.comp pass_uimo$$n $(BUILD)/host/fsr3/uimo$$n.cpp -DHALF=$$n; \
+	    $(HOSTCXX) -std=gnu++20 -O2 -w -Itests/host -c -o $(BUILD)/host/fsr3/uimo$$n.o $(BUILD)/host/fsr3/uimo$$n.cpp; \
+	done
+	$(PY) tools/glsl2cpp.py shaders/fsr3/fi_resolve.comp pass_resolve $(BUILD)/host/fsr3/resolve.cpp -DHW_HDR=1
+	$(HOSTCXX) -std=gnu++20 -O2 -w -Itests/host -c -o $(BUILD)/host/fsr3/resolve.o $(BUILD)/host/fsr3/resolve.cpp
+	$(HOSTCXX) -std=gnu++20 -O2 -g $(WARN) -Itests/host -o $(@:.ok=) tests/host/fsr3_uimo_test.cpp \
+	    $(BUILD)/host/fsr3/uimo0.o $(BUILD)/host/fsr3/uimo1.o $(BUILD)/host/fsr3/resolve.o
+	$(@:.ok=) shaders/fsr3/uimotion.comp shaders/fsr3/fi_resolve.comp shaders/common/ng_ui.glsl core/ui.c core/fsr3.c
+	@touch $@
+
 # --- the stub and the core (code that runs inside the game) ---
 # Freestanding, flat, no imports. Built with the host clang for a bare x86-64 target.
 BLOB_CC    ?= clang
@@ -389,8 +410,10 @@ PADSTUB_MAX := 0x80
 CORE_C     := core/entry.c core/util.c core/probe.c core/show.c core/tests.c core/counter.c core/capture.c \
               core/motion.c core/post.c core/ui.c gpu/ng_gpu_words.c common/ng_switch.c core/scene.c core/hdr.c core/fsr3.c \
               core/text.c core/textgrid.c core/textinfo.c core/hitch.c core/antilag.c core/fx.c
-# FSR3's shaders in the core (core/blobs_fsr3.S): -DNG_FSR3_<NAME>=<its .ngs> for one flavour
-FSR3_BLOBS := luma down search scale of_clear of_scatter of_resolve prep skeys swrite down4 resolve clear up hud0 hud1
+# FSR3's shaders in the core (core/blobs_fsr3.S): -DNG_FSR3_<NAME>=<its .ngs> for one flavour. In the order of
+# core/fsr3.c's S_*: tools/check_blob.py room places their code as shaders_fit does
+FSR3_BLOBS := luma down search scale of_clear of_scatter of_resolve prep skeys swrite down4 resolve clear up hud0 hud1 \
+              uimo0 uimo1
 fsr3_blob_defs = $(foreach p,$(FSR3_BLOBS),-DNG_FSR3_$(shell echo $(p) | tr a-z A-Z)='"$(BUILD)/$(1)/shaders/fsr3/$(p).ngs"')
 
 core: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/core/stub.bin $(BUILD)/$(f)/core/regstub.bin $(BUILD)/$(f)/core/applystub.bin \
@@ -486,6 +509,8 @@ $(BUILD)/$(1)/core/core.img: $(CORE_C) core/blobs.S core/blobs_fsr3.S core/core.
 	llvm-objcopy -O binary $$(@D)/core.elf $$(@D)/core.whole
 	$(PY) tools/check_blob.py cut $$(@D)/core.whole $$@
 	$(PY) tools/check_blob.py core $$(@D)/core.elf $$@
+	$(PY) tools/check_blob.py room core/core.h OFF_FSR3_CODE OFF_FSR3 0x100 FSR3_TABLE_STEP \
+	    $(foreach p,$(FSR3_BLOBS),$(BUILD)/$(1)/shaders/fsr3/$(p).ngs)
 
 $(BUILD)/$(1)/host/inject_test.ok: tests/host/inject_test.c $(wildcard tests/host/*.h) $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/core.img loader/uiscan.c
 	@mkdir -p $$(@D)

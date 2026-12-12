@@ -12,7 +12,8 @@
  * besides the real one.
  * The scenes are at 960 x 540 shown from a 480 x 270 render (s = 2), a quarter of 4K, at driving speed (120 shown
  * pixels a game frame here: 480 at 4K); one added frame at t = 1/2 (30 to 60). The HUD's places scale with the
- * size as the resolve scales them. The Guard (guard.comp) is not run: the scenes have no "player" it would take.
+ * size as the resolve scales them. The compass's per-pixel rule runs at a 4K output alone: its scene also runs at
+ * 3840 x 2160, the resolve there on the part of the frame around the bar (Run.part). The Guard (guard.comp) is not run: the scenes have no "player" it would take.
  * What a test proves: the shaders' own logic on these frames. Not the console's compiler, precision or timing.
  * Usage: motion_test [rule]  (no argument: every test)
  */
@@ -85,11 +86,16 @@ static const uint HUD_GROUPS = 128u; /* core/ui.c: half 1's work groups of 8 x 8
 
 static const int W = 960, H = 540, RW = 480, RH = 270, S = 2, LEVELS = 10;
 
-/* a game frame: its shown picture (rgba8 values / 255), its motion (render texels, to the frame before) and depth */
+/* a game frame: its shown picture (rgba8 values / 255), its motion (render texels, to the frame before) and depth; at
+ * the scenes' size unless one asks for another (the compass's 4K run), rendered at 1 / S of it */
 struct Frame {
-    std::vector<vec4> rgba = std::vector<vec4>(W * H);
-    std::vector<vec4> motion = std::vector<vec4>(RW * RH);
-    std::vector<vec4> depth = std::vector<vec4>(RW * RH);
+    int w, h, rw, rh;
+    std::vector<vec4> rgba, motion, depth;
+    explicit Frame(int width = W, int height = H)
+        : w(width), h(height), rw(width / S), rh(height / S), rgba((size_t)width * (size_t)height),
+          motion((size_t)rw * (size_t)rh), depth((size_t)rw * (size_t)rh)
+    {
+    }
 };
 
 static float q8(float v) { return (float)(int)(clamp(v, 0.0f, 255.0f) + 0.5f) / 255.0f; } /* a byte of the frame */
@@ -109,7 +115,9 @@ struct Run {
     bool check = false;                     /* 8-bit: the HUD check's half 0 runs on the frames before the resolve, its
                                              * answer in place of `compass` (the travel cue stays `drive`) */
     uint hud_word = 0;                      /* ST_HUD as the resolve read it */
-    std::vector<uint8_t> out = std::vector<uint8_t>(W * H * 4);
+    ivec2 part = ivec2(0);                  /* not 0: the resolve runs on the pixels x < part.x, y < part.y alone (the
+                                             * rest of `out` stays 0); every other pass on the whole frame */
+    std::vector<uint8_t> out = std::vector<uint8_t>(W * H * 4); /* the added frame, at the frames' size */
 };
 
 /* sums over what the passes wrote in every run of this test (the field after the holes pass, the resolve's picture):
@@ -122,10 +130,12 @@ static void sum_add(uint64_t *sum, const void *p, size_t n)
         *sum = (*sum ^ ((const uint8_t *)p)[i]) * 1099511628211ull;
 }
 
-/* core/motion.c motion_ready + motion_emit for one added frame at t = 1/2 from A (older) and B (newer) */
+/* core/motion.c motion_ready + motion_emit for one added frame at t = 1/2 from A (older) and B (newer), at their size */
 static void generate(const Frame &A, const Frame &B, Run &run)
 {
-    const uint texels = RW * RH, slotA = 0, slotB = texels * 2u;
+    const int W = A.w, H = A.h, RW = A.rw, RH = A.rh; /* this run's sizes (the scenes' own unless the frames say else) */
+    run.out.resize((size_t)W * (size_t)H * 4u);
+    const uint texels = (uint)(RW * RH), slotA = 0, slotB = texels * 2u;
     int lw[LEVELS], lh[LEVELS];
     uint at[LEVELS], cells = 0;
     for (int i = 0, w = RW, h = RH; i < LEVELS; i++, w = (w + 1) / 2, h = (h + 1) / 2)
@@ -194,7 +204,7 @@ static void generate(const Frame &A, const Frame &B, Run &run)
             uist[ST_DRIVE] = run.drive;
         }
         run.hud_word = uist[ST_HUD];
-        pass_resolve::run(env, W, H);
+        pass_resolve::run(env, run.part.x ? run.part.x : W, run.part.y ? run.part.y : H);
     }
     sum_add(&sum_field, field.data(), field.size() * 4);
     sum_add(&sum_picture, run.out.data(), run.out.size());
@@ -252,7 +262,7 @@ static void set_px(Frame &f, int x, int y, float r, float g, float b)
 /* the render texels: one motion (render texels, to the frame before) and metres for the whole frame */
 static void set_field(Frame &f, vec2 m, float metres)
 {
-    for (int i = 0; i < RW * RH; i++)
+    for (int i = 0; i < f.rw * f.rh; i++)
         f.motion[i] = vec4(m.x, m.y, 0, 0), f.depth[i] = vec4(0.05f / metres, 0, 0, 0);
 }
 
@@ -1269,7 +1279,7 @@ static void test_phone(void)
  * their place and copied beside it, and the line's veil is carried into the rows above and below it. His rule is for a
  * 4K output alone (its taps are his pixels, not scaled: ng_hud.glsl hud_compass_px): on this test's 960 x 540 it does
  * not run, with the check seeing the compass or with hud 1: the picture is the one without it, as before the port
- * (the rule's own picture at 4K needs a 4K run, which this test does not make). Nothing with 10-bit frames either. */
+ * (the rule's own picture: test_compass4's 4K run below). Nothing with 10-bit frames either. */
 static const float CMP_VX = 40.0f, CMP_VY = 10.0f;
 enum { CMP_WORLD, CMP_LINE, CMP_LETTER, CMP_LETTER_MARKED, CMP_OPAQUE };
 /* what of the bar is at shown pixel x, y (it does not move) */
@@ -1353,6 +1363,134 @@ static CmpCount cmp_count(const Run &r, const Frame &B, const Frame &T)
     n.world /= nw;
     return n;
 }
+/* ... and at a 4K output, where the rule runs: the same bar at four times the size (3840 x 2160 shown from 1920 x 1080),
+ * with the line on his rows 65..76, over a world of finer grain (the same noise per 4K pixel) panning CMP4_VX px right
+ * and CMP4_VY down a game frame. The resolve runs on the frame's top left CMP4_PX x CMP4_PY alone (the bar, the places
+ * its samples come from and the world around it; the passes before it on the whole frame): one 4K run with the HUD
+ * check seeing the compass, one as without the rule. His outcomes: every pixel of the bar is the newer game frame's
+ * (t = 1/2), no piece of it beside it, and the world in its box still moves (a few of its pixels whose samples both
+ * came from the bar are the newer frame's, his cmpKeep). With his rule cut down (its colour threshold 24 raised, like_near
+ * to its one place, the rule off) these fail */
+static const int W4 = 3840, H4 = 2160, CMP4_PX = 2760, CMP4_PY = 300;
+static const float CMP4_VX = 160.0f, CMP4_VY = 40.0f;
+static int cmp4_kind(int x, int y)
+{
+    const float dx = (float)(x - 1920), dy = (float)(y - 68), d = dx * dx + dy * dy;
+    if (d <= 24.0f * 24.0f)
+        return CMP_OPAQUE; /* the centre disc: its fill (to 16.8 px) and its black ring */
+    if (y >= 104 && y < 128 && ((x >= 1820 && x < 1844) || (x >= 2020 && x < 2044)))
+        return CMP_OPAQUE; /* the markers */
+    for (int k = 0; k < 4; k++) { /* the letters: 32 x 40 outlines, strokes 8 px */
+        const int x0 = 1480 + 240 * k + (k >= 2 ? 200 : 0), y0 = 96;
+        if (x >= x0 && x < x0 + 32 && y >= y0 && y < y0 + 40 && (x < x0 + 8 || x >= x0 + 24 || y < y0 + 8 || y >= y0 + 32))
+            return (k & 1) ? CMP_LETTER_MARKED : CMP_LETTER;
+    }
+    if (y >= 65 && y < 77 && x >= 1340 && x < 2500)
+        return CMP_LINE;
+    return CMP_WORLD;
+}
+/* the shown pixel at time n (0 = A, 1 = B, 1/2 = the truth), its colour and alpha (0..255) */
+static void cmp4_px(int x, int y, float n, float c[3], float *a)
+{
+    const float u = (float)x - CMP4_VX * n, v = (float)y - CMP4_VY * n;
+    for (int i = 0; i < 3; i++)
+        c[i] = cmp_world(u, v, i);
+    *a = 0.0f;
+    const int kind = cmp4_kind(x, y);
+    const float dx = (float)(x - 1920), dy = (float)(y - 68), d = dx * dx + dy * dy;
+    if (kind == CMP_OPAQUE) {
+        const bool disc = d <= 24.0f * 24.0f, fill = d <= 16.8f * 16.8f;
+        c[0] = c[1] = disc ? (fill ? 128.0f : 0.0f) : 20.0f;
+        c[2] = disc ? (fill ? 128.0f : 0.0f) : 250.0f;
+        *a = 255.0f;
+    } else if (kind == CMP_LETTER || kind == CMP_LETTER_MARKED) {
+        for (int i = 0; i < 3; i++)
+            c[i] = 0.85f * 245.0f + 0.15f * c[i];
+        *a = kind == CMP_LETTER_MARKED ? 120.0f : 0.0f;
+    } else if (kind == CMP_LINE) {
+        for (int i = 0; i < 3; i++)
+            c[i] *= 0.35f;
+    }
+}
+static void scene_compass4(Frame &F, float n)
+{
+    for (int y = 0; y < F.h; y++)
+        for (int x = 0; x < F.w; x++) {
+            float c[3], a;
+            cmp4_px(x, y, n, c, &a);
+            F.rgba[(size_t)y * (size_t)F.w + (size_t)x] = vec4(q8(c[0]), q8(c[1]), q8(c[2]), q8(a));
+        }
+    set_field(F, vec2(-CMP4_VX / S, -CMP4_VY / S), 80.0f);
+}
+struct Cmp4Count {
+    int bar_off = 0, letter_off = 0, line_off = 0, copies = 0; /* as CmpCount's */
+    int world_n = 0, world_held = 0; /* the world's pixels in the bar's box; of them the ones that did not move (the newer
+                                      * frame's, where that is more than 8 off the truth) */
+    double world = 0; /* their mean error against the truth */
+};
+static int off8(const uint8_t *o, const float c[3])
+{
+    int e = 0;
+    for (int i = 0; i < 3; i++)
+        e = max(e, abs((int)o[i] - (int)(clamp(c[i], 0.0f, 255.0f) + 0.5f)));
+    return e;
+}
+static Cmp4Count cmp4_count(const Run &r, const Frame &B)
+{
+    Cmp4Count n;
+    for (int y = 0; y < CMP4_PY - 20; y++)
+        for (int x = 1080; x < CMP4_PX; x++) {
+            const uint8_t *o = &r.out[4 * ((size_t)y * W4 + (size_t)x)];
+            const vec4 b = B.rgba[(size_t)y * W4 + (size_t)x];
+            const float bc[3] = { b.x * 255.0f, b.y * 255.0f, b.z * 255.0f };
+            const int kind = cmp4_kind(x, y);
+            if (kind != CMP_WORLD) {
+                const int e = off8(o, bc);
+                n.bar_off += e > 8;
+                n.letter_off += e > 8 && kind != CMP_LINE && kind != CMP_OPAQUE;
+                n.line_off += e > 8 && kind == CMP_LINE;
+                continue;
+            }
+            const int lo = min((int)o[0], min((int)o[1], (int)o[2]));
+            n.copies += lo > 200 || max((int)o[0], max((int)o[1], (int)o[2])) < 80 || (o[2] > 220 && o[0] < 60);
+            if (y >= 30 && y < 170 && x >= 1320 && x < 2520) {
+                float t[3], a;
+                cmp4_px(x, y, 0.5f, t, &a);
+                for (int i = 0; i < 3; i++)
+                    t[i] = q8(t[i]) * 255.0f;
+                const int e = off8(o, t);
+                n.world += e, n.world_n++;
+                n.world_held += e > 8 && off8(o, bc) <= 2;
+            }
+        }
+    n.world /= n.world_n;
+    return n;
+}
+static void test_compass4(void)
+{
+    Frame A(W4, H4), B(W4, H4);
+    scene_compass4(A, 0.0f);
+    scene_compass4(B, 1.0f);
+    Run up, before;
+    up.check = true;
+    up.part = before.part = ivec2(CMP4_PX, CMP4_PY);
+    generate(A, B, up);
+    EXPECT((up.hud_word & HUD_COMPASS) != 0u && (up.hud_word >> HUD_SHIFT) == 2u,
+           "4K: the HUD check did not see the scene's compass (word %08x)", up.hud_word);
+    generate(A, B, before);
+    const Cmp4Count cu = cmp4_count(up, B), cb = cmp4_count(before, B);
+    EXPECT(cb.letter_off > 1000 && cb.line_off > 10000 && cb.copies > 500, "4K without the rule only %d letter and %d "
+           "line pixels off, %d copies: the scene no longer shows the case", cb.letter_off, cb.line_off, cb.copies);
+    EXPECT(cu.bar_off == 0, "4K: %d of the bar's pixels are not the newer game frame's (letters %d, line %d)", cu.bar_off,
+           cu.letter_off, cu.line_off);
+    EXPECT(cu.copies == 0, "4K: %d pixels beside the bar show a piece of it", cu.copies);
+    EXPECT(cu.world <= 1.5 && cu.world_held * 100 <= cu.world_n * 6, "4K: the world in the bar's box no longer moves: "
+           "mean error %.2f, %d of %d pixels the newer frame's", cu.world, cu.world_held, cu.world_n);
+    printf("  compass at %.0f / %.0f px a game frame, 3840 x 2160 (the rule runs): bar pixels off the newer frame %d "
+           "(letters %d, line %d), copies %d, world in the box %.2f (%d of %d not moving); without the rule %d (%d, %d), "
+           "%d, %.2f (%d)\n", CMP4_VX, CMP4_VY, cu.bar_off, cu.letter_off, cu.line_off, cu.copies, cu.world,
+           cu.world_held, cu.world_n, cb.bar_off, cb.letter_off, cb.line_off, cb.copies, cb.world, cb.world_held);
+}
 static void test_compass(void)
 {
     Frame A, B, T;
@@ -1401,6 +1539,7 @@ static void test_compass(void)
            "(letters %d, line %d), copies %d, world in the box %.2f; as without the rule %d (%d, %d), %d, %.2f\n", CMP_VX,
            CMP_VY, cu.bar_off, cu.letter_off, cu.line_off, cu.copies, cu.world, cb.bar_off, cb.letter_off, cb.line_off,
            cb.copies, cb.world);
+    test_compass4();
 }
 
 int main(int argc, char **argv)

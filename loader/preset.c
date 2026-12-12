@@ -34,6 +34,7 @@
  * Version 5: generator 2 was LSFG, which NG no longer has (it ran MOTION wherever its file was missing): an active
  * line generator=2 in an older file is written as generator=0 once, so MOTION stays the player's choice.
  */
+#include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -273,7 +274,7 @@ static int write_whole(const char *path, const char *out, size_t o)
 
 /* Every line that sets `name` (family: every line whose name begins with it) written as name=value (set) or left out
  * (unset), every other line kept. set: a line is added when the file has none. unset: nothing is written when no line
- * matches. Returns 0, or -1 when the file is 8192 bytes or more or cannot be written */
+ * matches. Returns 0, or -1 when the file is 8192 bytes or more or cannot be read or written */
 static int rewrite(const char *path, const char *name, int family, int set, const char *value)
 {
     static char text[8192], out[8192 + 256];
@@ -282,12 +283,20 @@ static int rewrite(const char *path, const char *name, int family, int set, cons
     if (fd >= 0) {
         n = read(fd, text, sizeof text);
         close(fd);
-    }
+    } else if (errno != ENOENT) /* a file that is there and cannot be opened is never replaced by one line */
+        return -1;
     if (n < 0 || n == (ssize_t)sizeof text)
         return -1;
     const size_t name_len = strlen(name);
     size_t o = 0;
     int done = 0;
+    if (!n && set) { /* no file, or an empty one: the file NG makes here begins with the version line, as every file it
+                      * writes whole. Without it the next start would read the new line as one of beta1's first-run file
+                      * (ng_settings_migrate) and put report=0 or web_qr=0, the player's choice, behind a # */
+        static const char mark[] = NG_SETTINGS_MARK_LINE;
+        memcpy(out, mark, sizeof mark - 1);
+        o = sizeof mark - 1;
+    }
     for (ssize_t i = 0; i < n;) {
         ssize_t e = i;
         while (e < n && text[e] != '\n')
@@ -587,6 +596,13 @@ int ng_settings_migrate(const char *path)
         unsigned e = i;
         while (e < (unsigned)n && text[e] != '\n')
             e++;
+        /* room for this line as the longest it can become: the version line, or the line with a # before it and its
+         * line end. A file of one version line always has it (at most 8191 bytes, the version line and a # for each
+         * of its lines); one damaged into many old version lines, each of which grows, does not: left as written */
+        if (o + (sizeof mark - 1) + (e - i) + 2 > sizeof out) {
+            sf.state = SF_FAILED;
+            return -1;
+        }
         if (e - i >= sizeof NG_SETTINGS_MARK - 1 && !memcmp(text + i, NG_SETTINGS_MARK, sizeof NG_SETTINGS_MARK - 1)) {
             memcpy(out + o, mark, sizeof mark - 1); /* the old version line: the new one in its place */
             o += sizeof mark - 1;

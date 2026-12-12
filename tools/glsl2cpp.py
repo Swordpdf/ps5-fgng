@@ -7,8 +7,8 @@
 #
 # The shader is taken as it is: its #include lines inlined (from its own folder, then shaders/common), its comments
 # dropped, and only these changed, each by a fixed rule:
-#   - the bindings become plain variables: a uniform block a struct, a buffer a pointer, a sampler or an image the
-#     types of glsl.hpp; the workgroup size line goes;
+#   - the bindings become plain variables: a uniform block a struct, a buffer a pointer (its array with a length or
+#     without: the test gives the memory), a sampler or an image the types of glsl.hpp; the workgroup size line goes;
 #   - out / inout parameters become references, array constructors braces, float literals single precision
 #     (1.0 -> 1.0f), the swizzles .xy .rgb .xyz calls;
 #   - main() is main_(), and run(env, w, h) at the end binds the pass from an Env and runs main_() once for each
@@ -92,7 +92,7 @@ def main():
         buffers.append((m.group(1), m.group(4), m.group(3)))
         return "struct %s_t { %s *%s; };\n%s_t %s;\n#define NG_HAS_%s\n" % (m.group(1), m.group(2), m.group(3), m.group(1),
                                                                          m.group(4), m.group(4))
-    src = re.sub(r'layout\s*\([^)]*\)\s*(?:\w+\s+)*?buffer\s+(\w+)\s*\{\s*(\w+)\s+(\w+)\s*\[\s*\]\s*;\s*\}\s*(\w+)\s*;',
+    src = re.sub(r'layout\s*\([^)]*\)\s*(?:\w+\s+)*?buffer\s+(\w+)\s*\{\s*(\w+)\s+(\w+)\s*\[\s*\d*\s*\]\s*;\s*\}\s*(\w+)\s*;',
                  buffer, src, flags=re.S)
 
     def sampler(m):

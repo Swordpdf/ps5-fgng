@@ -250,7 +250,8 @@ static uint8_t *slurp(const char *path, uint32_t *len, int *cut, time_t *mtime)
     return buf;
 }
 
-/* settings.txt without free text: only lines "name=number" (blanks allowed, also behind a #) stay. Returns the lines
+/* settings.txt without free text: only lines "name=number" (blanks allowed, also behind a #) stay, each as written:
+ * a last line without a line end gets none, so the text never grows past the *len bytes d holds. Returns the lines
  * left out */
 static unsigned settings_lines_only(uint8_t *d, uint32_t *len)
 {
@@ -283,9 +284,9 @@ static unsigned settings_lines_only(uint8_t *d, uint32_t *len)
         BLANKS();
 #undef BLANKS
         if (ok && p >= e) {
-            memmove(d + o, d + i, e - i);
-            o += e - i;
-            d[o++] = '\n';
+            const uint32_t take = e - i + (e < *len); /* with its line end, when it has one */
+            memmove(d + o, d + i, take);
+            o += take;
         } else if (e > i)
             dropped++;
         i = e + 1;

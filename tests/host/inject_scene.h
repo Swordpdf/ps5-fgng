@@ -78,7 +78,8 @@ static void scene_step(struct scene_run *r, int calls, int cut, float fov, int e
         mprotect((void *)(uintptr_t)t->s->region, t->s->region_bytes, PROT_READ | PROT_WRITE | PROT_EXEC);
         t->s->go = 1;
     }
-    if (t->dcb.up != t->dcb_words && gpu_take(t->dcb_words, t->dcb.up) < 0)
+    /* a GPU kept some frames behind (gpu_lag) counts every frame of the game, also one NG put nothing into */
+    if ((gpu_lag || t->dcb.up != t->dcb_words) && gpu_take(t->dcb_words, t->dcb.up) < 0)
         fails++;
     r->frame++;
     if (expect < 0)

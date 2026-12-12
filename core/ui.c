@@ -671,9 +671,11 @@ void ui_bind(uint8_t *table, const struct ngs_header *s, uint32_t first, uint32_
  * mvfg.comp pass 11, pass 7 half 2), and its resolve holds the UI by the masks once they agree (fi_resolve bit 12), in
  * place of every hand-made HUD rule. FSR3 uses this file as MOTION does: ui_frame once per frame of the game it plans,
  * the passes of UI_FIRST (the mask pass and its check) first in that frame, in the UI place that follows its own ring
- * place, then ui_masks_now for its resolve. Not for FSR3 here: UI motion (FSR3's UI is held, as in ps5-mvfg without it:
- * NG's UI motion reads MOTION's snapshot, FSR3 has none) and the HUD check (without the masks FSR3's resolve keeps the
- * game's UI by its alpha rule, as before).
+ * place, then ui_masks_now for its resolve. Not this file's passes for FSR3: UI motion (NG's reads MOTION's snapshot,
+ * FSR3 has none: in a frame this file marks for it, ui_masks_now's `motion`, core/fsr3.c runs ps5-mvfg's PASS 13 on
+ * its own vectors, shaders/fsr3/uimotion.comp, which writes the tiles and lists into this file's buffer and keeps its
+ * frame numbers and counters in FSR3's tags, not in this file's state) and the HUD check (without the masks FSR3's
+ * resolve keeps the game's UI by its alpha rule, as before).
  * 1: the setting ui_masks asks for the layer, the loader looks for one, and the UI passes are in place (the first call
  * puts them there). With ui_masks 0 nothing of FSR3's changes: no pass, no binding, no block word */
 int ui_fsr3_start(void)
@@ -693,6 +695,7 @@ int ui_masks_now(struct ui_masks *m)
     m->mask_b = slot_b * 2 * MN, m->mask_a = slot_a * 2 * MN;
     m->flags = flags & (UI_MASKS | UI_EXACT | UI_TINT);
     m->exact = (flags & UI_EXACT) != 0, m->tint = (flags & UI_TINT) != 0;
+    m->motion = (flags & UI_MOTION) != 0;
     m->at = (uint64_t)(uintptr_t)buf, m->bytes = (uint64_t)BUF_WORDS * 4;
     return 1;
 }

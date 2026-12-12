@@ -10,7 +10,9 @@
  *   one added frame: the passes of each frame in ps5-mvfg's order and groups, memory counted and taken once;
  *     the first frame, a menu (no new prep) and a camera cut give the game's frame as it is; the HUD check's halves
  *     (his pass 7, shaders/fsr3/hud.comp) end his groups 1 and 2 while the setting hud is 0 or 1, on the frames and
- *     the tags the resolve reads
+ *     the tags the resolve reads; with the UI layer's exact masks UI motion's halves (his pass 13,
+ *     shaders/fsr3/uimotion.comp) each in a group of its own right before the resolves, on the masks' buffer, frame
+ *     B's vectors and the tags the resolve reads, and the resolves' bit 14 in those frames and in no other
  *   two added frames (the mode "40 to 120" at 120 Hz): the same with the second frame's passes beside the first's
  *   the memory refused: MOTION runs in FSR3's place
  *   a display that is not 4K: MOTION runs in FSR3's place
@@ -36,7 +38,7 @@
 
 /* pass letters: 'a' + core/fsr3.c's S_* */
 enum { T_LUMA, T_DOWN, T_SEARCH, T_SCALE, T_OF_CLEAR, T_OF_SCATTER, T_OF_RESOLVE, T_PREP, T_SKEYS, T_SWRITE, T_DOWN4,
-       T_RESOLVE, T_CLEAR, T_UP, T_HUD0, T_HUD1 };
+       T_RESOLVE, T_CLEAR, T_UP, T_HUD0, T_HUD1, T_UIMO0, T_UIMO1 };
 #define F3_FIRST 16u
 static char fsr3_log[1024];
 static int fsr3_log_n, fsr3_bad;
@@ -57,6 +59,13 @@ static uint64_t fsr3_skeys_dm;
  * ran; hud_bad counts dispatches of the wrong size */
 static uint64_t fsr3_hud_a[2], fsr3_hud_b[2], fsr3_hud_tags[2];
 static int fsr3_huds[2], fsr3_hud_bad;
+/* UI motion's halves (shaders/fsr3/uimotion.comp) of the flip: the masks' buffer, the tags and (half 0) the vectors
+ * each was given, its block's added frames, first time, mask_b, mask_a and ui, and how often they ran; uimo_bad counts
+ * dispatches of the wrong size, buffers of the wrong length and blocks with the wrong bits */
+static uint64_t fsr3_uimo_masks[2], fsr3_uimo_tags[2], fsr3_uimo_dm;
+static uint32_t fsr3_uimo_block[2][5];
+static int fsr3_uimos[2], fsr3_uimo_bad;
+static uint32_t fsr3_moved_resolves;             /* resolves with bit 14 (UI motion's tiles are this frame's) */
 static int fsr3_cost_set = -1, fsr3_pan_set; /* the settings fsr3_cost (< 0: 0) and pan_fix for the next session */
 static int fsr3_hud_set; /* the setting hud for the next session */
 static int fsr3_ui_set; /* the next session: 1 a UI layer the loader named and ui_masks 1; 2 the layer, ui_masks 0 */
@@ -80,13 +89,14 @@ static int f3_start_seen, f3_start_masks_seen;
 /* core/fsr3.c work_take's start values of the tags: ps5-mvfg's (mvfg.inc: 0xff, then 0 where he counts) in NG's
  * layout. 0: the HUD check's votes and holds (4..8, 15) and the stats panel's votes (227) - 0xff there read as every
  * element held for 63 game frames from the first check on (the P3 report) -, the motion vectors' counts (9..11), UI
- * motion's counters (23..30 but 28: his FG_TAG_UIMO + 1..8 without + 6) and the MV-corruption counters (224..226).
+ * motion's counters (23..30 but 28: his FG_TAG_UIMO + 1..8 without + 6) and the MV-corruption counters (NG's ring of
+ * 4 at 228..231, shaders/fsr3/fsr3_mvc.glsl; his 224..226 are not used and start as every other word).
  * Every other word ~0: no frame has a tag yet (MOTION's 0..2, FSR3's 12..14, the masks' 16..18, UI motion's 22) and
  * the HUD check's answer (3) is no frame's */
 static uint32_t f3_start_word(uint32_t i)
 {
     const int zero = (i >= 4 && i <= 8) || i == 15 || i == 227 || (i >= 9 && i <= 11) || (i >= 23 && i <= 30 && i != 28) ||
-                     (i >= 224 && i <= 226);
+                     (i >= 228 && i <= 231);
     return zero ? 0u : ~0u;
 }
 
@@ -111,7 +121,7 @@ static int fsr3_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
         block = (const uint32_t *)(uintptr_t)f3_buffer_at(t);
         pass = block[10];
     }
-    if (pass > T_HUD1)
+    if (pass > T_UIMO1)
         return -40;
     fsr3_note((char)('a' + pass));
     const uint64_t gx = (uint64_t)groups[0] * threads[0], gy = (uint64_t)groups[1] * threads[1];
@@ -156,6 +166,7 @@ static int fsr3_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
             }
         }
         fsr3_resolves++;
+        fsr3_moved_resolves += (block[0] & 16384u) != 0;
         if (!(block[0] & F3_FIRST) && (fsr3_resolve_dm[1] != fsr3_dm_of[block[7] % 3] ||
                                        fsr3_resolve_dm[0] != fsr3_dm_of[(block[7] + 2) % 3] || !f3_buffer_at(t + 76)))
             fsr3_bad++;
@@ -171,6 +182,24 @@ static int fsr3_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
         { /* bit 7: A and B in the format the resolve reads them */
             const uint32_t f = block[0] & 128u ? 50u : 56u;
             fsr3_fmt_bad += format_of(t + 4) != f || format_of(t + 16) != f;
+        }
+        break;
+    }
+    case T_UIMO0: /* tables: 0 ubo, 1 masks @16, 2 dm @32, 3 tags @80. One invocation a tile of 32 px: 120 x 68, in */
+    case T_UIMO1: { /* 15 x 9 groups of 8 x 8. Half 1: 0 ubo, 1 masks @16, 3 tags @32 */
+        const int h = pass == T_UIMO1;
+        const uint32_t *tags = t + (h ? 8 : 20);
+        fsr3_uimo_masks[h] = f3_buffer_at(t + 4), fsr3_uimo_tags[h] = f3_buffer_at(tags);
+        fsr3_uimo_block[h][0] = block[3], fsr3_uimo_block[h][1] = block[4], fsr3_uimo_block[h][2] = block[11];
+        fsr3_uimo_block[h][3] = block[12], fsr3_uimo_block[h][4] = block[13];
+        fsr3_uimos[h]++;
+        /* the buffers whole: core/ui.c's BUF_WORDS words of masks, tiles and lists, FSR3's 256 tags; the block with
+         * the exact masks' bit, and without the resolves' bit 14 */
+        fsr3_uimo_bad += groups[0] != 15 || groups[1] != 9 || threads[0] != 8 || threads[1] != 8 || t[6] != 1779648u * 4u ||
+                         tags[2] != 1024u || !(block[0] & 4096u) || (block[0] & 16384u);
+        if (!h) { /* frame B's vectors: the slot the sort's keys read (the prep of this frame) */
+            fsr3_uimo_dm = f3_image_at(t + 8);
+            fsr3_uimo_bad += fsr3_uimo_dm != fsr3_dm_of[block[7] % 3] || !fsr3_uimo_dm;
         }
         break;
     }
@@ -307,6 +336,12 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
         if (s < 5)
             strcat(want_active, s == 0 || s == 2 ? "c" : s == 1 ? "d" : s == 3 ? "f" : "g");
     }
+    /* UI motion (his pass 13, shaders/fsr3/uimotion.comp): with the exact masks its two halves, each a group of its
+     * own, between the field's last group and the resolves */
+    char want_moved[256];
+    strcpy(want_moved, want_active);
+    strcat(want_moved, "BqBr");
+    strcat(want_moved, gens == 2 ? "Bll" : "Bl");
     strcat(want_active, gens == 2 ? "Bll" : "Bl");
     strcat(want_first, gens == 2 ? "Bll" : "Bl");
     strcat(want_idle, gens == 2 ? "ll" : "l");
@@ -317,7 +352,7 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
     /* the text layer: its barrier, the game's frame copied (not a letter) and the pass into each added frame, a
      * barrier, the pass into the game's frame */
     const char *const text = gens == 2 ? "BttBt" : "BtBt";
-    strcat(want_active, text), strcat(want_first, text), strcat(want_idle, text);
+    strcat(want_active, text), strcat(want_moved, text), strcat(want_first, text), strcat(want_idle, text);
     if (fsr3_hdr_set == 3) /* the dissent comes on the 10-bit path: the text drawn in the pending flips too */
         strcat(want_pending, text);
     int apply_from = -1, fsr3_flips = 0, active = 0, first = 0, idle = 0, wrong = 0, preps = 0, bad_preps = 0;
@@ -329,6 +364,9 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
     f3_start_seen = f3_start_masks_seen = 0;
     fsr3_huds[0] = fsr3_huds[1] = fsr3_hud_bad = 0;
     int hud_wrong = 0;
+    fsr3_uimos[0] = fsr3_uimos[1] = fsr3_uimo_bad = 0;
+    int moved = 0, moved_wrong = 0;
+    const uint32_t motion_frames0 = u->motion_frames;
     int text_before = 0; /* the frame before drew the text into the game's frame: the older one is its copy */
     for (int i = 0; i < 3000 && (apply_from < 0 || i < apply_from + 900); i++) {
         if (apply_from < 0 && t->s->copy == NG_COPY_SHOWING && t->s->show_flips > 20) {
@@ -381,7 +419,8 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
         }
         flip_n = 0, text_n = 0;
         fsr3_log_n = 0, fsr3_log[0] = 0;
-        const uint32_t resolves = fsr3_resolves;
+        const uint32_t resolves = fsr3_resolves, moved_resolves = fsr3_moved_resolves;
+        const int uimos = fsr3_uimos[0];
         text_game_draws(l.game_buffer[i & 1]); /* the game's frame drawn anew: none of NG's text in it */
         const int text_was = text_before;
         t->dcb = (struct cb_head){ t->dcb_words, t->dcb_words + 4096, t->dcb_words, t->dcb_words + 4096 };
@@ -412,7 +451,7 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
                      text_into[j] != fsr3_resolve_out[j];
         wrong += text_n != (int)gens + 1 || text_into[gens] != l.game_buffer[index];
         /* the HUD check read the frames the resolve read, and wrote the tags it reads */
-        if (!strcmp(part, want_active) && hud_on)
+        if ((!strcmp(part, want_active) || !strcmp(part, want_moved)) && hud_on)
             for (int h = 0; h < 2; h++)
                 hud_wrong += fsr3_hud_a[h] != fsr3_resolve_a || fsr3_hud_b[h] != fsr3_resolve_b ||
                              fsr3_hud_tags[h] != fsr3_resolve_tags || !fsr3_hud_tags[h];
@@ -428,7 +467,25 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
             /* masks there but their check not yet agreed (UI_MASKS without UI_EXACT): bound, bit 12 off */
             plain_wrong += (fsr3_resolve_masks == t->s->uimask_base && t->s->uimask_base) != (fsr3_resolve_ui[2] == 1u) ||
                            (fsr3_resolve_ui[2] & ~1u);
-        if (!strcmp(part, want_active))
+        /* UI motion: in a frame with added frames and the exact masks, its halves and then every resolve with bit 14;
+         * in any other frame neither. Its halves got core/ui.c's buffer and the tags the resolve reads, the block's
+         * masks as the resolve's, the added frames' count and the first one's time (the resolve's own block has its
+         * frame's number and time there) */
+        const int with_motion = fsr3_uimos[0] != uimos;
+        if (with_motion) {
+            const float t0 = gens == 2 ? 1.0f / 3.0f : 0.5f;
+            moved++;
+            moved_wrong += strcmp(part, want_moved) != 0 || !(fsr3_resolve_flags & 4096u) || fsr3_uimos[0] != uimos + 1 ||
+                           fsr3_uimos[1] != fsr3_uimos[0] || fsr3_moved_resolves != moved_resolves + gens;
+            for (int h = 0; h < 2; h++)
+                moved_wrong += fsr3_uimo_masks[h] != t->s->uimask_base || fsr3_uimo_masks[h] != fsr3_resolve_masks ||
+                               fsr3_uimo_tags[h] != fsr3_resolve_tags || !fsr3_uimo_tags[h] || fsr3_uimo_block[h][0] != gens ||
+                               memcmp(&fsr3_uimo_block[h][1], &t0, 4) != 0 || memcmp(&fsr3_uimo_block[h][2], fsr3_resolve_ui, 12) != 0;
+            moved_wrong += fsr3_uimo_dm != fsr3_resolve_dm[1];
+        } else
+            moved_wrong += fsr3_moved_resolves != moved_resolves || fsr3_uimos[1] != fsr3_uimos[0] ||
+                           (!strcmp(part, want_active) && (fsr3_resolve_flags & 4096u));
+        if (!strcmp(part, with_motion ? want_moved : want_active))
             active++;
         else if (!strcmp(part, want_first) && (fsr3_resolve_flags & F3_FIRST))
             first++;
@@ -452,6 +509,14 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
         if (fails)
             printf("  fsr3 hud %d: halves %d %d of %d active, wrong %d, bad size %d\n", fsr3_hud_set, fsr3_huds[0],
                    fsr3_huds[1], active, hud_wrong, fsr3_hud_bad);
+        /* UI motion: its halves once in every frame with added frames and the exact masks (core/ui.c counts those
+         * frames), none without the masks */
+        EXPECT(moved_wrong == 0 && fsr3_uimo_bad == 0 && fsr3_uimos[0] == moved && fsr3_uimos[1] == moved &&
+               (uint32_t)moved == u->motion_frames - motion_frames0 && (fsr3_ui_set == 1 ? moved > 780 && moved >= exact - 8 : moved == 0));
+        if (fails)
+            printf("  fsr3 ui motion (ui %d): halves %d %d in %d frames of %d active, %d exact, counted %u; wrong %d, bad %d\n",
+                   fsr3_ui_set, fsr3_uimos[0], fsr3_uimos[1], moved, active, exact, u->motion_frames - motion_frames0, moved_wrong,
+                   fsr3_uimo_bad);
         EXPECT(fsr3_late_bad == 0 && fsr3_lag_n == preps); /* a prep read up to F3_LAG frames late reads its own block */
         EXPECT(first == 3 + trial + pending && idle == 5 && active == fsr3_flips - 8 - trial - pending && active > 800 &&
                pending_wrong == 0);
@@ -476,8 +541,9 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
                    fsr3_hdr_set, t->s->hdr_on, t->s->hdr_why, fsr3_fmt_bad, fsr3_ten, fsr3_resolves, pending, pending_wrong);
         EXPECT(t->s->fsr3_state == 3 && t->s->fsr3_generated == (uint32_t)active && t->s->fsr3_as_is == (uint32_t)(first + idle));
         EXPECT(t->s->motion_bytes == t->s->fsr3_bytes && t->s->motion_base && t->s->snap_refused == 0);
-        EXPECT(t->s->fsr3_passes == passes_want + (fsr3_ui_set == 1 ? 2u : 0u)); /* the mask pass and its check (core/ui.c) */
-        EXPECT(t->s->fsr3_passes <= 40u); /* core/fsr3.c PLAN_PASSES: the most a frame plans, UI passes counted */
+        /* the mask pass and its check (core/ui.c), and UI motion's two halves */
+        EXPECT(t->s->fsr3_passes == passes_want + (fsr3_ui_set == 1 ? 4u : 0u));
+        EXPECT(t->s->fsr3_passes <= 42u); /* core/fsr3.c PLAN_PASSES: the most a frame plans, UI passes counted */
         /* the tags and the masks' zeros (bound while core/ui.c has none in use) as work_take left them: the first
          * resolve's (no shader ran here, so they are those before the first flip) */
         int start_wrong = 0;
@@ -506,7 +572,7 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
         EXPECT(text_in_inputs == 0 && t->s->text_carried == 0 && t->s->text_as_is == 0);
         /* his groups: with fsr3_cost's bit 1 each pass whose group goes on has no partial flush: 11 a block with one
          * added frame, 22 with two, 2 more with the HUD check's halves (each ends its group), and the two resolves of
-         * a block as it is */
+         * a block as it is. UI motion's halves add none: each is a group of its own */
         const int cost = fsr3_cost_set >= 0 ? fsr3_cost_set : 0;
         const int side = hz_side_by_side - hz_side_motion - side0;
         EXPECT(hz_hazards == hazards0);

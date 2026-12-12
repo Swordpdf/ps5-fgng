@@ -133,8 +133,11 @@ static inline int ng_send_changed(ng_undo_wr wr, pid_t pid, uint64_t at, const v
 
 /* The core asked to stop (struct ng_shared stop = 1), and up to `passes` naps of 20 ms for its answer STOPPED. The
  * request is written again on each pass until it went in: one refused write would leave the core running with nobody
- * asking, its memory and its flip rate kept after the hook is out. *end: the last read of the shared block that went
- * in (zeros when none did); *asked: the request went in. 1 = the core answered STOPPED */
+ * asking, its memory and its flip rate kept after the hook is out. A read of the block that fails is read again on the
+ * next pass for the same reason: the core answers only some flips after the request, so the first reads come before
+ * its answer, and a wait given up at one of them takes the hook out under a core that then never stops. *end: the last
+ * read of the shared block that went in (zeros when none did); *asked: the request went in. 1 = the core answered
+ * STOPPED */
 static inline int ng_stop_wait(ng_undo_rd rd, ng_undo_wr wr, pid_t pid, uint64_t shared_at, unsigned passes,
                                void (*nap)(unsigned ms), struct ng_shared *end, int *asked)
 {
@@ -147,7 +150,7 @@ static inline int ng_stop_wait(ng_undo_rd rd, ng_undo_wr wr, pid_t pid, uint64_t
             *asked = wr(pid, shared_at + offsetof(struct ng_shared, stop), &one, sizeof one) == 0;
         nap(20);
         if (rd(pid, shared_at, &read_now, sizeof read_now) != 0)
-            return 0;
+            continue;
         memcpy(end, &read_now, sizeof read_now);
         if (read_now.state == NG_ST_STOPPED)
             return 1;

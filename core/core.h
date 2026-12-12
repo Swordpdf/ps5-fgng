@@ -100,13 +100,15 @@
 #define OFF_HDR_END      0x140000u
 _Static_assert(OFF_HDR_TABLE + HDR_TABLES * TABLE2_STEP <= OFF_HDR_CODE, "HDR's tables run into its code");
 _Static_assert(OFF_HDR_CODE % MOTION_CODE_ALIGN == 0 && OFF_HDR_CODE < OFF_HDR_END, "HDR's code place");
-/* FSR3's places (core/fsr3.c), inside 0x140000 .. 0x19ffff: its shaders' code (256-byte steps), then its barrier's
- * fence, then a ring of places (four frames of the game), each with 0x1000 of blocks and its tables: to 0x17d000; then
- * the prep's blocks and tables (two sets of a ring of twelve, fsr3.c PREP_RING): to 0x180800 (0x180800 .. 0x19ffff
- * free). Until 2026-12-10 FSR3's region ran to 0x1c0000; its last 128 KiB, never used, now hold the intro's picture */
+/* FSR3's places (core/fsr3.c), inside 0x140000 .. 0x19ffff: its shaders' code (256-byte steps; 0x28000 of room, since
+ * UI motion's two shaders came the 0x20000 before had 0x500 left: fsr3.c shaders_fit counts it at the start and
+ * tools/check_blob.py room at build time), then its barrier's fence, then a ring of places (four frames of the game),
+ * each with 0x1000 of blocks and its tables: to 0x185000; then the prep's blocks and tables (two sets of a ring of
+ * twelve, fsr3.c PREP_RING): to 0x188800 (0x188800 .. 0x19ffff free; fsr3.c asserts the order and the end). Until
+ * 2026-12-10 FSR3's region ran to 0x1c0000; its last 128 KiB, never used, now hold the intro's picture */
 #define OFF_FSR3_CODE    0x140000u
-#define OFF_FSR3         0x160000u
-#define OFF_FSR3_RING    0x161000u
+#define OFF_FSR3         0x168000u
+#define OFF_FSR3_RING    0x169000u
 #define FSR3_TABLE_STEP  0x200u  /* its resolve's table is 368 bytes */
 #define FSR3_RING_STEP   0x7000u /* 0x1000 + 48 tables */
 #define FSR3_END         0x1a0000u
@@ -269,6 +271,7 @@ void display_take(void); /* the display frame the core runs on and the flip chec
 
 /* counter.c */
 void counter_update(uint64_t t);
+void counter_restart(void); /* core/show.c: the stage comes back after a pause */
 
 /* hitch.c: once per shown frame of the game. t: the frame's time stamp (the text layer's graph has the same);
  * gen: GEN_*; lag: NG frames still on the GPU; period: the frame time the stage aims at, in ticks (show.c al_period) */
@@ -365,6 +368,7 @@ void ui_rest(void);
 struct ui_masks {
     uint32_t mask_b, mask_a, flags;
     int exact, tint;
+    int motion; /* UI motion runs in this frame: the exact masks, and added frames (core/ui.c UI_MOTION) */
     uint64_t at, bytes;
 };
 int ui_fsr3_start(void);

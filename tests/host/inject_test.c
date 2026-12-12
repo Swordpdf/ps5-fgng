@@ -456,7 +456,7 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
             digest_add((const void *)(uintptr_t)(0x200000000ull | user[2]), 0x100);
             dispatched = 1;
             gpu_dispatches++;
-            if ((code & 0x1fffff) >= 0x140000 && (code & 0x1fffff) < 0x160000) { /* FSR3's passes (core/fsr3.c) */
+            if ((code & 0x1fffff) >= 0x140000 && (code & 0x1fffff) < 0x168000) { /* FSR3's passes (core/fsr3.c) */
                 const int rc = fsr3_gpu(code, user, groups, threads);
                 if (rc < 0)
                     return rc;
@@ -795,18 +795,29 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
 }
 
 /* The stand-in GPU held back (core/show.c, FRAME_RING): while gpu_hold is set, gpu_take keeps each frame's words and
- * runs nothing; gpu_release runs them later, in order, as a GPU that is some frames behind would */
-static int gpu_hold, held_count, held_n[24];
+ * runs nothing; gpu_release runs them later, in order, as a GPU that is some frames behind would. gpu_lag = n: a GPU
+ * that stays n frames behind: each frame's words run when n newer frames came (lag_taken: the frames given to it
+ * since gpu_lag was set, lag_ran: those of them it has run) */
+static int gpu_hold, gpu_lag, lag_taken, lag_ran, held_count, held_n[24];
 static uint32_t held_words[24][4096];
 static int gpu_take(const uint32_t *w, const uint32_t *end)
 {
-    if (!gpu_hold)
+    if (!gpu_hold && !gpu_lag)
         return gpu_run(w, end);
     if (held_count >= 24 || end - w > 4096)
         return -100;
     held_n[held_count] = (int)(end - w);
     memcpy(held_words[held_count++], w, (size_t)(end - w) * 4);
-    return 0;
+    lag_taken++;
+    int bad = 0;
+    while (!gpu_hold && held_count > gpu_lag) {
+        bad += gpu_run(held_words[0], held_words[0] + held_n[0]) < 0;
+        held_count--;
+        memmove(held_words[0], held_words[1], sizeof held_words[0] * (size_t)held_count);
+        memmove(held_n, held_n + 1, sizeof held_n[0] * (size_t)held_count);
+        lag_ran++;
+    }
+    return bad ? -101 : 0;
 }
 static int gpu_release(void)
 {
@@ -1416,6 +1427,50 @@ static void fix_tests(struct session *t, const char *stub, const char *core, str
     for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
         frame(t, core);
     EXPECT(t->s->state == NG_ST_STOPPED && t->s->released == 11);
+
+    /* 2b. the same growth with the GPU as far behind as core/show.c lets it be (FRAME_RING - 1 = 3 frames, in order)
+     * and the render thread a frame ahead of the flip (core/motion.c, SLOTS): the snapshot recorded before flip f is in
+     * the stream of the game's frame f + 1, and the GPU writes the work memory it names when it runs that frame. The
+     * old memory must not go back before that (MOTION_DRAIN flips after the last snapshot, as at the stage's end; with
+     * WARP_SETTLE flips it went back while that frame still waited, and the ring's check did not stop it) */
+    motion_start(t, stub, core, l, &r, 0, 0);
+    a = r.apply;
+    for (int i = 0; i < 4; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    gpu_lag = 3, lag_taken = lag_ran = 0;
+    for (int i = 0; i < 12; i++)
+        scene_step(&r, 1, 0, 1.0f, -1);
+    {
+        const uint64_t old = t->s->motion_base;
+        const uint32_t full0 = t->s->ring_full, warped2 = t->s->warp_frames;
+        a->words[NG_APPLY_MOTION][2] = 63u | 255u << 14; /* 256 x 256 */
+        int waiting = 0, back_at = -1, back_frame = -1, back_ran = -1;
+        int last_named = -1; /* the game's frame whose stream has the last snapshot that named the old memory */
+        for (int i = 0; i < 40; i++) {
+            const uint64_t base = t->s->motion_base, unmaps = (uint64_t)unmap_calls;
+            const uint32_t snaps = t->s->snaps;
+            const int ran = lag_ran, flip = lag_taken; /* the frames the GPU has run when this flip comes */
+            scene_step(&r, 1, 0, 1.0f, -1);
+            if (t->s->snaps != snaps && base == old)
+                last_named = flip + 1;
+            if ((uint64_t)unmap_calls != unmaps && unmapped_at == old) {
+                back_at = i, back_frame = last_named, back_ran = ran;
+                waiting += last_named >= ran; /* frames 0 .. ran - 1 have run: that one not yet */
+            }
+        }
+        EXPECT(back_at >= 0 && waiting == 0 && t->s->ring_full == full0 && t->s->show_lag_max == 3);
+        EXPECT(t->s->motion_base != old && t->s->warp_frames > warped2 + 10 && t->s->fail == 0);
+        if (fails)
+            printf("  grow, the GPU 3 frames behind: the old memory back at step %d, the last snapshot naming it in frame "
+                   "%d, the GPU had run %d frames; ring full %u, lag max %u\n", back_at, back_frame, back_ran,
+                   t->s->ring_full - full0, t->s->show_lag_max);
+    }
+    gpu_lag = 0;
+    EXPECT(gpu_release() == 0);
+    t->s->stop = 1;
+    for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
+        frame(t, core);
+    EXPECT(t->s->state == NG_ST_STOPPED);
 
     /* 3. two added frames (40 to 120) and a frame where the mix stands in for MOTION: no frame writes a buffer the
      * frame before flipped (it may still wait in the queue) */

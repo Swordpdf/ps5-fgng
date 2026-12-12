@@ -18,9 +18,10 @@ const float NEAR = 0.05;
 const float MAX_EZ = 17.0;
 const uint STALE = 0x80000000u;
 const uint CUT   = 0x40000000u;
-const uint MVC_TAG = 224u; // 224..226: 3-slot MV-corruption counters (fi_resolve.comp; 24..26 are UI motion's on main)
 
 #include "fsr3_block.glsl"
+// NG: the MV-corruption counters are a ring of 4 at tags 228..231 (ps5-mvfg: of 3 at 224..226)
+#include "fsr3_mvc.glsl"
 
 #ifdef FROM_SNAP
 /* pass 17 (FSR3_P_MV_PREP_SNAP): with PSSR the game's motion + depth are read where MOTION's early snapshot put them
@@ -163,8 +164,8 @@ void prep(uvec2 o)
     uint nextSlot = nextSeq % 3u;
     if (cellBad && ((o.x & 3u) == 0u) && ((o.y & 3u) == 0u))
     {
-        if (tags.tag[MVC_TAG + nextSlot] < 1024u)
-            atomicAdd(tags.tag[MVC_TAG + nextSlot], 1u);
+        if (tags.tag[mvc_tag(nextSeq)] < 1024u)
+            atomicAdd(tags.tag[mvc_tag(nextSeq)], 1u);
     }
 
     if ((pc.flags & 512u) != 0u)
@@ -172,12 +173,13 @@ void prep(uvec2 o)
 
     if (o.x == 0u && o.y == 0u)
     {
-        uint clearSlot = (pc.seq + 2u) % 3u;
         uint mark = 0u;
         if ((pc.flags & 8u) != 0u)
             mark = ((pc.flags & 1024u) != 0u) ? CUT : STALE;
         tags.tag[12u + nextSlot] = nextSeq | mark;
-        tags.tag[MVC_TAG + clearSlot] = 0u;
+        /* the next frame's counter. NG: in the ring of 4 it is not one the flip of the frame before this one still
+         * reads while this prep runs (fsr3_mvc.glsl); ps5-mvfg: slot (pc.seq + 2u) % 3u of his ring of 3 */
+        tags.tag[mvc_tag(nextSeq + 1u)] = 0u;
     }
 }
 #endif

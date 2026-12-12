@@ -22,6 +22,8 @@ const uint STALE = 0x80000000u;
 const uint CUT   = 0x40000000u;
 
 #include "fsr3_block.glsl"
+// NG: the MV-corruption counters are a ring of 4 at tags 228..231 (ps5-mvfg: of 3 at 224..226)
+#include "fsr3_mvc.glsl"
 
 layout(set = 0, binding = 1) uniform sampler2D frameA;      // previous real 4K frame (t = 0)
 layout(set = 0, binding = 2) uniform sampler2D frameB;      // current real 4K frame  (t = 1)
@@ -509,8 +511,8 @@ void main()
     if ((pc.flags & 1048576u) != 0u)
         tCur = pc.seq;
     uint tPrv = tags.tag[12u + slot_of(pc.seq - 1u)];
-    bool mvCorruptCur = (tags.tag[224u + slot_of(pc.seq)] >= 64u);
-    bool mvCorruptPrv = (tags.tag[224u + slot_of(pc.seq - 1u)] >= 64u);
+    bool mvCorruptCur = (tags.tag[mvc_tag(pc.seq)] >= 64u);
+    bool mvCorruptPrv = (tags.tag[mvc_tag(pc.seq - 1u)] >= 64u);
     bool copyOrFirst = ((pc.flags & (2u | 16u)) != 0u);
     bool ofDisabled = ((pc.flags & 256u) != 0u);
     bool passthrough = copyOrFirst || (mvCorruptCur && ofDisabled) || ((pc.flags & 8u) != 0u) ||

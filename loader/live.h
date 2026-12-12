@@ -68,4 +68,9 @@ int ng_live_start(const struct ng_cfg *cfg, const char *settings_path);
 /* the lines for status.txt; returns the length written (< cap) */
 int ng_live_status(char *out, size_t cap);
 
+/* The loader stays from game to game (loader/main.c run_once): each game's status starts with no line of the game
+ * before. ng_live_start and ng_live_begin clear only at a start NG launched and at a probe that hooks the upscaler;
+ * a game NG leaves alone (too late, no room, another mod, a start gone wrong before) has neither */
+void ng_live_reset(void);
+
 #endif

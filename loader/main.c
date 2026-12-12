@@ -34,6 +34,7 @@
 #include "hitch.h"
 #include "inject.h"
 #include "life.h"
+#include "live.h"
 #include "patch.h"
 #include "preset.h"
 #include "restart.h"
@@ -1153,6 +1154,7 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     ng_webqr_block.frames = 0, ng_webqr_block.menu = NG_WEBQR_MENU_UNKNOWN, qr_was = -1;
     ng_ui_reset(); /* the UI layer's search (loader/uiscan.c) starts afresh with each game: r.ui is cleared above */
     ng_budget_reset(); /* the game's count of its GPU memory (loader/budget.c): its proofs read again in this game */
+    ng_live_reset(); /* the live render's status lines (loader/live.c): none of the game before in this game's */
     boot.abi = NG_ABI_VERSION;
     boot.firmware = kernel_get_fw_version() >> 16; /* 0x13000000 -> 0x1300 */
     boot.console = NG_CONSOLE_UNKNOWN;

@@ -118,7 +118,10 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
     `shaders/fsr3/`, adapted from the AMD FidelityFX SDK, MIT). With `ui_masks` the game's UI is kept out of the
     interpolation by its own UI layer's masks, as for MOTION; without them by its HUD rules and his FSR3 HUD check
     (`shaders/fsr3/hud.comp`: the minimap, the compass, the money, status bars, vehicle popup, phone and
-    notifications; not the vehicle stats panel, as in ps5-mvfg's default).
+    notifications; not the vehicle stats panel, as in ps5-mvfg's default). With the masks on, UI that moves with the
+    world (a prompt over a door, a marker over a car) moves in the added frames too, as with MOTION (ps5-mvfg's
+    UI motion for FSR3, `shaders/fsr3/uimotion.comp`; not yet run on a console): UI Masks "On, UI magenta" shows
+    moved UI in cyan.
 
   An LSFG-only build of FGNG is planned as a separate build.
 - **Frame rates** (`mode`): 30 to 60, 40 to 120 (two added frames), 60 to 120. The two 120 modes need a 120 Hz

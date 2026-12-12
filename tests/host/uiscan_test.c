@@ -31,6 +31,7 @@ static struct ng_ui block;
 static uint32_t cmd_empty[16], cmd_ui[16];
 static uint8_t table[256];
 static int image_there = 1, wr_fails;
+static int wr_refuse; /* n: the n'th write from now is refused, alone (loader/fence.h: the fence word not read) */
 static int empty_reads; /* a game whose memory is going: a read says done and leaves the buffer as it was */
 static unsigned walks, writes, count_writes;
 
@@ -74,11 +75,38 @@ static int wr(pid_t pid, uint64_t at, const void *buf, size_t n)
     (void)pid;
     if (wr_fails || !in(at, n, BLOCK, sizeof block))
         return -1;
+    if (wr_refuse && !--wr_refuse)
+        return -1;
     writes++;
     if (at == BLOCK + offsetof(struct ng_ui, scans))
         count_writes++;
     memcpy((uint8_t *)&block + (at - BLOCK), buf, n);
     return 0;
+}
+
+/* the core's side, as core/ui.c ui_frame takes the loader's words: a number that is new and not busy, its words read
+ * once; all 0, or of a search before the last drop, is no layer */
+static uint32_t core_seen;
+static int core_has;
+
+static void core_frame(void)
+{
+    const uint32_t gen = block.gen;
+    if (gen == core_seen || (gen & NG_UI_GEN_BUSY))
+        return;
+    core_seen = gen;
+    core_has = gen && block.gen_want == block.want && (block.words[0] || block.words[1]);
+    block.used_gen = core_has ? gen : 0;
+}
+
+/* the game made its images anew (core/ui.c forget): the layer dropped, a number being written is from before as well */
+static void core_forget(void)
+{
+    core_has = 0, block.used_gen = 0;
+    core_seen = block.gen & ~NG_UI_GEN_BUSY;
+    block.drop_note = (block.note_seq & ~1u) / 2;
+    block.drop_want = block.want + 1;
+    block.want++;
 }
 
 /* the render thread noted a start in frame `frame`, and one after it (the newest, whose words may still be written) */
@@ -262,6 +290,53 @@ int main(void)
             EXPECT(w == 20);
         }
     }
+
+    /* One write of a publish refused, alone (the words the core reads name an image that is gone, the take back's
+     * n'th write does not go in): the core never gets a complete number with the words from before, the loader does
+     * not take the words as taken back, and the next poll takes them back. Before, the loader counted the publish as
+     * done: with the words' write refused the core took the gone image again under the new number, with the last
+     * write refused the number stayed busy, and no later poll looked at that image again */
+    for (int n = 1; n <= 5; n++) {
+        ng_ui_reset();
+        memset(&block, 0, sizeof block);
+        image_there = 1, core_seen = 0, core_has = 0;
+        EXPECT(ng_ui_begin(&game, 1, BLOCK, wr) == 1);
+        note(CMD_UI, 1);
+        polls(&game, 1, 1, &w, &c);
+        core_frame();
+        EXPECT(core_has && block.used_gen == 1);
+        image_there = 0;
+        wr_refuse = n;
+        polls(&game, 2, 2, &w, &c);
+        core_frame();
+        EXPECT(!wr_refuse && (block.gen == 1 || (block.gen & NG_UI_GEN_BUSY)) && block.used_gen == 1);
+        polls(&game, 3, 3, &w, &c);
+        core_frame();
+        EXPECT(!core_has && block.used_gen == 0 && !(block.gen & NG_UI_GEN_BUSY) && block.gen > 1 && block.words[0] == 0 &&
+               block.words[1] == 0);
+        if (fails)
+            printf("  a publish's write %d refused: gen %x, in use %u, words %x %x\n", n, block.gen, block.used_gen,
+                   block.words[0], block.words[1]);
+    }
+    /* ... and a number left busy by it is never used again: the core that drops its layer meanwhile (the game made its
+     * images anew) takes that number as seen, and still takes the layer the next search publishes */
+    ng_ui_reset();
+    memset(&block, 0, sizeof block);
+    image_there = 1, core_seen = 0, core_has = 0;
+    EXPECT(ng_ui_begin(&game, 1, BLOCK, wr) == 1);
+    note(CMD_UI, 1);
+    polls(&game, 1, 1, &w, &c);
+    core_frame();
+    image_there = 0;
+    wr_refuse = 3;
+    polls(&game, 2, 2, &w, &c);
+    EXPECT(block.gen & NG_UI_GEN_BUSY);
+    core_forget();
+    image_there = 1;
+    note(CMD_UI, 4);
+    polls(&game, 3, 3, &w, &c);
+    core_frame();
+    EXPECT(core_has && block.used_gen == block.gen && !(block.gen & NG_UI_GEN_BUSY) && !memcmp((const void *)block.words, layer, 32));
 
     /* a counter write that fails is dropped: not tried again on the next polls, only when the counters are due again */
     ng_ui_reset();

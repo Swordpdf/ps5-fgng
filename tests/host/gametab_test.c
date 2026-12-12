@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <stddef.h>
 
@@ -33,6 +34,16 @@ static int fails;
     do { \
         if (!(cond)) { \
             printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            fails++; \
+        } \
+    } while (0)
+/* ... and what it was about */
+#define EXPECTM(cond, ...) \
+    do { \
+        if (!(cond)) { \
+            printf("FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
+            printf(__VA_ARGS__); \
+            printf("\n"); \
             fails++; \
         } \
     } while (0)
@@ -61,6 +72,10 @@ static unsigned reads, writes; /* every read and every write that was done */
 static uint64_t rd_fail_at; /* not 0: a read that takes in this address fails */
 static void (*on_write)(uint64_t at); /* not NULL: called after each write into NG's menu block's region */
 static void (*on_read)(uint64_t at, size_t n); /* not NULL: called after each read of NG's menu block's region */
+static void (*on_game_write)(uint64_t at); /* not NULL: called after each write into the game's memory that went in */
+static void (*on_fail)(uint64_t at); /* not NULL: called after each write into [fail_lo, fail_hi) that failed */
+static uint64_t rd_fail_one_at; /* not 0: the next read of exactly rd_fail_one_n bytes at this address fails (once) */
+static size_t rd_fail_one_n;
 
 /* NG's menu block, as the launch blob takes it: a region of its own outside the game's image */
 #define MB_AT 0x900000000ull
@@ -96,6 +111,10 @@ static int rd(pid_t pid, uint64_t at, void *buf, size_t n)
     note('r', at, n);
     if (rd_fail_at && at <= rd_fail_at && rd_fail_at < at + n)
         return -1;
+    if (rd_fail_one_at && at == rd_fail_one_at && n == rd_fail_one_n) {
+        rd_fail_one_at = 0;
+        return -1;
+    }
     if (blk_on && at >= MB_AT && at - MB_AT + n <= MB_BYTES) {
         if (!empty_reads) {
             memcpy(buf, blk + (at - MB_AT), n);
@@ -136,10 +155,14 @@ static int wr(pid_t pid, uint64_t at, const void *buf, size_t n)
             memcpy(mem + off, buf, fail_part < n ? fail_part : n);
         else
             mem[off] ^= 0xff; /* half in */
+        if (on_fail)
+            on_fail(at);
         return -1;
     }
     memcpy(mem + off, buf, n);
     writes++;
+    if (on_game_write)
+        on_game_write(at);
     return 0;
 }
 
@@ -904,6 +927,32 @@ static void menu_turns(void)
     char status[2048];
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "; 3 turned Off and On (Write Report), ") != NULL);
+    /* no settings.txt while the loader runs (deleted to start over): the file a menu change makes begins with the
+     * version line, so the next start reads it as this version's and the player's Write Report Off stays (without the
+     * line it took report=0 for one of 1.0.0-beta1's file and put it behind a #) */
+    {
+        remove(settings);
+        struct ng_cfg read;
+        set_word("report", 0);
+        EXPECT(ng_gametab_tick(&cfg) == 0);
+        EXPECT(ng_gametab_tick(&cfg) == 1 && cfg.report == 0);
+        EXPECT(file_has(settings, "report=0") && file_has(settings, "# NG settings file version 5. A line behind # follows "
+                                                                    "NG's default, also a later one. Keep this line."));
+        EXPECT(ng_settings_migrate(settings) == 0 && file_has(settings, "report=0") &&
+               ng_settings_load(settings, &read, NG_MODEL_PRO) == 0 && read.report == 0);
+    }
+    /* a settings.txt that is there and cannot be opened (no read right; root opens it all the same): a menu change
+     * never replaces it with the changed lines alone */
+    if (geteuid() != 0) {
+        put_file(settings, "sharpen=7\n");
+        EXPECT(chmod(settings, 0) == 0);
+        set_word("report", 1);
+        EXPECT(ng_gametab_tick(&cfg) == 0);
+        EXPECT(ng_gametab_tick(&cfg) == 1 && cfg.report == 1);
+        ng_gametab_status(status, sizeof status);
+        EXPECT(chmod(settings, 0644) == 0 && file_has(settings, "sharpen=7") && !file_has(settings, "report=1") &&
+               strstr(status, "settings.txt could NOT be written") != NULL);
+    }
 }
 
 /* the menu and settings.txt kept in step when it goes less plainly: a game whose memory goes before the page was
@@ -1033,6 +1082,23 @@ static void menu_sync(void)
         EXPECT(ng_gametab_tick(&cfg) == 0);
         EXPECT(ng_gametab_tick(&cfg) == 1 && cfg.sharpen == 60);
         EXPECT(file_has(settings, "sharpen=60") && file_has(settings, "queue=2") && file_has(settings, "xml_patches=1"));
+    }
+    /* a settings.txt of 8191 bytes is whole (a read of 8192 may be cut): a change from the menu is written into it as
+     * into any shorter one, and as loader/preset.c writes it */
+    {
+        static char full[8192];
+        const int k = snprintf(full, sizeof full, "sharpen=60\n#");
+        memset(full + k, 'x', sizeof full - 2 - (size_t)k);
+        full[sizeof full - 2] = '\n', full[sizeof full - 1] = 0;
+        put_file(settings, full);
+        struct stat st;
+        EXPECT(stat(settings, &st) == 0 && st.st_size == 8191);
+        set_word("sharpen", 61);
+        EXPECT(ng_gametab_tick(&cfg) == 0);
+        EXPECT(ng_gametab_tick(&cfg) == 1 && cfg.sharpen == 61);
+        EXPECT(file_has(settings, "sharpen=61") && stat(settings, &st) == 0 && st.st_size == 8191);
+        ng_gametab_status(status, sizeof status);
+        EXPECT(!strstr(status, "settings.txt could NOT be written"));
     }
 }
 
@@ -3394,6 +3460,274 @@ static unsigned said_lines(void)
     return n;
 }
 
+/* C2 as C1 but for the container's header word and the root's string (what gx_c2_differs compares) */
+static int c2_is_c1(void)
+{
+    for (uint32_t at = E->compare_from; at < E->container_bytes; at++) {
+        if ((at >= E->header && at < E->header + 4) || (at >= E->root + E->text_from && at < E->root + E->text_to))
+            continue;
+        if (*mgr(E->c1 + at) != *mgr(E->c2 + at))
+            return 0;
+    }
+    return 1;
+}
+static uint32_t c2_word(const struct ng_gametab_keep *k)
+{
+    uint32_t w = 0;
+    memcpy(&w, mgr(E->c2 + E->root + k->off), k->bytes);
+    return w;
+}
+static uint64_t c2_at(const struct ng_gametab_keep *k)
+{
+    return GAME_BASE + M_AT + E->c2 + E->root + k->off;
+}
+
+/* the hooks of keep_put_back: the game takes its manager (a request byte of its own) when a write fails, or once the
+ * last kept row went in; another word in C2 when a write fails */
+static uint64_t hook_at;
+static unsigned hook_byte;
+static void take_on_fail(uint64_t at)
+{
+    (void)at;
+    *mgr(hook_byte) = 1;
+}
+static void take_after(uint64_t at)
+{
+    if (at == hook_at)
+        *mgr(hook_byte) = 1;
+}
+static void gone_after(uint64_t at)
+{
+    if (at == hook_at)
+        rd_fail_at = GAME_BASE + M_AT + E->apply;
+}
+static void none_after(uint64_t at) /* the next write in the range puts nothing in */
+{
+    (void)at;
+    fail_part = 0, fail_keep = 1;
+}
+static void other_on_fail(uint64_t at)
+{
+    (void)at;
+    const uint32_t w = 3;
+    memcpy(mem + (hook_at - GAME_BASE), &w, 1);
+}
+static uint32_t hook_word;
+static void third_on_fail(uint64_t at) /* the game writes a whole word of its own at hook_at */
+{
+    (void)at;
+    memcpy(mem + (hook_at - GAME_BASE), &hook_word, 4);
+}
+
+/* the kept rows' apply that stops part way (loader/gametab.c gx_put_back): a write of a kept row into C2 fails at each
+ * place, in each way, after the rows before it went in; then the other ways the apply stops with rows in C2 */
+static void keep_put_back(struct ng_cfg *cfg)
+{
+    char status[4096];
+    /* three rows in the table's order, each with a kept word other than this start's */
+    const char *name[3] = { "directionalshadowquality", "grasslod", "pomquality" };
+    const uint32_t keep[3] = { 1, 0x3F000000u, 0 }, game[3] = { 0, 0x3F800000u, 1 };
+    const struct ng_gametab_keep *k[3];
+    unsigned at[3];
+    for (int r = 0; r < 3; r++)
+        k[r] = keep_row(name[r], &at[r]);
+    EXPECT(at[0] < at[1] && at[1] < at[2] && k[1]->lo <= keep[1] && k[0]->deferred && !k[1]->deferred && !k[2]->deferred);
+    static const char file[] = "gfx__ps5preset=0\n"
+                               "gfx_directionalshadowquality=1\ngfx_pomquality=0\ngfx_grasslod=1056964608\n";
+    /* the place: 0, 1 or 2 rows in before it. The way: C2's word before the write does not answer (nothing written),
+     * the write puts nothing in, all of it, or part of it (its first byte NG's) */
+    for (int p = 0; p < 3; p++)
+        for (int way = 0; way < 4; way++) {
+            keep_start(cfg, file);
+            EXPECT(said_lines() == 0);
+            if (way == 0)
+                rd_fail_one_at = c2_at(k[p]), rd_fail_one_n = k[p]->bytes;
+            else
+                fail_lo = (uint32_t)(c2_at(k[p]) - GAME_BASE), fail_hi = fail_lo + k[p]->bytes, fail_left = 1,
+                fail_keep = way == 1, fail_part = way == 2 ? 8 : 1;
+            ng_gametab_tick(cfg), ng_gametab_tick(cfg);
+            EXPECTM(fail_left == 0 && rd_fail_one_at == 0, "place %d, way %d: the failure did not happen", p, way);
+            fail_keep = 0, fail_part = 0;
+            EXPECTM(*mgr(E->apply) == 0 && c2_is_c1(), "place %d, way %d: C2 is not C1 after the put back", p, way);
+            char want[160];
+            snprintf(want, sizeof want, "failed, after %d row%s went in", p, p == 1 ? "" : "s");
+            EXPECTM(said_lines() == 1 && strstr(said, want) && !strstr(said, "not put back") &&
+                       (p == 0) == !strstr(said, "the rows put back to the game's words"),
+                   "place %d, way %d: %s", p, way, said);
+            ng_gametab_status(status, sizeof status);
+            EXPECTM(!strstr(status, "may be left") && !strstr(status, "(waiting:"), "place %d, way %d", p, way);
+            /* the next tick applies all three; the game takes them */
+            ng_gametab_tick(cfg);
+            EXPECTM(*mgr(E->apply) == 1, "place %d, way %d: no apply after the put back", p, way);
+            for (int r = 0; r < 3; r++)
+                EXPECTM(c2_word(k[r]) == keep[r], "place %d, way %d, row %d", p, way, r);
+            game_update();
+            ng_gametab_tick(cfg);
+            for (int r = 0; r < 3; r++)
+                EXPECTM(e1(name[r]) == keep[r], "place %d, way %d, row %d", p, way, r);
+            EXPECT(said_lines() >= 2 && strstr(said, "graphics_keep: apply 1 of this start asked for") == said &&
+                   strstr(said, "graphics_keep: the game took apply 1: applied"));
+        }
+
+    /* the put back's own write fails (the last row's whole word went in and stays): that row may be left, said; NG
+     * waits for C2 to match C1; a new start of the game clears it */
+    keep_start(cfg, file);
+    fail_lo = (uint32_t)(c2_at(k[2]) - GAME_BASE), fail_hi = fail_lo + k[2]->bytes, fail_left = 2, fail_part = 8;
+    on_fail = none_after;
+    ng_gametab_tick(cfg), ng_gametab_tick(cfg);
+    EXPECT(fail_left == 0);
+    on_fail = NULL, fail_left = 0, fail_part = 0, fail_keep = 0;
+    EXPECT(*mgr(E->apply) == 0 && c2_word(k[0]) == game[0] && c2_word(k[1]) == game[1] && c2_word(k[2]) == keep[2]);
+    EXPECTM(said_lines() == 1 &&
+           strstr(said, "failed, after 2 rows went in: Shadow Quality 0 -> 1 (reset), Grass Level of Detail 1065353216 -> 1056964608; "
+                        "the apply is not asked for, 1 row of NG's not put back (the game took its settings manager, or "
+                        "a read or write failed): they may stay there (failed writes at this start: 1)\n"),
+           "%s", said);
+    for (int n = 0; n < 3; n++)
+        ng_gametab_tick(cfg);
+    EXPECT(*mgr(E->apply) == 0 && said_lines() == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECTM(strstr(status, "(waiting: the game's pending settings differ from its applied ones at container +") &&
+           strstr(status, "; 1 row of NG's may be left in the game's pending settings (a write failed, or the game took "
+                          "its settings manager meanwhile): no apply until they match its applied ones, a restart of "
+                          "the game clears it\n"),
+           "%s", status);
+    keep_start(cfg, file);
+    ng_gametab_tick(cfg), ng_gametab_tick(cfg);
+    EXPECT(*mgr(E->apply) == 1);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(!strstr(status, "may be left"));
+    said_lines();
+
+    /* the game takes its manager when the write fails (its own apply, or a change for its device reset): nothing is
+     * put back, C2 is the game's; said, and status.txt says rows may be left */
+    for (int b = 0; b < 2; b++) {
+        keep_start(cfg, file);
+        hook_byte = b ? E->deferred : E->apply, on_fail = take_on_fail;
+        fail_lo = (uint32_t)(c2_at(k[1]) - GAME_BASE), fail_hi = fail_lo + k[1]->bytes, fail_left = 1, fail_keep = 1;
+        ng_gametab_tick(cfg), ng_gametab_tick(cfg);
+        on_fail = NULL;
+        EXPECT(c2_word(k[0]) == keep[0] && c2_word(k[1]) == game[1]); /* Shadow Quality left as it went in */
+        EXPECTM(said_lines() == 1 && strstr(said, "the apply is not asked for, 2 rows of NG's not put back"), "%s", said);
+        ng_gametab_status(status, sizeof status);
+        EXPECT(strstr(status, "; 2 rows of NG's may be left in the game's pending settings"));
+        /* its own apply takes C2 as it is (C1 = C2): nothing of NG's left. A change for its device reset leaves C2
+         * as it is (the game commits C3 inside the reset): NG's row stays there, status.txt keeps saying so */
+        *mgr(E->deferred) = 0;
+        game_update();
+        for (int n = 0; n < 3; n++)
+            ng_gametab_tick(cfg);
+        ng_gametab_status(status, sizeof status);
+        EXPECTM(!strstr(status, "may be left") == !b, "%s", status);
+        EXPECT(b ? *mgr(E->apply) == 0 : 1);
+    }
+    /* another word in an earlier row's place when the write fails: not NG's, left alone */
+    keep_start(cfg, file);
+    hook_at = c2_at(k[0]), on_fail = other_on_fail;
+    fail_lo = (uint32_t)(c2_at(k[1]) - GAME_BASE), fail_hi = fail_lo + k[1]->bytes, fail_left = 1, fail_keep = 1;
+    ng_gametab_tick(cfg), ng_gametab_tick(cfg);
+    on_fail = NULL;
+    EXPECT(c2_word(k[0]) == 3 && c2_word(k[1]) == game[1]);
+    EXPECTM(said_lines() == 1 && strstr(said, "the rows put back to the game's words"), "%s", said);
+
+    /* the failed row put back only when each byte is NG's or the game's word before: Grass Level of Detail kept at a
+     * word whose low and high halves both differ from the game's, after Shadow Quality went in */
+    static const char mixed[] = "gfx__ps5preset=0\ngfx_directionalshadowquality=1\ngfx_grasslod=1067030938\n";
+    const uint32_t grass = 1067030938u; /* 0x3F99999A */
+    /* a write that went in part way (its first 2 of 4 bytes NG's): put back, C2 is C1, the next look applies */
+    keep_start(cfg, mixed);
+    fail_lo = (uint32_t)(c2_at(k[1]) - GAME_BASE), fail_hi = fail_lo + 4, fail_left = 1, fail_part = 2;
+    ng_gametab_tick(cfg), ng_gametab_tick(cfg);
+    EXPECT(fail_left == 0);
+    fail_part = 0;
+    EXPECT(*mgr(E->apply) == 0 && c2_is_c1() && c2_word(k[1]) == game[1]);
+    EXPECTM(said_lines() == 1 && strstr(said, "the rows put back to the game's words") && !strstr(said, "left alone"),
+            "%s", said);
+    ng_gametab_tick(cfg);
+    EXPECT(*mgr(E->apply) == 1 && c2_word(k[0]) == keep[0] && c2_word(k[1]) == grass);
+    game_update();
+    ng_gametab_tick(cfg);
+    said_lines();
+    /* the game wrote a third word there meanwhile (none of its bytes NG's or the game's before): left alone, said */
+    keep_start(cfg, mixed);
+    hook_at = c2_at(k[1]), hook_word = 0x3F400000u, on_fail = third_on_fail;
+    fail_lo = (uint32_t)(c2_at(k[1]) - GAME_BASE), fail_hi = fail_lo + 4, fail_left = 1, fail_keep = 1;
+    ng_gametab_tick(cfg), ng_gametab_tick(cfg);
+    on_fail = NULL, fail_keep = 0;
+    EXPECT(fail_left == 0 && *mgr(E->apply) == 0);
+    EXPECTM(c2_word(k[1]) == 0x3F400000u && c2_word(k[0]) == game[0], "%#x", (unsigned)c2_word(k[1]));
+    EXPECTM(said_lines() == 1 && strstr(said, "the rows put back to the game's words; the failed row left alone, the "
+                                              "game wrote another word there meanwhile (failed writes at this start: 1)"),
+            "%s", said);
+
+    /* the put back works but the row's write fails at every look: 3 rounds at most, then given up for the start (no
+     * more writes into the game), one line, status.txt says so; a new start of the game tries again */
+    keep_start(cfg, file);
+    fail_lo = (uint32_t)(c2_at(k[2]) - GAME_BASE), fail_hi = fail_lo + k[2]->bytes, fail_left = 1000, fail_keep = 1;
+    for (int n = 0; n < 8; n++)
+        ng_gametab_tick(cfg);
+    EXPECTM(1000 - fail_left == 3, "%d tries", 1000 - fail_left);
+    EXPECT(*mgr(E->apply) == 0 && c2_is_c1());
+    EXPECTM(said_lines() == 2 && strstr(said, "failed, after 2 rows went in") &&
+                strstr(said, "\ngraphics_keep: a row's write into the game's pending settings failed after other rows "
+                             "went in, each time put back: the kept rows' apply given up for this start after 3 tries; "
+                             "the rows are applied at the next game start\n"),
+            "%s", said);
+    const unsigned wrote = writes;
+    for (int n = 0; n < 4; n++)
+        ng_gametab_tick(cfg);
+    EXPECT(writes == wrote && 1000 - fail_left == 3 && said_lines() == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECTM(strstr(status, "apply 0 times (a row's write failed each time: given up for this start after 3 tries; the "
+                           "rows are applied at the next game start)"),
+            "%s", status);
+    fail_left = 0, fail_keep = 0;
+    ng_gametab_tick(cfg);
+    EXPECT(*mgr(E->apply) == 0);
+    keep_start(cfg, file);
+    ng_gametab_tick(cfg), ng_gametab_tick(cfg);
+    EXPECT(*mgr(E->apply) == 1);
+    game_update();
+    ng_gametab_tick(cfg);
+    said_lines();
+
+    /* the game takes its manager after the last row went in, before the request byte (its own apply; a change for its
+     * device reset); its request bytes do not answer; the request byte's write fails: a line each, the rows may be
+     * left. No put back there (a line only) */
+    for (int b = 0; b < 4; b++) {
+        keep_start(cfg, file);
+        hook_at = c2_at(k[2]), hook_byte = b == 1 ? E->deferred : E->apply;
+        if (b < 2)
+            on_game_write = take_after;
+        else if (b == 2)
+            on_game_write = gone_after;
+        else
+            fail_lo = M_AT + E->apply, fail_hi = fail_lo + 1, fail_left = 1, fail_keep = 1;
+        ng_gametab_tick(cfg), ng_gametab_tick(cfg);
+        on_game_write = NULL, rd_fail_at = 0, fail_left = 0, fail_keep = 0;
+        for (int r = 0; r < 3; r++)
+            EXPECTM(c2_word(k[r]) == keep[r], "exit %d, row %d", b, r);
+        static const char *const why[4] = { "then the game took its settings manager (a request byte of its own set): "
+                                            "the apply is not asked for, the rows may stay there: ",
+                                            "then the game took its settings manager (a request byte of its own set): "
+                                            "the apply is not asked for, the rows may stay there: ",
+                                            "then the game's request bytes did not answer: the apply is not asked for, "
+                                            "the rows may stay there: ",
+                                            "then the write of its request byte failed: the apply is not asked for, the "
+                                            "rows stay there: " };
+        char want[440];
+        snprintf(want, sizeof want, "graphics_keep: 3 kept rows went into the game's pending settings, %sShadow Quality "
+                 "0 -> 1 (reset), Grass Level of Detail %u -> %u, Parallax Occlusion Mapping Quality 1 -> 0\n", why[b],
+                 (unsigned)game[1], (unsigned)keep[1]);
+        EXPECTM(said_lines() == 1 && !strcmp(said, want), "exit %d: %s", b, said);
+        ng_gametab_status(status, sizeof status);
+        EXPECTM(strstr(status, "; 3 rows of NG's may be left in the game's pending settings"), "exit %d", b);
+        *mgr(E->deferred) = 0;
+    }
+    keep_start(cfg, "sharpen=40\n");
+    said_lines();
+}
+
 static void keep_graphics(void)
 {
     struct ng_cfg cfg;
@@ -3575,26 +3909,41 @@ static void keep_graphics(void)
         EXPECT(said_lines() == 1 &&
                !strcmp(said, "graphics_keep: the write of the kept row Shadow Quality into the game's pending settings "
                              "failed, after 0 rows went in; the apply is not asked for (failed writes at this start: 1)\n"));
-        /* the second fails after the first went in */
+        /* ... and once the write goes in, the apply is asked for */
         fail_left = 0;
+        ng_gametab_tick(&cfg);
+        EXPECT(*mgr(E->apply) == 1 && c2_word(ks) == 1 && c2_word(kp) == 0);
+        /* the second fails after the first went in: Shadow Quality is put back to C2's word before NG's write, so C2
+         * equals C1 again (before, it stayed in C2 and NG waited for "the game's pending settings differ" for the rest
+         * of the start) */
         keep_start(&cfg, MARK "gfx_pomquality=0\ngfx_directionalshadowquality=1\nsharpen=40\n");
         fail_lo = M_AT + E->c2 + E->root + kp->off, fail_hi = fail_lo + kp->bytes, fail_left = 1000, fail_keep = 1;
         for (int k = 0; k < 5; k++)
             ng_gametab_tick(&cfg);
-        uint32_t w = 0;
-        memcpy(&w, mgr(E->c2 + E->root + ks->off), 4);
-        EXPECT(*mgr(E->apply) == 0 && w == 1); /* Shadow Quality went into C2, nothing asked */
-        EXPECT(said_lines() == 1 &&
+        EXPECT(*mgr(E->apply) == 0 && c2_word(ks) == 0 && c2_is_c1()); /* nothing of NG's in C2, nothing asked */
+        /* the same at each look, then given up for this start after 3 (keep_put_back): one line more */
+        EXPECT(said_lines() == 2 &&
                strstr(said, "graphics_keep: the write of the kept row Parallax Occlusion Mapping Quality into the game's "
                             "pending settings failed, after 1 row went in: Shadow Quality 0 -> 1") == said &&
-               strstr(said, "; the apply is not asked for (failed writes at this start: 1)\n"));
+               strstr(said, "; the apply is not asked for, the rows put back to the game's words (failed writes at this "
+                            "start: 1)\n") &&
+               strstr(said, "given up for this start after 3 tries"));
         for (int k = 0; k < 5; k++)
             ng_gametab_tick(&cfg);
-        EXPECT(*mgr(E->apply) == 0 && said_lines() == 0);
+        EXPECT(*mgr(E->apply) == 0 && said_lines() == 0 && c2_is_c1());
+        ng_gametab_status(status, sizeof status);
+        EXPECT(!strstr(status, "may be left") && !strstr(status, "(waiting:"));
         fail_left = 0, fail_keep = 0;
+        keep_start(&cfg, MARK "gfx_pomquality=0\ngfx_directionalshadowquality=1\nsharpen=40\n");
+        ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+        EXPECT(*mgr(E->apply) == 1 && c2_word(ks) == 1 && c2_word(kp) == 0); /* the next start applies both */
+        game_update();
+        ng_gametab_tick(&cfg);
+        EXPECT(e1("directionalshadowquality") == 1 && e1("pomquality") == 0);
         keep_start(&cfg, "sharpen=40\n");
         EXPECT(said_lines() == 0);
     }
+    keep_put_back(&cfg);
 
     /* not idle, each said in status.txt: a request byte set, C2 not C1, the Settings menu open, a row pool not as NG
      * reads it (the menu may be open): no write */

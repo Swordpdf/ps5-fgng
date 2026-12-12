@@ -28,9 +28,12 @@
  * FSR3's rules, ARC_HUD: shaders/fsr3/hud.comp): the minimap and the compass up, and which of the money, status bars,
  * vehicle popup, phone and notification boxes hold (it counts the vehicle stats panel's votes too, but the resolve
  * holds that panel only with his bit 30, hud_panels: opt-in in his since TEST 5U, not set here). It runs as his,
- * whenever the HUD flag is on (the setting hud 0 or 1), and its half 1 only with his element boxes (F_HUD_EXTRA). Not
- * here yet, its place marked "ATTACH": UI motion (PASS 13, his bit 14: without it the UI is held, as in his FSR3
- * without it).
+ * whenever the HUD flag is on (the setting hud 0 or 1), and its half 1 only with his element boxes (F_HUD_EXTRA).
+ * UI motion (his mvfg.comp PASS 13: shaders/fsr3/uimotion.comp), as his: in a frame with added frames and the exact
+ * masks, its two halves run after the field's last group and before the resolves, each behind a barrier, on frame B's
+ * vectors (dm[slot]), core/ui.c's buffer and the tags; the resolves then get his bit 14 and draw UI that moves with
+ * the world (a prompt, a marker over its object) where it is at the added frame's time. Without the exact masks no
+ * pass runs and the bit stays off: the UI is held, as before.
  *
  * HDR (core/hdr.c): his hardware path (fsr3_hw_hdr_prepare). With 10-bit buffers the frames
  * the passes read and write (B's luma, the resolve's A, B and output) get the 2_10_10_10 descriptors: the GPU
@@ -51,13 +54,14 @@
 #include "core.h"
 
 enum { S_LUMA, S_DOWN, S_SEARCH, S_SCALE, S_OF_CLEAR, S_OF_SCATTER, S_OF_RESOLVE, S_PREP, S_SKEYS, S_SWRITE, S_DOWN4,
-       S_RESOLVE, S_CLEAR, S_UP, S_HUD0, S_HUD1, S_COUNT };
+       S_RESOLVE, S_CLEAR, S_UP, S_HUD0, S_HUD1, S_UIMO0, S_UIMO1, S_COUNT };
 extern const uint8_t ng_fsr3_luma[], ng_fsr3_luma_end[], ng_fsr3_down[], ng_fsr3_down_end[], ng_fsr3_search[],
     ng_fsr3_search_end[], ng_fsr3_scale[], ng_fsr3_scale_end[], ng_fsr3_of_clear[], ng_fsr3_of_clear_end[],
     ng_fsr3_of_scatter[], ng_fsr3_of_scatter_end[], ng_fsr3_of_resolve[], ng_fsr3_of_resolve_end[], ng_fsr3_prep[],
     ng_fsr3_prep_end[], ng_fsr3_skeys[], ng_fsr3_skeys_end[], ng_fsr3_swrite[], ng_fsr3_swrite_end[], ng_fsr3_down4[],
     ng_fsr3_down4_end[], ng_fsr3_resolve[], ng_fsr3_resolve_end[], ng_fsr3_clear[], ng_fsr3_clear_end[], ng_fsr3_up[],
-    ng_fsr3_up_end[], ng_fsr3_hud0[], ng_fsr3_hud0_end[], ng_fsr3_hud1[], ng_fsr3_hud1_end[];
+    ng_fsr3_up_end[], ng_fsr3_hud0[], ng_fsr3_hud0_end[], ng_fsr3_hud1[], ng_fsr3_hud1_end[], ng_fsr3_uimo0[],
+    ng_fsr3_uimo0_end[], ng_fsr3_uimo1[], ng_fsr3_uimo1_end[];
 
 /* shaders/fsr3/fsr3_block.glsl: his push constants (fsr3.inc struct fsr3_push), then the pass for the PC test */
 struct fsr3_block {
@@ -103,6 +107,7 @@ _Static_assert(sizeof(struct fsr3_block) == UBO_BYTES, "fsr3 block size");
 #define F_ACTIVE     512u        /* also the prep's "clear the scatter's targets" */
 #define F_UI_EXACT   4096u       /* bit 12: the exact UI masks of A and B (core/ui.c UI_EXACT): no HUD rule, UI held */
 #define F_UI_TINT    8192u       /* bit 13: ui_masks 2: masked pixels magenta */
+#define F_UI_MOVE    16384u      /* bit 14: UI motion's tiles are this frame's (his PASS 13 ran): the resolves only */
 #define F_CUT        1024u
 #define F_B_PREPPED  1048576u    /* bit 20: B's frame tag is this block's (B was prepped this frame) */
 #define F_FILL_FIX   262144u     /* bit 18: on by default since his V0.10 TEST 3 */
@@ -122,13 +127,22 @@ _Static_assert(2 * PREP_RING * UBO_BYTES <= 0x800 && OFF_FSR3_PREP + 0x800 + 2 *
                "fsr3 prep blocks and tables");
 _Static_assert(PLAN_MAX * UBO_BYTES <= 0x1000 && 0x1000 + PLAN_MAX * FSR3_TABLE_STEP <= FSR3_RING_STEP, "fsr3 place");
 _Static_assert(OFF_FSR3_RING + RING * FSR3_RING_STEP <= FSR3_END, "fsr3 places end in their region");
-/* the most passes a frame plans: with two added frames 38 of his (fsr3_ready: 4 + 3 + 2 + 3 + 3 + 8 x 2 + 5 + 2) and
- * core/ui.c's two of the frame's start (add_ui). Fewer than PLAN_MAX: add() keeps the last place for an overflow, which
- * is never put. tests/host/fsr3_test.h counts them */
-#define PLAN_PASSES (38u + 2u)
+/* the code, the fence, the ring, the prep's places, in this order and apart: the code's room ends where the fence's
+ * 0x1000 starts (shaders_fit refuses code that is longer; tools/check_blob.py room refuses it in the build) */
+_Static_assert(OFF_FSR3_CODE % 0x100u == 0 && OFF_FSR3_CODE + 0x28000u == OFF_FSR3 && OFF_FSR3 + 0x1000u == OFF_FSR3_RING &&
+               OFF_FSR3_RING + RING * FSR3_RING_STEP == OFF_FSR3_PREP, "fsr3 code room, fence and ring");
+/* the most passes a frame plans: with two added frames 38 of his (fsr3_ready: 4 + 3 + 2 + 3 + 3 + 8 x 2 + 5 + 2), UI
+ * motion's two halves (add_uimo) and core/ui.c's two of the frame's start (add_ui). Fewer than PLAN_MAX: add() keeps
+ * the last place for an overflow, which is never put. tests/host/fsr3_test.h counts them */
+#define PLAN_PASSES (38u + 2u + 2u)
 _Static_assert(PLAN_PASSES < PLAN_MAX, "a frame's passes do not fit the plan");
 /* the HUD check's half 1: its work groups of 8 x 8 (shaders/fsr3/hud.comp FG_HUD_GROUPS, his mvfg.inc FG_HUD_GROUPS) */
 #define HUD_GROUPS 128u
+/* UI motion's tiles (shaders/fsr3/uimotion.comp TX, TY: 32 x 32 pixels of the 3840 x 2160 layer), one invocation each
+ * (his mvfg_uimo_tiles: 120 x 68) */
+#define UIMO_TX 120u
+#define UIMO_TY 68u
+_Static_assert(UIMO_TX * 32u == OW && UIMO_TY * 32u >= OH && (UIMO_TY - 1u) * 32u < OH, "UI motion's tiles cover the layer");
 
 enum { ST_NONE, ST_OFF, ST_WAIT, ST_ON, ST_REFUSED, ST_UNFIT };
 
@@ -278,6 +292,8 @@ static int shaders_fit(void)
         {S_CLEAR, 4, 32}, {S_CLEAR, 6, 16}, {S_UP, 1, 32}, {S_UP, 2, 32},
         {S_HUD0, 0, 16}, {S_HUD0, 1, 48}, {S_HUD0, 2, 48}, {S_HUD0, 3, 16},
         {S_HUD1, 0, 16}, {S_HUD1, 1, 48}, {S_HUD1, 2, 48}, {S_HUD1, 3, 16},
+        {S_UIMO0, 0, 16}, {S_UIMO0, 1, 16}, {S_UIMO0, 2, 48}, {S_UIMO0, 3, 16},
+        {S_UIMO1, 0, 16}, {S_UIMO1, 1, 16}, {S_UIMO1, 3, 16}, /* half 1 reads no vectors */
     };
     uint32_t at = 0;
     for (uint32_t i = 0; i < S_COUNT; i++) {
@@ -374,10 +390,11 @@ static int work_take(uint32_t gens)
     g->motion_base = (uint64_t)(uintptr_t)at; /* last: from here on the stub gives it back at the stop */
     /* his start values (mvfg.inc): no frame has a tag yet (0xff), the counters 0; the scene change state 0. The HUD
      * check's votes (4..8, 227) and holds (15) 0 as well: 0xff there reads as every element held for 62 game frames
-     * from the first check on */
+     * from the first check on. The MV-corruption counters are NG's ring of 4 at 228..231 (shaders/fsr3/fsr3_mvc.glsl;
+     * his 224..226 are not used) */
     uint32_t *const tags = (uint32_t *)(work + tags_at);
     for (uint32_t i = 0; i < TAGS_BYTES / 4; i++)
-        tags[i] = (i >= 4 && i <= 11) || i == 15 || (i >= 23 && i <= 30 && i != 28) || (i >= 224 && i <= 227) ? 0 : ~0u;
+        tags[i] = (i >= 4 && i <= 11) || i == 15 || (i >= 23 && i <= 30 && i != 28) || (i >= 227 && i <= 231) ? 0 : ~0u;
     /* the scene change state (0x100 bytes before the tags) and the masks' zeros (after them): two runs, so that
      * neither runs over the tags (one run of 0x100 + MASKS_BYTES from scd_at once wrote 0 over tags 0..63, the frame
      * tags among them, and left the zeros the resolve binds without masks as the memory came) */
@@ -567,6 +584,21 @@ static void add_hud(struct fsr3_block *pc, uint32_t half, uint32_t index)
     bind_buffer(t, shader, 3, tags_at, TAGS_BYTES);
 }
 
+/* UI motion's half (his mvfg.comp PASS 13: shaders/fsr3/uimotion.comp; his mvfg_uimo_tiles), behind a barrier of its
+ * own: half 1 reads the states and the tag half 0 wrote, the resolves read both. One invocation a tile, on core/ui.c's
+ * buffer (the masks of A and B it reads, the tiles and lists it writes: this frame's `masks`, there since the frame has
+ * the exact masks), frame B's vectors and the tags (22..30 its own, 12..14 the vectors' frame tags) */
+static void add_uimo(struct fsr3_block *pc, uint32_t half, uint32_t slot)
+{
+    const uint32_t shader = half ? S_UIMO1 : S_UIMO0;
+    uint32_t entry[4];
+    uint8_t *t = add(shader, pc, ng_groups(UIMO_TX, 8), ng_groups(UIMO_TY, 8), 1);
+    ng_desc_storage_buffer(entry, masks.at, (uint32_t)masks.bytes);
+    put_entry(t, shader, 1, entry, 16);
+    bind_read(t, shader, 2, &dm[slot], NG_NEAREST);
+    bind_buffer(t, shader, 3, tags_at, TAGS_BYTES);
+}
+
 /* core/ui.c's passes of the start of the frame (the mask pass and its self-check: MOTION's early timing), each behind
  * a barrier, in the UI place that follows this frame's ring place (core/ui.c: its places follow MOTION's ring, two a
  * place; FSR3 takes the first). In the plan as S_COUNT + the pass, the place the UI place's, gx/gy invocations */
@@ -585,13 +617,13 @@ static int start(uint32_t count)
                                                    ng_fsr3_of_clear, ng_fsr3_of_scatter, ng_fsr3_of_resolve,
                                                    ng_fsr3_prep, ng_fsr3_skeys, ng_fsr3_swrite, ng_fsr3_down4,
                                                    ng_fsr3_resolve, ng_fsr3_clear, ng_fsr3_up, ng_fsr3_hud0,
-                                                   ng_fsr3_hud1 };
+                                                   ng_fsr3_hud1, ng_fsr3_uimo0, ng_fsr3_uimo1 };
     static const uint8_t *const ends[S_COUNT] = { ng_fsr3_luma_end, ng_fsr3_down_end, ng_fsr3_search_end,
                                                   ng_fsr3_scale_end, ng_fsr3_of_clear_end, ng_fsr3_of_scatter_end,
                                                   ng_fsr3_of_resolve_end, ng_fsr3_prep_end, ng_fsr3_skeys_end,
                                                   ng_fsr3_swrite_end, ng_fsr3_down4_end, ng_fsr3_resolve_end,
                                                   ng_fsr3_clear_end, ng_fsr3_up_end, ng_fsr3_hud0_end,
-                                                  ng_fsr3_hud1_end };
+                                                  ng_fsr3_hud1_end, ng_fsr3_uimo0_end, ng_fsr3_uimo1_end };
     for (uint32_t i = 0; i < S_COUNT; i++)
         file_of[i] = files[i], file_end[i] = ends[i], sh_of[i] = (const struct ngs_header *)files[i];
     state = ST_UNFIT;
@@ -808,7 +840,7 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
     const uint32_t of_gx = (of_raw[0].width + 7) / 8, of_gy = (of_raw[0].height + 7) / 8;
     /* the game's UI layer (core/ui.c): only with the setting ui_masks and a layer the loader looks for; else nothing
      * of this frame differs from FSR3 without it */
-    masks.flags = 0;
+    masks.flags = 0, masks.motion = 0;
     if (ui_fsr3_start()) {
         ui_frame(!active, 0, called, gens, 0, snap_w, snap_h, text_older(index), frame_b, 0, 0);
         add_ui();
@@ -910,8 +942,17 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
                 }
             }
         }
-        /* ATTACH: UI motion (mvfg.comp PASS 13 on dm[slot], sets bit 14), his place right before the resolves. The
-         * masks' pass and their check run first in the frame (add_ui: MOTION's early timing, as his g_gen_early) */
+        /* UI motion (his mvfg.comp PASS 13 on frame seq's vectors, dm[slot]), his place right before the resolves: with
+         * the exact masks on (his bit 12 and g_fg_uimo_on; core/ui.c says so, and counts the frame), UI that moves with
+         * the world is moved, not held - the resolves' bit 14. The masks' pass and their check ran first in the frame
+         * (add_ui: MOTION's early timing, as his g_gen_early). Its block: pc.dir added frames, pc.t the first one's
+         * time (his fg_push ntimes and t0; the second's is 2 / 3 in the shader, as in his scatter passes) */
+        if (masks.motion) {
+            pc.dir = gens, pc.t = t0;
+            add_uimo(&pc, 0, slot);
+            add_uimo(&pc, 1, slot);
+            pc.flags |= F_UI_MOVE;
+        }
         /* group 14: the resolves at 3840x2160, one per added frame */
         for (uint32_t j = 0; j < gens; j++) {
             pc.t = j == 0 ? t0 : t1;
@@ -945,6 +986,9 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
  *   6..13  up R lvl[g][l+1], W lvl[g][l] (l = 8..1, one per g) | 6 search R luma[*][1], of_pred[1], W of_raw[1];
  *      7 scale R luma[*][1], of_raw[1], W of_pred[0]; 8 search R luma[*][0], of_pred[0], W of_raw[0]; 9 of_scatter
  *      R of_raw[0], luma[*][0], W of_keys, of_pred[0]; 10 of_resolve R of_pred[0], of_keys, W of_ab[g]; 11..13 alone
+ *   UI motion (only with the exact masks), each half a group of its own: half 0 R dm[slot], tags 12..14, 28, RW the
+ *      masks' buffer (R the masks of A and B, W its tiles and lists), W tags 22, 24..27, 29, 30; half 1 R tag 22, RW
+ *      the tiles and lists, W tags 23, 24, 26, 28, 29
  *   14 resolve R frames A and B, of_ab[g], lvl[g][1], dm, tags, masks, W its added frame (one per g)
  * The PC stand-in GPU (tests/host/inject_test.c) checks this on every frame from the shaders' own bindings. With
  * fsr3_cost's bit 1 a pass whose group goes on has no partial flush at its end, so the next one's waves start beside

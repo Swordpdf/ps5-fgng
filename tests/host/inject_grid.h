@@ -940,5 +940,38 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         *l = keep;
         output_switch = 0;
     }
+    /* 10. the frame rates (fps_counter) across a pause of the stage: Frame Generation Off for 10 s and On again, 30 to
+     * 60. The numbers count from the first frame shown again and the last ones before the pause stay until then.
+     * Before, the first numbers after the pause were the few frames since the last ones before it over the whole
+     * pause: 1 frame a second or none, shown for half a second */
+    {
+        grid_start(t, stub, core, l, &r, 0, 1000000000ull / 60, 1, 20000000, 0);
+        t->s->cfg.fps_counter = 1;
+        for (int i = 0; i < 90; i++)
+            grid_step(&r, 33000000);
+        const uint32_t game = t->s->fps[0], added = t->s->fps[1];
+        EXPECT(t->s->fps[3] == 1 && game >= 20 && game <= 40 && added >= 20 && added <= 40);
+        t->s->cfg.enabled = 0;
+        for (int i = 0; i < 200 && t->s->copy != NG_COPY_PAUSED; i++)
+            grid_step(&r, 33000000);
+        EXPECT(t->s->copy == NG_COPY_PAUSED);
+        for (int i = 0; i < 300; i++)
+            grid_step(&r, 33000000);
+        t->s->cfg.enabled = 1;
+        uint32_t least[2] = { game, added }, shown = 0;
+        for (int i = 0; i < 90; i++) {
+            grid_step(&r, 33000000);
+            if (t->s->copy != NG_COPY_SHOWING)
+                continue;
+            shown++;
+            least[0] = t->s->fps[0] < least[0] ? t->s->fps[0] : least[0];
+            least[1] = t->s->fps[1] < least[1] ? t->s->fps[1] : least[1];
+        }
+        EXPECT(shown >= 60 && least[0] * 2 >= game && least[1] * 2 >= added && t->s->fps[0] >= 20 && t->s->fps[0] <= 40);
+        if (fails)
+            printf("  frame rates over a pause: %u + %u before, least %u + %u after it (%u frames shown), %u + %u at the end\n",
+                   game, added, least[0], least[1], shown, t->s->fps[0], t->s->fps[1]);
+        grid_stop(t, core);
+    }
     l->blocks = blocks, l->display_want = want;
 }

@@ -545,8 +545,12 @@ int motion_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int id
         const uint64_t texels = (uint64_t)w * h;
         const int holds = work && texels <= work_room;
         /* the old memory goes back only when no snapshot naming it can still wait in the render thread's stream (a
-         * frame ahead of the flip; they stopped `unused` flips ago) and nothing of NG's runs */
-        const int settled = unused >= WARP_SETTLE; /* not `idle`: a GPU one frame late would never be */
+         * frame ahead of the flip; they stopped `unused` flips ago) or on the GPU, and nothing of NG's runs. The
+         * snapshots sit in the game's own command buffers and no marker of NG's tells when the GPU ran the last one,
+         * so as at the stage's end and at a change of generator (core/show.c): MOTION_DRAIN flips. WARP_SETTLE flips
+         * were one too few with the GPU FRAME_RING - 1 frames behind, which core/show.c allows: the last snapshot,
+         * in the stream of the game's next frame, would have written memory already given back */
+        const int settled = unused > MOTION_DRAIN; /* not `idle`: a GPU one frame late would never be */
         const int quiet = work ? settled : idle || unused >= WARP_SETTLE;
         if (w >= 64 && h >= 64 && (holds ? idle || settle >= WARP_SETTLE : quiet) && work_take(w, h, settled)) {
             const uint32_t set = last_set ^ 1;

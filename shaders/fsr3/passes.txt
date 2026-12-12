@@ -1,6 +1,6 @@
 # <pass name> <file> [-DNAME=VALUE ...]
 # FSR3, after ps5-mvfg (Sword): native/m3b3/fsr3/gen_fsr3_spv_h.sh, the same 18 variants in the same order (his pass
-# numbers in the comments), then NG's two. core/fsr3.c runs his phase 2 (the passes marked *); the others are built
+# numbers in the comments), then NG's. core/fsr3.c runs his phase 2 (the passes marked *); the others are built
 # so that every variant of his compiles to PS5 code (of_scd, of_filter and of_warp are his phase 1; resolve_sw and
 # prep_snap his HDR and PSSR-snapshot paths, left to the HDR work)
 luma of_luma.comp
@@ -47,3 +47,7 @@ hud0 hud.comp -DHALF=0
 # NG *: mvfg.comp PASS 7 half 0 with his ARC_HUD (FSR3's HUD check: the minimap, the compass, the elements' holds)
 hud1 hud.comp -DHALF=1
 # NG *: ... half 1 (the elements' votes)
+uimo0 uimotion.comp -DHALF=0
+# NG *: mvfg.comp PASS 13 half 0 (FSR3's UI motion: each tile's state and motion, only with the exact UI masks)
+uimo1 uimotion.comp -DHALF=1
+# NG *: ... half 1 (the lists the resolve reads)

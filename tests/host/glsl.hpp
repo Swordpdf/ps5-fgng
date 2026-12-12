@@ -1,5 +1,5 @@
 /* glsl.hpp - just enough GLSL for the PC to run NG's MOTION shaders as they are written (tests/host/motion_test.cpp),
- * and FSR3's HUD check (tests/host/fsr3_hud_test.cpp).
+ * and FSR3's HUD check (tests/host/fsr3_hud_test.cpp), UI motion and resolve (tests/host/fsr3_uimo_test.cpp).
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * tools/glsl2cpp.py turns a shader's source into C++ inside namespace glsl::<pass>: its bindings become plain
@@ -37,6 +37,7 @@ inline float fract(float x) { return x - __builtin_floorf(x); }
 inline float round(float x) { return __builtin_nearbyintf(x); } /* to the nearest even, as the GPU's v_rndne */
 inline float sqrt(float x) { return __builtin_sqrtf(x); }
 inline float pow(float a, float b) { return __builtin_powf(a, b); }
+inline float exp2(float x) { return __builtin_exp2f(x); }
 inline float cos(float x) { return __builtin_cosf(x); }
 inline float sin(float x) { return __builtin_sinf(x); }
 inline float mix(float a, float b, float t) { return a + (b - a) * t; }
@@ -318,6 +319,11 @@ struct Env {
     sampler2D frameA, frameB;
     const void *Fsr3Block;
     size_t Fsr3Block_size;
+    /* ... its UI motion and its resolve (tests/host/fsr3_uimo_test.cpp): the masks' buffer, frame B's vectors; the
+     * optical flow's field, the game's motion field, frame A's and B's vectors, the added frame */
+    uint32_t *Masks;
+    sampler2D dm, ofField, gameMvField, dmPrev, dmCurr;
+    image2D outImg;
 };
 
 } // namespace glsl

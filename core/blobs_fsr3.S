@@ -144,3 +144,21 @@ ng_fsr3_hud1:
     .globl ng_fsr3_hud1_end
     .hidden ng_fsr3_hud1_end
 ng_fsr3_hud1_end:
+    .section .rodata.ng_fsr3_uimo0, "a"
+    .balign 16
+    .globl ng_fsr3_uimo0
+    .hidden ng_fsr3_uimo0
+ng_fsr3_uimo0:
+    .incbin NG_FSR3_UIMO0
+    .globl ng_fsr3_uimo0_end
+    .hidden ng_fsr3_uimo0_end
+ng_fsr3_uimo0_end:
+    .section .rodata.ng_fsr3_uimo1, "a"
+    .balign 16
+    .globl ng_fsr3_uimo1
+    .hidden ng_fsr3_uimo1
+ng_fsr3_uimo1:
+    .incbin NG_FSR3_UIMO1
+    .globl ng_fsr3_uimo1_end
+    .hidden ng_fsr3_uimo1_end
+ng_fsr3_uimo1_end:

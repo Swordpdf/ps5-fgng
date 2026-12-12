@@ -5,6 +5,14 @@
 
 static uint64_t counter_t0, counter_from[3];
 
+/* the stage comes back after a pause (core/show.c): the next numbers count from its first frame shown again. The
+ * stage's counts stand still in a pause, so numbers over a time that has the pause in it would read as a frame or
+ * two a second. Until the new ones, half a second later, the last ones before the pause stay */
+void counter_restart(void)
+{
+    counter_t0 = 0;
+}
+
 /* the counter's numbers, twice a second: frames of the game, frames NG added, frames the display showed */
 void counter_update(uint64_t t)
 {

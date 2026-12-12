@@ -586,7 +586,9 @@ defaults fill 0x3F71D00 writes at a sign-out). Restore All on this page is not e
 `game_graphics_kept=`. `blackbox.txt` has the times: a line when NG's apply is asked for (each row's word the game had
 and the kept one, `(reset)` on a row the game applies only inside its device reset), when the game took it, when the
 device reset for it is asked for, when a change of the player's is kept or forgotten, when a kept row's write into the
-pending settings failed (the rows that went in before it, the row that failed; no apply asked), and when the game is
+pending settings failed (the rows that went in before it, the row that failed; no apply asked; the rows are put back
+to the pending container's words), when rows went in but the apply could not be asked for (the game took its
+manager, its request bytes did not answer, the request byte's write failed), and when the game is
 seen holding
 a change of its own for its device reset (the whole page goes in inside that reset then; NG writes nothing there; a
 look twice a second can miss it). So a report shows whether a game ended after NG's apply at its start or after the
@@ -710,7 +712,7 @@ frame texel and at 4K two, read bilinear by the pass (the edges then as soft as 
 at that size would take 406 KiB, at the 4K size 1.6 MiB; 256 colours found by a median cut of the picture's own colours,
 the picture dithered onto them (Floyd-Steinberg), keep its gradients free of bands at a quarter of RGBA8's size. Index 0
 and 1 draw nothing; 0 also means nothing of the picture within 3 texels. Its place: NG's GPU block 0x1a0000 ..
-0x1bffff, the last 128 KiB of FSR3's region, which FSR3 never used (its places end at 0x180800; `core/layout.h` asserts
+0x1bffff, the last 128 KiB of FSR3's region, which FSR3 never used (its places end at 0x188800; `core/layout.h` asserts
 the borders, `tests/host/layout_test.c` BREAK 7 and 8). `core/text.c` ready copies it there once with the font, when
 the block is large enough, the file is as `core/text.h` says and the 8-bit pass has its binding 5; else the intro shows
 the outline whatever `intro_style` says. The core image and the loader carry the picture too (102,560 bytes more).

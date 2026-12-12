@@ -9,7 +9,9 @@
  * expects of a moving scene), or the same grey in both (a still scene); the HUD drawn the same in A and B where a test
  * wants it, a checkerboard of 4-pixel cells (a still edge at each grid point, in both directions), with the game's UI
  * mark (alpha 255) or without.
- * Usage: fsr3_hud_test <shaders/fsr3/fi_resolve.comp> <core/fsr3.c>  (the reader's and the planner's numbers)
+ * Also here: the MV-corruption counters' place in the tags (shaders/fsr3/fsr3_mvc.glsl, test_mvc below).
+ * Usage: fsr3_hud_test <shaders/fsr3/fi_resolve.comp> <core/fsr3.c> <shaders/fsr3/fi_mv_prep.comp>  (the reader's,
+ * the planner's and the prep's numbers)
  */
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +26,8 @@ namespace glsl {
 namespace pass_hud0 { void run(Env &env, int w, int h); }
 namespace pass_hud1 { void run(Env &env, int w, int h); }
 }
+
+#include "../../shaders/fsr3/fsr3_mvc.glsl" /* mvc_tag, as fi_mv_prep.comp and fi_resolve.comp have it */
 
 static int fails;
 #define EXPECT(cond, ...) \
@@ -283,16 +287,75 @@ static void test_shared(const char *resolve_path, const char *fsr3_path)
     free(r), free(c);
 }
 
+/* The MV-corruption counters (shaders/fsr3/fsr3_mvc.glsl). fi_mv_prep.comp's and fi_resolve.comp's lines on them, run
+ * here with the shaders' own mvc_tag: the prep of game frame n (core/fsr3.c after_apply: pc.seq = n + TAG_BASE - 1)
+ * counts the frame's bad cells into the frame's word and clears the next frame's; the flip of frame n (pc.seq = n +
+ * TAG_BASE) reads the frame's word and the one of the frame before. In three orders on the GPU: ps5-mvfg's (the prep
+ * of frame n right before its flip), NG's with the render thread a frame ahead (the prep of frame n + 1 before the
+ * resolve of flip n), and the two in turn. With one frame's motion overwritten, at every place in the ring, each flip
+ * must read that frame as corrupt when it is its newer frame and when it is its older one, and no other. (ps5-mvfg's
+ * ring of 3 lost the older frame's answer in NG's order: the prep a frame ahead cleared that word.) Then the shaders'
+ * and the core's lines themselves: these, and the words' start values */
+static void test_mvc(const char *resolve_path, const char *fsr3_path, const char *prep_path)
+{
+    const uint TAG_BASE = 3u, FRAMES = 24u;
+    for (int order = 0; order < 3; order++)
+        for (uint bad = 2; bad < 2 + 8; bad++) {
+            uint32_t t[256];
+            memset(t, 0xff, sizeof t);
+            for (uint f = 0; f < 4; f++)
+                t[mvc_tag(f)] = 0u; /* core/fsr3.c work_take */
+            uint prepped = 0, wrong = 0;
+            const auto prep = [&](uint n) {
+                const uint seq = n + TAG_BASE - 1u, nextSeq = seq + 1u;
+                for (uint cell = 0; n == bad && cell < 500u; cell++)
+                    if (t[mvc_tag(nextSeq)] < 1024u)
+                        t[mvc_tag(nextSeq)] += 1u;
+                t[mvc_tag(nextSeq + 1u)] = 0u;
+            };
+            prep(0);
+            for (uint n = 0; n < FRAMES; n++) {
+                const uint ahead = order == 1 || (order == 2 && (n & 1u)) ? 1u : 0u;
+                while (prepped < n + ahead)
+                    prep(++prepped);
+                const uint seq = n + TAG_BASE;
+                const bool cur = t[mvc_tag(seq)] >= 64u, prv = t[mvc_tag(seq - 1u)] >= 64u;
+                wrong += cur != (n == bad) || prv != (n == bad + 1u);
+            }
+            EXPECT(wrong == 0u, "order %d, frame %u corrupt: %u flips read another answer", order, bad, wrong);
+        }
+    for (uint f = 0; f < 64; f++)
+        EXPECT(mvc_tag(f) >= 228u && mvc_tag(f) <= 231u && mvc_tag(f) == mvc_tag(f + 4u) && mvc_tag(f) != mvc_tag(f + 1u) &&
+               mvc_tag(f) != mvc_tag(f + 2u) && mvc_tag(f) != mvc_tag(f + 3u), "mvc_tag(%u) = %u", f, mvc_tag(f));
+    EXPECT(mvc_tag(0xffffffffu) == 231u && mvc_tag(0u) == 228u, "the ring at the tag's wrap");
+    char *r = slurp(resolve_path), *c = slurp(fsr3_path), *p = slurp(prep_path);
+    EXPECT(r && c && p, "cannot read %s, %s or %s", resolve_path, fsr3_path, prep_path);
+    if (r && c && p) {
+        EXPECT(strstr(p, "uint nextSeq = pc.seq + 1u;") && strstr(p, "if (tags.tag[mvc_tag(nextSeq)] < 1024u)") &&
+               strstr(p, "atomicAdd(tags.tag[mvc_tag(nextSeq)], 1u);") && strstr(p, "tags.tag[mvc_tag(nextSeq + 1u)] = 0u;") &&
+               !strstr(p, "tags.tag[MVC_TAG"), "fi_mv_prep.comp counts or clears the counters differently");
+        EXPECT(strstr(r, "bool mvCorruptCur = (tags.tag[mvc_tag(pc.seq)] >= 64u);") &&
+               strstr(r, "bool mvCorruptPrv = (tags.tag[mvc_tag(pc.seq - 1u)] >= 64u);") && !strstr(r, "tags.tag[224u"),
+               "fi_resolve.comp reads the counters differently");
+        EXPECT(strstr(c, "(i >= 227 && i <= 231) ? 0 : ~0u;") && strstr(c, "#define TAG_BASE 3u") &&
+               strstr(c, "block.seq = (uint32_t)(number + TAG_BASE - 1);") &&
+               strstr(c, "const uint32_t seq = (uint32_t)(snap_used - 1 + TAG_BASE)"),
+               "core/fsr3.c starts the counters or numbers the frames differently");
+    }
+    free(r), free(c), free(p);
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 3) {
-        printf("usage: fsr3_hud_test <fi_resolve.comp> <core/fsr3.c>\n");
+    if (argc < 4) {
+        printf("usage: fsr3_hud_test <fi_resolve.comp> <core/fsr3.c> <fi_mv_prep.comp>\n");
         return 2;
     }
     test_map_compass();
     test_votes();
     test_holds();
     test_shared(argv[1], argv[2]);
+    test_mvc(argv[1], argv[2], argv[3]);
     if (fails) {
         printf("fsr3_hud_test: %d failed\n", fails);
         return 1;

@@ -749,6 +749,11 @@ int ng_live_unhook(const struct ng_game *g, const struct ng_live_io *io, uint64_
     return NG_LIVE_FREE_PIECE | NG_LIVE_FREE_BLOCK;
 }
 
+void ng_live_reset(void)
+{
+    memset(&L, 0, sizeof L);
+}
+
 int ng_live_start(const struct ng_cfg *cfg, const char *settings_path)
 {
     memset(&L, 0, sizeof L); /* a new game: nothing of the last one's is said */

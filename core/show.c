@@ -1257,6 +1257,7 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         g->gpu_busy = 1;
         g->copy = NG_COPY_SHOWING;
         scene_start(); /* this flip's calls: counted as a flip that showed (scene_flip above saw it paused) */
+        counter_restart(); /* the frame rates count from here, not over the pause (core/counter.c) */
     }
     if (g->copy != NG_COPY_SHOWING) {
         text_side(cb, (uint32_t)index, ours, now); /* the text layer stays on the game's frames (core/text.c) */

@@ -267,7 +267,9 @@ int ng_ui_counts_due(uint32_t poll, const struct ng_ui_counts *now, const struct
 }
 
 static struct {
-    uint32_t polls, gen, want_seen, confirmed_seen, have, words[8]; /* gen, words: the last published */
+    /* gen: the last number a publish began with (never used twice: the core's forget takes a busy one as seen);
+     * gen_whole, words, have: of the last publish whose writes all went in, so what the core may read */
+    uint32_t polls, gen, gen_whole, want_seen, confirmed_seen, have, words[8];
     uint32_t after; /* only notes of the render thread numbered from this on are walked (0 = any) */
     uint32_t misses; /* walks in a row that found nothing (up to NG_UI_MISSES_MAX); a poll with no note to walk, or
                       * a note half written, reads nothing of the game's words and is not one */
@@ -294,17 +296,21 @@ int ng_ui_begin(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_
 }
 
 /* the core gets new words: gen marked busy (the core reads no words while it is), the words, whether they are
- * remembered, then the new number that says they are complete */
+ * remembered, then the new number that says they are complete. One write may be refused alone in a running game
+ * (loader/fence.h: the fence word not read): the writes end there, so gen stays busy and the core reads no number
+ * whose words are not all in, and what the loader keeps as published stays as it was. The core still has its layer
+ * from before then: the next polls prove that one readable and publish again, with a new number */
 static void publish(pid_t pid, uint64_t block_at, ng_ui_wr wr, const char *remember_path, const uint32_t w[8],
                     uint32_t want)
 {
     const uint32_t known = remembered(remember_path, w), gen = ++st.gen & ~NG_UI_GEN_BUSY, busy = gen | NG_UI_GEN_BUSY;
-    if (wr(pid, block_at + offsetof(struct ng_ui, gen), &busy, 4) != 0)
+    if (wr(pid, block_at + offsetof(struct ng_ui, gen), &busy, 4) != 0 ||
+        wr(pid, block_at + offsetof(struct ng_ui, words), w, 32) != 0 ||
+        wr(pid, block_at + offsetof(struct ng_ui, known), &known, 4) != 0 ||
+        wr(pid, block_at + offsetof(struct ng_ui, gen_want), &want, 4) != 0 ||
+        wr(pid, block_at + offsetof(struct ng_ui, gen), &gen, 4) != 0)
         return;
-    wr(pid, block_at + offsetof(struct ng_ui, words), w, 32);
-    wr(pid, block_at + offsetof(struct ng_ui, known), &known, 4);
-    wr(pid, block_at + offsetof(struct ng_ui, gen_want), &want, 4);
-    wr(pid, block_at + offsetof(struct ng_ui, gen), &gen, 4);
+    st.gen_whole = gen;
     memcpy(st.words, w, 32);
     st.have = w[0] || w[1];
 }
@@ -321,7 +327,7 @@ void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_
     st.polls++;
     /* The words the core says it reads (the last ones published): proven readable on every poll, whatever the walk
      * below does and whatever the core asked, and taken back at once when they are not (the image is gone) */
-    if (u.used_gen && u.used_gen == st.gen && (st.words[0] || st.words[1]) && !readable(game, pid, rd, st.words)) {
+    if (u.used_gen && u.used_gen == st.gen_whole && (st.words[0] || st.words[1]) && !readable(game, pid, rd, st.words)) {
         static const uint32_t none[8];
         publish(pid, block_at, wr, remember_path, none, u.want);
         u.used_gen = 0;
@@ -391,7 +397,7 @@ void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_
     }
     if (u.confirmed != st.confirmed_seen) {
         st.confirmed_seen = u.confirmed;
-        if (st.have && u.used_gen == st.gen)
+        if (st.have && u.used_gen == st.gen_whole)
             remember(remember_path, st.words);
     }
     if (copy)
