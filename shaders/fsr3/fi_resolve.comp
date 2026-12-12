@@ -1177,7 +1177,7 @@ void main()
     bool tHeld = false;
     // the A part too: without A's depth (zA0 is then B's) a plain edge that B already shows past would count
     const bool passing = !hole && zB0 > 1.25 * zP && hasPrevDepth && zA0 > 1.25 * zP;
-    if (shadow_hold() && !hudBoth && !panelA && !panelB && (visA || visB) && m2 > 4.0 && (du < 24.0 || (hold_lone() && !(visA && visB))) &&
+    if (shadow_hold() && !hudBoth && !panelA && !panelB && (visA || visB) && m2 > 4.0 && (du < 24.0 || hold_lone()) &&
         !(pass_hold() && passing))
     {
         float tol = min(71.0, max(25.0, 0.75 * du));
@@ -1186,6 +1186,15 @@ void main()
         {
             err = dw;
             tol = min(71.0, tol + min(30.0, max(0.0, 0.5 * sqrt(m2) - 6.0)));
+            // hold_fix 8, with both samples (NG's own; the host scene, two added frames a game frame): they are
+            // unlike each other and the place itself changed by 24 or more, so his rule lets go and the ramp below
+            // snaps to the nearer frame's sample - the shadow's copy when that one lies in the car's shadow. There
+            // the nearer sample is judged as the lone one is: against this place in A and in B
+            if (du >= 24.0)
+            {
+                vec3 nr = t < 0.5 ? cA : cB;
+                err = min(err, min(max3(abs(nr - pxA0.rgb)), max3(abs(nr - pxB0.rgb))));
+            }
         }
         else
         {

@@ -416,8 +416,15 @@ static void test_scene()
                 EXPECT(without > 1000 && 4 * with < without, "hold_fix 8: %ld specks with it, %ld without", with, without);
             }
         }
-        else
-            measure(s, 1.0f / 3.0f), measure(s, 2.0f / 3.0f);
+        else {
+            const long with = measure(s, 1.0f / 3.0f);
+            measure(s, 2.0f / 3.0f);
+            if (s.car) { /* the snap to the nearer frame's sample in the shadow */
+                printf("    the first added frame without hold_fix 8:\n");
+                const long without = measure(s, 1.0f / 3.0f, FLAGS);
+                EXPECT(without > 1000 && 4 * with < without, "hold_fix 8, two added frames: %ld specks with it, %ld without", with, without);
+            }
+        }
     }
     chase_car_half = 1.0;
 }
