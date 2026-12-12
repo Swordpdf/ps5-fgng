@@ -6,7 +6,8 @@
  * `count` first; the two oldest places of the ring may be written again while it reads, so it does not use them.
  * The block lives NG_HITCH_OFFSET from struct ng_shared: after struct ng_launch (0x800 .. 0x9a8) and struct ng_pad
  * (0x9c0 .. 0x9e8), before the text
- * layer's block (0xc00), struct ng_ui (0xd00), struct ng_apply (0xe00) and the game patches' words (0xf00 .. 0xf90).
+ * layer's block (0xc00), struct ng_ui (0xd00), struct ng_apply (0xe00), the game patches' words (0xf00 .. 0xf90) and
+ * struct ng_fx_block (0xf90).
  * It starts zeroed; the core zeroes it again at its first frame.
  *
  * After the frames' ring, a smaller one of the upscaler's events (core/scene.c, the same rules: the entry first, then

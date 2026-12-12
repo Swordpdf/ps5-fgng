@@ -35,6 +35,7 @@
 #include "life.h"
 #include "patch.h"
 #include "preset.h"
+#include "restart.h"
 #include "screen.h"
 #include "sensors.h"
 #include "uiscan.h"
@@ -356,6 +357,8 @@ static int screen_measure_done, screen_note_due, screen_keep_due; /* the display
 static long long screen_wait_from; /* when frame generation could come (the waits over); 0 = not yet */
 static struct ng_change change = NG_CHANGE_INIT; /* a Frame Rates change while the game runs (mode_change) */
 static int change_want = -1, change_now; /* the setting and mode_now at the last tick; -1 = no tick at this start */
+static struct ng_hz_ask hz_ask = NG_HZ_ASK_INIT; /* the 120 Hz question while the game runs (hz_question) */
+static struct ng_restart restart; /* the rows whose change waits for the next start (restart_step) */
 
 /* The waits after the launch (loader/life.c): with intro=1 the core goes in early, for the logo (it looks from the
  * game's first frames for the black after its loading screens), and frame generation waits for their end (loader/inject.c ng_inject_probe `held`) */
@@ -368,7 +371,7 @@ static int write_status(const char *state, int code)
     const struct ng_launch *l = &lr.launch;
     /* the game's frame limit: as the last write while the game runs left it (a Frame Rates change, mode_change), else as
      * the launch did */
-    char limit[160];
+    char limit[256];
     if (change.limit_rc > 0 && change.limit_act == 1)
         snprintf(limit, sizeof limit, "lifted while the game runs (Frame Rates changed)");
     else if (change.limit_rc > 0)
@@ -386,6 +389,9 @@ static int write_status(const char *state, int code)
     if (lr.step_relifts && strlen(limit) + 80 < sizeof limit) /* ng_inject_limit_hold */
         snprintf(limit + strlen(limit), sizeof limit - strlen(limit), "; written again %u times after the game put its "
                  "own back", lr.step_relifts);
+    if (lr.off_back && strlen(limit) + 80 < sizeof limit) /* ng_inject_limit_off */
+        snprintf(limit + strlen(limit), sizeof limit - strlen(limit), "; %s", lr.off_back > 0
+                 ? "the game's own while Frame Generation is Off" : "Frame Generation is Off, and it could NOT be put back");
     int n = snprintf(text, sizeof text,
                      "version=" NG_VERSION "\n"
                      "build=" NG_FLAVOUR "\n"
@@ -434,7 +440,7 @@ static int write_status(const char *state, int code)
                       "frames were the game's newer frame as it is for want of a frame without the text %u\n"
                       "sharpened_frames=%u\nmotion_memory=%llu\nupscaler_calls_per_flip=none %u, one %u, more %u\nsnapshots=%u refused %u\n"
                       "upscaler=%s object=%#llx table=%#llx apply=%#llx\n"
-                      "flip_rate_rc=%#x restore=%d restore_rc=%#x\n"
+                      "flip_rate_rc=%#x restore=%d restore_rc=%#x restore_is=%s\n"
                       "flip_status_rc=%#x\n"
                       "flip_status=%#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx\n"
                       "launch_code=%d\n"
@@ -445,7 +451,7 @@ static int write_status(const char *state, int code)
                       "launch_blocks=%u of %u, %llu bytes each, refusal %#x\n"
                       "frame_limit=%s\n"
                       "frame_step_count=%d (the N of the game's own frame step 1.0 / N, read only; -1 = not read)\n"
-                      "output_120hz=want %u (1 = requested, 2 = not: no 120 Hz at the last start) asked %u (2 = answered), offered %#x, answer %#x\n"
+                      "output_120hz=want %u (1 = requested, 2 = not: no 120 Hz at the starts before) asked %u (2 = answered), offered %#x, answer %#x\n"
                       "launch_block_at=%#llx %#llx %#llx %#llx\n"
                       "launch_block_phys=%#llx %#llx %#llx %#llx\n"
                       "display_registered=%u calls=%u rc=%#x fallback=%u first_index=%u game_buffers=%u\n"
@@ -462,7 +468,8 @@ static int write_status(const char *state, int code)
                       r.upscaler_which >= 0 && r.game ? r.game->upscaler[r.upscaler_which].name : "unknown",
                       (unsigned long long)r.upscaler_object, (unsigned long long)r.upscaler_table,
                       (unsigned long long)r.upscaler_apply,
-                      (unsigned)p->rate_rc, p->rate_restore, (unsigned)p->rate_restore_rc, (unsigned)p->flip_status_rc, (unsigned long long)p->flip_status[0],
+                      (unsigned)p->rate_rc, p->rate_restore, (unsigned)p->rate_restore_rc,
+                      p->rate_restore_own ? "the game's own, as it set it" : "guessed from the game's frame time", (unsigned)p->flip_status_rc, (unsigned long long)p->flip_status[0],
                       (unsigned long long)p->flip_status[1], (unsigned long long)p->flip_status[2],
                       (unsigned long long)p->flip_status[3], (unsigned long long)p->flip_status[4],
                       (unsigned long long)p->flip_status[5], (unsigned long long)p->flip_status[6],
@@ -503,6 +510,24 @@ static int write_status(const char *state, int code)
     }
     if (n > 0 && (size_t)n < sizeof text - 1024) /* the upscaler's watch (core/scene.c): the same for every generator */
         n += watch_lines(text + n, sizeof text - (size_t)n, p);
+#ifdef NG_DEBUG_BUILD
+    if (n > 0 && (size_t)n < sizeof text - 512) { /* MOTION's GPU time by pass group (core/motion.c stamps_read) */
+        /* the GPU's clock against the processor's over the frames read; each group in microseconds a game frame */
+        const double rate = p->mo_gpu_span_cpu && tsc_hz ? (double)p->mo_gpu_span * (double)tsc_hz / (double)p->mo_gpu_span_cpu : 0.0;
+        const double us = rate > 0.0 && p->mo_gpu_frames ? 1e6 / rate / (double)p->mo_gpu_frames : 0.0;
+        double all = 0.0;
+        for (int i = 0; i < NG_MO_GPU_GROUPS; i++)
+            all += (double)p->mo_gpu[i];
+        n += snprintf(text + n, sizeof text - (size_t)n,
+                      "motion_gpu=game frames %u (left out %u), GPU clock %.3f MHz; us a game frame: UI layer masks %.0f, "
+                      "field (clear, scatter, pyramid) %.0f, holes %.0f, HUD check and UI motion %.0f, resolve %.0f, Guard %.0f, "
+                      "all %.0f\n",
+                      p->mo_gpu_frames, p->mo_gpu_bad, rate / 1e6, (double)p->mo_gpu[NG_MO_GPU_UI_LAYER] * us,
+                      (double)p->mo_gpu[NG_MO_GPU_FIELD] * us, (double)p->mo_gpu[NG_MO_GPU_HOLES] * us,
+                      (double)p->mo_gpu[NG_MO_GPU_HUD] * us, (double)p->mo_gpu[NG_MO_GPU_RESOLVE] * us,
+                      (double)p->mo_gpu[NG_MO_GPU_GUARD] * us, all * us);
+    }
+#endif
     if (n > 0 && (size_t)n < sizeof text - 512) { /* Anti-Lag (core/antilag.c, core/show.c) on the controller read */
         static const char *const al_states[] = { "off", "on", "on, waiting for NG's frames (paused, Unlocked or starting)",
                                                  "on, but the controller read is not hooked (game_pad=)",
@@ -547,7 +572,8 @@ static int write_status(const char *state, int code)
                       "by the flip status; -1 = not measured since the stage last started) in %u measures of 16 frames, "
                       "%u of them with another rate than asked; set again at each frame %s, %u calls, last answer %#x\n"
                       "pace_grid=%s period_ms=%.3f floor_fps=%u (0 = none: the game's frame limit is lifted) waits=%u "
-                      "(%.1f ms in all) late_kept=%u new_grids=%u started_after_pile=%u vblank_ms=%.4f %s"
+                      "(%.1f ms in all) late_kept=%u new_grids=%u started_after_pile=%u pile_drained=%u (%u of them "
+                      "with no camera cut or still frame to hide it) vblank_ms=%.4f %s"
                       "fits=%u not_used=%u not_clock=%u (flip status times not of the processor's clock: no fit from them)\n",
                       live, p->mode_live < 4 ? modes[p->mode_live] : "?", p->rate_asked, (int)p->rate_found,
                       p->rate_checked, p->rate_other,
@@ -557,7 +583,7 @@ static int write_status(const char *state, int code)
                       p->rate_again_calls, (unsigned)p->rate_again_rc, p->cfg.pace_grid ? "on" : "off",
                       (double)p->grid_period * to_ms, p->grid_floor_fps, p->grid_waits,
                       (double)p->grid_wait_ticks * to_ms, p->grid_late, p->grid_anchors, p->grid_drains,
-                      (double)p->grid_vblank * to_ms, grid_how, p->grid_fits, p->grid_fit_refused, p->grid_fit_breaks);
+                      p->queue_drains, p->queue_drains_late, (double)p->grid_vblank * to_ms, grid_how, p->grid_fits, p->grid_fit_refused, p->grid_fit_breaks);
     }
     if (n > 0 && (size_t)n < sizeof text - 256) /* core/fsr3.c; its memory is motion_memory */
         n += snprintf(text + n, sizeof text - (size_t)n,
@@ -565,6 +591,8 @@ static int write_status(const char *state, int code)
                       (unsigned long long)p->fsr3_bytes, p->fsr3_generated, p->fsr3_as_is, p->fsr3_passes);
     if (n > 0 && (size_t)n < sizeof text)
         n += ng_patch_status(text + n, sizeof text - (size_t)n); /* one line per game patch */
+    if (n > 0 && (size_t)n < sizeof text) /* the rows whose change waits for the next start */
+        n += ng_restart_status(&restart, text + n, sizeof text - (size_t)n);
     if (n > 0 && (size_t)n < sizeof text)
         n += ng_gametab_status(text + n, sizeof text - (size_t)n); /* FGNG's rows in the game's Settings menu */
     if (n > 0 && (size_t)n < sizeof text - 256)
@@ -595,6 +623,8 @@ static int write_status(const char *state, int code)
         n += ng_screen_status(text + n, sizeof text - (size_t)n, &screen);
     if (n > 0 && (size_t)n < sizeof text - 1024 && change_want >= 0) /* a Frame Rates change while the game runs */
         n += ng_change_status(text + n, sizeof text - (size_t)n, &change, &screen, change_want, change_now);
+    if (n > 0 && (size_t)n < sizeof text - 1024 && hz_ask.last >= 0) /* the 120 Hz question while the game runs */
+        n += ng_hz_ask_status(text + n, sizeof text - (size_t)n, &hz_ask);
     if (n > 0 && (size_t)n < sizeof text - 1024) /* which case the start was, and the output's own status (loader/screen.c) */
         n += ng_screen_output(text + n, sizeof text - (size_t)n, &screen);
     if (n > 0 && (size_t)n < sizeof text - 1536) /* what holds the start below the mode set (loader/screen.c) */
@@ -669,7 +699,8 @@ static void screen_seen(const struct ng_shared *p)
  * mode, the game's frame limit as a start made for the mode now would leave it (ng_change_limit; ng_inject_limit_live,
  * data only, as ps5-mvfg's live_step), the screen kept where 120 Hz was asked for, the mode for a later probe of this
  * start (ng_inject_run_set), and the notification. A change is asked only once the start's own answer is settled (the
- * waits for the display measure). The frame step follows the core's answer, one tick after the stage came back with the
+ * waits for the display measure), and only once hz_question decided the setting (ng_hz_ask_holds): a change to a 120 Hz
+ * mode the screen said none to is set back there and never asked of the core. The frame step follows the core's answer, one tick after the stage came back with the
  * new mode (nothing to undo on a refusal); a step lifted here is held at every tick (ng_inject_limit_hold) */
 static void mode_change(const struct ng_shared *p, const struct ng_cfg *cfg)
 {
@@ -677,7 +708,8 @@ static void mode_change(const struct ng_shared *p, const struct ng_cfg *cfg)
     change_want = want, change_now = NG_SW(cfg, mode_now);
     ng_change_refusal_clear(&change, want);
     const int next = ng_change_next(&change, want, screen.mode, change_now);
-    if (next == NG_CHANGE_NEXT_ASK && !screen_note_due && !screen_keep_due && screen.launch >= 0) {
+    if (next == NG_CHANGE_NEXT_ASK && !screen_note_due && !screen_keep_due && screen.launch >= 0 &&
+        !ng_hz_ask_holds(&hz_ask, want)) {
         ng_change_ask(&change, &screen, want);
         ng_inject_change(want, (uint32_t)change.hz, screen.back_on);
         ng_bb("mode_change: %d -> %d asked of the core (120 Hz request %d, limit_back %d)", screen.mode, want, change.hz,
@@ -687,7 +719,7 @@ static void mode_change(const struct ng_shared *p, const struct ng_cfg *cfg)
     if (next != NG_CHANGE_NEXT_WAIT || !ng_inject_change_answered(&lr.launch))
         return;
     const int from = screen.mode;
-    char note[200];
+    char note[256];
     if (!ng_change_answer(&change, &screen, p, ng_preset_sets("mode"))) {
         ng_bb("mode_change: %d -> %d refused by the core (why %d, %llu bytes)", from, change.refused_mode, change.why,
               (unsigned long long)p->change_bytes);
@@ -700,7 +732,10 @@ static void mode_change(const struct ng_shared *p, const struct ng_cfg *cfg)
         if (ng_mode_asks_120hz(screen.mode) && act == 0 && rc < 0 && screen.limit_back > 0)
             screen.limit_back = -1; /* not back: it stays lifted (status.txt mode_run=, as at the launch) */
         screen.unlock = lr.unlock;
-        const int kept = change.last_did & NG_CHANGE_DID_ASKED ? ng_screen_keep_measured(NG_SCREEN, &screen) : 0;
+        /* the core's question at the change is a settled one, as hz_question's: "120 Hz" when the display measured
+         * again gives the mode, else the answer */
+        const int said = ng_screen_measured(&screen) == 1 ? 1 : ng_screen_answer(&lr.launch);
+        const int kept = change.last_did & NG_CHANGE_DID_ASKED ? ng_screen_keep(NG_SCREEN, said, &screen.kept) : 0;
         ng_inject_run_set(screen.mode, screen.force, screen.limit_back, screen.flip_wide);
         ng_bb("mode_change: %d -> %d applied, runs %d; 120 Hz %d (did %#x in %.1f ms, offered %#x, answer %#x), kept %d; "
               "frame limit %d answer %d (unlock %d, back %d)", from, screen.mode, run, ng_screen_answer(&lr.launch),
@@ -715,18 +750,143 @@ static void mode_change(const struct ng_shared *p, const struct ng_cfg *cfg)
  * go as the system's answer says when the measure will not come: the core will not measure (ng_display_measure_gone: a
  * test failed, the stage ended first, the system's video functions not found), the core is out of the game, a newer
  * loader took over, or 2 minutes after the waits after the launch are over */
+static int screen_start_keep(void);
 static void screen_wait_end(const char *why)
 {
     if (!screen_note_due && !screen_keep_due)
         return;
     screen.no_measure = 1;
-    const int kept = screen_keep_due ? ng_screen_keep(NG_SCREEN, &lr.launch, screen.known) : 0;
-    char note[160];
+    const int kept = screen_keep_due ? screen_start_keep() : 0;
+    char note[256];
     const int said = screen_note_due && ng_screen_note(note, sizeof note, &screen) == 1;
     if (said)
         ng_note(NG_NOTE_INFO, "%s", note);
     ng_bb("screen: no display measure (%s): kept %d, notification %d", why, kept, said);
     screen_note_due = 0, screen_keep_due = 0;
+}
+
+/* This start's own answer for the next start (loader/screen.c ng_screen_start_keep): a "yes" kept at once; a "none"
+ * with a mode that needs 120 Hz is asked again once frame generation runs (hz_question), and that answer is kept */
+static int screen_start_keep(void)
+{
+    const int k = ng_screen_start_keep(&screen);
+    if (k == NG_START_KEEP_YES)
+        return ng_screen_keep(NG_SCREEN, 1, &screen.kept);
+    if (k == NG_START_KEEP_AGAIN)
+        hz_ask.start_due = 1, screen.again = 1;
+    return 0;
+}
+
+/* The system's 120 Hz question alone while the game runs (loader/screen.c ng_hz_ask_*), each tick before mode_change:
+ * at a change of the setting mode to one that needs 120 Hz (the row Frame Rates, or Preset setting it), and once for a
+ * start whose own question said none (screen_start_keep). The core answers at a frame of the game (core/show.c
+ * hz_ask_step). Every answer that says something of the screen is kept for the next start; a "none" to a change sets the
+ * setting back in settings.txt, which the row follows at the next tick (loader/gametab.c), with one notification. A
+ * question that failed, was not put or got no answer changes nothing: blackbox.txt says so */
+static void hz_question(const struct ng_shared *p, const struct ng_cfg *cfg)
+{
+    static const char *const kinds[] = { "-", "Frame Rates change", "start asked again" };
+    const int want = NG_SW(cfg, mode);
+    int32_t put = 0, offered = 0;
+    uint64_t took = 0;
+    if (hz_ask.kind != NG_HZ_ASK_NONE && ng_inject_hz_answered(&put, &offered, &took)) {
+        const double ms = p->tsc_hz ? (double)took * 1000.0 / (double)p->tsc_hz : 0.0;
+        int to = -1;
+        hz_ask.measured = ng_screen_measured(&screen), hz_ask.force = screen.force; /* as the start decides */
+        const int said = ng_hz_ask_answer(&hz_ask, want, put, offered, ms, &to);
+        const int kept = said == NG_HZ_SAID_FAILED ? 0 : ng_screen_keep(NG_SCREEN, said == NG_HZ_SAID_YES, &screen.kept);
+        if (hz_ask.was == NG_HZ_ASK_START)
+            screen.again = said == NG_HZ_SAID_FAILED ? -1 : 2;
+        if (said == NG_HZ_SAID_BACK) {
+            hz_ask.back_rc = ng_settings_set(NG_SETTINGS, "mode", to);
+            if (hz_ask.back_rc != 0)
+                hz_ask.last = want; /* not set back: the setting stays as it is */
+        }
+        ng_bb("hz_question: %s, mode %d (from %d): %s %#x in %.1f ms, kept %d%s", kinds[hz_ask.was], want, hz_ask.from,
+              put ? "answer" : "not put (the system's function not found)", (unsigned)offered, ms, kept,
+              said == NG_HZ_SAID_FAILED                ? ": no answer about the screen, nothing changes"
+              : said == NG_HZ_SAID_YES && offered == 0 ? ": taken as 120 Hz, the display measured it (force_120hz=1)"
+              : said != NG_HZ_SAID_BACK                ? ""
+              : hz_ask.back_rc == 0     ? ": mode set back in settings.txt"
+                                        : ": mode could NOT be set back in settings.txt");
+        char note[256];
+        if (said == NG_HZ_SAID_BACK && ng_hz_ask_note(note, sizeof note, &hz_ask) == 1)
+            ng_note(NG_NOTE_INFO, "%s", note);
+        else if (said == NG_HZ_SAID_YES && hz_ask.was == NG_HZ_ASK_START && ng_screen_again_note(note, sizeof note, &screen) == 1)
+            ng_note(NG_NOTE_INFO, "%s", note);
+        return;
+    }
+    const int next = ng_hz_ask_next(&hz_ask, want, 1, now_ms());
+    if (next == NG_HZ_NEXT_ASK) {
+        ng_inject_hz_ask();
+        ng_bb("hz_question: %s, mode %d: asked of the core", kinds[hz_ask.kind], want);
+    } else if (next == NG_HZ_NEXT_LATE) {
+        ng_inject_hz_drop();
+        if (hz_ask.was == NG_HZ_ASK_START)
+            screen.again = -1;
+        ng_bb("hz_question: %s: no answer from the core in %d ms: nothing changes", kinds[hz_ask.was], NG_HZ_ASK_WAIT_MS);
+    }
+}
+
+/* The rows of FGNG Settings whose change waits for the next game start (loader/restart.h), each tick after the Frame
+ * Rates change: the live game patches and the rows' descriptions, written with the game held once the settings stayed
+ * the same NG_RESTART_SETTLE_MS (one hold for a burst of changes: the patches first, then the descriptions as the rows
+ * wait after them); a hold that could not be had refuses both until the next change asks again. Then one notification
+ * for the rows that began to wait */
+static int restart_live(const struct ng_cfg *cfg, const char *name)
+{
+    return ng_patch_live_row(name) ? ng_patch_live_waits(cfg, name) : -2;
+}
+
+static int restart_pending(const struct ng_cfg *cfg, const char *name)
+{
+    if (!strcmp(name, "mode")) /* a change to a 120 Hz mode the screen's answer may set back (hz_question) */
+        return ng_hz_ask_holds(&hz_ask, NG_SW(cfg, mode));
+    return ng_patch_live_row(name) && ng_patch_live_due(cfg);
+}
+
+static int restart_waits(const char *name)
+{
+    return ng_restart_waits(&restart, name);
+}
+
+struct held_writes {
+    const struct ng_cfg *cfg;
+    int live, texts;
+    char said[300];
+};
+
+static void held_writes(void *arg)
+{
+    struct held_writes *h = arg;
+    if (ng_patch_live_due(h->cfg))
+        h->live = ng_patch_live(h->cfg, h->said, sizeof h->said);
+    ng_restart_look(&restart, h->cfg, restart_live, restart_pending, now_ms());
+    h->texts = ng_gametab_wait_texts(restart_waits);
+}
+
+static void restart_step(const struct ng_cfg *cfg)
+{
+    const long long ms = now_ms();
+    ng_restart_started(&restart, "mode", screen.mode); /* the mode the core runs: a change it applied moves it */
+    ng_restart_look(&restart, cfg, restart_live, restart_pending, ms);
+    if (ng_restart_settled(&restart, ms) && (ng_patch_live_due(cfg) || ng_gametab_wait_due(restart_waits))) {
+        struct held_writes h = { cfg, 0, 0, "" };
+        char why[120] = "";
+        if (ng_inject_held(lr.pid, lr.pid_start, held_writes, &h, why, sizeof why) == 0) {
+            ng_patch_live_log(); /* the game runs again: patches.txt now */
+            ng_bb("restart: held for live writes: %d game patches (%s), %d row descriptions", h.live,
+                  h.said[0] ? h.said : "none due", h.texts);
+        } else {
+            ng_patch_live_refused(cfg, why);
+            ng_restart_look(&restart, cfg, restart_live, restart_pending, ms);
+            ng_gametab_wait_refused(restart_waits, why);
+            ng_bb("restart: no live writes: %s", why);
+        }
+    }
+    char note[300];
+    if (ng_restart_note(&restart, ms, note, sizeof note) == 1)
+        ng_note(NG_NOTE_INFO, "%s", note);
 }
 
 /* Twice a second while the core stays in the game: the settings file again, the status file, the rates. To end:
@@ -764,7 +924,9 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
      * runs changes them, in mode_change alone */
     screen.display_ms = p->vblank_ticks && p->tsc_hz ? (double)p->vblank_ticks * 1000.0 / (double)p->tsc_hz : 0.0;
     screen_seen(p);
+    hz_question(p, cfg); /* before mode_change: a change to a 120 Hz mode waits for the screen's answer */
     mode_change(p, cfg);
+    restart_step(cfg);
     { /* each change of added_why='s head that holds into blackbox.txt, with its time: a start falling below its mode,
        * or back */
         char why[1536];
@@ -775,15 +937,24 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
     const int relift = ng_inject_limit_hold(&lr); /* a frame step lifted while the game runs stays lifted */
     if (relift > 0 && (lr.step_relifts <= 8 || lr.step_relifts % 100 == 0))
         ng_bb("mode_change: the game put its own frame step back: NG's written again (%u so far)", lr.step_relifts);
+    /* Frame Generation Off gives the game as it ships: its own frame step here, its own flip rate by the core */
+    const int off_rc = ng_inject_limit_off(&lr, !NG_SW(cfg, enabled));
+    if (off_rc)
+        ng_bb("frame generation %s: the game's frame step %s (N %d)", NG_SW(cfg, enabled) ? "on" : "off",
+              off_rc == 1           ? "is its own again"
+              : off_rc == 2         ? "lifted again"
+              : NG_SW(cfg, enabled) ? "could NOT be lifted again"
+                                    : "could NOT be put back",
+              (int)lr.step_count);
     if ((screen_note_due || screen_keep_due) && screen.seen.measured && !screen_measure_done) {
         /* the core measured the display, at a start whose "no" waited for it (ng_mode_run_waits): the screen is kept
          * (120 Hz when the measure gives the mode, else the "no"), and the notification goes (loader/screen.c) */
         screen_measure_done = 1;
-        const int kept = screen_keep_due ? ng_screen_keep_measured(NG_SCREEN, &screen) : 0;
+        const int kept = screen_keep_due ? screen_start_keep() : 0;
         ng_bb("screen: the display measures %llu ticks (waits %llu and %llu, rc %d), kept %d; mode %d runs %d",
               (unsigned long long)screen.seen.measured, (unsigned long long)screen.seen.wait[0],
               (unsigned long long)screen.seen.wait[1], (int)screen.seen.wait_rc, kept, screen.mode, ng_screen_mode(&screen));
-        char note[160];
+        char note[256];
         if (screen_note_due && ng_screen_note(note, sizeof note, &screen) == 1)
             ng_note(NG_NOTE_INFO, "%s", note);
         screen_note_due = 0, screen_keep_due = 0;
@@ -991,7 +1162,9 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     memset(&screen, 0, sizeof screen);
     screen_measure_done = 0, screen_note_due = 0, screen_keep_due = 0, screen_wait_from = 0;
     change = (struct ng_change)NG_CHANGE_INIT, change_want = -1;
-    screen.known = ng_screen_read(NG_SCREEN);
+    hz_ask = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    ng_inject_hz_drop();
+    screen.known = screen.kept = ng_screen_read(NG_SCREEN);
     screen.mode = NG_SW(&boot.cfg, mode), screen.by_preset = ng_preset_sets("mode"), screen.launch = -1, screen.l = &lr.launch;
     /* taken here, as limit_back below: the launch's screen (screen_launch_known) is decided by it before the launch stop,
      * so decided() does not take it again; one value for the whole start, the core's included (ng_inject_run_set) */
@@ -1020,13 +1193,16 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
                     outs == 1 ? "is" : "are", outs == 1 ? "its place" : "their places");
         /* the screen's answer of this start: kept for the next one; this start runs by it (common/ng_launch.h) */
         screen.launch = lr.mode_launch, screen.unlock = lr.unlock, screen.limit_back = lr.limit_back;
+        hz_ask.last = screen.mode; /* the setting this start was made with: a change since is asked at the first tick */
         /* a "no" the display measure may still overrule (common/ng_launch.h ng_mode_run_waits) is kept at the measure
          * (tick) or when it will not come (screen_wait_end), so a 120 Hz screen that says no is not written "no" first */
         screen_keep_due = ng_mode_run_waits(screen.mode, &lr.launch, screen.force, lr.limit_back <= 0);
-        const int kept = screen_keep_due ? 0 : ng_screen_keep(NG_SCREEN, &lr.launch, screen.known);
-        char note[160];
-        ng_bb("screen: 120 Hz %d at this start (%d at the last), kept %d; mode %d runs %d, frame limit back %d",
-              ng_screen_answer(&lr.launch), screen.known, kept, screen.mode, ng_screen_mode(&screen), lr.limit_back);
+        const int kept = screen_keep_due ? 0 : screen_start_keep();
+        char note[256];
+        ng_bb("screen: 120 Hz %d at this start (offered %#x; %d at the starts before), kept %d, asked again once frame "
+              "generation runs %d; mode %d runs %d, frame limit back %d", ng_screen_answer(&lr.launch),
+              (unsigned)lr.launch.hz_supported, screen.known, kept, screen.again, screen.mode, ng_screen_mode(&screen),
+              lr.limit_back);
         const int said = ng_screen_note(note, sizeof note, &screen);
         if (said == 1)
             ng_note(NG_NOTE_INFO, "%s", note);
@@ -1034,6 +1210,7 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     }
     /* the core decides its mode by the start's (core/core.h mode_run) */
     ng_inject_run_set(screen.mode, screen.force, lr.limit_back, screen.flip_wide);
+    ng_restart_begin(&restart, &boot.cfg); /* the settings this start runs with: a change since waits, or goes in live */
     ng_bb("launch ended: code %d, pid %d, hooked %d, %s", launch_code, (int)lr.pid, lr.hooked, lr.why[0] ? lr.why : "ok");
     /* A start NG leaves as it is runs without the game's close fix, which NG writes only in its launch stop: with
      * closefix_left=1 that one byte goes in (beta1 report 2, not proven: a switch); with 0 it is only read. Not when
@@ -1255,6 +1432,19 @@ static void wait_closed(int launch)
             ng_gametab_model(ng_extras_model());
             took = ng_gametab_rows_tick(&cfg); /* a row changed in the menu: in settings.txt now */
         }
+        { /* the 120 Hz question cannot be put while NG's core is not in the game: one that waits is given up, and a
+           * change to a 120 Hz mode changes nothing (the next start asks the screen) */
+            const int want = follow || hz_ask.last < 0 ? NG_SW(&cfg, mode) : hz_ask.last;
+            const int hz = ng_hz_ask_next(&hz_ask, want, 0, now_ms());
+            if (hz == NG_HZ_NEXT_LATE)
+                ng_inject_hz_drop();
+            if ((hz == NG_HZ_NEXT_LATE || hz == NG_HZ_NEXT_CANNOT) && hz_ask.was == NG_HZ_ASK_START)
+                screen.again = -1;
+            if (hz == NG_HZ_NEXT_LATE || hz == NG_HZ_NEXT_CANNOT)
+                ng_bb("hz_question: %s, mode %d: NG is not in the game, the question %s: nothing changes, the next start "
+                      "asks the screen", hz_ask.was == NG_HZ_ASK_START ? "start asked again" : "Frame Rates change", want,
+                      hz == NG_HZ_NEXT_LATE ? "that waited is given up" : "cannot be put");
+        }
         ng_extras_tick(NULL, NULL, NULL); /* after the rows: Write Report turned On now is written now */
         if (took) {
             web_follow(&cfg); /* the page's own settings (web, web_port) at once, as in tick() */
@@ -1323,6 +1513,7 @@ int main(void)
     card_licence(NG_DIR "/card_glyphs.LICENCE.txt");
     ng_bb_init(NG_DIR); /* the log that survives a console crash (loader/blackbox.h) */
     ng_bb("loader start: version " NG_VERSION ", " NG_FLAVOUR " build, pid %d", (int)getpid());
+    ng_extras_build(NG_VERSION ", " NG_FLAVOUR " build"); /* report.txt's build line */
     ng_inject_set_name(NG_PROC_NAME); /* listed (and endable) in a payload manager; how a newer loader finds this one */
     ng_life_init(NG_DIR, NG_SETTINGS, NG_MVFG_DIR, &life_os, getpid(), NG_VERSION);
     {

@@ -154,6 +154,13 @@ int main(int argc, char **argv)
         const char *write = strstr(hud, "uist.w[ST_HUD] = (ui.frame << HUD_SHIFT)");
         EXPECT(carry && write && carry < write);
         EXPECT(!strstr(hud, "const uint HUD_GROUPS") && !strstr(hud, "BOX_MONEY") && !strstr(hdr, "ivec2(q * vec2(3840.0"));
+        /* PORT (ps5-mvfg's TEST 5V, a0427e3): the travel cue written by half 0 before anything returns, read by the
+         * resolve where it asks the hold */
+        const char *only = "if (gl_GlobalInvocationID.x != 0u || gl_GlobalInvocationID.y != 0u)\n        return;";
+        const char *one = must_call(hud, argv[4], only);
+        const char *cue = must_call(hud, argv[4], "uist.w[ST_DRIVE] = drive_next(ui.frame, uist.w[ST_DRIVE], nv, moved);");
+        EXPECT(one && cue && one < cue && strstr(one + strlen(only), "return;") > cue);
+        must_call(res, argv[2], "drive_hold((ng.flags & FLAG_HOLD_ALWAYS) != 0u, ui.frame, uist.w[ST_DRIVE])");
         must_call(exa, argv[5], "hud_answer(ui.flags, ui.frame, uist.w[ST_HUD])");
         must_call(exa, argv[5], "hud_element_up(hud_fresh(ui.frame, uist.w[ST_HUD]), e, uist.w[ST_VOTES + e], uist.w[ST_HOLD])");
     }
@@ -359,6 +366,37 @@ int main(int argc, char **argv)
         EXPECT(st[6] == 0u && st[1] == 0u);
         for (uint e = 0; e < HUD_ELEMENTS; e++)
             EXPECT(!hud_element_up(hud_fresh(18011u, st[0]), e, st[1 + e], st[6]));
+    }
+
+    /* --- ps5-mvfg's travel cue (TEST 5V, a0427e3; mvfg.comp pass 7 half 0 and the resolve's holdWanted), his numbers:
+     * at least 3 pairs and half of them travelled, three game frames in a row, then the hold on for 45 frames --- */
+    {
+        uint w = 0u;
+        EXPECT(drive_hold(false, 100u, w)); /* no cue for this frame (the HUD check did not run): the hold on */
+        w = drive_next(100u, w, 10u, 5u);
+        EXPECT(w >> 8 == 100u && (w >> 6 & 3u) == 1u && (w & 63u) == 0u && !drive_hold(false, 100u, w));
+        EXPECT(drive_hold(true, 100u, w)); /* hold_fix 4: always */
+        EXPECT(drive_hold(false, 101u, w)); /* the cue not written for frame 101: as before the cue */
+        w = drive_next(101u, w, 3u, 2u);
+        EXPECT((w >> 6 & 3u) == 2u && !drive_hold(false, 101u, w));
+        w = drive_next(102u, w, 4u, 2u); /* half of four: the third frame in a row */
+        EXPECT((w >> 6 & 3u) == 3u && (w & 63u) == DRIVE_HOLD && drive_hold(false, 102u, w));
+        int on = 0;
+        for (uint fr = 103u; fr < 200u; fr++) { /* on foot from here: the latch counts down */
+            w = drive_next(fr, w, 10u, 4u);
+            on += drive_hold(false, fr, w);
+        }
+        EXPECT(on == (int)DRIVE_HOLD - 1 && (w >> 6 & 3u) == 0u);
+        /* fewer than 3 pairs, or fewer than half: no run */
+        EXPECT((drive_next(201u, (200u << 8) | (2u << 6), 2u, 2u) >> 6 & 3u) == 0u);
+        EXPECT((drive_next(201u, (200u << 8) | (2u << 6), 9u, 4u) >> 6 & 3u) == 0u);
+        EXPECT((drive_next(201u, (200u << 8) | (2u << 6), 9u, 5u) & 63u) == DRIVE_HOLD);
+        /* a frame without the cue between: the run and the latch start anew */
+        EXPECT(drive_next(202u, (200u << 8) | (2u << 6) | 30u, 10u, 10u) == ((202u << 8) | (1u << 6)));
+        /* the frame number wraps in the 24 bits the word keeps */
+        w = drive_next(DRIVE_SEQ + 1u, (DRIVE_SEQ << 8) | (2u << 6), 10u, 10u);
+        EXPECT(w >> 8 == 0u && (w & 63u) == DRIVE_HOLD && drive_hold(false, DRIVE_SEQ + 1u, w) &&
+               !drive_hold(false, DRIVE_SEQ + 1u, w & ~63u));
     }
 
     /* --- ps5-mvfg's rule 12 in an element's box that is up (his build 24), his numbers --- */

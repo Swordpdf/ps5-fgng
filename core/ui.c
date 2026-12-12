@@ -30,7 +30,9 @@
  * count (a 2-bit alpha): it agrees by the brightness alone, the layer's raised to 0.45 for the frame's PQ curve
  * (UI_HDR, shaders/motion/uihud.comp). A change between 8 and 10 bits turns the masks off until the check agrees in
  * the new one. The HUD check does not run with 10-bit buffers: it reads the game's 8-bit mark (his 10-bit HUD check,
- * the rim tests, is not ported; the 10-bit resolve keeps the minimap by its place, shaders/motion/hdr.glsl).
+ * the rim tests, is not ported; the 10-bit resolve keeps the minimap by its place, shaders/motion/hdr.glsl). Its half
+ * 0 runs there all the same, for the travel cue alone (ps5-mvfg's TEST 5V: the shadow hold only while the player
+ * travels over the ground, shaders/common/ng_hud.glsl drive_next).
  *
  * The passes run where ps5-mvfg runs them: the mask pass and its check first in the frame (its early timing), the
  * HUD check and UI motion after the field and before the resolves, the Guard after them.
@@ -244,13 +246,13 @@ int ui_start(const struct ngs_header *resolve, const struct ngs_header *guard_ap
     static const uint8_t *const ends[UI_COUNT] = { ng_motion_ui_mask_end, ng_motion_ui_check_end, ng_motion_ui_hud0_end,
                                                    ng_motion_ui_hud1_end, ng_motion_ui_motion0_end, ng_motion_ui_motion1_end };
     /* binding by binding: the block, then images (48) or buffers (16) */
-    static const uint8_t strides[UI_COUNT][5] = {
-        { 16, 48, 16, 0, 0 },    /* mask: block, layer, buffer */
-        { 16, 48, 48, 16, 16 },  /* check: block, older, newer, buffer, state */
-        { 16, 48, 48, 16, 16 },  /* hud0 */
-        { 16, 48, 48, 16, 16 },  /* hud1 */
-        { 16, 16, 16, 16, 0 },   /* motion0: block, buffer, snapshot, state */
-        { 16, 16, 16, 16, 0 },   /* motion1 */
+    static const uint8_t strides[UI_COUNT][6] = {
+        { 16, 48, 16, 0, 0, 0 },    /* mask: block, layer, buffer */
+        { 16, 48, 48, 16, 16, 0 },  /* check: block, older, newer, buffer, state */
+        { 16, 48, 48, 16, 16, 16 }, /* hud0: and the snapshot (the travel cue) */
+        { 16, 48, 48, 16, 16, 0 },  /* hud1 */
+        { 16, 16, 16, 16, 0, 0 },   /* motion0: block, buffer, snapshot, state */
+        { 16, 16, 16, 16, 0, 0 },   /* motion1 */
     };
     fit = 0;
     set_up = 1;
@@ -260,7 +262,7 @@ int ui_start(const struct ngs_header *resolve, const struct ngs_header *guard_ap
         const struct ngs_binding *b = ng_shader_binding(sh[i], 0);
         if (ng_shader_check(files[i], (uint32_t)(ends[i] - files[i])) != 0 || !b || b->stride != 16 ||
             sh[i]->table_bytes > TABLE2_STEP || sh[i]->address32_hi != shader->address32_hi ||
-            !binding_fits(sh[i], strides[i], 5))
+            !binding_fits(sh[i], strides[i], 6))
             return 1;
         code_off[i] = at;
         at += (sh[i]->code_bytes + MOTION_CODE_ALIGN - 1) & ~(MOTION_CODE_ALIGN - 1);
@@ -349,7 +351,13 @@ static void forget(struct ng_ui *u)
         return;
     drop(u);
     seen_gen = u->gen & ~NG_UI_GEN_BUSY; /* one being written now is from before as well */
-    u->want++; /* and words from a walk the loader began before this are refused by their gen_want */
+    /* where the render thread's notes were at the drop, for the loader: the notes after it are of frames after the one
+     * that showed the remake (or of the game's frames after a menu, which notes none). The three stores in this order,
+     * so a loader that reads the new `want` and then these two finds the mark of that drop or of a later one */
+    const uint32_t want = u->want + 1;
+    u->drop_note = (u->note_seq & ~1u) / 2;
+    u->drop_want = want;
+    u->want = want; /* and words from a walk the loader began before this are refused by their gen_want */
 }
 
 /* motion.c: the game made its images anew (its motion or depth image's words changed). Before any way out of that
@@ -614,6 +622,8 @@ static void table_for(uint32_t place, uint32_t i)
         put_frame(t, sh[i], 2, newer_at);
         put_buffer(t, sh[i], 3, buf ? buf_at : (uint64_t)(uintptr_t)gpu + OFF_UI_DUMMY, buf ? (uint64_t)BUF_WORDS * 4 : 0x100);
         put_buffer(t, sh[i], 4, state_at, UI_STATE_BYTES);
+        if (i == UI_HUD0)
+            put_buffer(t, sh[i], 5, snap_at, snap_len);
     }
     flush(t, TABLE2_STEP);
 }
@@ -634,9 +644,10 @@ uint32_t ui_passes(uint32_t stage, uint32_t place, uint32_t j, struct ui_pass ou
         out[n++] = (struct ui_pass){ UI_CHECK, 8, 8 };
     }
     if (stage == UI_BEFORE_RESOLVE && !real) {
-        /* the setting hud 0 and 1 (1: it only writes "up"); by the 8-bit mark. With 10-bit buffers only for the element
-         * boxes' holds (UI_BOXES): it reads no mark there */
-        if ((flags & UI_HUD) && (!ten || (flags & UI_BOXES)))
+        /* the setting hud 0 and 1 (1: it only writes "up"); by the 8-bit mark. With 10-bit buffers the travel cue
+         * alone (ps5-mvfg runs his pass 7 there too), and the HUD check only for the element boxes' holds (UI_BOXES):
+         * it reads no mark there */
+        if (flags & UI_HUD)
             out[n++] = (struct ui_pass){ UI_HUD0, 1, 1 };
         /* half 1, the element boxes' votes: only where the game's mark cannot do their job (ps5-mvfg: HDR); in NG a
          * trial (hud_fix 4). After half 0, which clears the votes (each pass behind a barrier, motion.c) */

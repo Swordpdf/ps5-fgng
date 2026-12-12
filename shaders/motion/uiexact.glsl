@@ -16,8 +16,8 @@ vec2 ui_scale() { return vec2(float(OW), float(OH)) / vec2(ng.display_size); }
 uint ui_tile_state(uint T) { return uibuf.w[TM_OFF + 2u * T + 1u]; }
 
 // UI motion at the shown pixel centre c: true = drawn (its colour in col, 0..255); gone = the nearer frame's UI
-// here has moved away at time t
-bool ui_moved(vec2 c, float t, vec2 size, out vec4 col, out bool gone)
+// here has moved away at time t. ui_near: the nearer frame's mask at c (the caller's, which rule 11 asks too)
+bool ui_moved(vec2 c, float t, vec2 size, bool ui_near, out vec4 col, out bool gone)
 {
     const vec2 k = ui_scale();
     const vec2 c4 = c * k;
@@ -29,8 +29,10 @@ bool ui_moved(vec2 c, float t, vec2 size, out vec4 col, out bool gone)
     if (D == TL_NONE)
         return false;
     // round 0: the tile the pixel lands on in B must be the one whose motion took it there; round 1 (none did): any
-    // MOVING tile (neighbouring tiles' motions differ by tenths of a pixel: a 1-px line through a prompt otherwise)
-    for (uint round_ = 0u; round_ < 2u && !drawn; round_++)
+    // MOVING tile (neighbouring tiles' motions differ by tenths of a pixel: a 1-px line through a prompt otherwise).
+    // Both rounds walk the same list: an empty one (most of the screen) is asked once
+    const bool listed = uibuf.w[TL_OFF + (ui.list * TN + D) * TL_K] != TL_NONE;
+    for (uint round_ = 0u; round_ < 2u && !drawn && listed; round_++)
         for (uint j = 0u; j < TL_K && !drawn; j++) {
             const uint T = uibuf.w[TL_OFF + (ui.list * TN + D) * TL_K + j];
             if (T == TL_NONE)
@@ -47,8 +49,8 @@ bool ui_moved(vec2 c, float t, vec2 size, out vec4 col, out bool gone)
             }
         }
     if (!drawn && t >= 0.5) {
-        gone = uim(ui.maskB, p4) && ui_tile_state(D) == TS_MOVING;
-    } else if (!drawn && uim(ui.maskA, p4)) {
+        gone = ui_near && ui_tile_state(D) == TS_MOVING;
+    } else if (!drawn && ui_near) {
         for (uint j = 0u; j < TL_K && !gone; j++) {
             const uint T = uibuf.w[TL_OFF + (2u * TN + D) * TL_K + j];
             if (T == TL_NONE)

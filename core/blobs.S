@@ -75,6 +75,16 @@ ng_motion_clear:
     .hidden ng_motion_clear_end
 ng_motion_clear_end:
 
+    .section .rodata.ng_motion_prep, "a"
+    .balign 16
+    .globl ng_motion_prep
+    .hidden ng_motion_prep
+ng_motion_prep:
+    .incbin NG_MOTION_PREP
+    .globl ng_motion_prep_end
+    .hidden ng_motion_prep_end
+ng_motion_prep_end:
+
     .section .rodata.ng_motion_keys, "a"
     .balign 16
     .globl ng_motion_keys

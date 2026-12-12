@@ -35,7 +35,8 @@ bool on_screen(vec2 q, vec2 size) { return all(greaterThanEqual(q, vec2(0.0))) &
 // v in shown pixels; the same limit as the hole's own test below (1600 shown pixels)
 bool no_motion(vec2 v) { return dot(v, v) >= 2560000.0; }
 
-void fill_fix(inout Point pt, ivec2 p, ivec2 r, float t, float s, vec2 size)
+// pa, pb: p itself in A and in B (px(), read by the caller)
+void fill_fix(inout Point pt, ivec2 p, ivec2 r, float t, float s, vec2 size, vec4 pa, vec4 pb)
 {
     const vec2 c = vec2(p) + 0.5;
     const vec2 mA0 = motion_of(ng.prev, r) * s, mB0 = motion_of(ng.cur, r) * s;
@@ -124,9 +125,9 @@ void fill_fix(inout Point pt, ivec2 p, ivec2 r, float t, float s, vec2 size)
         const float dA0 = depth_of(ng.prev, r), dB0 = depth_of(ng.cur, r);
         const float zA0 = metres(dA0), zB0 = metres(dB0);
 #if NG_HDR // ps5-mvfg's limit for 10-bit buffers
-        if (mx3(ad3(px(older, p), px(newer, p))) < 6.0 && abs(zA0 - zB0) < 0.08 * min(zA0, zB0) + 0.10) {
+        if (mx3(ad3(pa, pb)) < 6.0 && abs(zA0 - zB0) < 0.08 * min(zA0, zB0) + 0.10) {
 #else
-        if (mx3(ad3(px(older, p), px(newer, p))) < 10.0 && abs(zA0 - zB0) < 0.08 * min(zA0, zB0) + 0.10) {
+        if (mx3(ad3(pa, pb)) < 10.0 && abs(zA0 - zB0) < 0.08 * min(zA0, zB0) + 0.10) {
 #endif
             pt.m = mix(mA0, mB0, t) / s;
             pt.depth = max(dA0, dB0);

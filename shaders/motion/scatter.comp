@@ -6,13 +6,13 @@
 // texels can land on one cell: the nearest must win. A shader cannot compare and store at once, so the first run
 // only raises each cell's key to the largest depth that lands there (atomicMax), and the second run stores the
 // motion of the texels whose key is the one that stayed.
-// Each texel's motion is first taken from the nearest of its 3x3 neighbours (the upscaled frame's edges are a
-// texel wider than the render image's, so a thing's motion has to reach a little past its own texels).
+// Each texel's motion and depth are those of the nearest of its 3x3 neighbours: the dilated copy, made once per game
+// frame by the prep (clear.comp, PREP).
 #extension GL_GOOGLE_include_directive : require
 #include "ng_motion.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(set = 0, binding = 1, std430) readonly buffer NgSnap { uint data[]; } snap;
+layout(set = 0, binding = 1, std430) readonly buffer NgDil { uint d[]; } dil;
 layout(set = 0, binding = 2, std430) buffer NgKeys { uint k[]; } keys;
 #ifdef WRITE
 layout(set = 0, binding = 3, std430) writeonly buffer NgField { uint f[]; } field;
@@ -23,19 +23,9 @@ void main()
     ivec2 o = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(o, ng.render_size)))
         return;
-    float bd = -1.0;
-    uint bm = 0u;
-    for (int dy = -1; dy <= 1; dy++)
-        for (int dx = -1; dx <= 1; dx++) {
-            ivec2 q = clamp(o + ivec2(dx, dy), ivec2(0), ng.render_size - 1);
-            uint i = ng.cur + uint(q.y * ng.render_size.x + q.x) * 2u;
-            float d = uintBitsToFloat(snap.data[i + 1u]);
-            if (d > bd) {
-                bd = d;
-                bm = snap.data[i];
-            }
-        }
-    float depth = max(bd, 0.0);
+    const uint at = uint(o.y * ng.render_size.x + o.x) * 2u;
+    uint bm = dil.d[at];
+    float depth = uintBitsToFloat(dil.d[at + 1u]);
     uint key = floatBitsToUint(depth) + 1u; // + 1 so the sky (depth 0) still counts
     ivec2 f = ivec2(floor(vec2(o) + (1.0 - ng.t) * unpackHalf2x16(bm)));
     for (int j = 0; j < 4; j++) {

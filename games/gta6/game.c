@@ -114,6 +114,11 @@ const struct ng_game ng_game_gta6 = {
      * 0x808 + 0x614], each write only when N is not 0, vcvtsi2ss then vdivss of 1.0f at 0x9c7a2dc). N is not in the
      * dump (the data holds 1/30 before the game first writes it; that N is 30 then is not proven) */
     .step_count = { 0x0e76f510, 0x8, 0x808 + 0x614 },
+    /* the game's flip rate as the game set it: its present reads the interval byte 0xe7bbb08 (0x8522222; 0xff after an
+     * apply of its video settings, then worked out anew and stored back at 0x85222b3), and where it differs from the
+     * interval at 0xe3bf2d4 (0x852222f) calls the rate import 0x8f67a00 with interval - 1, 0 at the least (0x852232e);
+     * the system took it (0x8522335), it keeps the interval at 0xe3bf2d4 (0x852233b) */
+    .flip_interval = 0x0e3bf2d4,
 
     .pad_lo = 0x8f69300,
     .pad_hi = 0x8f6c000,

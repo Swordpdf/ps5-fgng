@@ -30,7 +30,9 @@ itself. Everything after it reads the wider value as the game's own: the camera 
 slot. Aiming, scopes and first person are cameras of the same director and get the same factor, so a blend from one
 view to another has no step in it. Other cameras (other directors) keep the game's value. The bytes are made by
 `tools/gen_patches.py` (`camera_fov`), written only over the bytes the game ships, and run on sample values in
-`tests/host/patch_test.c`. Not with VI-Patch's ultrawide (`vi_ultrawide`): the field of view wins.
+`tests/host/patch_test.c`. Not with VI-Patch's ultrawide (`vi_ultrawide`): the field of view wins. A change of the row
+while the game runs goes in at once (see "Patches that go in while the game runs" below), except while the ultrawide
+patch is in: then it waits for the next start.
 
 This replaces VI-Patch's view cave, which NG carried before: four hooks after the camera frame (the camera function's
 field of view and its previous-frame copy, the render slot and `grcViewport::Perspective`). That cave took its
@@ -40,7 +42,9 @@ while entering a scope or first person. The new way is not yet run on a console.
 
 ## The optional patches (VI-Patch)
 
-Each one is off unless a setting or a line turns it on, read at the game's start, except No Vignette, No Dark Edges,
+Each one is off unless a setting or a line turns it on, read at the game's start (No Dark Edges, Gore on Dead Bodies
+and Explosion Dismemberment also while the game runs: see "Patches that go in while the game runs" below), except No
+Vignette, No Dark Edges,
 No Motion Blur, No depth of field and No lens flare (`vi_no_vignette`, `vi_no_dark_edges`, `vi_no_motion_blur`,
 `vi_no_dof`, `vi_no_lens_flare`): those five are on by default, as ps5-mvfg has them built in since his TEST 5X. The
 vignette and the dark edges are darkening fixed to the screen, and the blurs and the flares are drawn on the screen
@@ -120,6 +124,34 @@ every such pair of both tables). The table's patches go first, then the optional
 Every line was checked against a memory dump of 01.002.001 when the file was made (`make gen-vipatch
 VIPATCH_SRC=<VI-Patch>/src DUMP_DIR=<dump>`); the generated file's head lists every entry of VI-Patch's XML and what
 became of it. None of them has been run on a console with NG yet.
+
+## Patches that go in while the game runs
+
+The game's live table (`games/gta6/patches.c` `live`) names the patches a row may put in or take out while the game
+runs: the field of view (`fov-110` .. `fov-140`), `vi-no-dark-edges`, `vi-gore-dead-bodies` and
+`vi-explosion-dismemberment`. About a second after the last step of a row, the loader holds the game's threads (as the
+close fix does), writes, reads every write back and lets the game go on (`loader/patch.c` ng_patch_live,
+`loader/inject.c` ng_inject_held). Each patch goes all or none, under the rules of a start: one of a group at a time,
+no bytes shared with another patch in, none of a player's XML entries on its lines, every line holding the game's bytes
+or the patch's (or, for the field of view's code in the padding, another factor's left there). Out, the lines go back
+to the game's bytes newest first, and code in the code padding stays where it is: a held thread may be in it, and
+nothing jumps there once the hook is the game's again. A patch that cannot be written (another tool's bytes, the game
+could not be held) waits for the next start: `status.txt` `patch_live=` says why, the row's description says that its
+change waits, and the loader does not try again until the row is stepped to the other value. A patch the start itself
+refused with its row on (another tool's bytes, a player's XML entry on its lines) counts the same: no hold is asked for
+it while the row stays as the start ran it, and the row does not say that it waits. A patch put in by its own line
+`patch_<id>=1` with its row Off is the line's: the live writes leave it in until the row is changed, and from then the
+row decides, as it does at the next start. The loader writes `patches.txt` only once the game runs again, never while
+it is held.
+
+Each one was checked against the dump, line by line: every instruction start of the game's bytes is one of the
+patch's and the other way round (a thread the hold stopped inside a line goes on with either), and the code it changes
+runs again at each use, so the next frame or the next event has the new value. The proof per patch is in
+`games/gta6/patches.c` above the table. The others wait for the next start, each for a reason that is written there:
+No Depth of Field is set up once by a constructor; No Vignette and No Camera Shake skip the code that writes the
+effect's value, so a value from before stays; No Lens Flare and No Bloom need a shared line that changes the game's
+instruction starts; Ultrawide keeps an aspect in an object that is not proven to be written again; the rest change
+instruction starts or what the game makes once at its start.
 
 ## VI-Patch's patches NG has in its own table
 

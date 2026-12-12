@@ -760,6 +760,12 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
             if (body[0] != 0x407)
                 return -9;
             hz_flush(); /* CS_PARTIAL_FLUSH: every wave so far has finished */
+        } else if (op == 0x49 && count == 7 && body[0] == 0xc52d && body[1] == 0x60000000) {
+            /* RELEASE_MEM with the GPU's clock (ng_emit_stamp, the debug build's GPU time): a clock of this stand-in */
+            static uint64_t clock;
+            clock += 1000;
+            if (gpu_mode != GPU_SILENT)
+                *(volatile uint64_t *)(uintptr_t)(body[2] | (uint64_t)body[3] << 32) = clock;
         } else if (op == 0x49) { /* RELEASE_MEM: write a 32-bit value */
             if (count != 7 || (body[0] != 0xc52d && body[0] != 0x30c528) || body[1] != 0x20000000)
                 return -10;
@@ -1668,6 +1674,33 @@ static void fix_tests(struct session *t, const char *stub, const char *core, str
         t->s->stop = 1;
         for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
             frame(t, core);
+        /* the 120 Hz question alone (loader/main.c hz_question; core/show.c hz_ask_step): the stage ends as for a change,
+         * the core puts the question at a frame of the game and answers it, sends no request, writes nothing of the
+         * launch block and keeps its mode; the stage shows again. With the system's function not found: not put */
+        l->hz_want = 0, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = -1;
+        output_asks = output_requests = 0, output_offer = 0;
+        motion_start(t, stub, core, l, &r, 0, 60);
+        for (int pass = 0; pass < 2; pass++) {
+            if (pass)
+                l->fn_output_supported = 0;
+            const uint32_t seq = t->s->hz_ask_done + 1;
+            t->s->hz_ask_seq = seq;
+            for (int i = 0; i < 2000 && t->s->hz_ask_done != seq; i++)
+                scene_step(&r, 1, 0, 1.0f, -1);
+            for (int k = 0; k < 40 && t->s->copy != NG_COPY_SHOWING; k++)
+                scene_step(&r, 1, 0, 1.0f, -1);
+            EXPECT(t->s->hz_ask_done == seq && t->s->hz_ask_put == !pass && t->s->hz_ask_offered == 0 && output_asks == 1 &&
+                   output_requests == 0 && l->hz_want == 0 && l->hz_asked == 2 && l->hz_supported == 1 && l->hz_rc == -1 &&
+                   t->s->run_mode == 0 && t->s->copy == NG_COPY_SHOWING);
+            if (fails)
+                printf("  4e question %d: done %u/%u put %d offered %d asks %d requests %d run %d copy %u\n", pass,
+                       t->s->hz_ask_done, seq, t->s->hz_ask_put, t->s->hz_ask_offered, output_asks, output_requests,
+                       t->s->run_mode, t->s->copy);
+        }
+        l->fn_output_supported = (uint64_t)(uintptr_t)fake_output_supported;
+        t->s->stop = 1;
+        for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
+            frame(t, core);
         output_offer = 1, output_switch = 0;
         *l = keep;
         vblank_spin = 3000000;
@@ -2421,6 +2454,48 @@ int main(int argc, char **argv)
                         printf("  ui, remembered layer step %d: gen %u used %u known %u on %u agree %u few %u\n", step,
                                res[step][0], res[step][1], res[step][2], res[step][3], res[step][4], res[step][5]);
             }
+            /* A known layer and a menu that closes between two polls of the loader. The core's drop marks where the
+             * render thread's notes were (drop_note, drop_want, then want); the first poll after the menu walks the
+             * game's first frames after it, and the masks are on in the frame of that poll, as at the game's start. A
+             * poll that took only the notes made after it saw the drop would walk nothing there and wait for the next */
+            {
+                char path[] = "/tmp/ng-uimask-ok-XXXXXX";
+                const int fd = mkstemp(path);
+                FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+                EXPECT(f != NULL);
+                if (f) {
+                    for (int i = 0; i < 8; i++)
+                        fprintf(f, "%08x ", u->words[i]);
+                    fprintf(f, "sdr\n");
+                    fclose(f);
+                }
+                ug.remember = path;
+                u->want++; /* named again, now with the list */
+                for (int i = 0; i < 100; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                EXPECT(u->known == 1 && u->used_gen == u->gen && u->on == 1);
+                const uint32_t want0 = u->want;
+                ui_game_frame(&ug, 1, 0, 0);
+                ui_game_frame(&ug, 2, 0, 0); /* the menu: two flips without a call, no poll */
+                EXPECT(u->want == want0 + 1 && u->drop_want == u->want && u->drop_note == u->note_seq / 2 && u->on == 0 &&
+                       u->used_gen == 0);
+                int on_at = -1;
+                for (int i = 1; i <= 60; i++) { /* the game again: the loader's next polls at 25 and 50 */
+                    ui_game_frame(&ug, i, 1, 1);
+                    if (on_at < 0 && u->on && u->used_gen == u->gen)
+                        on_at = i;
+                }
+                EXPECT(on_at == 25 && u->known == 1 && u->want == want0 + 1);
+                if (fails)
+                    printf("  ui, a menu between two polls: on at frame %d (the poll at 25), known %u want %u (was %u)\n",
+                           on_at, u->known, u->want, want0);
+                ug.remember = NULL;
+                unlink(path);
+                u->want++; /* named again without the list, as the segments after this one expect */
+                for (int i = 0; i < 150; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                EXPECT(u->known == 0 && u->used_gen == u->gen && u->on == 1);
+            }
             /* ui_masks 0 (a user setting: so in the release build too): the layer is dropped at once and no pass reads
              * it, nor the self-check, nor UI motion; the HUD check goes on. Back to 1: only words the loader names again
              * are read, and the masks wait for this session's self-check again */
@@ -2467,8 +2542,9 @@ int main(int argc, char **argv)
             /* 10-bit buffers (core/hdr.c; here by the setting hdr=1). The layer is RGBA8 either way, so it stays named.
              * The change turns the masks off at once; the self-check, asked with UI_HDR and reading the frame as
              * 10-bit, agrees by the brightness alone (the stand-in counts no point marked, as there is no mark), and the
-             * 10-bit resolve holds the UI by the masks of the masks' buffer. No HUD check (it reads the 8-bit mark); UI
-             * motion as with 8-bit buffers. Back to 8-bit: off at once again, and on after this mode's checks agree */
+             * 10-bit resolve holds the UI by the masks of the masks' buffer. The HUD check's half 0 for the travel cue
+             * alone (the check reads the 8-bit mark); UI motion as with 8-bit buffers. Back to 8-bit: off at once again,
+             * and on after this mode's checks agree */
             {
                 const int masks0 = ui_masks_run, huds0 = ui_huds_run, motions0 = ui_motions_run;
                 const uint32_t agree0 = u->agree, used0 = u->used_gen;
@@ -2485,7 +2561,7 @@ int main(int argc, char **argv)
                 }
                 EXPECT(t.s->hdr_on == 1 && on_at_ten == 0 && on_after >= 2 && u->on == 1 && u->used_gen == used0);
                 EXPECT(ui_masks_run > masks0 + 150 && ui_checks_hdr > 150 && ui_check_fmt_bad == 0 && u->agree > agree0 + 150);
-                EXPECT(ui_huds_run == huds0 && ui_motions_run > motions0 + 150);
+                EXPECT(ui_huds_run > huds0 + 150 && ui_motions_run > motions0 + 150);
                 EXPECT(resolve_hdr_exact > 150 && resolve_hdr_ui_at == t.s->uimask_base);
                 if (fails)
                     printf("  ui, 10-bit: on %u (at the change %u, again after %d) masks %d checks %d (format wrong %d) agree %u "
@@ -2625,15 +2701,17 @@ int main(int argc, char **argv)
         /* hdr=2: back to the 8-bit passes at once, the Guard with them (its five passes again) */
         EXPECT(r.warps_hdr_after == 0 && r.warps_after == r.warp_frames_after && r.warp_frames_after > 600);
         EXPECT(r.passes_after > 26 * r.warp_frames_after && r.passes_after <= 27 * r.warp_frames_after);
-        /* no UI layer is named here (core/ui.c): with 10-bit buffers no UI pass at all, as the HUD check reads the
-         * game's 8-bit mark; with 8-bit ones again the HUD check each frame. Never paused (core/hdr.c) */
-        EXPECT(r.ui == 0 && r.ui_after == r.warp_frames_after);
+        /* no UI layer is named here (core/ui.c): with 10-bit buffers the HUD check's half 0 each frame for the travel
+         * cue alone (the check itself reads the game's 8-bit mark); with 8-bit ones the HUD check each frame. Never
+         * paused (core/hdr.c) */
+        EXPECT(r.ui == r.warp_frames && r.ui_after == r.warp_frames_after);
         EXPECT(r.pauses == 0 && r.first_paused < 0 && r.copy == NG_COPY_SHOWING);
         if (fails)
             hdr_print("10-bit", &r);
         /* the same with hdr=1 (always 10-bit): on from the first frame shown, no buffer test, nothing held */
         hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 1, 1, &r, 4);
-        EXPECT(r.on == 1 && r.why == NG_HDR_FORCED_ON && r.test == NG_HDR_TEST_NONE && r.warps == 0 && r.warps_hdr > 1500 && r.ui == 0);
+        EXPECT(r.on == 1 && r.why == NG_HDR_FORCED_ON && r.test == NG_HDR_TEST_NONE && r.warps == 0 && r.warps_hdr > 1500 &&
+               r.ui == r.warp_frames);
         EXPECT(r.held == 0 && r.early_8bit == 0);
         if (fails)
             hdr_print("hdr=1", &r);

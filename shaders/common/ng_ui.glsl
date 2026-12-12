@@ -62,6 +62,7 @@ const uint ST_MO_COUNT = 10u; // 10..16: list overflows, moving, tiles with UI, 
 const uint RES_STAMP = 0u, RES_COUNT = 1u, RES_SUMS = 33u;
 
 const uint ST_MAP_HOLD = 17u; // hud_fix 2: the minimap's hold counter (the HUD check, ng_hud.glsl hud_map_hold)
+const uint ST_DRIVE = 18u;   // the travel cue for the shadow hold (the HUD check's half 0, ng_hud.glsl drive_next)
 const uint TL_NONE = 0xffffffffu, TS_NONE = 0u, TS_STILL = 1u, TS_MOVING = 2u, TS_UNSURE = 3u;
 
 // a pixel of the UI layer's masks, base = a slot's plane; outside the layer: none
@@ -71,11 +72,12 @@ bool uim(uint base, ivec2 q)
     return ((uibuf.w[base + uint(q.y) * MW + uint(q.x >> 5)] >> uint(q.x & 31)) & 1u) != 0u;
 }
 
-// any of the four layer pixels under a filtered read at q (layer pixels)
+// any of the four layer pixels under a filtered read at q (layer pixels). The four reads at once: a chain of || is a
+// branch after each read, each waiting for the one before (ps5-mvfg's all(bvec) for its chains of &&, mvfg.comp)
 bool uim_at(uint base, vec2 q)
 {
     const ivec2 i = ivec2(floor(q - 0.5));
-    return uim(base, i) || uim(base, i + ivec2(1, 0)) || uim(base, i + ivec2(0, 1)) || uim(base, i + ivec2(1, 1));
+    return any(bvec4(uim(base, i), uim(base, i + ivec2(1, 0)), uim(base, i + ivec2(0, 1)), uim(base, i + ivec2(1, 1))));
 }
 
 uint tile_of(ivec2 q)

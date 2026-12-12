@@ -20,6 +20,24 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 1, std430) buffer NgField { uint f[]; } field;
 
+// Rule 1 reaches 64 cells of level 0 in each direction, and only scattered cells answer it. Level 6 (ng.reach) has a
+// cell for each 64 x 64 of them, scattered when any of its texels is (the pyramid going down took the farthest of
+// those: a depth image's values, 0..1, all pass its test; and the levels filled since only mark empty cells FILLED).
+// With none of the 3 x 3 around o scattered, rule 1 can find nothing: it is not walked (a sky, every texel of it a
+// hole far from anything scattered, read 96 cells each)
+bool scattered_near(ivec2 o)
+{
+    const ivec2 n = (ng.render_size + 63) / 64, c = o >> 6; // level 6's size: halved six times, rounded up
+    bool any_ = false;
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++) {
+            const ivec2 q = c + ivec2(dx, dy);
+            if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, n)))
+                any_ = any_ || cell_state(field.f[ng.reach + uint(q.y * n.x + q.x) * 2u + 1u]) == SCATTERED;
+        }
+    return any_;
+}
+
 void main()
 {
     ivec2 o = ivec2(gl_GlobalInvocationID.xy);
@@ -29,7 +47,7 @@ void main()
     if (cell_state(field.f[at + 1u]) != EMPTY)
         return;
     const bool level0 = (ng.flags & FLAG_LEVEL0) != 0u;
-    if (level0) {
+    if (level0 && scattered_near(o)) {
         const int OFFS[12] = int[12](1, 2, 3, 4, 6, 8, 11, 16, 22, 32, 45, 64);
         uint hit_m[8];
         float hit_d[8], hit_z[8];

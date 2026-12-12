@@ -92,6 +92,15 @@ static struct {
     unsigned too_many; /* ticks left because more than 2 rows changed since the tick before */
     unsigned lost; /* menu changes not taken yet when the page was built again: the settings went back in */
     unsigned took; /* menu changes the poll took at a rebuild, not yet handed to a tick's cfg */
+    /* the ON/OFF rows a caller turns into an act (ng_gametab_turned_on): watched also between ticks (ng_gametab_watch);
+     * a look of the menu found the row Off, then a later one On (before the setting followed, or not) */
+    uint8_t watched[NG_GT_ROWS], off_seen[NG_GT_ROWS], turned_on[NG_GT_ROWS];
+    /* the rows' second descriptions (ng_gametab_wait_texts): 1 = the row's text object points at it; the state a held
+     * write could not give, plus 1 (0 none), not tried again until the row asks for the other; the writes and refusals */
+    uint8_t wait_shown[NG_GT_ROWS], wait_gave[NG_GT_ROWS];
+    unsigned wait_writes, wait_refused;
+    char wait_why[120];
+    unsigned watch_looks, turns; /* looks between ticks that read the watched rows; Off and On turns seen */
     /* Restore Default and Restore All (restores): the code's RESETS bytes at the last look (resets_known 0: not looked
      * at yet), the presses seen, and the rows whose lines went behind a # */
     uint8_t resets_seen[NG_GT_ROWS];
@@ -777,9 +786,34 @@ void ng_gametab_launch(const struct ng_game *game, const struct ng_patch_io *io,
 #undef NO
 }
 
+/* A later run of the loader: a row's text object (desc_ptr) holds what ng_gametab_wait_texts can leave there: its own
+ * description, or, where `menu_at` names NG's menu block (0: none), its second one. `want` holds the bytes this build
+ * writes at [at, at + bytes) in the row space `space` (`base` its start); where a row's pointer read from the game is
+ * one of the two, its bytes go into `want` and `shown` gets the row's state (1 = the second description). Any other
+ * pointer is left as this build writes it, so the compare refuses */
+static void wait_attach(const struct ng_gametab *t, uint8_t *want, uint64_t at, uint32_t bytes, int space, uint64_t base,
+                        uint64_t menu_at, uint8_t *shown)
+{
+    for (unsigned r = 0; r < t->rows && r < NG_GT_ROWS; r++) {
+        const struct ng_gametab_row *row = &t->row[r];
+        if (!row->wait_text || row->space != space || row->desc_ptr + 8 <= at || row->desc_ptr >= at + bytes)
+            continue;
+        const uint64_t own = base + row->desc_text, second = menu_at ? menu_at + row->wait_text : 0;
+        uint64_t v = 0;
+        if (S.io.rd(S.io.pid, base + row->desc_ptr, &v, 8) != 0 || (v != own && (!second || v != second)))
+            continue;
+        uint8_t b[8];
+        memcpy(b, &v, 8);
+        for (uint32_t k = 0; k < 8; k++)
+            if (row->desc_ptr + k >= at && row->desc_ptr + k < at + bytes)
+                want[row->desc_ptr + k - at] = b[k];
+        shown[r] = v == second;
+    }
+}
+
 /* A later run of the loader: the menu block's rows are taken over only when the code's word MENU is the block the
- * launch block names and the block holds what this build would write there (the rows' values left out). It never
- * fills a block and never writes MENU */
+ * launch block names and the block holds what this build would write there (the rows' values left out, the rows' text
+ * objects at either of their descriptions: wait_attach). It never fills a block and never writes MENU */
 static void menu_attach(const struct ng_game *game, const struct ng_gametab *t, int route)
 {
     menu_places(game);
@@ -806,6 +840,7 @@ static void menu_attach(const struct ng_game *game, const struct ng_gametab *t, 
     }
     S.menu_at = word;
     S.menu_want = l.menu_bytes;
+    uint8_t shown[NG_GT_ROWS] = { 0 };
     for (unsigned i = 0; i < t->menu_chunks; i++) {
         const struct ng_gametab_chunk *c = &t->menu_chunk[i];
         if (menu_piece(t, c, mbuf, 0) != 0 || S.io.rd(S.io.pid, S.menu_at + c->at, have, c->bytes) != 0)
@@ -815,6 +850,7 @@ static void menu_attach(const struct ng_game *game, const struct ng_gametab *t, 
             if (row->space && row->word >= c->at && row->word + 4 <= c->at + c->bytes)
                 memcpy(mbuf + (row->word - c->at), have + (row->word - c->at), 4);
         }
+        wait_attach(t, mbuf, c->at, c->bytes, 1, S.menu_at, S.menu_at, shown);
         if (memcmp(mbuf, have, c->bytes))
             goto differs;
     }
@@ -826,6 +862,9 @@ static void menu_attach(const struct ng_game *game, const struct ng_gametab *t, 
             S.prev[r] = S.last[r];
         }
     S.io.rd(S.io.pid, S.io.base + t->mcalls_at, &S.mcalls, 4);
+    for (unsigned r = 0; r < t->rows && r < NG_GT_ROWS; r++)
+        if (t->row[r].space)
+            S.wait_shown[r] = shown[r];
     S.menu = NG_MB_LIVE;
     MB_WHY("live at %#llx: taken over from an earlier run of the loader", (unsigned long long)S.menu_at);
     return;
@@ -862,6 +901,12 @@ void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io)
     unsigned lines = 0;
     if (build(t, io->base, at, route, line, &lines) != 0)
         return;
+    /* the image rows' text objects may point at their second descriptions in the block the code's word MENU names: the
+     * block itself is checked below (menu_attach) */
+    uint64_t menu_word = 0;
+    if (route || !t->menu_word_at || io->rd(io->pid, io->base + t->menu_word_at, &menu_word, 8) != 0)
+        menu_word = 0;
+    uint8_t shown[NG_GT_ROWS] = { 0 };
     for (unsigned i = 0, k = 0; i < t->chunks; i++) {
         const struct ng_gametab_chunk *c = &t->chunk[i];
         if (!at_launch(c, route))
@@ -881,12 +926,24 @@ void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io)
         for (uint32_t k = 0; k < t->rows; k++) /* RESETS: the code's counts */
             if (t->resets_at + k >= l->at && t->resets_at + k < l->at + l->bytes)
                 mbuf[t->resets_at + k - l->at] = have[t->resets_at + k - l->at];
+        wait_attach(t, mbuf, l->at, l->bytes, 0, io->base, menu_word, shown);
         if (memcmp(have, mbuf, l->bytes))
             return;
     }
     for (unsigned r = 0; r < t->rows; r++)
         if (!t->row[r].space && io->rd(io->pid, io->base + t->row[r].word, &S.last[r], t->row[r].bytes) != 0)
             return;
+    menu_attach(game, t, route);
+    for (unsigned r = 0; r < t->rows && r < NG_GT_ROWS; r++) {
+        if (t->row[r].space || !shown[r])
+            continue;
+        if (S.menu != NG_MB_LIVE) { /* a second description in a block not taken over: not what this build leaves */
+            snprintf(S.why, sizeof S.why, "refused: the text object of the row %s points into NG's menu block, which is "
+                     "not taken over", t->row[r].name);
+            return;
+        }
+        S.wait_shown[r] = 1;
+    }
     memcpy(S.prev, S.last, sizeof S.prev);
     io->rd(io->pid, io->base + t->calls_at, &S.calls, 4);
     S.calls_seen = S.calls;
@@ -897,7 +954,6 @@ void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io)
     G.taken_over = 1; /* FGNG Graphics' kept rows: this start's values are what the game holds now, but where an
                        * earlier run may have applied a line */
     snprintf(S.why, sizeof S.why, "put in by an earlier run of the loader");
-    menu_attach(game, t, route);
     /* the second tab as an earlier run left it: its word GTAB, and the game's words */
     uint32_t w[GW_WORDS] = { 0 };
     S.graphics_used = ~0u;
@@ -937,6 +993,23 @@ void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io)
 static void forget_pending(void)
 {
     memset(S.pending_set, 0, sizeof S.pending_set);
+}
+
+/* a watched row as a look of the live menu found it (ng_gametab_turned_on): Off, or On after an Off */
+static void turn_seen(unsigned r, uint32_t w)
+{
+    if (!S.watched[r])
+        return;
+    if (!w)
+        S.off_seen[r] = 1;
+    else if (S.off_seen[r])
+        S.off_seen[r] = 0, S.turned_on[r] = 1, S.turns++;
+}
+
+/* NG wrote the row (the settings in it): what the looks found before is not the player's turn */
+static void turn_forget(unsigned r)
+{
+    S.off_seen[r] = 0, S.turned_on[r] = 0;
 }
 
 /* FGNG's text hook still jumps to FGNG's code: the game answers as a live one. The site is zeroed before its read,
@@ -1170,8 +1243,10 @@ static enum ng_gametab_poll_result look(int menu)
     }
     /* built again before a changed row's second read, and the build changed the row: the settings went back in and
      * that change is lost (the page's build wins); status.txt counts it */
-    for (unsigned r = 0; r < t->rows; r++)
+    for (unsigned r = 0; r < t->rows; r++) {
         S.lost += S.pending_set[r];
+        turn_forget(r);
+    }
     forget_pending();
     S.calls_seen = calls; /* not built yet: stays 0 */
     return NG_GT_POLL_SETTINGS;
@@ -3115,6 +3190,9 @@ static int tick(struct ng_cfg *cfg, int all)
         }
     }
     restores(t, cfg, resets, now); /* only from a look the game answered as a live one, not a closing game's counts */
+    for (unsigned r = 0; r < t->rows; r++)
+        if (row_live(&t->row[r]))
+            turn_seen(r, now[r]);
     for (unsigned r = 0; r < t->rows; r++) {
         const struct ng_gametab_row *row = &t->row[r];
         const uint32_t w = now[r];
@@ -3142,6 +3220,7 @@ static int tick(struct ng_cfg *cfg, int all)
         if (want != w && S.io.wr(S.io.pid, row_at(row), &want, row->bytes) == 0) { /* changed in settings.txt */
             S.last[r] = S.prev[r] = want; /* the next read of it is not a change */
             S.from_file++;
+            turn_forget(r);
         }
     }
     if (any && write_settings(cfg, changed, 0) != 0)
@@ -3155,9 +3234,117 @@ int ng_gametab_tick(struct ng_cfg *cfg)
     return tick(cfg, 1);
 }
 
+int ng_gametab_turned_on(const char *name)
+{
+    const struct ng_gametab *t = S.tab;
+    for (unsigned r = 0; S.added && t && r < t->rows; r++)
+        if (t->row[r].bytes == 1 && !strcmp(t->row[r].name, name)) {
+            S.watched[r] = 1;
+            const int on = S.turned_on[r];
+            S.turned_on[r] = 0;
+            return on;
+        }
+    return 0;
+}
+
+void ng_gametab_watch(void)
+{
+    const struct ng_gametab *t = S.tab;
+    if (!S.added || !t || !S.calls_seen)
+        return;
+    uint32_t now[NG_GT_ROWS], calls = 0;
+    unsigned any = 0;
+    for (unsigned r = 0; r < t->rows; r++)
+        any += S.watched[r] && row_live(&t->row[r]);
+    /* read as the tick reads: the page not built again since the tick (else its rows are the settings, not the
+     * player's), between two answers of FGNG's hook, each value one its widget can give */
+    if (!any || S.io.rd(S.io.pid, S.io.base + t->calls_at, &calls, 4) != 0 || calls != S.calls_seen || !hook_answers(t))
+        return;
+    for (unsigned r = 0; r < t->rows; r++) {
+        now[r] = 0;
+        if (S.watched[r] && row_live(&t->row[r]) && S.io.rd(S.io.pid, row_at(&t->row[r]), &now[r], t->row[r].bytes) != 0)
+            return;
+    }
+    if (!hook_answers(t))
+        return;
+    S.watch_looks++;
+    for (unsigned r = 0; r < t->rows; r++)
+        if (S.watched[r] && row_live(&t->row[r]) && now[r] >= (uint32_t)t->row[r].min && now[r] <= (uint32_t)t->row[r].max)
+            turn_seen(r, now[r]);
+}
+
 int ng_gametab_rows_tick(struct ng_cfg *cfg)
 {
     return tick(cfg, 0);
+}
+
+/* --- a row's description while its change waits for the next start ---
+ * A row with a second description (struct ng_gametab_row wait_text: those that take effect at the next game start) shows
+ * it while its change waits; its text object's string pointer is moved between the two, only where it holds one of
+ * them, with the game held (no read of the game's text can see half a pointer). The second descriptions are in NG's
+ * menu block, so only once its rows are live. Whether the game's description panel reads the text again while it shows
+ * the row is not proven: the notification (loader/restart.c) says it as well */
+
+/* the row's wanted state: 1 = its second description; -1 = none to show (no second description, no block) */
+static int wait_want(const struct ng_gametab_row *r, int (*waits)(const char *name))
+{
+    if (!r->wait_text || S.menu != NG_MB_LIVE || !S.added || S.route != 0)
+        return -1;
+    return waits(r->name) == 1;
+}
+
+int ng_gametab_wait_due(int (*waits)(const char *name))
+{
+    for (unsigned i = 0; S.tab && i < S.tab->rows && i < NG_GT_ROWS; i++) {
+        const int want = wait_want(&S.tab->row[i], waits);
+        if (want < 0 || want == S.wait_shown[i]) {
+            if (want >= 0)
+                S.wait_gave[i] = 0;
+            continue;
+        }
+        if (S.wait_gave[i] != want + 1)
+            return 1;
+    }
+    return 0;
+}
+
+int ng_gametab_wait_texts(int (*waits)(const char *name))
+{
+    int moved = 0;
+    for (unsigned i = 0; S.tab && i < S.tab->rows && i < NG_GT_ROWS; i++) {
+        const struct ng_gametab_row *r = &S.tab->row[i];
+        const int want = wait_want(r, waits);
+        if (want < 0 || want == S.wait_shown[i] || S.wait_gave[i] == want + 1)
+            continue;
+        const uint64_t own = (r->space ? S.menu_at : S.io.base) + r->desc_text, second = S.menu_at + r->wait_text;
+        const uint64_t at = (r->space ? S.menu_at : S.io.base) + r->desc_ptr, to = want ? second : own;
+        uint64_t have = 0, back = 0;
+        if (S.io.rd(S.io.pid, at, &have, 8) != 0 || (have != own && have != second)) {
+            S.wait_gave[i] = (uint8_t)(want + 1), S.wait_refused++;
+            snprintf(S.wait_why, sizeof S.wait_why, "%s: its text object holds %#llx, neither of its descriptions", r->name,
+                     (unsigned long long)have);
+            continue;
+        }
+        if (have != to &&
+            (S.io.wr(S.io.pid, at, &to, 8) != 0 || S.io.rd(S.io.pid, at, &back, 8) != 0 || back != to)) {
+            S.io.wr(S.io.pid, at, &have, 8);
+            S.wait_gave[i] = (uint8_t)(want + 1), S.wait_refused++;
+            snprintf(S.wait_why, sizeof S.wait_why, "%s: its text object could not be written", r->name);
+            continue;
+        }
+        S.wait_shown[i] = (uint8_t)want, S.wait_gave[i] = 0, S.wait_writes++, moved++;
+    }
+    return moved;
+}
+
+void ng_gametab_wait_refused(int (*waits)(const char *name), const char *why)
+{
+    for (unsigned i = 0; S.tab && i < S.tab->rows && i < NG_GT_ROWS; i++) {
+        const int want = wait_want(&S.tab->row[i], waits);
+        if (want >= 0 && want != S.wait_shown[i] && S.wait_gave[i] != want + 1)
+            S.wait_gave[i] = (uint8_t)(want + 1), S.wait_refused++;
+    }
+    snprintf(S.wait_why, sizeof S.wait_why, "%s", why);
 }
 
 int ng_gametab_status(char *out, size_t cap)
@@ -3183,7 +3370,8 @@ int ng_gametab_status(char *out, size_t cap)
                      "game_menu=added: %u rows %s of the game's Settings menu (%u in the game's memory, %u in NG's menu "
                      "block%s), code at %#x (%s)\n"
                      "game_menu_game=FGNG's page built %u time%s, tab added %u time%s\n"
-                     "game_menu_changes=%u from the menu, %u from settings.txt%s\n"
+                     "game_menu_changes=%u from the menu, %u from settings.txt%s; %u turned Off and On (Write Report), "
+                     "%u looks between ticks\n"
                      "game_menu_refused=%u looks the game did not answer as a live one (the game was closing: page counter "
                      "dropped, FGNG's hook gone, or a row held a value its widget cannot give), %u ticks with more than 2 "
                      "rows changed at once (left for one tick), %u menu changes lost to a page rebuild (the settings went "
@@ -3192,13 +3380,24 @@ int ng_gametab_status(char *out, size_t cap)
                      !block || S.menu == NG_MB_LIVE ? "" : ", not shown: see game_menu_block=", S.code_at, S.why, S.calls,
                      S.calls == 1 ? "" : "s", S.tabs,
                      S.tabs == 1 ? "" : "s", S.from_menu, S.from_file,
-                     S.file_failed ? "; settings.txt could NOT be written" : "",
+                     S.file_failed ? "; settings.txt could NOT be written" : "", S.turns, S.watch_looks,
                      S.closing, S.too_many, S.lost);
         int m = 0;
         if (n > 0 && (size_t)n < cap) { /* Restore Default and Restore All (restores) */
             m = snprintf(out + n, cap - (size_t)n, "game_menu_restore=Restore Default %u, Restore All %u (presses seen on "
                          "FGNG's tab); %u rows back to the preset or default\n", S.restore_one, S.restore_all,
                          S.restored);
+            if (m < 0 || (size_t)m >= cap - (size_t)n)
+                m = 0;
+            n += m;
+        }
+        if (n > 0 && (size_t)n < cap) { /* the second descriptions of the rows whose change waits for the next start */
+            unsigned shown = 0;
+            for (unsigned i = 0; i < S.tab->rows && i < NG_GT_ROWS; i++)
+                shown += S.wait_shown[i];
+            m = snprintf(out + n, cap - (size_t)n, "game_menu_wait_texts=%u rows show that their change waits for the next "
+                         "start; %u moves, %u refused%s%s\n", shown, S.wait_writes, S.wait_refused,
+                         S.wait_why[0] ? ", the last: " : "", S.wait_why);
             if (m < 0 || (size_t)m >= cap - (size_t)n)
                 m = 0;
             n += m;

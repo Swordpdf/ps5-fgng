@@ -35,7 +35,7 @@ PAUSE_PICTURES := pause_pink_line pause_sunset_line pause_card \
                   pause_pink_x2 pause_pink_x3 pause_sunset_x2 pause_sunset_x3
 PAUSE_BINS     := $(foreach p,$(PAUSE_PICTURES),$(BUILD)/$(p).bin)
 PAUSE_IMAGE_C  := $(foreach p,$(PAUSE_PICTURES),$(BUILD)/gen/$(p)_bin.c)
-EXTRAS_C   := loader/hitch.c loader/preset.c loader/report.c loader/screen.c loader/timeline.c
+EXTRAS_C   := loader/hitch.c loader/preset.c loader/report.c loader/screen.c loader/timeline.c loader/restart.c
 # the settings page (loader/web.c) and its QR code; the page itself is made for each build ($(BUILD)/<flavour>/gen/webui_bin.c)
 WEB_C      := loader/web.c common/ng_qr.c
 # the settings card's glyphs (core/textgrid.c tq_card) and their licence (the Ubuntu Font Licence 1.0), kept in this
@@ -67,7 +67,7 @@ $(BUILD)/debug/gen/ng_switches.glsl: switches/switches.def tools/gen_switches.py
 # --- host tests ---
 test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/gpu_test.ok $(BUILD)/host/place_test.ok \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/patch_test.ok) $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/gametab_test.ok) \
-      $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(BUILD)/host/hud_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
+      $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/hold_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(BUILD)/host/hud_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
       $(BUILD)/host/qr_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/web_test.ok) \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok \
       $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok
@@ -120,6 +120,14 @@ $(BUILD)/host/fence_test.ok: tests/host/fence_test.c loader/fence.h loader/acces
 $(BUILD)/host/undo_test.ok: tests/host/undo_test.c loader/undo.h common/ng_inject.h common/ng_game.h
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/undo_test.c
+	$(@:.ok=)
+	@touch $@
+
+# the game held stopped for NG's writes (loader/hold.h): a stop's passes, the launch's stops again after one that did
+# not hold (never for a traced game), the black box's line and the player's text when it gives up
+$(BUILD)/host/hold_test.ok: tests/host/hold_test.c loader/hold.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/hold_test.c
 	$(@:.ok=)
 	@touch $@
 
@@ -225,8 +233,8 @@ $(BUILD)/host/gpu_test.ok: tests/host/gpu_test.c gpu/ng_gpu_words.c gpu/ng_gpu.h
 
 # MOTION's shaders run on the PC (tests/host/motion_test.cpp): each pass's .comp as C++ by tools/glsl2cpp.py, in
 # $(BUILD)/host/motion. The generated code is the shader's own, so it is built without warnings; the test with them
-MOTION_HOST := snap:snap.comp clear:clear.comp keys:scatter.comp write:scatter.comp:-DWRITE=1 down:down.comp up:up.comp \
-               holes:holes.comp resolve:resolve.comp:-DNG_DEBUG_BUILD=1
+MOTION_HOST := snap:snap.comp prep:clear.comp:-DPREP=1 keys:scatter.comp write:scatter.comp:-DWRITE=1 \
+               down:down.comp up:up.comp holes:holes.comp resolve:resolve.comp:-DNG_DEBUG_BUILD=1 hud0:uihud.comp:-DHALF=0
 $(BUILD)/host/motion_test.ok: tests/host/motion_test.cpp tests/host/glsl.hpp tools/glsl2cpp.py core/motion_flags.h $(SWITCH_SRC) \
                               $(wildcard shaders/motion/*.comp shaders/motion/*.glsl shaders/common/*.glsl)
 	@mkdir -p $(BUILD)/host/motion
@@ -434,7 +442,7 @@ $(BUILD)/$(1)/core/core.img: $(CORE_C) core/blobs.S core/blobs_fsr3.S core/core.
 	@mkdir -p $$(@D)
 	for f in $(CORE_C); do $(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIE -fvisibility=hidden -c $$$$f \
 	    -o $$(@D)/$$$$(basename $$$$f .c).o || exit 1; done
-	$(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIE -DNG_PROBE_VIEW='"$(BUILD)/$(1)/shaders/probe/view.ngs"' -DNG_POST_SHARPEN='"$(BUILD)/$(1)/shaders/post/sharpen.ngs"' -DNG_MOTION_RESOLVE='"$(BUILD)/$(1)/shaders/motion/resolve.ngs"' -DNG_MOTION_SNAP='"$(BUILD)/$(1)/shaders/motion/snap.ngs"' -DNG_MOTION_CLEAR='"$(BUILD)/$(1)/shaders/motion/clear.ngs"' -DNG_MOTION_KEYS='"$(BUILD)/$(1)/shaders/motion/keys.ngs"' -DNG_MOTION_WRITE='"$(BUILD)/$(1)/shaders/motion/write.ngs"' -DNG_MOTION_DOWN='"$(BUILD)/$(1)/shaders/motion/down.ngs"' -DNG_MOTION_UP='"$(BUILD)/$(1)/shaders/motion/up.ngs"' -DNG_MOTION_HOLES='"$(BUILD)/$(1)/shaders/motion/holes.ngs"' -DNG_MOTION_GUARD_REF='"$(BUILD)/$(1)/shaders/motion/guard_ref.ngs"' -DNG_MOTION_GUARD_MASK='"$(BUILD)/$(1)/shaders/motion/guard_mask.ngs"' -DNG_MOTION_GUARD_GROW='"$(BUILD)/$(1)/shaders/motion/guard_grow.ngs"' -DNG_MOTION_GUARD_REC='"$(BUILD)/$(1)/shaders/motion/guard_rec.ngs"' -DNG_MOTION_GUARD_APPLY='"$(BUILD)/$(1)/shaders/motion/guard_apply.ngs"' -DNG_PROBE_FILL='"$(BUILD)/$(1)/shaders/probe/fill.ngs"' \
+	$(BLOB_CC) $(BLOB_FLAGS) $(DEF_$(1)) -fPIE -DNG_PROBE_VIEW='"$(BUILD)/$(1)/shaders/probe/view.ngs"' -DNG_POST_SHARPEN='"$(BUILD)/$(1)/shaders/post/sharpen.ngs"' -DNG_MOTION_RESOLVE='"$(BUILD)/$(1)/shaders/motion/resolve.ngs"' -DNG_MOTION_SNAP='"$(BUILD)/$(1)/shaders/motion/snap.ngs"' -DNG_MOTION_CLEAR='"$(BUILD)/$(1)/shaders/motion/clear.ngs"' -DNG_MOTION_PREP='"$(BUILD)/$(1)/shaders/motion/prep.ngs"' -DNG_MOTION_KEYS='"$(BUILD)/$(1)/shaders/motion/keys.ngs"' -DNG_MOTION_WRITE='"$(BUILD)/$(1)/shaders/motion/write.ngs"' -DNG_MOTION_DOWN='"$(BUILD)/$(1)/shaders/motion/down.ngs"' -DNG_MOTION_UP='"$(BUILD)/$(1)/shaders/motion/up.ngs"' -DNG_MOTION_HOLES='"$(BUILD)/$(1)/shaders/motion/holes.ngs"' -DNG_MOTION_GUARD_REF='"$(BUILD)/$(1)/shaders/motion/guard_ref.ngs"' -DNG_MOTION_GUARD_MASK='"$(BUILD)/$(1)/shaders/motion/guard_mask.ngs"' -DNG_MOTION_GUARD_GROW='"$(BUILD)/$(1)/shaders/motion/guard_grow.ngs"' -DNG_MOTION_GUARD_REC='"$(BUILD)/$(1)/shaders/motion/guard_rec.ngs"' -DNG_MOTION_GUARD_APPLY='"$(BUILD)/$(1)/shaders/motion/guard_apply.ngs"' -DNG_PROBE_FILL='"$(BUILD)/$(1)/shaders/probe/fill.ngs"' \
 	    -DNG_PROBE_COPY='"$(BUILD)/$(1)/shaders/probe/copy.ngs"' \
 	    -DNG_PROBE_BLEND='"$(BUILD)/$(1)/shaders/probe/blend.ngs"' \
 	    -DNG_MOTION_UI_MASK='"$(BUILD)/$(1)/shaders/motion/ui_mask.ngs"' \

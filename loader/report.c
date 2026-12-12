@@ -36,6 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../common/ng_switch.h"
 #include "patch.h"
 #include "report.h"
 #include "timeline.h"
@@ -382,7 +383,7 @@ static int sensors_text(char *out, size_t cap, long long now)
 
 /* report.txt's third line for each kind (ng_report_write); the first two are a fixed text and the date, so the line is
  * inside the first 512 bytes of the bundle */
-#define ASKED_LINE   "asked: Write Report or the report file\n"
+#define ASKED_LINE   "asked: by the player: "
 #define PROBLEM_LINE "asked: by itself: "
 #define ENDED_LINE   "asked: by itself at the end of a game (Write Report is On): NG found no problem in it\n"
 
@@ -405,13 +406,141 @@ static int kind_of(const char *zip)
                                                : NG_REPORT_ASKED;
 }
 
-int ng_report_turned_on(int *seen, int now)
+int ng_report_turned_on(int *seen, int now, int menu_on)
 {
+    if (menu_on) { /* turned Off and On in the menu: asked for now. The setting may follow at the next read: not again */
+        *seen = 1;
+        return 1;
+    }
     if (now < 0)
         return 0; /* not read: the value seen before stays */
     const int on = *seen == 0 && now == 1;
     *seen = now;
     return on;
+}
+
+/* --- the report's number and build --- */
+static const char *build_said = "not known";
+static unsigned number_last;
+static char when_last[32];
+
+void ng_report_build(const char *build)
+{
+    build_said = build && build[0] ? build : "not known";
+}
+
+/* the number of the last report this console wrote (state/report-count.txt in NG's folder), 0 = none yet */
+static unsigned count_read(const char *dir)
+{
+    char path[256], b[16];
+    snprintf(path, sizeof path, "%s/state/report-count.txt", dir);
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return 0;
+    const ssize_t n = read(fd, b, sizeof b - 1);
+    close(fd);
+    b[n > 0 ? n : 0] = 0;
+    return (unsigned)strtoul(b, NULL, 10);
+}
+
+static void count_keep(const char *dir, unsigned number)
+{
+    char path[256], b[16];
+    snprintf(path, sizeof path, "%s/state", dir);
+    mkdir(path, 0777);
+    snprintf(path, sizeof path, "%s/state/report-count.txt", dir);
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0)
+        return;
+    const int n = snprintf(b, sizeof b, "%u\n", number);
+    (void)!write(fd, b, (size_t)n); /* not kept: the loader's own count goes on (ng_report_write) */
+    close(fd);
+}
+
+int ng_report_note(char *out, size_t cap)
+{
+    if (!number_last)
+        return 0;
+    return snprintf(out, cap, "report.zip number %u was written (%s UTC, the console's clock): /data/ps5-fg-ng/report.zip. "
+                    "Send that file.", number_last, when_last);
+}
+
+unsigned ng_report_number(void)
+{
+    return number_last;
+}
+
+/* --- the settings in report.txt --- */
+/* the menu's rows (switches/switches.def NG_MENU): their titles, and those that act only at the next game start */
+enum { NG_WHEN_LIVE, NG_WHEN_START };
+static const struct menu_row {
+    const char *name, *label;
+    int when;
+} menu_rows[] = {
+#undef NG_MENU
+#define NG_SWITCH(name, cls, def, min, max, shader, text)
+#define NG_MENU(name, label, text, values, when) { #name, label, NG_WHEN_##when },
+#include "../switches/switches.def"
+#undef NG_MENU
+#undef NG_SWITCH
+};
+
+static const struct menu_row *menu_row(const char *name)
+{
+    for (unsigned i = 0; i < sizeof menu_rows / sizeof menu_rows[0]; i++)
+        if (!strcmp(menu_rows[i].name, name))
+            return &menu_rows[i];
+    return NULL;
+}
+
+static int32_t value_of(const struct ng_cfg *cfg, const struct ng_switch_row *row)
+{
+    return *(const int32_t *)((const char *)cfg + row->offset);
+}
+
+int ng_report_settings(char *out, size_t cap, const struct ng_cfg *ran, const struct ng_cfg *now)
+{
+    const struct ng_cfg *shown = ran ? ran : now;
+    struct ng_cfg def;
+    ng_cfg_defaults(&def);
+    size_t n = 0;
+#define PUT(...) \
+    do { \
+        const int k_ = n < cap ? snprintf(out + n, cap - n, __VA_ARGS__) : 0; \
+        n = k_ > 0 && n + (size_t)k_ < cap ? n + (size_t)k_ : n; \
+    } while (0)
+    PUT("%s", ran ? "settings: as this game start ran with them (settings.txt read at its launch stop)\n"
+                  : "settings: settings.txt now (no launch stop at this game start)\n");
+    PUT("settings not at their default:");
+    for (unsigned i = 0; i < ng_switch_count; i++) {
+        const struct ng_switch_row *row = &ng_switch_table[i];
+        if (value_of(shown, row) != value_of(&def, row))
+            PUT(" %s=%d", row->name, value_of(shown, row));
+    }
+    PUT("\n");
+    if (!ran)
+        return (int)n;
+    /* settings.txt changed since the launch: a row that acts only at the next start did not act in this one */
+    for (int start = 1; start >= 0; start--) {
+        int any = 0;
+        PUT("%s", start ? "changed since its launch, for the next start only (this start did not use them):"
+                        : "changed since its launch, other settings:");
+        for (unsigned i = 0; i < ng_switch_count; i++) {
+            const struct ng_switch_row *row = &ng_switch_table[i];
+            const struct menu_row *m = menu_row(row->name);
+            if (value_of(ran, row) == value_of(now, row) || (m && m->when == NG_WHEN_START) != start)
+                continue;
+            if (m)
+                PUT("%s %s=%d (%s; this start ran with %d)", any ? "," : "", row->name, value_of(now, row), m->label,
+                    value_of(ran, row));
+            else
+                PUT("%s %s=%d (this start ran with %d)", any ? "," : "", row->name, value_of(now, row), value_of(ran, row));
+            any = 1;
+        }
+        PUT("%s\n", any ? "" : " none");
+    }
+#undef PUT
+    return (int)n;
 }
 
 int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
@@ -447,12 +576,21 @@ int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
 
     txt_n = 0, txt[0] = 0;
     stamp(now, when, sizeof when);
+    /* the first lines tell an old bundle from a new one: when it was written, what asked for it, its number (one more
+     * at each bundle this console writes, kept in state/report-count.txt) and the build */
+    const unsigned counted = count_read(in->dir), number = (counted > number_last ? counted : number_last) + 1;
     add("ps5-fg-ng report: send this one file with a problem report (report.zip; report-prev.zip when the problem was a "
         "game before)\nwritten: %s UTC (the console's clock)\n", when);
     if (in->kind == NG_REPORT_PROBLEM)
         add(PROBLEM_LINE "%.100s\n", why);
+    else if (in->kind == NG_REPORT_ENDED)
+        add("%s", ENDED_LINE);
     else
-        add("%s", in->kind == NG_REPORT_ENDED ? ENDED_LINE : ASKED_LINE);
+        add(ASKED_LINE "%.100s\n", in->why && in->why[0] ? in->why : "Write Report or the report file");
+    add("report number: %u (one more with each report.zip this console writes: a number sent before is an old report)\n"
+        "build: FGNG %s\n"
+        "an old report: report.zip changes only at a game's end, at a problem and with Write Report, so one copied while a "
+        "game runs is from before that game\n", number, build_said);
     if (data[0])
         status_head(data[0], len[0]);
     if (data[STATUS_PREV]) { /* the game before (loader/life.c keeps it): often the one the problem was in */
@@ -520,13 +658,17 @@ int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
         return -1;
     }
     stamp(now, when, sizeof when);
+    number_last = number;
+    snprintf(when_last, sizeof when_last, "%s", when);
+    count_keep(in->dir, number);
     if (in->kind == NG_REPORT_PROBLEM)
-        snprintf(said, said_cap, "report=report.zip written by itself %s UTC (%.60s): %u files, %u KiB\n", when,
-                 why, zn, zoff >> 10);
+        snprintf(said, said_cap, "report=report.zip written by itself %s UTC (%.60s): %u files, %u KiB, number %u\n", when,
+                 why, zn, zoff >> 10, number);
     else if (in->kind == NG_REPORT_ENDED)
         snprintf(said, said_cap, "report=report.zip written by itself %s UTC at the end of a game NG found no problem "
-                 "in: %u files, %u KiB\n", when, zn, zoff >> 10);
+                 "in: %u files, %u KiB, number %u\n", when, zn, zoff >> 10, number);
     else
-        snprintf(said, said_cap, "report=report.zip written %s UTC: %u files, %u KiB\n", when, zn, zoff >> 10);
+        snprintf(said, said_cap, "report=report.zip written %s UTC: %u files, %u KiB, number %u\n", when, zn, zoff >> 10,
+                 number);
     return 0;
 }

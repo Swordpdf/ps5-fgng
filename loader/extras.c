@@ -11,8 +11,11 @@
 #include <unistd.h>
 
 #include "../common/ng_game.h"
+#include "blackbox.h"
 #include "extras.h"
+#include "gametab.h"
 #include "hitch.h"
+#include "life.h"
 #include "live.h"
 #include "patch.h"
 #include "report.h"
@@ -30,6 +33,8 @@ static long long sampled_at;
 static const struct ng_game *game_seen;
 static char report_said[160];
 static struct ng_console_start console; /* this game start's, decided at its launch stop (ng_extras_launch_start) */
+static struct ng_cfg launch_cfg;        /* the settings this game start ran with, read at its launch stop (valid while
+                                         * console.decided) */
 static int known = NG_MODEL_UNKNOWN; /* the console as known in this loader's life */
 
 int ng_extras_model(void)
@@ -54,6 +59,7 @@ int ng_extras_launch_start(struct ng_start_made *m, struct ng_cfg *made, const c
                            int screen)
 {
     const int mode = ng_start_decide(m, made, &console, NG_CONSOLE_PATH, settings_path, now, told, screen);
+    launch_cfg = *m->cfg;
     if (console.model != NG_MODEL_UNKNOWN)
         known = console.model;
     return mode;
@@ -102,16 +108,10 @@ int ng_extras_report(const struct ng_cfg *cfg, int kind, const char *why)
             n += snprintf(head + n, sizeof head - (size_t)n, "game profile: %s %s, game version %s%s\n", ng_games[i]->name,
                           ng_games[i]->title_id, ng_games[i]->version,
                           game_seen ? " (found in this run)" : " (NG knows it; no game seen in this run yet)");
-    n += snprintf(head + n, sizeof head - (size_t)n, "settings not at their default:");
-    struct ng_cfg def;
-    ng_cfg_defaults(&def);
-    for (unsigned i = 0; i < ng_switch_count && n > 0 && (size_t)n < sizeof head - 64; i++) {
-        const struct ng_switch_row *row = &ng_switch_table[i];
-        const int32_t v = *(const int32_t *)((const char *)cfg + row->offset);
-        if (v != *(const int32_t *)((const char *)&def + row->offset))
-            n += snprintf(head + n, sizeof head - (size_t)n, " %s=%d", row->name, v);
-    }
-    n += snprintf(head + n, sizeof head - (size_t)n, "\n");
+    /* the settings this start ran with (its launch stop's), and what changed in settings.txt since: a row that acts
+     * only at the next start, changed during the game, did not act in it */
+    if (n > 0 && (size_t)n < sizeof head)
+        n += ng_report_settings(head + n, sizeof head - (size_t)n, console.decided ? &launch_cfg : NULL, cfg);
     if (n > 0 && (size_t)n < sizeof head)
         n += ng_extras_status(head + n, sizeof head - (size_t)n);
     const struct ng_report_in in = { NG_DIR, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, head, kind, why };
@@ -155,8 +155,28 @@ void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s
         cfg = &idle;
     }
     const int by_file = unlink(NG_REPORT_REQUEST) == 0 || rmdir(NG_REPORT_REQUEST) == 0;
-    if (ng_report_turned_on(&report_seen, read ? NG_SW(cfg, report) : -1) || by_file)
-        ng_extras_report(cfg, NG_REPORT_ASKED, NULL);
+    /* Write Report turned Off and On in the menu counts also when the row was On again before the setting followed the
+     * Off (loader/gametab.h ng_gametab_turned_on: a menu change reaches the settings at its second equal read) */
+    const int menu_on = ng_gametab_turned_on("report");
+    if (!ng_report_turned_on(&report_seen, read ? NG_SW(cfg, report) : -1, menu_on) && !by_file)
+        return;
+    const char *const asked = by_file ? "the file /data/ps5-fg-ng/report"
+                                      : "Write Report turned On (Tools in FGNG's tab of the game's Settings, or the "
+                                        "settings page)";
+    char note[200];
+    if (ng_extras_report(cfg, NG_REPORT_ASKED, asked) == 0 && ng_report_note(note, sizeof note) > 0) {
+        ng_bb("report asked for (%s): number %u written", by_file ? "the report file" : "Write Report turned On",
+              ng_report_number());
+        ng_note(NG_NOTE_ALWAYS, "%s", note);
+    } else {
+        ng_bb("report asked for (%s): %.*s", by_file ? "the report file" : "Write Report turned On",
+              (int)strcspn(report_said, "\n"), report_said);
+    }
+}
+
+void ng_extras_build(const char *build)
+{
+    ng_report_build(build);
 }
 
 /* a part's length kept inside cap: a part cut short by snprintf returns more than it wrote */

@@ -20,6 +20,7 @@
 #include "../../loader/hitch.h"
 #include "../../loader/preset.h"
 #include "../../loader/report.h"
+#include "../../loader/restart.h"
 #include "../../loader/screen.h"
 #include "../../loader/timeline.h"
 
@@ -958,7 +959,8 @@ static void test_report(void)
          * one), then good starts in place */
         z = ino("report.zip");
         EXPECT(ng_report_write(&many, said, sizeof said) == 0 && ino("report-prev.zip") == z && !strstr(said, "by itself"));
-        EXPECT(file_text("report.zip", one, sizeof one) > 64 && has(one, 512, "\nasked: Write Report or the report file\n"));
+        EXPECT(file_text("report.zip", one, sizeof one) > 64 &&
+               has(one, 512, "\nasked: by the player: Write Report or the report file\n"));
         z = ino("report.zip");
         EXPECT(ng_report_write(&ended, said, sizeof said) == 0 && ino("report-prev.zip") == z);
         EXPECT(ng_report_write(&ended, said, sizeof said) == 0 && ino("report-prev.zip") == z);
@@ -999,16 +1001,95 @@ static void test_report(void)
         struct ng_cfg def;
         ng_cfg_defaults(&def);
         int seen = -1;
-        EXPECT(def.report == 1 && !ng_report_turned_on(&seen, 1) && !ng_report_turned_on(&seen, 1));
-        EXPECT(!ng_report_turned_on(&seen, 0) && !ng_report_turned_on(&seen, 0));
-        EXPECT(ng_report_turned_on(&seen, 1) && !ng_report_turned_on(&seen, 1));
+        EXPECT(def.report == 1 && !ng_report_turned_on(&seen, 1, 0) && !ng_report_turned_on(&seen, 1, 0));
+        EXPECT(!ng_report_turned_on(&seen, 0, 0) && !ng_report_turned_on(&seen, 0, 0));
+        EXPECT(ng_report_turned_on(&seen, 1, 0) && !ng_report_turned_on(&seen, 1, 0));
         seen = -1;
-        EXPECT(!ng_report_turned_on(&seen, 0) && ng_report_turned_on(&seen, 1));
+        EXPECT(!ng_report_turned_on(&seen, 0, 0) && ng_report_turned_on(&seen, 1, 0));
         /* settings.txt not read for a moment while Write Report is Off: no report, and Off is still what was seen */
-        EXPECT(!ng_report_turned_on(&seen, 0) && !ng_report_turned_on(&seen, -1) && seen == 0 &&
-               ng_report_turned_on(&seen, 1));
+        EXPECT(!ng_report_turned_on(&seen, 0, 0) && !ng_report_turned_on(&seen, -1, 0) && seen == 0 &&
+               ng_report_turned_on(&seen, 1, 0));
+        /* turned Off and On in the menu quicker than the setting follows (it stays On): one report */
+        EXPECT(!ng_report_turned_on(&seen, 1, 0) && ng_report_turned_on(&seen, 1, 1) && !ng_report_turned_on(&seen, 1, 0));
+        /* the Off long enough to reach the setting, then On: the menu's turn asks once, the setting's On after it no more */
+        EXPECT(!ng_report_turned_on(&seen, 0, 0) && ng_report_turned_on(&seen, 0, 1) && !ng_report_turned_on(&seen, 1, 0));
+        /* ... and one more Off and On later is one more report */
+        EXPECT(!ng_report_turned_on(&seen, 0, 0) && ng_report_turned_on(&seen, 1, 0));
+        /* the settings not read at the turn: still the report, once */
+        EXPECT(ng_report_turned_on(&seen, -1, 1) && !ng_report_turned_on(&seen, 1, 0));
     }
     unlink(path("debug.txt"));
+}
+
+/* report.txt's first lines tell an old bundle from a new one: written, asked, a number that goes up with each bundle
+ * this console writes (kept in state/report-count.txt, and in the loader's memory when that file is lost), the build;
+ * the notification of a written one; the settings a start ran with, apart from what changed in settings.txt since */
+static void test_report_head(void)
+{
+    static char zip[4 << 20], text[1 << 16];
+    char said[200], note[200];
+    ng_report_build("ng-test, release build");
+    const struct ng_report_in in = { dir, path("patches"), path("none.xml"), "", NG_REPORT_ASKED,
+                                     "Write Report turned On (Tools in FGNG's tab of the game's Settings, or the settings page)" };
+    EXPECT(ng_report_write(&in, said, sizeof said) == 0);
+    const unsigned n0 = ng_report_number();
+    EXPECT(n0 > 0 && file_text("state/report-count.txt", text, sizeof text) > 0 && strtoul(text, NULL, 10) == n0);
+    EXPECT(ng_report_write(&in, said, sizeof said) == 0 && ng_report_number() == n0 + 1);
+    char want[160];
+    snprintf(want, sizeof want, " KiB, number %u\n", n0 + 1);
+    EXPECT(strstr(said, "report=report.zip written ") == said && strstr(said, want) != NULL);
+    const long zn = file_text("report.zip", zip, sizeof zip);
+    /* the first lines, in order, within the bundle's first 512 bytes as the "asked:" line must be */
+    snprintf(text, sizeof text, "\nasked: by the player: Write Report turned On (Tools in FGNG's tab of the game's Settings, "
+             "or the settings page)\nreport number: %u (one more with each report.zip this console writes: a number sent "
+             "before is an old report)\nbuild: FGNG ng-test, release build\nan old report: report.zip changes only at a "
+             "game's end, at a problem and with Write Report, so one copied while a game runs is from before that game\n",
+             n0 + 1);
+    EXPECT(zn > 0 && has(zip, (size_t)zn, text) && has(zip, 512, "\nasked: by the player: Write Report turned On"));
+    EXPECT(zn > 0 && has(zip, 200, "ps5-fg-ng report: send this one file") && has(zip, 300, "\nwritten: "));
+    /* the notification names the number and the time */
+    snprintf(want, sizeof want, "report.zip number %u was written (", n0 + 1);
+    EXPECT(ng_report_note(note, sizeof note) > 0 && strstr(note, want) == note &&
+           strstr(note, " UTC, the console's clock): /data/ps5-fg-ng/report.zip. Send that file."));
+    /* the count file lost: the next number still goes up (the loader's own count), and the file has it again */
+    unlink(path("state/report-count.txt"));
+    EXPECT(ng_report_write(&in, said, sizeof said) == 0 && ng_report_number() == n0 + 2 &&
+           file_text("state/report-count.txt", text, sizeof text) > 0 && strtoul(text, NULL, 10) == n0 + 2);
+    /* the report file asks: said so */
+    const struct ng_report_in by_file = { dir, path("patches"), path("none.xml"), "", NG_REPORT_ASKED,
+                                          "the file /data/ps5-fg-ng/report" };
+    EXPECT(ng_report_write(&by_file, said, sizeof said) == 0 && file_text("report.zip", zip, sizeof zip) > 0 &&
+           has(zip, 512, "\nasked: by the player: the file /data/ps5-fg-ng/report\nreport number: "));
+
+    /* the settings: as the start ran with them, and settings.txt changed since its launch. Launch Render Size set to
+     * 1080p during a game that ran As shipped (B5-15) is a next-start change, not what the start ran with */
+    struct ng_cfg ran, now;
+    ng_cfg_defaults(&ran);
+    ran.sharpen = 40, ran.render = 0;
+    now = ran;
+    now.render = 30, now.sharpen = 68;
+    EXPECT(ng_report_settings(text, sizeof text, &ran, &now) > 0);
+    EXPECT(strstr(text, "settings: as this game start ran with them (settings.txt read at its launch stop)\n"
+                        "settings not at their default: ") == text);
+    {
+        const char *line = strstr(text, "settings not at their default:");
+        const size_t len = line ? strcspn(line, "\n") : 0;
+        EXPECT(line && memmem(line, len, " sharpen=40", 11) && !memmem(line, len, "render=", 7) &&
+               !memmem(line, len, "sharpen=68", 10));
+    }
+    EXPECT(strstr(text, "\nchanged since its launch, for the next start only (this start did not use them): render=30 "
+                        "(Launch Render Size; this start ran with 0)\n"));
+    EXPECT(strstr(text, "\nchanged since its launch, other settings: sharpen=68 (Sharpening; this start ran with 40)\n"));
+    /* nothing changed */
+    EXPECT(ng_report_settings(text, sizeof text, &ran, &ran) > 0 &&
+           strstr(text, "for the next start only (this start did not use them): none\n") &&
+           strstr(text, "other settings: none\n"));
+    /* no launch stop at this start (left alone, or no game yet): settings.txt now, said so, nothing more */
+    EXPECT(ng_report_settings(text, sizeof text, NULL, &now) > 0 &&
+           strstr(text, "settings: settings.txt now (no launch stop at this game start)\nsettings not at their default: ") ==
+               text && strstr(text, " render=30") && !strstr(text, "changed since"));
+    /* a small room: cut, never past it */
+    EXPECT(ng_report_settings(text, 40, &ran, &now) < 40);
 }
 
 /* the report's timeline: one line a minute from the core's counters and the hitch ring, kept in memory, into the zip */
@@ -1360,6 +1441,297 @@ static void test_added(void)
     EXPECT(lines == NG_ADDED_LOGS - 3 && g.lines > NG_ADDED_LOGS);
 }
 
+/* B5-9: Frame Generation Off gives the game as it ships. The game's own frame step goes back where NG's is in the game
+ * (lifted at the launch, or while the game runs: unlock 2), and NG's comes back at On; where the step is the game's own
+ * anyway (not lifted, put back after the system's no, places not as expected) nothing is written either way */
+static void test_off_step(void)
+{
+    /* lifted at the launch: Off puts it back, On lifts it again; Off again after On puts it back again */
+    EXPECT(ng_screen_off_step(1, 1, 0, 0) == NG_OFF_STEP_BACK);
+    EXPECT(ng_screen_off_step(1, 1, 0, 1) == NG_OFF_STEP_NONE);  /* back already */
+    EXPECT(ng_screen_off_step(0, 1, 0, 1) == NG_OFF_STEP_LIFT);
+    EXPECT(ng_screen_off_step(0, 1, 0, 0) == NG_OFF_STEP_NONE);  /* On, nothing of Off's to undo */
+    EXPECT(ng_screen_off_step(1, 1, 0, -1) == NG_OFF_STEP_BACK); /* a put back that failed: tried again */
+    EXPECT(ng_screen_off_step(0, 1, 0, -1) == NG_OFF_STEP_NONE);
+    /* lifted while the game runs (a Frame Rates change, unlock 2), and lifted with limit_back's try failed (-1) */
+    EXPECT(ng_screen_off_step(1, 2, 0, 0) == NG_OFF_STEP_BACK && ng_screen_off_step(1, 1, -1, 0) == NG_OFF_STEP_BACK);
+    /* the game's own already: not lifted (30 to 60), places not as expected, put back after the system's no */
+    EXPECT(ng_screen_off_step(1, 0, 0, 0) == NG_OFF_STEP_NONE && ng_screen_off_step(1, -1, 0, 0) == NG_OFF_STEP_NONE &&
+           ng_screen_off_step(1, 1, 1, 0) == NG_OFF_STEP_NONE);
+    /* a Frame Rates change while Off put the game's own back for good (limit_back 1): On does not lift it */
+    EXPECT(ng_screen_off_step(0, 1, 1, 1) == NG_OFF_STEP_NONE);
+}
+
+/* What state/screen.txt keeps (ng_screen_keep): an answer that says something of the screen, written when the file
+ * says otherwise; a question that failed or was not put keeps nothing. *kept follows the file */
+static void test_screen_kept(void)
+{
+    const char *file = path("screen.txt");
+    unlink(file);
+    int kept = ng_screen_read(file);
+    EXPECT(kept == NG_SCREEN_UNKNOWN);
+    EXPECT(ng_screen_keep(file, NG_SCREEN_UNKNOWN, &kept) == 0 && ng_screen_read(file) == NG_SCREEN_UNKNOWN);
+    EXPECT(ng_screen_keep(file, 1, &kept) == 1 && kept == 1 && ng_screen_read(file) == 1);
+    EXPECT(ng_screen_keep(file, 1, &kept) == 0); /* the file says so already */
+    EXPECT(ng_screen_keep(file, 0, &kept) == 1 && kept == 0 && ng_screen_read(file) == 0 &&
+           ng_mode_launch(1, ng_screen_read(file)) == 0);
+    EXPECT(ng_screen_keep(file, 0, &kept) == 0 && ng_screen_keep(file, NG_SCREEN_UNKNOWN, &kept) == 0 &&
+           ng_screen_read(file) == 0);
+    EXPECT(ng_screen_keep(file, 1, &kept) == 1 && ng_screen_read(file) == 1 && ng_mode_launch(1, ng_screen_read(file)) == 1);
+    /* a file that cannot be written: -1, and *kept stays what the file has */
+    {
+        int k = 1;
+        EXPECT(ng_screen_keep("/nonexistent-ng-dir/screen.txt", 0, &k) == -1 && k == 1);
+    }
+    /* a file of 1.0.0-beta5's first fixes with no_once=1 in it: its hz120 line alone counts */
+    put_file("screen.txt", "# x\nhz120=1\nno_once=1\n");
+    EXPECT(ng_screen_read(file) == 1);
+    unlink(file);
+}
+
+/* The 120 Hz question alone while the game runs (loader/screen.c ng_hz_ask_*, as loader/main.c hz_question and
+ * wait_closed use it): asked at a change of the setting mode to one that needs 120 Hz; "none" sets it back, "yes" keeps
+ * it, a question that failed, was not put or got no answer changes nothing */
+static void test_hz_ask(void)
+{
+    char line[512];
+    const char *file = path("screen.txt");
+    unlink(file);
+    int kept = NG_SCREEN_UNKNOWN, to = -1;
+    struct ng_hz_ask a = NG_HZ_ASK_INIT;
+    /* the first tick takes the start's setting: the start's own question decides for it */
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 0) == NG_HZ_NEXT_NONE && !ng_hz_ask_holds(&a, 1) && a.asked == 0);
+    /* a real 60 Hz screen, 30 to 60 at the start, 40 to 120 picked in the menu: asked at once, and a change of
+     * mode_now=1 waits for the answer */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    EXPECT(ng_hz_ask_next(&a, 0, 1, 0) == NG_HZ_NEXT_NONE && ng_hz_ask_holds(&a, 1));
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 500) == NG_HZ_NEXT_ASK && a.kind == NG_HZ_ASK_CHANGE && a.from == 0 &&
+           ng_hz_ask_holds(&a, 1));
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 1000) == NG_HZ_NEXT_WAIT);
+    /* "none": set back to 30 to 60, the "no" kept, one notification; nothing asked of the core while settings.txt
+     * still reads 1 */
+    EXPECT(ng_hz_ask_answer(&a, 1, 1, 0, 0.4, &to) == NG_HZ_SAID_BACK && to == 0 && a.kind == NG_HZ_ASK_NONE);
+    EXPECT(ng_screen_keep(file, 0, &kept) == 1 && ng_screen_read(file) == 0 && ng_mode_launch(1, ng_screen_read(file)) == 0);
+    EXPECT(ng_hz_ask_holds(&a, 1) && !ng_hz_ask_holds(&a, 0));
+    EXPECT(ng_hz_ask_note(line, sizeof line, &a) == 1 &&
+           !strcmp(line, "40 to 120 FPS needs a 120 Hz screen, and this one offers none: FGNG set Frame Rates to 30 to 60."));
+    EXPECT(ng_hz_ask_status(line, sizeof line, &a) > 0 &&
+           !strcmp(line, "hz_question=asked 1, answered 1 (failed or not put 0), no answer 0, not put (NG not in the game) 0, "
+                         "set back 1; last: a Frame Rates change: answer 0 in 0.4 ms; last set back: 1 (40 to 120) to 0 (30 "
+                         "to 60)\n"));
+    /* the next tick reads 0: no question, nothing held */
+    EXPECT(ng_hz_ask_next(&a, 0, 1, 2000) == NG_HZ_NEXT_NONE && !ng_hz_ask_holds(&a, 0));
+    /* settings.txt could not be written: the player is told what to set */
+    a.back_rc = -1;
+    EXPECT(ng_hz_ask_note(line, sizeof line, &a) == 1 &&
+           !strcmp(line, "40 to 120 FPS needs a 120 Hz screen, and this one offers none: set Frame Rates to 30 to 60."));
+    EXPECT(ng_hz_ask_status(line, sizeof line, &a) > 0 && strstr(line, "to 0 (30 to 60), settings.txt NOT written\n"));
+    /* from 40 to 120 (which runs as 30 to 60 on such a screen) to 60 to 120: to 30 to 60, never to a 120 Hz mode; the
+     * notification says why the row is not back at 40 to 120. The other way round the same */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    ng_hz_ask_next(&a, 1, 1, 0);
+    EXPECT(ng_hz_ask_next(&a, 2, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_answer(&a, 2, 1, 0, 0.0, &to) == NG_HZ_SAID_BACK &&
+           to == 0);
+    EXPECT(ng_hz_ask_note(line, sizeof line, &a) == 1 &&
+           !strcmp(line, "60 to 120 FPS needs a 120 Hz screen, and this one offers none: FGNG set Frame Rates to 30 to 60, "
+                         "as 40 to 120 needs one too."));
+    a.back_rc = -1;
+    EXPECT(ng_hz_ask_note(line, sizeof line, &a) == 1 &&
+           !strcmp(line, "60 to 120 FPS needs a 120 Hz screen, and this one offers none: set Frame Rates to 30 to 60, as 40 "
+                         "to 120 needs one too."));
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    ng_hz_ask_next(&a, 2, 1, 0);
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_answer(&a, 1, 1, 0, 0.0, &to) == NG_HZ_SAID_BACK &&
+           to == 0);
+    EXPECT(ng_hz_ask_note(line, sizeof line, &a) == 1 &&
+           !strcmp(line, "40 to 120 FPS needs a 120 Hz screen, and this one offers none: FGNG set Frame Rates to 30 to 60, "
+                         "as 60 to 120 needs one too."));
+    /* from a mode that needs no 120 Hz: back to exactly that one, and the notification names no other. From Unlocked: to
+     * Unlocked, to either 120 Hz mode */
+    for (int m = 1; m <= 2; m++) {
+        a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+        ng_hz_ask_next(&a, 3, 1, 0);
+        EXPECT(ng_hz_ask_next(&a, m, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_answer(&a, m, 1, 0, 0.0, &to) == NG_HZ_SAID_BACK &&
+               to == 3 && ng_hz_ask_holds(&a, m) && !ng_hz_ask_holds(&a, 3));
+        EXPECT(ng_hz_ask_note(line, sizeof line, &a) == 1 &&
+               !strcmp(line, m == 1 ? "40 to 120 FPS needs a 120 Hz screen, and this one offers none: FGNG set Frame Rates "
+                                      "to Unlocked."
+                                    : "60 to 120 FPS needs a 120 Hz screen, and this one offers none: FGNG set Frame Rates "
+                                      "to Unlocked."));
+    }
+    /* from 30 to 60 to 60 to 120: back to 30 to 60, the note as for 40 to 120 above */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    ng_hz_ask_next(&a, 0, 1, 0);
+    EXPECT(ng_hz_ask_next(&a, 2, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_answer(&a, 2, 1, 0, 0.0, &to) == NG_HZ_SAID_BACK &&
+           to == 0);
+    EXPECT(ng_hz_ask_note(line, sizeof line, &a) == 1 &&
+           !strcmp(line, "60 to 120 FPS needs a 120 Hz screen, and this one offers none: FGNG set Frame Rates to 30 to 60."));
+    /* a 120 Hz screen: "yes" is kept, the setting stays, a change of mode_now=1 goes on */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    ng_hz_ask_next(&a, 0, 1, 0);
+    EXPECT(ng_hz_ask_next(&a, 2, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_answer(&a, 2, 1, 1, 0.0, &to) == NG_HZ_SAID_YES &&
+           !ng_hz_ask_holds(&a, 2) && ng_hz_ask_note(line, sizeof line, &a) == 0);
+    EXPECT(ng_screen_keep(file, 1, &kept) == 1 && ng_screen_read(file) == 1);
+    /* the question failed (an error code) or was not put (the system's function not found): nothing changes */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    ng_hz_ask_next(&a, 0, 1, 0);
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 0) == NG_HZ_NEXT_ASK &&
+           ng_hz_ask_answer(&a, 1, 1, (int32_t)0x80290001, 0.0, &to) == NG_HZ_SAID_FAILED && !ng_hz_ask_holds(&a, 1) &&
+           a.failed == 1 && a.backs == 0);
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 0) == NG_HZ_NEXT_NONE); /* not asked again until the setting changes */
+    EXPECT(ng_hz_ask_status(line, sizeof line, &a) > 0 && strstr(line, "answer 0x80290001 in 0.0 ms\n"));
+    ng_hz_ask_next(&a, 0, 1, 0);
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_answer(&a, 1, 0, 0, 0.0, &to) == NG_HZ_SAID_FAILED);
+    EXPECT(ng_hz_ask_status(line, sizeof line, &a) > 0 && strstr(line, "not put (the system's function not found), 0"));
+    /* no answer in NG_HZ_ASK_WAIT_MS: given up, nothing changes */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    ng_hz_ask_next(&a, 0, 1, 0);
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 100) == NG_HZ_NEXT_ASK);
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 100 + NG_HZ_ASK_WAIT_MS) == NG_HZ_NEXT_WAIT);
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 101 + NG_HZ_ASK_WAIT_MS) == NG_HZ_NEXT_LATE && a.was == NG_HZ_ASK_CHANGE &&
+           !ng_hz_ask_holds(&a, 1) && a.late == 1);
+    /* the player turned back before the answer: "none" is kept, nothing set back */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    ng_hz_ask_next(&a, 0, 1, 0);
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_next(&a, 0, 1, 10) == NG_HZ_NEXT_WAIT &&
+           ng_hz_ask_answer(&a, 0, 1, 0, 0.0, &to) == NG_HZ_SAID_NONE && !ng_hz_ask_holds(&a, 0) && a.backs == 0);
+    /* force_120hz=1 on a screen whose system says none while this start's display measure found 120 Hz output
+     * (NG_RUN_NO_MEASURED, which runs the mode as set): a change from 40 to 120 to 60 to 120 is not set back, its
+     * "none" counts as "yes" as at the start; without the measure it is set back */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    a.force = 1, a.measured = 1;
+    ng_hz_ask_next(&a, 1, 1, 0);
+    EXPECT(ng_hz_ask_next(&a, 2, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_answer(&a, 2, 1, 0, 0.0, &to) == NG_HZ_SAID_YES &&
+           a.backs == 0 && a.overruled == 1 && !ng_hz_ask_holds(&a, 2) && ng_hz_ask_note(line, sizeof line, &a) == 0);
+    EXPECT(ng_hz_ask_status(line, sizeof line, &a) > 0 &&
+           strstr(line, "set back 0, none taken as 120 Hz by the display measure 1; last: a Frame Rates change: answer 0"));
+    a.measured = 0;
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_answer(&a, 1, 1, 0, 0.0, &to) == NG_HZ_SAID_BACK &&
+           to == 0);
+    /* force_120hz=0: the system's answer decides, the measure counts for nothing */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    a.force = 0, a.measured = 1;
+    ng_hz_ask_next(&a, 0, 1, 0);
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_answer(&a, 1, 1, 0, 0.0, &to) == NG_HZ_SAID_BACK);
+    /* force_120hz=2, the trial that runs 40 to 120 and 60 to 120 whatever the system answers: "none" is kept, the
+     * setting stays */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    a.force = 2;
+    ng_hz_ask_next(&a, 0, 1, 0);
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_answer(&a, 1, 1, 0, 0.0, &to) == NG_HZ_SAID_NONE &&
+           a.backs == 0 && !ng_hz_ask_holds(&a, 1));
+    /* a change to a mode that needs no 120 Hz asks nothing */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    ng_hz_ask_next(&a, 1, 1, 0);
+    EXPECT(ng_hz_ask_next(&a, 0, 1, 0) == NG_HZ_NEXT_NONE && ng_hz_ask_next(&a, 3, 1, 0) == NG_HZ_NEXT_NONE && a.asked == 0);
+    /* NG not in the game (loader/main.c wait_closed): a change cannot be asked, nothing changes; a question that
+     * waited when the core left is given up at once */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    ng_hz_ask_next(&a, 0, 0, 0);
+    EXPECT(ng_hz_ask_next(&a, 1, 0, 0) == NG_HZ_NEXT_CANNOT && a.was == NG_HZ_ASK_CHANGE && a.cannot == 1 &&
+           ng_hz_ask_next(&a, 1, 0, 0) == NG_HZ_NEXT_NONE);
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    ng_hz_ask_next(&a, 0, 1, 0);
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_next(&a, 1, 0, 1) == NG_HZ_NEXT_LATE);
+    /* the start's question put again (NG_START_KEEP_AGAIN): asked at the first tick, its "none" sets nothing back */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    a.start_due = 1;
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 0) == NG_HZ_NEXT_ASK && a.kind == NG_HZ_ASK_START && !a.start_due);
+    EXPECT(ng_hz_ask_answer(&a, 1, 1, 0, 0.0, &to) == NG_HZ_SAID_NONE && a.was == NG_HZ_ASK_START && a.backs == 0);
+    EXPECT(ng_hz_ask_status(line, sizeof line, &a) > 0 && strstr(line, "last: the start's question put again: answer 0"));
+    /* ... and cannot be put while NG is not in the game */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    a.start_due = 1;
+    EXPECT(ng_hz_ask_next(&a, 1, 0, 0) == NG_HZ_NEXT_CANNOT && a.was == NG_HZ_ASK_START && !a.start_due);
+    /* a change while the start's question waits: held, and asked after it */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    a.start_due = 1;
+    EXPECT(ng_hz_ask_next(&a, 0, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_next(&a, 1, 1, 10) == NG_HZ_NEXT_WAIT &&
+           ng_hz_ask_holds(&a, 1));
+    EXPECT(ng_hz_ask_answer(&a, 1, 1, 1, 0.0, &to) == NG_HZ_SAID_YES && ng_hz_ask_holds(&a, 1));
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 20) == NG_HZ_NEXT_ASK && a.kind == NG_HZ_ASK_CHANGE && a.from == 0);
+    unlink(file);
+}
+
+/* The rule for 120 Hz, case by case, over starts (state/screen.txt; loader/main.c screen_start_keep and hz_question
+ * do what these functions decide) */
+static void test_hz_cases(void)
+{
+    char line[512];
+    const char *file = path("screen.txt");
+    struct ng_launch l;
+    struct ng_screen_run s;
+    int to = -1;
+    struct ng_hz_ask a;
+    /* 1. a 120 Hz TV on another input at the game start: the start's question says none. The start runs as 30 to
+     * 60 and keeps nothing yet; asked again once frame generation runs, the TV on its input: "yes", the next start is
+     * made for the mode set */
+    put_file("screen.txt", "hz120=1\n");
+    l = answered(1, 0, -1);
+    s = (struct ng_screen_run){ .mode = 1, .known = 1, .kept = ng_screen_read(file), .launch = 1, .unlock = 1, .l = &l };
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_start_keep(&s) == NG_START_KEEP_AGAIN && ng_screen_read(file) == 1);
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    a.start_due = 1;
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_answer(&a, 1, 1, 1, 0.0, &to) == NG_HZ_SAID_YES);
+    EXPECT(ng_screen_keep(file, 1, &s.kept) == 0 && ng_screen_read(file) == 1 && ng_mode_launch(1, ng_screen_read(file)) == 1);
+    /* the TV still on another input when asked again: kept as a "no", the next start is made for 30 to 60 and asks,
+     * and its "yes" gives the mode back from the start after it: one start, never a lock */
+    EXPECT(ng_screen_keep(file, 0, &s.kept) == 1 && ng_mode_launch(1, ng_screen_read(file)) == 0);
+    l = answered(2, 1, -1);
+    s = (struct ng_screen_run){ .mode = 1, .known = 0, .kept = 0, .launch = 0, .l = &l };
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_start_keep(&s) == NG_START_KEEP_YES &&
+           ng_screen_keep(file, 1, &s.kept) == 1 && ng_mode_launch(1, ng_screen_read(file)) == 1);
+    /* 2. a real 60 Hz screen, 40 to 120 picked in the menu: set back at once (test_hz_ask), the "no" kept: a 120 Hz
+     * mode set later some other way (Preset, NG not in the game) gives a start made for 30 to 60 */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    ng_hz_ask_next(&a, 0, 1, 0);
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 0) == NG_HZ_NEXT_ASK && ng_hz_ask_answer(&a, 1, 1, 0, 0.0, &to) == NG_HZ_SAID_BACK &&
+           to == 0 && ng_screen_keep(file, 0, &s.kept) == 1 && ng_mode_launch(1, ng_screen_read(file)) == 0);
+    /* AUTO's 40 to 120 on a Pro, a real 60 Hz screen, no "no" kept yet (the first start): the start runs as 30 to 60,
+     * asks again, "none" too: kept, every start after it is made for 30 to 60 and asks */
+    unlink(file);
+    l = answered(1, 0, -1);
+    s = (struct ng_screen_run){ .mode = 1, .by_preset = 1, .known = NG_SCREEN_UNKNOWN, .kept = NG_SCREEN_UNKNOWN,
+                                .launch = 1, .unlock = 1, .l = &l };
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_start_keep(&s) == NG_START_KEEP_AGAIN);
+    EXPECT(ng_screen_keep(file, 0, &s.kept) == 1 && ng_mode_launch(1, ng_screen_read(file)) == 0);
+    l = answered(2, 0, -1);
+    s = (struct ng_screen_run){ .mode = 1, .by_preset = 1, .known = 0, .kept = 0, .launch = 0, .l = &l };
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_start_keep(&s) == NG_START_KEEP_NOTHING && ng_screen_read(file) == 0);
+    /* 3. the screen swapped between starts. To a 60 Hz one ("yes" kept): this start runs as 30 to 60, asks again, the
+     * "none" is kept; the next start is made for 30 to 60 */
+    put_file("screen.txt", "hz120=1\n");
+    l = answered(1, 0, -1);
+    s = (struct ng_screen_run){ .mode = 2, .known = 1, .kept = 1, .launch = 2, .unlock = 1, .l = &l };
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_start_keep(&s) == NG_START_KEEP_AGAIN &&
+           ng_screen_keep(file, 0, &s.kept) == 1 && ng_mode_launch(2, ng_screen_read(file)) == 0);
+    /* to a 120 Hz one ("no" kept): the start was made for 30 to 60 and runs so, its "yes" is kept at once and said */
+    l = answered(2, 1, -1);
+    s = (struct ng_screen_run){ .mode = 2, .known = 0, .kept = 0, .launch = 0, .l = &l };
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_start_keep(&s) == NG_START_KEEP_YES &&
+           ng_screen_keep(file, 1, &s.kept) == 1 && ng_mode_launch(2, ng_screen_read(file)) == 2);
+    EXPECT(ng_screen_note(line, sizeof line, &s) == 1 && strstr(line, "It offers 120 Hz now: 60 to 120 FPS from the next game start."));
+    /* a mode that needs no 120 Hz: a start's "none" is not asked again, nothing kept */
+    l = answered(0, 0, -1);
+    s = (struct ng_screen_run){ .mode = 0, .known = 1, .kept = 1, .launch = 0, .l = &l };
+    EXPECT(ng_screen_start_keep(&s) == NG_START_KEEP_NOTHING);
+    /* 4. the question fails. At the start (an error code): nothing kept, nothing asked again; the next start is made as
+     * the starts before decided */
+    l = answered(1, 0, -1);
+    l.hz_supported = (int32_t)0x80290005; /* answered (hz_asked 2) with an error code */
+    s = (struct ng_screen_run){ .mode = 1, .known = 1, .kept = 1, .launch = 1, .unlock = 1, .l = &l };
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_start_keep(&s) == NG_START_KEEP_NOTHING && ng_screen_read(file) == 1);
+    /* asked again, or at a change, and failed or given up: nothing kept, the setting stays */
+    a = (struct ng_hz_ask)NG_HZ_ASK_INIT;
+    a.start_due = 1;
+    EXPECT(ng_hz_ask_next(&a, 1, 1, 0) == NG_HZ_NEXT_ASK &&
+           ng_hz_ask_answer(&a, 1, 1, (int32_t)0x80290005, 0.0, &to) == NG_HZ_SAID_FAILED);
+    EXPECT(ng_hz_ask_next(&a, 2, 1, 0) == NG_HZ_NEXT_ASK &&
+           ng_hz_ask_answer(&a, 2, 1, (int32_t)0x80290005, 0.0, &to) == NG_HZ_SAID_FAILED && !ng_hz_ask_holds(&a, 2));
+    EXPECT(ng_screen_read(file) == 1 && a.backs == 0);
+    unlink(file);
+}
+
 static void test_screen(void)
 {
     char line[1024];
@@ -1368,21 +1740,43 @@ static void test_screen(void)
     /* no file: not known; a start that asked nothing keeps nothing */
     EXPECT(ng_screen_read(file) == NG_SCREEN_UNKNOWN);
     struct ng_launch l = answered(1, -2000, 0);
-    EXPECT(ng_screen_answer(&l) == NG_SCREEN_UNKNOWN && ng_screen_keep(file, &l, NG_SCREEN_UNKNOWN) == 0 &&
-           ng_screen_read(file) == NG_SCREEN_UNKNOWN);
+    EXPECT(ng_screen_answer(&l) == NG_SCREEN_UNKNOWN &&
+           ng_screen_start_keep(&(struct ng_screen_run){ .mode = 1, .kept = NG_SCREEN_UNKNOWN, .l = &l }) ==
+               NG_START_KEEP_NOTHING);
     /* 1. the first start in 40 to 120 (AUTO's on a Pro), on a 60 Hz screen: the launch was made for 40 to 120, the
-     * answer says no 120 Hz. The start runs 30 to 60, the frame limit is back (limit_back=1), the next start is made for
-     * 30 to 60 */
+     * answer says no 120 Hz. The start runs 30 to 60, the frame limit is back (limit_back=1). The "none" is not kept
+     * yet: the question is put again once frame generation runs (one start with the TV on another input must not make
+     * the next a 30 to 60 one), and that answer is kept */
     l = answered(1, 0, -1);
-    struct ng_screen_run s = { .mode = 1, .by_preset = 1, .known = NG_SCREEN_UNKNOWN, .launch = 1, .unlock = 1,
-                               .limit_back = 1, .l = &l };
+    struct ng_screen_run s = { .mode = 1, .by_preset = 1, .known = NG_SCREEN_UNKNOWN, .kept = NG_SCREEN_UNKNOWN,
+                               .launch = 1, .unlock = 1, .limit_back = 1, .l = &l };
     EXPECT(ng_screen_mode(&s) == 0);
-    EXPECT(ng_screen_keep(file, &l, s.known) == 1 && ng_screen_read(file) == 0);
+    EXPECT(ng_screen_start_keep(&s) == NG_START_KEEP_AGAIN);
+    s.again = 1;
     EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "screen_120hz=no (this start: offered 0, 120 Hz requested") &&
            strstr(line, "known at the launch: not known)\n") &&
            strstr(line, "mode_run=0 (30 to 60) for this start: mode=1 (40 to 120, the preset's) needs a 120 Hz screen, and this "
                         "screen offers none (answer 0). Since the answer came: the game's frame limit is back; the upscaler and "
-                        "graphics stay as for 40 to 120 until the next start, which is made for 30 to 60\n"));
+                        "graphics stay as for 40 to 120 until the next start, which is made for 30 to 60 only if the "
+                        "question put again once frame generation runs says none too\n"));
+    /* asked again: none too. A "no" from now on, and the status says the next start is made for 30 to 60 */
+    EXPECT(ng_screen_keep(file, 0, &s.kept) == 1 && ng_screen_read(file) == 0);
+    s.again = 2;
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 &&
+           strstr(line, "until the next start, which is made for 30 to 60\n"));
+    /* asked again: 120 Hz (the TV was on another input at the start): kept, the next start is made for the mode, and
+     * the player is told */
+    EXPECT(ng_screen_keep(file, 1, &s.kept) == 1 && ng_screen_read(file) == 1 && ng_mode_launch(1, ng_screen_read(file)) == 1);
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 &&
+           strstr(line, "until the next start, which is made for the mode set: the screen offered 120 Hz when asked again\n"));
+    EXPECT(ng_screen_again_note(line, sizeof line, &s) == 1 &&
+           !strcmp(line, "The screen offers 120 Hz now: 40 to 120 FPS from the next game start."));
+    /* the question put again got no answer: nothing kept, the next start is made for the mode and asks */
+    s.kept = NG_SCREEN_UNKNOWN, s.again = -1;
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 &&
+           strstr(line, "which is made for the mode set and asks again (the question put again got no answer)\n"));
+    EXPECT(ng_screen_keep(file, 0, &s.kept) == 1 && ng_screen_read(file) == 0);
+    s.again = 2;
     EXPECT(ng_screen_note(line, sizeof line, &s) == 1 &&
            !strcmp(line, "40 to 120 FPS needs a 120 Hz screen, and this one offers none: the game runs at 30 to 60 FPS."));
     /* the frame limit could not be put back: said so */
@@ -1402,23 +1796,42 @@ static void test_screen(void)
      * put again; a mode the player set himself gets the same, and the status names it */
     EXPECT(ng_mode_launch(2, ng_screen_read(file)) == 0);
     l = answered(2, 0, -1);
-    s = (struct ng_screen_run){ .mode = 2, .by_preset = 0, .known = 0, .launch = 0, .l = &l };
-    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_keep(file, &l, s.known) == 0);
+    s = (struct ng_screen_run){ .mode = 2, .by_preset = 0, .known = 0, .kept = 0, .launch = 0, .l = &l };
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_start_keep(&s) == NG_START_KEEP_NOTHING); /* a "no" already */
     EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "screen_120hz=no (this start: offered 0, not requested; known at the launch: no)") &&
            strstr(line, "mode_run=0 (30 to 60) for this start: mode=2 (60 to 120, set in settings.txt or the game's menu) needs a "
-                        "120 Hz screen, and this screen offered none at the last start, so the start was made for 30 to 60 "
-                        "(frame limit, upscaler and graphics)\n"));
-    EXPECT(ng_screen_note(line, sizeof line, &s) == 1 && !strncmp(line, "60 to 120 FPS needs a 120 Hz screen", 35));
+                        "120 Hz screen, and this screen offered none when asked before, so the start was made for "
+                        "30 to 60 (frame limit, upscaler and graphics). It offers none at this start either: the next start "
+                        "is made for 30 to 60 too\n"));
+    EXPECT(ng_screen_note(line, sizeof line, &s) == 1 &&
+           !strcmp(line, "Frame Rates 60 to 120 runs as 30 to 60 FPS: this screen offered no 120 Hz at this start and the ones "
+                         "before. Each game start asks it again."));
+    /* B5-17: the question fails at such a start (an error code, the screen's link not settled): no answer about the
+     * screen, nothing kept, and the player told why it runs as 30 to 60 and that the next start asks again */
+    l = answered(2, 0, -1);
+    l.hz_supported = (int32_t)0x80290005; /* answered (hz_asked 2) with an error code */
+    EXPECT(ng_screen_answer(&l) == NG_SCREEN_UNKNOWN && ng_screen_mode(&s) == 0 &&
+           ng_screen_start_keep(&s) == NG_START_KEEP_NOTHING && ng_screen_read(file) == 0);
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 &&
+           strstr(line, "screen_120hz=no (this start: the question failed (0x80290005): nothing kept; known at the launch: no)") &&
+           strstr(line, "graphics). The question failed at this start (0x80290005): nothing kept, the next start is made for 30 "
+                        "to 60 too and asks again\n"));
+    EXPECT(ng_screen_note(line, sizeof line, &s) == 1 &&
+           !strcmp(line, "Frame Rates 60 to 120 runs as 30 to 60 FPS at this start: the screen had no 120 Hz at the starts "
+                         "before, and the question failed now. The next game start asks again."));
+    l = answered(2, 0, -1);
     /* 3. a 120 Hz screen plugged in since: this start stays 30 to 60, the next one gets the mode again */
     l = answered(2, 1, -1);
-    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_keep(file, &l, s.known) == 1 && ng_screen_read(file) == 1);
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_start_keep(&s) == NG_START_KEEP_YES &&
+           ng_screen_keep(file, 1, &s.kept) == 1 && ng_screen_read(file) == 1);
     EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "screen_120hz=yes") &&
            strstr(line, "It offers 120 Hz now: the next start is made for the mode set\n"));
     EXPECT(ng_mode_launch(2, ng_screen_read(file)) == 2);
     /* 4. 120 Hz offered and granted: as set, no notification */
     l = answered(1, 1, 0);
-    s = (struct ng_screen_run){ .mode = 1, .by_preset = 1, .known = 1, .launch = 1, .unlock = 1, .l = &l };
-    EXPECT(ng_screen_mode(&s) == 1 && ng_screen_keep(file, &l, s.known) == 0 && ng_screen_note(line, sizeof line, &s) == 0);
+    s = (struct ng_screen_run){ .mode = 1, .by_preset = 1, .known = 1, .kept = 1, .launch = 1, .unlock = 1, .l = &l };
+    EXPECT(ng_screen_mode(&s) == 1 && ng_screen_start_keep(&s) == NG_START_KEEP_YES && ng_screen_keep(file, 1, &s.kept) == 0 &&
+           ng_screen_note(line, sizeof line, &s) == 0);
     EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "mode_run=1 (40 to 120): as set (the preset's)\n"));
     /* offered, the request refused: 30 to 60 at this start; the screen is kept as one with 120 Hz (the next start asks
      * again) */
@@ -1474,8 +1887,8 @@ static void test_screen(void)
      * measure, never by ConfigureOutput's answer) */
     unlink(file);
     l = answered(1, 0, -1);
-    s = (struct ng_screen_run){ .mode = 1, .by_preset = 1, .known = NG_SCREEN_UNKNOWN, .launch = 1, .unlock = 1, .l = &l,
-                                .force = 1 };
+    s = (struct ng_screen_run){ .mode = 1, .by_preset = 1, .known = NG_SCREEN_UNKNOWN, .kept = NG_SCREEN_UNKNOWN,
+                                .launch = 1, .unlock = 1, .l = &l, .force = 1 };
     EXPECT(ng_screen_mode(&s) == 0 && ng_screen_note(line, sizeof line, &s) == -1);
     EXPECT(ng_mode_run_waits(s.mode, &l, s.force, s.limit_back <= 0)); /* loader/main.c: the "no" is not kept yet */
     EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
@@ -1491,10 +1904,9 @@ static void test_screen(void)
            strstr(line, "; system: offered 0, request answer 0xffffffff; display: measured 8.342 ms (waits 8.340 and 8.344 ms): "
                         "120 Hz; flip check: not timed; HDR off; force_120hz=1; frames added to each frame of the game: none "
                         "yet\n"));
-    EXPECT(ng_screen_keep_measured(file, &s) == 1 && ng_screen_read(file) == 1);
-    s.known = 1;
-    EXPECT(ng_screen_keep_measured(file, &s) == 0);
-    s.known = NG_SCREEN_UNKNOWN;
+    EXPECT(ng_screen_start_keep(&s) == NG_START_KEEP_YES && ng_screen_keep(file, 1, &s.kept) == 1 &&
+           ng_screen_read(file) == 1 && ng_screen_keep(file, 1, &s.kept) == 0);
+    s.kept = NG_SCREEN_UNKNOWN;
     /* force_120hz=0: the rule from before the switch: the "no" stands whatever the measure, nothing waits for it, and
      * the "no" is kept at the launch */
     s.force = 0;
@@ -1504,23 +1916,24 @@ static void test_screen(void)
            strstr(line, "output_decision=30 to 60: the system said no (force_120hz=0: no display measure overrules it)"));
     s.force = 1;
     /* one wait refused and back at once, the other a full 60 Hz frame: an average of 8.34 ms that is no 120 Hz. The "no"
-     * stands (30 to 60), the notification goes, and the "no" is kept */
+     * stands (30 to 60), the notification goes, and the question is put again once frame generation runs */
     unlink(file);
     seen_ms(&s, 8.342, 0.0, 16.683);
     EXPECT(ng_screen_measured(&s) == -1 && ng_screen_mode(&s) == 0 && ng_screen_note(line, sizeof line, &s) == 1 &&
-           ng_screen_keep_measured(file, &s) == 1 && ng_screen_read(file) == 0);
+           ng_screen_start_keep(&s) == NG_START_KEEP_AGAIN);
     EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
            strstr(line, "output_decision=30 to 60: the system said no, and the display measure does not overrule it"));
     unlink(file);
     seen_ms(&s, 8.342, 8.34, 8.344);
     s.seen.wait_rc = (int32_t)0x80290001; /* a wait refused */
-    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_keep_measured(file, &s) == 1 && ng_screen_read(file) == 0);
-    /* the same with the display measured slow: 30 to 60, the notification goes then, the screen stays as the answer */
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_start_keep(&s) == NG_START_KEEP_AGAIN);
+    /* the same with the display measured slow: 30 to 60, the notification goes then; a "no" kept already stays */
     seen_ms(&s, 16.683, 16.68, 16.686);
-    s.known = 0;
-    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_note(line, sizeof line, &s) == 1 && ng_screen_keep_measured(file, &s) == 0 &&
+    s.kept = 0;
+    EXPECT(ng_screen_mode(&s) == 0 && ng_screen_note(line, sizeof line, &s) == 1 &&
+           ng_screen_start_keep(&s) == NG_START_KEEP_NOTHING &&
            !strcmp(line, "40 to 120 FPS needs a 120 Hz screen, and this one offers none: the game runs at 30 to 60 FPS."));
-    s.known = NG_SCREEN_UNKNOWN;
+    s.kept = NG_SCREEN_UNKNOWN;
     /* no measure will come (loader/main.c screen_wait_end): the held notification goes as the answer says */
     seen_ms(&s, 0.0, 0.0, 0.0);
     EXPECT(ng_screen_note(line, sizeof line, &s) == -1);
@@ -1536,11 +1949,18 @@ static void test_screen(void)
     EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
            strstr(line, "output_decision=30 to 60: the system said no, and the display measure does not overrule it") &&
            strstr(line, "; system: offered 0x1, request answer 0x8029000b; display: measured 16.683 ms"));
-    /* the question failed: an error code counts as none; the system's part of the line shows the code */
+    /* the question failed: this start runs as 30 to 60 by it (no 120 Hz asked for can be granted), the line shows the
+     * code, and the player is told the next start asks again */
     l = answered(1, 0, -1);
     l.hz_supported = (int32_t)0x80290005;
     EXPECT(ng_screen_mode(&s) == 0 && ng_screen_output(line, sizeof line, &s) > 0 &&
            strstr(line, "; system: offered 0x80290005, request answer 0xffffffff;"));
+    EXPECT(ng_screen_status(line, sizeof line, &s) > 0 && strstr(line, "needs a 120 Hz screen, and the system's question "
+                                                                      "failed (answer 0x80290005). Since the answer came:") &&
+           !strstr(line, "which is made for 30 to 60"));
+    EXPECT(ng_screen_note(line, sizeof line, &s) == 1 &&
+           !strcmp(line, "40 to 120 FPS: the question for 120 Hz output failed (0x80290005), so the game runs at 30 to 60 FPS at "
+                         "this start. The next game start asks again."));
     l = answered(1, 1, (int32_t)0x8029000b);
     /* limit_back put the frame limit back: a 120 Hz measure does not bring the mode back (the game is held at 30); the line
      * goes by what the loader did, not by the switch */
@@ -1562,11 +1982,11 @@ static void test_screen(void)
     l = answered(2, 1, -1);
     s = (struct ng_screen_run){ .mode = 1, .by_preset = 1, .known = 0, .launch = 0, .l = &l, .force = 1 };
     EXPECT(ng_screen_mode(&s) == 0 && ng_screen_note(line, sizeof line, &s) == 1 &&
-           !strcmp(line, "This screen had no 120 Hz at the last start: 30 to 60 FPS now. It offers 120 Hz now: 40 to 120 FPS "
-                         "from the next start."));
+           !strcmp(line, "Frame Rates 40 to 120 runs as 30 to 60 FPS at this start: the screen had no 120 Hz at the starts "
+                         "before. It offers 120 Hz now: 40 to 120 FPS from the next game start."));
     EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
-           strstr(line, "output_decision=30 to 60: the start was made for 30 to 60 (no 120 Hz at the last start: "
-                        "state/screen.txt); system: offered 0x1, not requested (no 120 Hz at the last start)"));
+           strstr(line, "output_decision=30 to 60: the start was made for 30 to 60 (no 120 Hz when the screen was asked "
+                        "before: state/screen.txt); system: offered 0x1, not requested (no 120 Hz at the starts before)"));
     /* a 120 Hz measure there: still 30 to 60 at this start (frame limit not lifted), and nothing says the next start
      * changes: only the system's answer is kept at such a start */
     l = answered(2, 0, -1);
@@ -1992,6 +2412,146 @@ static void test_step_lift(void)
     EXPECT(ng_screen_step_lift(other, lifted, shipped, 30) == -1 && ng_screen_step_lift(other, lifted, shipped, -1) == -1);
 }
 
+/* --- the rows whose change waits for the next game start (loader/restart.c) --- */
+static int live_answer = -2;  /* what the live game patches say for the field of view (restart.h ng_restart_look) */
+static int mode_pending;      /* the 120 Hz question about a Frame Rates change not answered yet */
+static int r_live(const struct ng_cfg *cfg, const char *name)
+{
+    (void)cfg;
+    return !strcmp(name, "fov") ? live_answer : -2;
+}
+static int r_pending(const struct ng_cfg *cfg, const char *name)
+{
+    (void)cfg;
+    return !strcmp(name, "mode") && mode_pending;
+}
+
+static void test_restart(void)
+{
+    struct ng_restart r;
+    struct ng_cfg start, now;
+    char note[300], st[1024];
+    unsigned n = 0;
+    const struct ng_restart_row *rows = ng_restart_rows(&n);
+    int mode_start = -1, weather_start = -1, sharpen_start = -1, fov_start = -1;
+    for (unsigned i = 0; i < n; i++) {
+        if (!strcmp(rows[i].name, "mode")) {
+            mode_start = rows[i].start;
+            EXPECT(!strcmp(rows[i].label, "Frame Rates"));
+        }
+        if (!strcmp(rows[i].name, "weather"))
+            weather_start = rows[i].start;
+        if (!strcmp(rows[i].name, "sharpen"))
+            sharpen_start = rows[i].start;
+        if (!strcmp(rows[i].name, "fov"))
+            fov_start = rows[i].start;
+        EXPECT(!strstr(rows[i].label, " *")); /* the titles without the menu's mark */
+    }
+    EXPECT(n > 40 && n <= NG_RESTART_ROWS && mode_start == 1 && weather_start == 1 && sharpen_start == 0 && fov_start == 0);
+
+    /* before a start: nothing waits */
+    memset(&r, 0, sizeof r);
+    ng_cfg_defaults(&now);
+    EXPECT(ng_restart_look(&r, &now, r_live, r_pending, 0) == 0 && !ng_restart_waits(&r, "weather"));
+    EXPECT(ng_restart_status(&r, st, sizeof st) > 0 && !strcmp(st, "restart_wait=not known: no game start yet\n"));
+
+    ng_cfg_defaults(&start);
+    ng_restart_begin(&r, &start);
+    now = start;
+    EXPECT(ng_restart_look(&r, &now, r_live, r_pending, 0) == 0 && ng_restart_settled(&r, 0));
+    EXPECT(ng_restart_note(&r, 10000, note, sizeof note) == 0);
+    ng_restart_status(&r, st, sizeof st);
+    EXPECT(!strcmp(st, "restart_wait=none: every row takes effect in this start; 0 notifications\n"));
+
+    /* a row that takes effect at once never waits */
+    now.sharpen = start.sharpen + 10;
+    EXPECT(ng_restart_look(&r, &now, r_live, r_pending, 100) == 0 && !ng_restart_waits(&r, "sharpen"));
+    EXPECT(!ng_restart_settled(&r, 500) && ng_restart_settled(&r, 1100));
+
+    /* a burst: Weather stepped through its values, the last one not the start's: one notification once it is quiet */
+    for (int k = 1; k <= 3; k++) {
+        now.weather = k;
+        ng_restart_look(&r, &now, r_live, r_pending, 2000 + 300 * k);
+        EXPECT(ng_restart_waits(&r, "weather"));
+        EXPECT(ng_restart_note(&r, 2000 + 300 * k + 100, note, sizeof note) == 0);
+    }
+    EXPECT(!ng_restart_settled(&r, 2900 + 999) && ng_restart_settled(&r, 2900 + 1000));
+    EXPECT(ng_restart_note(&r, 2900 + 1400, note, sizeof note) == 0);
+    EXPECT(ng_restart_note(&r, 2900 + 1500, note, sizeof note) == 1 &&
+           !strcmp(note, "Weather: your change takes effect at the next game start."));
+    EXPECT(ng_restart_note(&r, 9000, note, sizeof note) == 0); /* told once */
+    now.weather = 1; /* another value that waits: no second notification */
+    ng_restart_look(&r, &now, r_live, r_pending, 9000);
+    EXPECT(ng_restart_note(&r, 11000, note, sizeof note) == 0);
+    ng_restart_status(&r, st, sizeof st);
+    EXPECT(strstr(st, "restart_wait=Weather (weather=1, this start 0); 1 notification\n") == st);
+
+    /* back at the start's value: not waiting, named again when it waits again */
+    now.weather = start.weather;
+    EXPECT(ng_restart_look(&r, &now, r_live, r_pending, 12000) == 1 && !ng_restart_waits(&r, "weather"));
+    EXPECT(ng_restart_note(&r, 20000, note, sizeof note) == 0);
+    now.weather = 2, now.xml_patches = !start.xml_patches;
+    ng_restart_look(&r, &now, r_live, r_pending, 21000);
+    EXPECT(ng_restart_note(&r, 23000, note, sizeof note) == 1 &&
+           !strcmp(note, "Weather, XML Patches: your changes take effect at the next game start."));
+
+    /* Frame Rates: waits only once the 120 Hz question is answered, and not when the core applied it */
+    now.mode = 1;
+    mode_pending = 1;
+    ng_restart_look(&r, &now, r_live, r_pending, 30000);
+    EXPECT(!ng_restart_waits(&r, "mode") && ng_restart_note(&r, 40000, note, sizeof note) == 0);
+    mode_pending = 0;
+    ng_restart_look(&r, &now, r_live, r_pending, 40000);
+    EXPECT(ng_restart_waits(&r, "mode"));
+    ng_restart_started(&r, "mode", 1); /* mode_now=1: the core runs it */
+    ng_restart_look(&r, &now, r_live, r_pending, 40100);
+    EXPECT(!ng_restart_waits(&r, "mode") && ng_restart_note(&r, 50000, note, sizeof note) == 0);
+
+    /* the field of view: its live game patches decide */
+    now.fov = 120;
+    live_answer = 0; /* in the game, or a live write due */
+    ng_restart_look(&r, &now, r_live, r_pending, 60000);
+    EXPECT(!ng_restart_waits(&r, "fov"));
+    live_answer = 1; /* refused: waits */
+    ng_restart_look(&r, &now, r_live, r_pending, 60000);
+    EXPECT(ng_restart_waits(&r, "fov") && ng_restart_note(&r, 62000, note, sizeof note) == 1 &&
+           !strcmp(note, "Field of View: your change takes effect at the next game start."));
+    ng_restart_status(&r, st, sizeof st);
+    EXPECT(strstr(st, "Field of View (fov=120, this start 0; its live write was refused: patch_live=)"));
+    live_answer = -1; /* no live writes at this start: as a row that takes effect at the next start */
+    ng_restart_look(&r, &now, r_live, r_pending, 63000);
+    EXPECT(ng_restart_waits(&r, "fov"));
+    now.fov = start.fov;
+    ng_restart_look(&r, &now, r_live, r_pending, 63000);
+    EXPECT(!ng_restart_waits(&r, "fov"));
+    live_answer = -2;
+
+    /* many rows at once: the count, status.txt names them */
+    struct ng_restart m;
+    ng_restart_begin(&m, &start);
+    struct ng_cfg all = start;
+    unsigned waiting = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (!rows[i].start)
+            continue;
+        const struct ng_switch_row *sw = NULL;
+        for (unsigned k = 0; k < ng_switch_count; k++)
+            if (!strcmp(ng_switch_table[k].name, rows[i].name))
+                sw = &ng_switch_table[k];
+        if (!sw || sw->min == sw->max)
+            continue;
+        int32_t v;
+        memcpy(&v, (const char *)&start + sw->offset, 4);
+        v = v == sw->max ? sw->min : sw->max;
+        memcpy((char *)&all + sw->offset, &v, 4);
+        waiting++;
+    }
+    ng_restart_look(&m, &all, NULL, NULL, 0);
+    EXPECT(waiting > 10 && ng_restart_note(&m, 2000, note, 120) == 1);
+    snprintf(st, sizeof st, "%u settings changed: they take effect at the next game start.", waiting);
+    EXPECT(!strcmp(note, st));
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -2003,13 +2563,19 @@ int main(int argc, char **argv)
     test_presets();
     test_migrate();
     test_report();
+    test_report_head();
     test_timeline();
     test_screen();
+    test_screen_kept();
+    test_hz_ask();
+    test_hz_cases();
+    test_off_step();
     test_added();
     test_change();
     test_console();
     test_step_back();
     test_step_lift();
+    test_restart();
     printf("%s extras_test (%s)\n", fails ? "FAILED" : "ok",
 #ifdef NG_DEBUG_BUILD
            "debug"

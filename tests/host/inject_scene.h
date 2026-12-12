@@ -136,6 +136,13 @@ static void scene_session(struct session *t, const char *stub, const char *core,
     for (int i = 0; i < 3000 && t->s->warp_frames < 8; i++)
         scene_step(&r, 1, 0, 1.0f, -1);
     EXPECT(t->s->warp_frames >= 8 && t->s->added_per_frame == added);
+    /* the debug build's GPU time (core/motion.c stamps_read): frames read back RING frames later, every stamp in order
+     * (this stand-in's clock rises by 1000 a stamp), the field and the resolve in each; the release build writes none */
+    if (debug_flavour)
+        EXPECT(t->s->mo_gpu_frames > 0 && t->s->mo_gpu_bad == 0 && t->s->mo_gpu[NG_MO_GPU_FIELD] > 0 &&
+               t->s->mo_gpu[NG_MO_GPU_RESOLVE] >= 1000ull * t->s->mo_gpu_frames && t->s->mo_gpu_span > 0);
+    else
+        EXPECT(t->s->mo_gpu_frames == 0 && t->s->mo_gpu[NG_MO_GPU_RESOLVE] == 0);
     const uint32_t cuts0 = t->s->scene_cuts, fov0 = t->s->scene_cuts_fov, stale0 = t->s->scene_stale;
     const uint32_t real0 = t->s->scene_real, mix0 = t->s->scene_mix;
     const int cut_real = scenes == 0, menu_real = scenes != 1;

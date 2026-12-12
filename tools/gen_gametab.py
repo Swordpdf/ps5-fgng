@@ -43,7 +43,12 @@ import textwrap
 SECTION = re.compile(r'^NG_SECTION\(\s*(\w+)\s*,\s*"([^"]*)"\s*\)\s*$')
 SWITCH = re.compile(r'^NG_SWITCH\(\s*(\w+)\s*,\s*(USER|TUNE|DEBUG)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*[01]\s*,')
 MENU = re.compile(r'^NG_MENU\(\s*(\w+)\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*(LIVE|START)\s*\)\s*$')
-START_NOTE = "Takes effect at the next game start."
+# A row that takes effect only at the next game start (NG_MENU ... START) carries RESTART_MARK after its title, and its
+# description ends with START_NOTE. While a change of it waits for that start, the loader shows WAIT_NOTE in its place
+# (the row's second description, in NG's menu block: loader/gametab.c ng_gametab_wait_texts)
+RESTART_MARK = " *"
+START_NOTE = "* Takes effect at the next game start."
+WAIT_NOTE = "* Changed: waits for the next game start."
 # The game's description panel shows about 3 lines of about 45 characters: a longer description is cut
 DESC_MAX = 135
 DESC_LINES, DESC_WIDTH = 3, 45
@@ -166,7 +171,8 @@ def rows_of(switches, menus, game):
         s = by_name.get(name)
         if not s or s["cls"] == "DEBUG":
             continue
-        r = dict(name=s["name"], label=m["label"], restart=m["when"] == "START", values=None,
+        restart = m["when"] == "START"
+        r = dict(name=s["name"], label=m["label"] + (RESTART_MARK if restart else ""), restart=restart, values=None,
                  section=list(m.get("section", ("ng", "FGNG"))), list=0, options=[], text=m["text"])
         names = [v for v in m["values"].split("|")] if m["values"] else []
         if names and all(":" in v for v in names):
@@ -224,14 +230,19 @@ def rows_of(switches, menus, game):
         said = r.pop("said")
         if r["kind"] == "stepper":
             said = ""  # the Stepper shows the names
-        text, note = r.pop("text"), START_NOTE if r["restart"] else ""
-        own = " ".join(x for x in (text, APPLY_NOTE, note) if x)
+        text = r.pop("text")
+        notes = (START_NOTE, WAIT_NOTE) if r["restart"] else ("",)
+        own = max((" ".join(x for x in (text, APPLY_NOTE, note) if x) for note in notes), key=len)
         if len(own) > DESC_MAX:
-            sys.exit(f"NG_MENU {r['name']}: its description is {len(own)} characters with the start note, more than the "
+            sys.exit(f"NG_MENU {r['name']}: its description is {len(own)} characters with the start's note, more than the "
                      f"{DESC_MAX} the game's panel shows")
         # the names of the values are counted only where they ship (rows_test: every shipped description fits); on a
         # row that lost its Stepper (a failed list check) the panel may cut them
-        r["desc"] = " ".join(x for x in (text, said + "." if said else "", APPLY_NOTE, note) if x)
+        whole = [" ".join(x for x in (text, said + "." if said else "", APPLY_NOTE, note) if x) for note in notes]
+        r["desc"], r["desc_wait"] = whole[0], whole[1] if r["restart"] else ""
+        if r["restart"] and not fits_panel(" ".join(x for x in (text, APPLY_NOTE, WAIT_NOTE) if x)):
+            sys.exit(f"NG_MENU {r['name']}: its description with the note of a change that waits is more than the "
+                     f"{DESC_LINES} lines of {DESC_WIDTH} the game's panel shows")
     return rows
 
 
@@ -932,9 +943,14 @@ def build(table, gamedir):
     mgobjects = (mgkeys + 4 * gd + 7) // 8 * 8
     mstrings = mgobjects + 16 * gd
     mstr, moffs = b"", []
-    for _, t in mtexts + gdescs:  # the block rows' texts, then the descriptions'
+    # the block rows' texts, then the descriptions', then the second description of every row that waits for the next
+    # start (RESTART_MARK), the image's rows too: only the loader points at those (struct ng_gametab_row wait_text)
+    waits = [r for r in rows if r["desc_wait"]] if m else []
+    for _, t in mtexts + gdescs + [(None, r["desc_wait"]) for r in waits]:
         moffs.append(len(mstr))
         mstr += t.encode("utf-8") + b"\0"
+    for w, r in enumerate(waits):
+        r["wait_text"] = mstrings + moffs[len(mtexts) + gd + w]
     mcontent = (mstrings + len(mstr) + 7) // 8 * 8 if m else 0
     k0 = mtexts[0][0] if m else 0
     if mcontent > game["MENU_CONTENT_MAX"] or game["MENU_CONTENT_MAX"] > game["MENU_BYTES"] or \
@@ -1001,6 +1017,13 @@ def build(table, gamedir):
             X, b, value, rec_at, own = mimg, mblocks + vi["BLOCK_BYTES"] * j, mvalues + 4 * j, mrecs + vi["ROWREC_BYTES"] * j, mimg.mptr
             title, desc = k0 + 2 * j, k0 + 2 * j + 1
         r["space"], r["word"] = int(i >= n), value
+        # the description's text object: where its string pointer is, and the string it holds (in the row's space)
+        if i < n:
+            jd = [key for key, _ in table].index(desc)
+            r["desc_ptr"], r["desc_text"] = at["objects"] + 16 * jd + 8, at[f"strings{where[jd][0]}"] + where[jd][1]
+        else:
+            r["desc_ptr"], r["desc_text"] = mobjects + 16 * (2 * j + 1) + 8, mstrings + moffs[2 * j + 1]
+        r.setdefault("wait_text", 0)
         own(b + B["self18"], b + 0x18)
         X.put(b + 0x08, bytes(8))
         own(b + B["value"], value)
@@ -1301,7 +1324,8 @@ def emit(m, out, gamedir):
     for i, r in enumerate(m["rows"]):
         L.append(f"    {{ \"{r['name']}\", offsetof(struct ng_cfg, {r['name']}), {r['word']:#x}, "
                  f"{1 if r['kind'] == 'toggle' else 4}, {int(r['restart'])}, {r['min']}, {r['max']}, "
-                 f"{'values%d' % i if r['values'] else 'NULL'}, {r['list']:#x}, {r['space']}, {r['dflt']:#x}, {int(r['keep'])} }}, /* {r['label']} */")
+                 f"{'values%d' % i if r['values'] else 'NULL'}, {r['list']:#x}, {r['space']}, {r['dflt']:#x}, {int(r['keep'])}, "
+                 f"{r['desc_ptr']:#x}, {r['desc_text']:#x}, {r['wait_text']:#x} }}, /* {r['label']} */")
     L.append("};")
     L.append("")
     L.append("/* every place that holds FGNG's page id: FGNG's own, or the Display tab's with menu_page = 1 */")

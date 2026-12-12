@@ -16,6 +16,7 @@ static unsigned grid_rel_n;
 static int32_t grid_force, grid_wide; /* the start's force_120hz, flip_wide (struct ng_shared run_force, run_flip_wide) */
 static uint64_t grid_waits[2]; /* the next start's two timed waits of the display measure (sim_wait_ns); 0 = as the display runs */
 static uint64_t grid_vrr_ns;   /* the next start's screen with VRR (sim_vrr: its shortest frame); 0 = a fixed raster */
+static uint64_t grid_own_at;   /* the next start's place of the game's own flip interval (struct ng_shared rate_own_at) */
 
 static void grid_begin(uint64_t v_ns, uint64_t gpu_ns)
 {
@@ -38,15 +39,20 @@ static void grid_end(void)
     drawn_tsc_set(0);
 }
 
-/* the game works `work_ns` from its last release, then its frame: the upscaler, NG's snapshot, the flip */
-static void grid_step(struct scene_run *r, uint64_t work_ns)
+/* the game works `work_ns` from its last release, then its frame: the upscaler (`cut` 1: with the game's camera cut
+ * byte), NG's snapshot, the flip */
+static void grid_step_cut(struct scene_run *r, uint64_t work_ns, int cut)
 {
     drawn_tsc += work_ns;
     const unsigned tail = sim_tail;
-    scene_step(r, 1, 0, 1.0f, -1);
+    scene_step(r, 1, cut, 1.0f, -1);
     for (unsigned i = tail; i != sim_tail; i++)
         if (sim_q[i % 64].real)
             grid_rel[grid_rel_n++ % 64] = sim_q[i % 64].called;
+}
+static void grid_step(struct scene_run *r, uint64_t work_ns)
+{
+    grid_step_cut(r, work_ns, 0);
 }
 
 /* a session as motion_start makes it, on the display in time (a vblank every v_ns). Before frame generation the game
@@ -65,6 +71,7 @@ static void grid_start(struct session *t, const char *stub, const char *core, st
     t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = mode, t->s->cfg.pace_grid = grid;
     t->s->cfg.rate_again = NG_DEF_rate_again;
     t->s->run_mode = mode, t->s->run_force = grid_force, t->s->run_flip_wide = grid_wide;
+    t->s->rate_own_at = grid_own_at;
     t->s->cfg_set = 1;
     flip_rate = 1, rate_calls = queue_now = 0;
     *r = (struct scene_run){ t, l, core, (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET), 1, 1, 1.0f, 0 };
@@ -393,11 +400,19 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         grid_stop(t, core);
     }
 
-    /* 5u. Unlocked (mode 3): no stage, the game's own flips at NG's rate 0, set once. A game slower than the display
-     * (50 FPS at 120 Hz, 25 FPS at 60 Hz) never has its rate set again, whatever rate_again says (unlocked_flip
-     * measures nothing) */
-    static const struct { uint32_t hz; uint64_t work; } unl[] = { { 120, 20000000 }, { 60, 40000000 } };
+    /* 5u. Unlocked (mode 3): no stage, the game's own flips at NG's rate 0. A game slower than the display (50 FPS at
+     * 120 Hz, 25 FPS at 60 Hz) reads as another rate at every measure, as a GPU-bound stretch does in the other modes:
+     * NG's rate is set again once each NG_RATE_RETRY measures at most, and stays 0. A game faster than the display (90
+     * FPS at 60 Hz) reads NG's rate and nothing is set again. B5-20: the game applies its video settings (its own call,
+     * rate 1: 30 FPS at 60 Hz): NG's rate 0 is back within two measures (a measure counts the game's frames in which a
+     * flip went up: one in three at 90 FPS on its own 30 FPS rate), one call, under a second; with rate_again 0 it stays
+     * the game's.
+     * B5-9: Frame Generation Off puts back the game's own rate as the game set it (its interval in its data, the
+     * profile's flip_interval), On sets NG's 0 again */
+    static const struct { uint32_t hz; uint64_t work; } unl[] = { { 120, 20000000 }, { 60, 40000000 }, { 60, 11000000 } };
     for (unsigned c = 0; c < sizeof unl / sizeof unl[0]; c++) {
+        static volatile int32_t interval; /* the game's own, as its present keeps it: 2 = rate 1, its 30 FPS lock */
+        interval = 2;
         grid_begin(1000000000ull / unl[c].hz, 8000000);
         start(t, stub, core);
         t->s->launch_at = (uint64_t)(uintptr_t)l;
@@ -407,16 +422,153 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = 3, t->s->cfg.pace_grid = 1;
         t->s->cfg.rate_again = NG_DEF_rate_again;
         t->s->run_mode = 3;
+        t->s->rate_own_at = c == 2 ? (uint64_t)(uintptr_t)&interval : 0;
         t->s->cfg_set = 1;
         flip_rate = 1, rate_calls = queue_now = 0;
         r = (struct scene_run){ t, l, core, (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET), 1, 1, 1.0f, 0 };
         r.apply->magic = NG_APPLY_MAGIC;
         for (int i = 0; i < 600; i++)
             grid_step(&r, unl[c].work);
-        EXPECT(flip_rate == 0 && t->s->extra_flips == 0 && t->s->rate_again_calls == 0 && t->s->show_flips > 100);
+        const uint32_t calls = t->s->rate_again_calls, checked = t->s->rate_checked;
+        EXPECT(flip_rate == 0 && t->s->extra_flips == 0 && t->s->show_flips > 100 && checked >= 8 &&
+               (c < 2 ? calls >= 1 && calls <= checked / NG_RATE_RETRY + 1 && t->s->rate_found == 1
+                      : calls == 0 && t->s->rate_found == 0 && t->s->rate_other == 0));
         if (fails)
-            printf("  unlocked %u Hz: rate %d again %u shown %u\n", unl[c].hz, flip_rate, t->s->rate_again_calls,
-                   t->s->show_flips);
+            printf("  unlocked %u Hz at %.1f ms: rate %d again %u checked %u found %d shown %u\n", unl[c].hz,
+                   unl[c].work / 1e6, flip_rate, calls, checked, t->s->rate_found, t->s->show_flips);
+        if (c == 2) {
+            EXPECT(t->s->rate_restore == 1 && t->s->rate_restore_own == 1);
+            fake_set_flip_rate(2, 1); /* the game's apply: its own rate 1 */
+            int back = -1;
+            for (int i = 0; i < 100 && back < 0; i++) {
+                grid_step(&r, unl[c].work);
+                if (flip_rate == 0)
+                    back = i;
+            }
+            EXPECT(back >= 0 && (uint64_t)back * unl[c].work < 1000000000ull && t->s->rate_again_calls == calls + 1);
+            for (int i = 0; i < 100; i++)
+                grid_step(&r, unl[c].work);
+            EXPECT(flip_rate == 0 && t->s->rate_again_calls == calls + 1 && t->s->rate_found == 0);
+            t->s->cfg.rate_again = 0; /* off: the game's rate stays until frame generation comes back */
+            fake_set_flip_rate(2, 1);
+            for (int i = 0; i < 100; i++)
+                grid_step(&r, unl[c].work);
+            EXPECT(flip_rate == 1 && t->s->rate_again_calls == calls + 1);
+            t->s->cfg.rate_again = NG_DEF_rate_again;
+            for (int i = 0; i < 40; i++)
+                grid_step(&r, unl[c].work);
+            EXPECT(flip_rate == 0);
+            /* Off: the game's own rate as it set it; the game's own value is read at each of NG's calls, so a later
+             * interval of the game's (3: 20 FPS at 60 Hz) is the one put back */
+            interval = 3;
+            const uint32_t calls3 = t->s->rate_again_calls;
+            fake_set_flip_rate(2, 2);
+            for (int i = 0; i < 200; i++)
+                grid_step(&r, unl[c].work);
+            EXPECT(flip_rate == 0 && t->s->rate_again_calls == calls3 + 1);
+            t->s->cfg.enabled = 0;
+            grid_step(&r, unl[c].work);
+            EXPECT(flip_rate == 2 && t->s->rate_restore == 2 && t->s->rate_restore_own == 1);
+            t->s->cfg.enabled = 1;
+            grid_step(&r, unl[c].work);
+            EXPECT(flip_rate == 0);
+            printf("  Unlocked at 60 Hz, 90 FPS: the game's apply answered after %d frames (%.0f ms); Frame Generation Off "
+                   "put back the game's own rate %d\n", back, back * unl[c].work / 1e6, t->s->rate_restore);
+        }
+        grid_stop(t, core);
+    }
+
+    /* 5v. B5-9: a mode with added frames, 40 to 120 at 120 Hz, the game at 25 ms (40 FPS): the rate guessed from its
+     * frame time over the display's is 2 (a frame every 3 display frames), not what the game had set (its 30 FPS lock,
+     * rate 1). With the game's own place known (flip_interval) Frame Generation Off and the stop put back rate 1 */
+    for (int own = 0; own < 2; own++) {
+        static volatile int32_t interval;
+        interval = 2;
+        grid_own_at = own ? (uint64_t)(uintptr_t)&interval : 0;
+        grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 15000000, 0);
+        grid_own_at = 0;
+        for (int i = 0; i < 100; i++)
+            grid_step(&r, 15000000);
+        EXPECT(t->s->rate_restore_own == (uint32_t)own && t->s->rate_restore == (own ? 1 : 2) && flip_rate == 0);
+        t->s->cfg.enabled = 0;
+        for (int i = 0; i < 200 && t->s->copy != NG_COPY_PAUSED; i++)
+            grid_step(&r, 15000000);
+        EXPECT(t->s->copy == NG_COPY_PAUSED && flip_rate == (own ? 1 : 2));
+        t->s->cfg.enabled = 1;
+        for (int i = 0; i < 20 && t->s->copy != NG_COPY_SHOWING; i++)
+            grid_step(&r, 15000000);
+        EXPECT(t->s->copy == NG_COPY_SHOWING && flip_rate == 0);
+        printf("  40 to 120, Frame Generation Off: the game's rate put back %d (%s)\n", t->s->rate_restore,
+               own ? "the game's own, as it set it" : "guessed from its frame time");
+        grid_stop(t, core);
+        EXPECT(flip_rate == (own ? 1 : 2));
+    }
+
+    /* 5w. B4-21b: the flip queue's pile one deeper after a GPU-heavy frame. 40 to 120 on the grid with time to spare
+     * (the game 15 ms, its GPU frame 15 ms): one frame whose GPU work takes 40 ms misses its vblank, the display shows
+     * the flip before once more, and the grid keeps its place, so from then on one flip more waits at every frame's
+     * release (pending, the timeline's, 2 -> 4: two vblanks missed) and the release-to-screen time is longer by as many
+     * display frames. Nothing
+     * else takes it back (the hold acts above queue_base + queue). The drain (core/show.c queue_drain) waits for a
+     * moment nobody sees: no drain over 5 s of play without a camera cut; at the first cut the pile goes back to
+     * queue_base, the delay is as before, and no display frame goes without a new flip (nothing shown twice or left
+     * out). A second latch with no cut at all is drained after DRAIN_LATE_S (10 s), once. (A GPU-bound stretch is left
+     * alone by queue_drain's gpu_done, NG's own passes not done at the release; the fakes finish them at once, so that
+     * part is the console's to show) */
+    {
+        grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 15000000, 0);
+        const struct ng_shared *p = t->s;
+        const double before = grid_delay(&r, 15000000, 300, 200);
+        const uint32_t base_pending = (uint32_t)(p->flip_status[6] >> 32);
+        sim_timing = 1;
+        const uint64_t starved0 = sim_starved;
+        sim_g = 40000000; /* one heavy frame */
+        grid_step(&r, 15000000);
+        sim_g = 15000000;
+        for (int i = 0; i < 4; i++)
+            grid_step(&r, 15000000);
+        const uint64_t latch_starved = sim_starved - starved0;
+        const uint32_t latched = (uint32_t)(p->flip_status[6] >> 32);
+        const double held = grid_delay(&r, 15000000, 0, 200); /* 5 s with no cut: no drain */
+        const uint32_t still = (uint32_t)(p->flip_status[6] >> 32), drains_held = p->queue_drains;
+        sim_timing = 1;
+        const uint64_t starved1 = sim_starved;
+        grid_step_cut(&r, 15000000, 1); /* a camera cut */
+        for (int i = 0; i < 40; i++)
+            grid_step(&r, 15000000);
+        const uint64_t drain_starved = sim_starved - starved1;
+        const uint32_t drained = (uint32_t)(p->flip_status[6] >> 32);
+        const double after = grid_delay(&r, 15000000, 0, 200);
+        EXPECT(base_pending == p->queue_base && latch_starved >= 1 && latched > base_pending && still == latched &&
+               drains_held == 0 && held > before + 7.0);
+        EXPECT(p->queue_drains == 1 && p->queue_drains_late == 0 && drain_starved == 0 && drained == base_pending &&
+               after < before + 0.5 && after > before - 0.5);
+        printf("  grid, a pile deeper after a frame late on the GPU: pending %u -> %u, release to its flip %.1f ms "
+               "-> %.1f ms (no drain in 5 s without a camera cut), %.1f ms after the drain at a camera cut (pending %u, %llu "
+               "display frames without a new flip)\n", base_pending, latched, before, held, after, drained,
+               (unsigned long long)drain_starved);
+        /* again, with no cut: drained once after DRAIN_LATE_S, and not again */
+        sim_timing = 1;
+        sim_g = 40000000;
+        grid_step(&r, 15000000);
+        sim_g = 15000000;
+        for (int i = 0; i < 4; i++)
+            grid_step(&r, 15000000);
+        const uint64_t starved2 = sim_starved; /* the heavy frame's own missed vblanks before; none from here on */
+        int late_at = -1;
+        for (int i = 0; i < 600; i++) {
+            grid_step(&r, 15000000);
+            if (late_at < 0 && p->queue_drains_late)
+                late_at = i;
+        }
+        const uint32_t pending_late = (uint32_t)(p->flip_status[6] >> 32);
+        EXPECT(p->queue_drains == 2 && p->queue_drains_late == 1 && late_at >= 390 && late_at <= 420 &&
+               sim_starved == starved2 && pending_late == base_pending);
+        if (fails)
+            printf("  pile: drains %u late %u (at frame %d), pending %u, starved %llu, grid waits %u late %u anchors %u\n",
+                   p->queue_drains, p->queue_drains_late, late_at, pending_late,
+                   (unsigned long long)(sim_starved - starved2), p->grid_waits, p->grid_late, p->grid_anchors);
+        sim_timing = 0;
         grid_stop(t, core);
     }
 

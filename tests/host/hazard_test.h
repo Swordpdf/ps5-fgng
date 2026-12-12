@@ -170,8 +170,8 @@ static int hz_start(const char *core_path)
         *slash = 0;
     }
     /* core/motion.c SH_* from OFF_MOTION_CODE 0x58000 on MOTION_CODE_ALIGN 0x1000 */
-    static const char *const motion[] = { "resolve", "snap", "clear", "keys", "write", "down", "up", "holes", "guard_ref",
-                                          "guard_mask", "guard_grow", "guard_rec", "guard_apply", 0 };
+    static const char *const motion[] = { "resolve", "snap", "clear", "prep", "keys", "write", "down", "up", "holes",
+                                          "guard_ref", "guard_mask", "guard_grow", "guard_rec", "guard_apply", 0 };
     /* core/hdr.c: the resolve's 10-bit variant first at OFF_HDR_CODE 0x102000 (core/core.h) */
     static const char *const hdr[] = { "resolve_hdr", 0 };
     /* core/fsr3.c S_* from OFF_FSR3_CODE 0x140000 on 256 bytes */
@@ -185,8 +185,8 @@ static int hz_start(const char *core_path)
      * declared readonly, its frame (6) written, the UI state (9) only read; the Guard's last step writes its frame (5)
      * and only reads the guard buffer (2); FSR3's resolve: tags and masks (7, 9) readonly, its frame (8) written;
      * prep writes its maps (3, 4, 5) */
-    const uint32_t want_ro[][2] = { { 0, 0x238 }, { 12, 0x4 }, { 13 + 1 + 11, 0x280 } };
-    const uint32_t want_w[][2] = { { 0, 0x40 }, { 12, 0x20 }, { 13 + 1 + 11, 0x100 }, { 13 + 1 + 7, 0x38 } };
+    const uint32_t want_ro[][2] = { { 0, 0x238 }, { 13, 0x4 }, { 14 + 1 + 11, 0x280 } };
+    const uint32_t want_w[][2] = { { 0, 0x40 }, { 13, 0x20 }, { 14 + 1 + 11, 0x100 }, { 14 + 1 + 7, 0x38 } };
     for (int i = 0; i < 3; i++)
         if ((hz_sh[want_ro[i][0]].ro & want_ro[i][1]) != want_ro[i][1]) {
             printf("FAIL hazard_test: %s: bindings 0x%x not read-only (0x%x)\n", hz_sh[want_ro[i][0]].name, want_ro[i][1],

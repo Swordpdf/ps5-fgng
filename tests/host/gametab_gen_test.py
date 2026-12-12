@@ -92,12 +92,12 @@ def parse_c(path):
     rows = []
     body = s[s.index("ng_gametab_row rows[] = {"):]
     body = body[:body.index("};")]
-    for m in re.finditer(r'\{ "(\w+)", offsetof\(struct ng_cfg, (\w+)\), (0x[0-9a-f]+), (\d), (\d), (-?\d+), (-?\d+), (\w+), (0x[0-9a-f]+), ([01]), (0x[0-9a-f]+), ([01]) \}', body):
-        name, field, word, nb, restart, lo, hi, values, lid, space, dflt, keep = m.groups()
+    for m in re.finditer(r'\{ "(\w+)", offsetof\(struct ng_cfg, (\w+)\), (0x[0-9a-f]+), (\d), (\d), (-?\d+), (-?\d+), (\w+), (0x[0-9a-f]+), ([01]), (0x[0-9a-f]+), ([01]), (0x[0-9a-f]+), (0x[0-9a-f]+), (0x[0-9a-f]+) \}', body):
+        name, field, word, nb, restart, lo, hi, values, lid, space, dflt, keep, dptr, dtext, wtext = m.groups()
         expect(field == name, f"row {name}: its member is the switch's own field, not {field}")
         rows.append(dict(name=name, word=int(word, 16), bytes=int(nb), restart=int(restart), min=int(lo), max=int(hi),
                          values=arrays.get(values), list=int(lid, 16), space=int(space), dflt=int(dflt, 16),
-                         keep=int(keep)))
+                         keep=int(keep), desc_ptr=int(dptr, 16), desc_text=int(dtext, 16), wait_text=int(wtext, 16)))
     expect(len(rows) == body.count('{ "'), "every row of the table read")
     consts = {k: int(v, 0) for k, v in re.findall(r"^    \.(\w+) = (0x[0-9a-f]+|\d+),", s, re.M)}
     strs = dict(re.findall(r'^    \.(\w+) = "([^"]*)",', s, re.M))
@@ -231,6 +231,13 @@ def main():
                (w["min"], w["max"], w["values"], w["restart"], w["list"]), f"row {r['name']}")
         expect(r["bytes"] == (1 if w["kind"] == "toggle" else 4), f"row {r['name']} width")
         expect(not w["restart"] or w["desc"].endswith(tool["START_NOTE"]), f"row {r['name']} says it waits for the start")
+        # the mark: a row that waits for the next start carries it after its title, the others never; its second
+        # description says a change waits, and fits the panel as the first does
+        expect(w["restart"] == w["label"].endswith(tool["RESTART_MARK"]), f"row {r['name']}: the mark exactly when it waits")
+        expect(not w["restart"] or (w["desc_wait"].endswith(tool["WAIT_NOTE"]) and len(w["desc_wait"]) <= tool["DESC_MAX"] and
+                                    w["desc_wait"][:-len(tool["WAIT_NOTE"])] == w["desc"][:-len(tool["START_NOTE"])]),
+               f"row {r['name']}: its second description is the first with the change's note")
+        expect(w["restart"] or (w["desc_wait"] == "" and r["wait_text"] == 0), f"row {r['name']}: no second description")
         expect("Press X" not in w["desc"], f"row {r['name']}: no apply hint (the game applies a step at once)")
     # a plain on/off row named "Off|On" is a toggle (the game's own Off and On names), as one with no names
     plain = dict(name="t", cls="USER", default=0, min=0, max=1)
@@ -242,8 +249,10 @@ def main():
     # every description fits the game's panel (about 3 lines of 45 characters), the start note and the names counted
     expect(all(len(w["desc"]) <= tool["DESC_MAX"] == 135 for w in want_rows), "descriptions within the panel")
     expect(all(len(textwrap.wrap(w["desc"], 45)) <= 3 for w in want_rows), "descriptions: 3 lines of 45 at the most")
+    expect(all(len(textwrap.wrap(w["desc_wait"], 45)) <= 3 for w in want_rows), "second descriptions: 3 lines of 45 at the most")
     for n, cut in ((tool["DESC_MAX"], False), (tool["DESC_MAX"] + 1, True)):
-        long_row = {"t": dict(label="T", text="x" * (n - len(tool["START_NOTE"]) - 1), values="", when="START")}
+        note = max(len(tool["START_NOTE"]), len(tool["WAIT_NOTE"]))
+        long_row = {"t": dict(label="T", text="x" * (n - note - 1), values="", when="START")}
         expect(refused(lambda: tool["rows_of"]([plain], long_row, game)) == cut,
                f"a description of {n} characters with the start note: {'refused' if cut else 'taken'}")
     # player's words: no switch names, no internal names, no settings.txt
@@ -370,7 +379,7 @@ def main():
     lea = mem.rd(th, 0x200).find(bytes.fromhex("488d05"))  # lea rax, [rip + objects]
     objects_at = rip(mem, th + lea, 7) if lea > 0 else 0
     expect(objects_at == consts["objects_at"], "text objects")
-    text_of = {}
+    text_of, obj_of = {}, {}
     vt_seen = set()
     for i in range(k):
         o = objects_at + 16 * i
@@ -383,6 +392,7 @@ def main():
         expect(all(mem.rd(e, 3) == bytes.fromhex("31c0c3") for s, e in enumerate(entries) if s != vi["TEXT_GET_SLOT"]),
                f"text object {i}: the other entries answer 0")
         text_of[keys[i]] = mem.cstr(mem.q(o + 8) - BASE)
+        obj_of[keys[i]] = o
     expect(len(vt_seen) == 1, "one text table")
     expect([text_of.get(text_key(s)) for s, _ in want_texts] == [t for _, t in want_texts], "texts in the data")
     expect(text_of.get(joaat("ng_tab")) == "FGNG Settings", "tab title text")
@@ -416,6 +426,9 @@ def main():
         expect(r["value"] == row["word"] and row["space"] == 0, f"{row['name']}: block points at its value word")
         expect(r["name"] == joaat(f"ng_row_{row['name']}"), f"{row['name']}: member name")
         expect(text_of.get(r["title"]) == w["label"] and text_of.get(r["desc"]) == w["desc"], f"{row['name']}: texts")
+        # the description's text object, as the loader finds it (struct ng_gametab_row desc_ptr, desc_text)
+        expect(row["desc_ptr"] == obj_of.get(r["desc"], -1) + 8 and mem.q(row["desc_ptr"]) == BASE + row["desc_text"],
+               f"{row['name']}: its description's string pointer")
         expect(r["section"] == joaat(f"ng_sec_{w['section'][0]}") and
                r["section_order"] == game["SECTION_ORDER_FIRST"] - sec_index[w["section"][0]], f"{row['name']}: section")
         expect(r["page"] == page, f"{row['name']}: page")
@@ -1817,6 +1830,13 @@ def check_menu_block(tool, consts, menu_chunks, rows, want_rows, text_of, sectio
             expect(mem.q(o) == mem.q(consts["objects_at"]) and mem.cstr(mem.q(o + 8) - D) == want and
                    MB + mstrings <= mem.q(o + 8) < MB + content, f"{row['name']}: text {key:#x}")
             expect(key not in text_of, f"{row['name']}: block key {key:#x} is no image key")
+        o = RG + mobjects + 16 * (r["desc"] - k0)
+        expect(row["desc_ptr"] == o + 8 - RG and mem.q(o + 8) == MB + row["desc_text"],
+               f"{row['name']}: its description's string pointer")
+    # each row that waits for the next start: its second description in the block's strings (the image's rows too)
+    for row, w in zip(rows, want_rows):
+        expect(not w["restart"] or (mstrings <= row["wait_text"] < content and mem.cstr(RG + row["wait_text"]) == w["desc_wait"]),
+               f"{row['name']}: its second description in the block")
     return got
 
 

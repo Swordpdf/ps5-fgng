@@ -24,7 +24,7 @@
 #include "place.h"
 #include "xml.h"
 
-enum { R_NONE, R_APPLIED, R_ALREADY, R_REFUSED };
+enum { R_NONE, R_APPLIED, R_ALREADY, R_REFUSED, R_OUT };
 #define NG_PATCH_LINES 256 /* lines of one built-in patch (the longest has 44) */
 enum { X_NA, X_OFF, X_WANT, X_APPLIED, X_ALREADY, X_REFUSED };
 
@@ -71,6 +71,17 @@ static struct {
     /* what ng_patch_prepare read, for ng_patch_inputs_changed: its paths ("" none) and their stamp */
     char in_dir[256], in_psp[256], in_settings[256];
     uint64_t in_stamp;
+    /* the live patches (ng_patch_live): the game of the launch, and for each patch the state (0 out, 1 in) a live write
+     * or the launch (live_launch) was refused for, -1 none: it is not tried again until its setting asks for the other
+     * state */
+    const struct ng_game *game;
+    int8_t live_gave[NG_PATCH_MAX];
+    unsigned live_writes; /* patches put in or taken out while the game ran */
+    /* 1 = in by its own line patch_<id> in settings.txt (its setting had no line and was 0), not by its row: the live
+     * writes leave it in until the row's value differs from the launch's (live_wanted) */
+    uint8_t line_in[NG_PATCH_MAX];
+    /* 1 = live_gave holds the launch's refusal (live_launch): the row is as the start ran it, so it does not wait */
+    uint8_t gave_at_start[NG_PATCH_MAX];
 } P;
 
 /* buffers too large for the stack */
@@ -1276,7 +1287,7 @@ static void optional(void)
             continue;
         }
         if (P.line_on[c] && i < NG_PATCH_MAX)
-            P.plan.want[i] = 1, P.plan.note[i] = "its line in settings.txt";
+            P.plan.want[i] = 1, P.plan.note[i] = "its line in settings.txt", P.line_in[i] = 1;
     }
     for (unsigned k = 0; k < set->need_count; k++) {
         const int i = ng_patch_find(set, set->need[k].id), j = ng_patch_find(set, set->need[k].needs);
@@ -1290,6 +1301,8 @@ static void optional(void)
     }
 }
 
+static void live_launch(void);
+
 void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, long long direct_bytes, int budget_places,
                      uint32_t stub_at, uint32_t stub_bytes)
 {
@@ -1299,8 +1312,13 @@ void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, l
     }
     P.ran = 1;
     P.set = set_for(game->title_id, game->version);
+    P.game = game;
     memset(P.result, 0, sizeof P.result);
     memset(P.planned_out, 0, sizeof P.planned_out);
+    memset(P.live_gave, -1, sizeof P.live_gave);
+    memset(P.line_in, 0, sizeof P.line_in);
+    memset(P.gave_at_start, 0, sizeof P.gave_at_start);
+    P.live_writes = 0;
     W.io = *io, W.io_set = 1, W.gate_done = 0; /* for the watch line (ng_patch_watch): read only, later */
     if (!P.set) {
         snprintf(P.summary, sizeof P.summary, "no patch table for %s %s", game->title_id, game->version);
@@ -1361,7 +1379,348 @@ void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, l
         }
     }
     apply_xml(game, io, stub_at, stub_bytes);
+    live_launch();
     write_log();
+}
+
+/* --- while the game runs: the live patches (common/ng_patch.h struct ng_patch_live) ---
+ * The game is held (the caller does that). Out: every line that is not in the code padding goes back to the game's
+ * bytes, newest first; a line in the padding (a cave) stays: a thread may be inside it, and nothing jumps there once its
+ * hooks are the game's again. In: the checks of the start (one of a group at a time, no shared bytes, no place planned
+ * for NG's pieces, no player's XML entry on its lines), every line holds the game's bytes or the patch's, or, for a
+ * cave, another of its group's left there; then in the table's order (the cave before its hook), all or none. Every
+ * write is read back; a failure puts back what was written, newest first */
+
+static int live_index(const struct ng_patch_live *e)
+{
+    const int i = ng_patch_find(P.set, e->id);
+    return i >= 0 && (unsigned)i < n_defs() ? i : -1;
+}
+
+static int32_t live_value(const struct ng_patch_live *e, const struct ng_cfg *cfg)
+{
+    int32_t v;
+    memcpy(&v, (const char *)cfg + e->offset, sizeof v);
+    return v;
+}
+
+static int live_wants(const struct ng_patch_live *e, const struct ng_cfg *cfg)
+{
+    return live_value(e, cfg) == e->value;
+}
+
+/* what patch i of live entry e is asked to be now: 1 in, 0 out. A patch its own line patch_<id> put in at the launch is
+ * not the row's to take out: it stays asked for until the row's value differs from the launch's; from then the row
+ * decides, as it does at the next start (its setting then has a line: decided_by) */
+static int live_wanted(const struct ng_patch_live *e, const struct ng_cfg *cfg, int i)
+{
+    if (P.line_in[i] && live_value(e, cfg) != live_value(e, &P.cfg))
+        P.line_in[i] = 0;
+    return P.line_in[i] || live_wants(e, cfg);
+}
+
+static int in_pad(const struct ng_patch_line *l)
+{
+    return P.game && l->at >= P.game->pad_lo && l->at + l->bytes <= P.game->pad_hi;
+}
+
+/* a cave of another patch of d's group, left in the padding when that one went out: its bytes differ from d's in one
+ * run of at most 4 bytes (an instruction's immediate: the same instruction starts, games/<name>/patches.c live), and
+ * that patch is not in */
+static int cave_of_group(const struct ng_patch_def *d, const struct ng_patch_line *l, const uint8_t *have)
+{
+    if (!d->group || !in_pad(l))
+        return 0;
+    for (unsigned j = 0; j < n_defs(); j++) {
+        const struct ng_patch_def *o = def_at(j);
+        if (o == d || o->group != d->group || in((int)j))
+            continue;
+        for (unsigned b = 0; b < o->lines; b++) {
+            const struct ng_patch_line *m = &o->line[b];
+            if (m->at != l->at || m->bytes != l->bytes || memcmp(have, m->now, l->bytes))
+                continue;
+            int first = -1, last = -1;
+            for (unsigned k = 0; k < l->bytes; k++)
+                if (m->now[k] != l->now[k]) {
+                    if (first < 0)
+                        first = (int)k;
+                    last = (int)k;
+                }
+            return first < 0 || last - first < 4;
+        }
+    }
+    return 0;
+}
+
+static int live_xml_hit(const struct ng_patch_def *d)
+{
+    for (int k = 0; k < P.ents; k++) {
+        const struct entry *u = &P.ent[k];
+        if (u->state != X_APPLIED && u->state != X_ALREADY)
+            continue;
+        for (unsigned a = 0; a < d->lines; a++) {
+            struct run_hit h = { d->line[a].at, d->line[a].bytes };
+            if (each_line(u, run_line, &h))
+                return k;
+        }
+    }
+    return -1;
+}
+
+static uint8_t live_old[NG_PATCH_LINES][128]; /* the bytes each line held before a live write: put back on a failure */
+
+/* lines wrote[0 .. n) back to live_old, newest first */
+static int live_undo(const struct ng_patch_io *io, const struct ng_patch_def *d, const uint16_t *wrote, unsigned n)
+{
+    int ok = 1;
+    while (n--)
+        ok &= put(io, d->line[wrote[n]].at, live_old[wrote[n]], d->line[wrote[n]].bytes) == 0;
+    return ok;
+}
+
+/* patch i out: 1 = out (or was not in), 0 = refused (P.why) */
+static int live_out(const struct ng_patch_io *io, int i)
+{
+    const struct ng_patch_def *d = def_at((unsigned)i);
+    uint16_t wrote[NG_PATCH_LINES];
+    unsigned n = 0;
+    if (d->lines > NG_PATCH_LINES) {
+        snprintf(P.why[i], sizeof P.why[i], "more than %d lines: stays in until the next start", NG_PATCH_LINES);
+        return 0;
+    }
+    for (unsigned a = 0; a < d->lines; a++) {
+        const struct ng_patch_line *l = &d->line[a];
+        if (in_pad(l))
+            continue;
+        if (l->bytes > sizeof live_old[0] || io->rd(io->pid, io->base + l->at, live_old[a], l->bytes) != 0) {
+            snprintf(P.why[i], sizeof P.why[i], "%#x cannot be read: stays in until the next start", l->at);
+            return 0;
+        }
+        if (memcmp(live_old[a], l->now, l->bytes) && memcmp(live_old[a], l->was, l->bytes)) {
+            snprintf(P.why[i], sizeof P.why[i], "%#x holds neither the game's bytes nor the patch's (another tool's): stays "
+                     "in until the next start", l->at);
+            return 0;
+        }
+    }
+    for (unsigned a = d->lines; a-- > 0;) { /* newest first: the hooks before what they jump to */
+        const struct ng_patch_line *l = &d->line[a];
+        if (in_pad(l) || !memcmp(live_old[a], l->was, l->bytes))
+            continue;
+        wrote[n++] = (uint16_t)a;
+        if (put(io, l->at, l->was, l->bytes) != 0) {
+            const int back = live_undo(io, d, wrote, n);
+            snprintf(P.why[i], sizeof P.why[i], back ? "%#x could not be written: all of it put back, in until the next start"
+                                                     : "%#x could not be written and putting it back FAILED: close the game",
+                     l->at);
+            return 0;
+        }
+    }
+    P.result[i] = R_OUT;
+    snprintf(P.why[i], sizeof P.why[i], "taken out while the game ran (its code in the code padding stays)");
+    return 1;
+}
+
+/* patch i in: 1 = in, 0 = refused (P.why) */
+static int live_in(const struct ng_patch_io *io, int i, const struct ng_patch_live *e)
+{
+    const struct ng_patch_def *d = def_at((unsigned)i);
+    char *why = P.why[i];
+    const size_t cap = sizeof P.why[i];
+    if (d->lines > NG_PATCH_LINES || !d->stock_known) {
+        snprintf(why, cap, "not for a live write: at the next start");
+        return 0;
+    }
+    if (P.plan.needs[i] >= 0 && !in(P.plan.needs[i])) {
+        snprintf(why, cap, "needs %s, which is not in: at the next start", def_at((unsigned)P.plan.needs[i])->id);
+        return 0;
+    }
+    for (unsigned j = 0; j < n_defs(); j++) {
+        if ((int)j == i || !in((int)j))
+            continue;
+        const struct ng_patch_def *o = def_at(j);
+        if (e->apart && !strncmp(o->id, e->apart, strlen(e->apart))) {
+            snprintf(why, cap, "not while %s is in: at the next start", o->id);
+            return 0;
+        }
+        if (d->group && o->group == d->group) {
+            snprintf(why, cap, "one of its kind at a time: %s is in", o->id);
+            return 0;
+        }
+        for (unsigned a = 0; a < d->lines; a++)
+            for (unsigned b = 0; b < o->lines; b++)
+                if (overlaps(d->line[a].at, d->line[a].bytes, o->line[b].at, o->line[b].bytes)) {
+                    snprintf(why, cap, "shares bytes with %s at %#x: at the next start", o->id, d->line[a].at);
+                    return 0;
+                }
+    }
+    for (unsigned a = 0; a < d->lines; a++)
+        if (planned_place(d->line[a].at, d->line[a].bytes)) {
+            snprintf(why, cap, "its line at %#x is in %s", d->line[a].at, planned_place(d->line[a].at, d->line[a].bytes));
+            return 0;
+        }
+    const int x = live_xml_hit(d);
+    if (x >= 0) {
+        snprintf(why, cap, "a player's XML patch (\"%.40s\") is on its lines", P.ent[x].e.name);
+        return 0;
+    }
+    unsigned now = 0;
+    for (unsigned a = 0; a < d->lines; a++) {
+        const struct ng_patch_line *l = &d->line[a];
+        if (l->bytes > sizeof live_old[0] || io->rd(io->pid, io->base + l->at, live_old[a], l->bytes) != 0) {
+            snprintf(why, cap, "%#x cannot be read: at the next start", l->at);
+            return 0;
+        }
+        if (!memcmp(live_old[a], l->now, l->bytes))
+            now++;
+        else if (memcmp(live_old[a], l->was, l->bytes) && !cave_of_group(d, l, live_old[a])) {
+            snprintf(why, cap, "%#x holds neither the game's bytes nor the patch's (another tool's): at the next start", l->at);
+            return 0;
+        }
+    }
+    if (now < d->lines) {
+        uint16_t wrote[NG_PATCH_LINES];
+        unsigned n = 0;
+        for (unsigned a = 0; a < d->lines; a++) { /* the table's order: a hook after the code it jumps to */
+            const struct ng_patch_line *l = &d->line[a];
+            if (!memcmp(live_old[a], l->now, l->bytes))
+                continue;
+            wrote[n++] = (uint16_t)a;
+            if (put(io, l->at, l->now, l->bytes) != 0) {
+                const int back = live_undo(io, d, wrote, n);
+                snprintf(why, cap, back ? "%#x could not be written: all of it put back" : "%#x could not be written and "
+                                                                                           "putting it back FAILED: close the game",
+                         l->at);
+                return 0;
+            }
+        }
+    }
+    P.result[i] = now == d->lines ? R_ALREADY : R_APPLIED;
+    P.plan.note[i] = "put in while the game ran";
+    why[0] = 0;
+    return 1;
+}
+
+static int live_on(void)
+{
+    return P.ran && P.set && P.game && W.io_set;
+}
+
+/* what a live patch asks for: -1 nothing (in as cfg wants, or refused for that state already), 0 out, 1 in. A patch as
+ * cfg wants it forgets its refusal: the other state is tried again when asked for */
+static int live_due(const struct ng_patch_live *e, const struct ng_cfg *cfg, int *index)
+{
+    const int i = live_index(e);
+    *index = i;
+    if (i < 0)
+        return -1;
+    const int want = live_wanted(e, cfg, i);
+    if (want == in(i)) {
+        P.live_gave[i] = -1, P.gave_at_start[i] = 0;
+        return -1;
+    }
+    return P.live_gave[i] == want ? -1 : want;
+}
+
+int ng_patch_live_due(const struct ng_cfg *cfg)
+{
+    int i;
+    for (unsigned k = 0; live_on() && k < P.set->live_count; k++)
+        if (live_due(&P.set->live[k], cfg, &i) >= 0)
+            return 1;
+    return 0;
+}
+
+int ng_patch_live(const struct ng_cfg *cfg, char *said, size_t cap)
+{
+    int changed = 0;
+    size_t n = 0;
+    if (cap)
+        said[0] = 0;
+    if (!live_on())
+        return 0;
+    for (int pass = 0; pass < 2; pass++) /* every patch out first: a patch of the same group goes in after */
+        for (unsigned k = 0; k < P.set->live_count; k++) {
+            const struct ng_patch_live *e = &P.set->live[k];
+            int i;
+            const int want = live_due(e, cfg, &i);
+            if (want != pass)
+                continue;
+            const int ok = want ? live_in(&W.io, i, e) : live_out(&W.io, i);
+            if (ok)
+                changed++, P.live_writes++;
+            else
+                P.live_gave[i] = (int8_t)want;
+            say("live: %s %s: %s\n", def_at((unsigned)i)->id, want ? "in" : "out", ok ? "done" : P.why[i]);
+            const int w = n < cap ? snprintf(said + n, cap - n, "%s%s %s%s%s", n ? ", " : "", def_at((unsigned)i)->id,
+                                            want ? "in" : "out", ok ? "" : " refused: ", ok ? "" : P.why[i]) : 0;
+            if (w > 0)
+                n = n + (size_t)w < cap ? n + (size_t)w : cap - 1;
+        }
+    return changed; /* patches.txt after the game runs again (ng_patch_live_log): no disk write while it is held */
+}
+
+void ng_patch_live_log(void)
+{
+    write_log();
+}
+
+/* The live patches as the launch left them: a patch its row wanted that the launch did not put in (another tool's
+ * bytes, a player's XML entry on its lines, a rule of the game's) counts as refused for that state, as a live write
+ * refused would: no hold is asked for it until the row asks for the other state. The row is as the start ran it, so it
+ * does not wait (gave_at_start). A patch its own line put in stays a line's (P.line_in) only while it is in */
+static void live_launch(void)
+{
+    for (unsigned k = 0; k < P.set->live_count; k++) {
+        const struct ng_patch_live *e = &P.set->live[k];
+        const int i = live_index(e);
+        if (i < 0)
+            continue;
+        P.line_in[i] &= (uint8_t)in(i);
+        if (!live_wants(e, &P.cfg) || in(i))
+            continue;
+        P.live_gave[i] = 1, P.gave_at_start[i] = 1;
+        if (P.result[i] != R_REFUSED)
+            snprintf(P.why[i], sizeof P.why[i], "not put in at the start");
+        say("live: %s in: refused at the start, not tried while the game runs until its row asks for it again\n",
+            def_at((unsigned)i)->id);
+    }
+}
+
+void ng_patch_live_refused(const struct ng_cfg *cfg, const char *why)
+{
+    for (unsigned k = 0; live_on() && k < P.set->live_count; k++) {
+        int i;
+        const int want = live_due(&P.set->live[k], cfg, &i);
+        if (want < 0)
+            continue;
+        P.live_gave[i] = (int8_t)want;
+        snprintf(P.why[i], sizeof P.why[i], "%s: at the next start", why);
+        say("live: %s %s: %s\n", def_at((unsigned)i)->id, want ? "in" : "out", P.why[i]);
+    }
+    write_log();
+}
+
+int ng_patch_live_row(const char *name)
+{
+    for (unsigned g = 0; g < ng_patch_set_count; g++)
+        for (unsigned k = 0; k < ng_patch_sets[g]->live_count; k++)
+            if (!strcmp(ng_patch_sets[g]->live[k].name, name))
+                return 1;
+    return 0;
+}
+
+int ng_patch_live_waits(const struct ng_cfg *cfg, const char *name)
+{
+    if (!live_on())
+        return -1;
+    for (unsigned k = 0; k < P.set->live_count; k++) {
+        const struct ng_patch_live *e = &P.set->live[k];
+        const int i = live_index(e);
+        if (!strcmp(e->name, name) && i >= 0 && live_wanted(e, cfg, i) != in(i) && P.live_gave[i] == live_wanted(e, cfg, i) &&
+            !P.gave_at_start[i])
+            return 1;
+    }
+    return 0;
 }
 
 int ng_patch_status(char *out, size_t cap)
@@ -1390,11 +1749,23 @@ int ng_patch_status(char *out, size_t cap)
         return (int)n;
     }
     ADD("patch_plan=%s\n", P.summary);
+    if (live_on() && P.set->live_count) {
+        ADD("patch_live=%u written while the game ran; waiting for the next start:", P.live_writes);
+        int any = 0;
+        for (unsigned i = 0; i < n_defs(); i++)
+            if (P.live_gave[i] >= 0) {
+                ADD("%s %s %s (%s)", any ? "," : "", def_at(i)->id, P.live_gave[i] ? "in" : "out", P.why[i]);
+                any = 1;
+            }
+        ADD("%s\n", any ? "" : " none");
+    }
     for (unsigned i = 0; P.set && i < n_defs(); i++) {
         if (P.result[i] == R_NONE)
             continue;
         if (P.result[i] == R_REFUSED)
             ADD("patch_%s=refused: %s\n", def_at(i)->id, P.why[i]);
+        else if (P.result[i] == R_OUT)
+            ADD("patch_%s=out: %s\n", def_at(i)->id, P.why[i]);
         else
             ADD("patch_%s=%s%s%s\n", def_at(i)->id, P.result[i] == R_APPLIED ? "applied" : "already",
                 P.plan.note[i] ? ": " : "", P.plan.note[i] ? P.plan.note[i] : "");

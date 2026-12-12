@@ -72,7 +72,19 @@ GPU:
    120 Hz screen, and the system says so only inside the game, at its first registration (`core/regstub.c` asks at
    every start, after the launch patches are in). The answer is kept for the next start (`loader/screen.c`,
    `state/screen.txt`): a 120 Hz mode on a screen known to have none starts as 30 to 60 (`ng_mode_launch`: no frame
-   limit lifted, no 120 Hz asked, the patches' autos as for 30 to 60). A start that learns it only then runs as 30 to
+   limit lifted, no 120 Hz asked, the patches' autos as for 30 to 60). A "yes" is kept at once. A start's "none" is
+   kept only when the question, put again once frame generation runs (`ng_screen_start_keep`, `loader/main.c`
+   `hz_question`; the core puts it alone at a frame of the game, `core/show.c` `hz_ask_step`), says none too, so one
+   start with the TV on another input or the console's 120 Hz output off for a while does not make the next start a
+   30 to 60 one; a mode that needs no 120 Hz puts no second question. A change of `mode` while the game runs to a mode
+   that needs 120 Hz (the row Frame Rates, or Preset setting it) puts the same question at once (`ng_hz_ask_*`): a
+   "none" sets `mode` back in `settings.txt` (to the mode before, or 30 to 60 where that one needs 120 Hz too: the
+   start's own `ng_mode_launch` for a screen with none), the row follows, one notification says why (and, where it is
+   30 to 60 instead of the mode before, that the mode before needs 120 Hz too), and the "no" is kept; a "yes" is kept; a question that failed, was not put or got no answer in 10 s changes nothing (blackbox.txt,
+   `status.txt` `hz_question=`). As at the start, `force_120hz=1` takes a "none" as "yes" where this start's display
+   measure found 120 Hz output, and `force_120hz=2` sets nothing back. With `mode_now=1` the change is asked of the
+   core only after it. While NG is not in
+   the game no question can be put, and the next start asks. A start that learns it only then runs as 30 to
    60 all the same, unless the display measure overrules the "no" (below): the core shows by `ng_mode_run_why`
    (common/ng_launch.h; `mode_run`), the banner and `status.txt` `mode_run=` say why; the loader's `limit_back` choice
    in the launch stop keys on the answer alone (`ng_mode_run`), as the measure comes later; the game's frame limit stays lifted for that start, and the upscaler's and graphics' autos
@@ -80,7 +92,7 @@ GPU:
    back (data, the profile's `unlock_data`) as the game's own writers store it, 1.0 / N; N (the profile's
    `step_count`) is not in the dump, so it is read, read only, at every start with the frame limit lifted
    (`status.txt` `frame_step_count=`) until the console shows what it is. An error code from the system's question is
-   kept as "no 120 Hz": one failed question makes the next start a 30 to 60 one, and the start after it asks again.
+   no answer about the screen: that start runs as 30 to 60, and nothing is kept.
    `force_120hz` decides what the display measure may change; 0 is the rule from before it, exactly. 1 (the default,
    an owner's decision) adds two cases of deciding by what the display does, as ps5-mvfg does: (a) a display the core
    measures at 120 Hz wins over a "no" at a start made for the mode with the frame limit still lifted, when both vblank waits of the measure were answered and each is 120 Hz alone
@@ -149,7 +161,8 @@ GPU:
    `status.txt` `added_why=` names every decision that holds the start below the mode set (the mode run, the display
    frame, the mix, the flips' rate read, the frame limit), with what it was decided by; `blackbox.txt` keeps each
    change of its first that holds over two of the loader's ticks, 16 a start at most (`loader/screen.c`
-   `ng_screen_added`, `ng_screen_added_log`). The setting `mode` is never changed. Patches made at the start
+   `ng_screen_added`, `ng_screen_added_log`). The setting `mode` is changed only by a "none" to a change of it to a
+   120 Hz mode while the game runs (above), never by a start's answer. Patches made at the start
    from a setting's value (the render size, `render`) are data like the table's (`struct ng_patch_plan` `made`),
    checked and applied by the same rules. The console's model, the presets and the mode a start is made for are
    decided in the launch stop (`loader/main.c` decided, `loader/screen.c` ng_console_decide): the direct memory the
@@ -205,6 +218,15 @@ GPU:
    hitch ring drained into `hitches.txt`, a report written when asked (Write Report turned On, the report file:
    `loader/extras.c`). The stop file, a game end or `enabled=0` end or pause the stage; the core gives its memory
    back, the loader waits for the next start.
+   Rows that take effect at the next start (`loader/restart.c`): once the settings have stayed the same for a second,
+   the loader holds the game's threads once (`loader/inject.c` ng_inject_held, as the close fix does) and, held, puts
+   the live game patches in or out as the rows ask (`loader/patch.c` ng_patch_live, `docs/PATCHES.md` "Patches that go
+   in while the game runs") and points the description of each row whose change waits at its second description, or
+   back (`loader/gametab.c` ng_gametab_wait_texts: the text object's string pointer, written only where it holds one
+   of the two). A row waits when its value differs from the start's and it takes effect at the next start (the mark
+   " *" on its title, from `switches.def` START), or when its live patch was refused. One notification names the rows
+   that began to wait, after 1.5 s without a change and with no 120 Hz question or live write pending; `status.txt`
+   `restart_wait=` lists them.
    While Write Report (`report`) is On, its default, a report is written by itself at the end of every start NG went
    into, once NG is out of the game, and of a start that was refused or went wrong or some starts left alone
    (`loader/main.c` run_once; which starts: `loader/life.c` ng_life_report_due). A good start's bundle never pushes a
@@ -227,8 +249,7 @@ GPU:
 
 | Offset | Block | Writers |
 |---|---|---|
-| 0x000 .. 0x700 | `struct ng_shared` (`common/ng_inject.h`): settings, state, counters, sensors | loader and core |
-| 0x700 .. 0x740 | `struct ng_fx_block` (`common/ng_fx.h`): the L3+R3 effect's places in the game, the core's record's address, NG's leave | loader; the core writes the record's address |
+| 0x000 .. 0x740 | `struct ng_shared` (`common/ng_inject.h`): settings, state, counters, sensors | loader and core |
 | 0x740 .. 0x800 | `struct ng_webqr` (`common/ng_webqr.h`): the settings page's address, its key, its QR code's modules and whether the game's Settings menu is open, for the screen | loader; the core counts its frames |
 | 0x800 .. 0x9a8 | `struct ng_launch` (`common/ng_launch.h`): memory and display buffers from the launch, NG's menu block | launch blob, read by the core and the loader |
 | 0x9c0 .. 0x9e8 | `struct ng_pad` (`common/ng_pad.h`): the controller read's blob, for Anti-Lag | loader, blob, core |
@@ -238,6 +259,7 @@ GPU:
 | 0xd00 .. 0xdd0 | `struct ng_ui` (`common/ng_ui.h`): the game's UI layer for the UI masks | loader names it, core reads |
 | 0xe00 .. 0xef8 | `struct ng_apply` (`common/ng_apply.h`): the upscaler hook's words, the LOD bias's | apply stub, core, loader |
 | 0xf00 .. 0xf90 | two game patches' own words (`NG_SPARE_PATCH_LO/HI`): nothing of NG's | the patched game |
+| 0xf90 .. 0xfd0 | `struct ng_fx_block` (`common/ng_fx.h`): the L3+R3 effect's places in the game, the core's record's address, NG's leave | loader; the core writes the record's address |
 
 Each header asserts at build time that its block ends before the next one. When the core leaves, the loader clears
 its blocks (all but the launch block, which stays for the game's life: a later run of the loader finds NG's launch
@@ -373,7 +395,9 @@ longest).
 TUNE (tuning; rows too), DEBUG (debug build only; constants in the release build). From it come the C struct and parser
 (`common/ng_switch.h`), the shader block, `docs/SWITCHES.md` and the menu rows (`tools/gen_gametab.py`). The loader
 reads `settings.txt` over the defaults, then a `preset` sets what the file does not set itself. The core copies the
-settings from `struct ng_shared` at each frame. Settings marked "at the next start" are read at the launch only.
+settings from `struct ng_shared` at each frame. Settings marked "at the next start" are read at the launch only; their
+rows carry the mark " *" and a second description that the loader shows once a change waits (`tools/gen_gametab.py`
+RESTART_MARK, START_NOTE, WAIT_NOTE). A row with patches in the game's live table is LIVE (`games/<name>/patches.c`).
 
 ### The settings page
 
@@ -445,7 +469,8 @@ steps the row, without X (seen on the console 2026-12-09 on a number row and an 
 after two equal reads, about a second.
 
 NG's menu block holds the rows past the first 18: their value words, row blocks, records, and the text objects and
-strings of their titles and descriptions (`common/ng_gametab.h`, the head at +0 with the magic "FGNGMEN1"). Their
+strings of their titles and descriptions (`common/ng_gametab.h`, the head at +0 with the magic "FGNGMEN1"), and the
+second descriptions of the rows that take effect at the next start (struct ng_gametab_row `wait_text`). Their
 text keys are one run from K0 = joaat("fgng_menu_keys"), title and description of each row, so the text piece
 answers them with one range compare; the generator refuses a run that wraps, holds 0 or meets an image key. After
 them the block holds the descriptions of the rows of FGNG Graphics (below): a second key list, lowest key first, and a

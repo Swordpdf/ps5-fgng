@@ -100,7 +100,17 @@ static void needs(const struct ng_patch_set *set, struct ng_patch_plan *p, const
  *     -> mov eax, share; mov [rdi + 0x90], eax; mov [rdi + 0x94], eax; ret   (18 bytes, his GP_TAA2U_ORIG / _TAIL)
  *   PSSR::GetRenderDimensions (a Pro whose PSSR runs at the share the game ships): the same 11 bytes as PSSR 35 %, with
  *     this share: mov eax, share; vmovd xmm0, eax; jmp. Its shipped and patched bytes come from the table's pssr-35.
- * Each is written only over the bytes the game ships (or its own), as every built-in patch (loader/patch.c). */
+ * Each is written only over the bytes the game ships (or its own), as every built-in patch (loader/patch.c).
+ * With the game's TAA both scales get the share, as the game's own function gives both its 2/3: the render and the
+ * post chain (the TAA's output, which the game's last passes take into its 4K display buffers) are the same size, and
+ * the TAA does not upscale. This is not the live TAA Render row (loader/live.c), which lowers the render scale only and
+ * keeps the post chain at the size the game started with, so the TAA upscales to it. The two differ on purpose: with
+ * the render below the post chain from the game's first frame, the game draws its L3+R3 effect into its render-size
+ * images while its tonemap samples the output-size ones, which nothing draws (ps5-mvfg's finding of 2026-12-04: garbage
+ * after a live change, never after a launch at that size); NG fixes that only while a live render is applied
+ * (core/fx.h). His launch sizes, HSgod's and VI-Patch's write both scales too. Texture Detail (lod_bias) acts only
+ * where the render is below the output: never at a launch size alone, where the game's own bias is the right one for
+ * the picture's size. */
 #define RENDER_TAA 0x62eadc0u
 #define RENDER_MIN 27
 #define RENDER_MAX 40
@@ -170,7 +180,8 @@ static const char *render_size(const struct ng_patch_set *set, const struct ng_p
                                                &render_line[1] };
         made(set, p, 1, "setting render, PSSR at the share the game ships");
     }
-    snprintf(said, cap, "; render %d/60 (%d x %d)%s", nn, w, h, pssr ? ", PSSR's share too" : "");
+    snprintf(said, cap, "; render %d/60 (%d x %d), with the game's TAA its output the same size%s", nn, w, h,
+             pssr ? "; PSSR's share too" : "");
     return said;
 }
 
@@ -314,6 +325,49 @@ static const struct ng_patch_switch switches[] = {
     SW(vi_no_criminal_profile, 1, "vi-no-criminal-profile"),
 };
 #undef SW
+
+/* The patches that go in and out while the game runs (loader/patch.c ng_patch_live: the game held, every line checked,
+ * all or none). Each one checked against the game's code on 01.002.001 (objdump over the dump, the shipped bytes and the
+ * patch's):
+ *   - fov-110 .. fov-140: the hook at 0x4b95cae, the camera function's epilogue `add rsp, 0x118` (7 bytes), becomes
+ *     `jmp cave; int3; int3`; the pops and the ret after it are the game's. Every start of the game's bytes is one of the
+ *     patch's (0x4b95cae, 0x4b95cb5 on); the two int3 are reached by nothing: the cave at 0x8f6a270 ends with the add and
+ *     a jmp to 0x4b95cb5. Taken out, the cave stays where it is (a thread may be in it; nothing jumps there once the hook
+ *     is the game's again) and the next field of view writes over it: the four caves differ only in the imm32 of
+ *     `mov eax, <factor>` at cave + 0x2a, the same instruction starts. The cave scales the field of view the function
+ *     has just written at 0x1d0 of the gameplay camera (it compares rbx with the camera at 0xadb8a30), at each call: the
+ *     next frame has the new one. Not while VI-Patch's ultrawide is in: the start's rule (the field of view wins) is kept
+ *     by waiting for the next start
+ *   - vi-no-dark-edges: five rip-relative loads of constants (0x64b7466 .. 0x64b7562) that the function at 0x64b3f50
+ *     (a 0x9ae0-byte frame, called by 0x61ee790) copies into its block at 0x330(r13) on, at each call: only the
+ *     displacement changes, the same instruction starts. How often the game calls it is not proven (a console check)
+ *   - vi-gore-dead-bodies: the imm32 of `cmp ecx, 10000` at 0x603702c (a body's age, compared at each check): the same
+ *     instruction starts
+ *   - vi-explosion-dismemberment: `jae` to `jmp` at 0x5d7a657 (one byte, the same instruction starts), the roll at
+ *     each explosion
+ * A thread the hold stopped inside a line is at one of its instruction starts, which the other bytes have too, so it
+ * goes on with either. Not here, with why (they wait for the next start, the row says so):
+ *   - vi-no-depth-of-field: its byte is in the depth of field's set-up (0x40252bb, the imm of `mov rax, 0x200000002`),
+ *     which only the constructor at 0x40250a0 runs, once
+ *   - vi-no-vignette and vi-no-camera-shake: they skip the code that writes the effect's value; a value written before
+ *     the patch went in stays (not proven to be reset), and `jne` to `jmp; nop` or `ret; nop` adds starts
+ *   - vi-no-lens-flare and vi-no-bloom: both need vi-shared-a727e9, whose line at 0xa727e9 drops the game's instruction
+ *     start 0xa727f2 (in) and adds 0xa727f1 inside the game's first instruction (out)
+ *   - vi-ultrawide-*: the hooks keep the starts, but the aspect goes into an object at 0x6dc (0x196c03c), not proven to
+ *     be written again
+ *   - the rest: their lines change the game's instruction starts, or what they change is made once at the start
+ *     (upscaler, graphics preset, render size, GPU budget) */
+#define LIVE(field, v, id, apart) { #field, (uint16_t)offsetof(struct ng_cfg, field), v, id, apart }
+static const struct ng_patch_live live[] = {
+    LIVE(fov, 110, "fov-110", "vi-ultrawide-"),
+    LIVE(fov, 120, "fov-120", "vi-ultrawide-"),
+    LIVE(fov, 130, "fov-130", "vi-ultrawide-"),
+    LIVE(fov, 140, "fov-140", "vi-ultrawide-"),
+    LIVE(vi_no_dark_edges, 1, "vi-no-dark-edges", NULL),
+    LIVE(vi_gore, 1, "vi-gore-dead-bodies", NULL),
+    LIVE(vi_explosion_dismember, 1, "vi-explosion-dismemberment", NULL),
+};
+#undef LIVE
 
 /* what a player's XML patch may not change, besides NG's own hooks (loader/patch.c takes those from game.c) */
 static const struct ng_patch_keep keep[] = {
@@ -461,4 +515,6 @@ const struct ng_patch_set ng_patch_set_gta6 = {
     .print_count = sizeof print / sizeof print[0],
     .watch = watch,
     .alone = "closefix",
+    .live = live,
+    .live_count = sizeof live / sizeof live[0],
 };

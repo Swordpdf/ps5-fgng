@@ -326,7 +326,35 @@ struct ng_shared {
     /* L  debug build: the capture request (capture_done) whose picture the loader has read out of block 2: the core
      *    takes block 2 back for the text layer's copy (core/capture.c) */
     volatile uint32_t capture_read;
+    /* L  where the game keeps the interval of its own last call of the flip rate import (its rate + 1; the profile's
+     *    flip_interval), 0 = not known. C  read before each of NG's calls (core/show.c rate_own_take): rate_restore_own
+     *    1 = rate_restore is the game's own rate as the game set it, 0 = guessed from the game's frame time (core/tests.c
+     *    display_measure) */
+    uint64_t rate_own_at;
+    volatile uint32_t rate_restore_own;
+    /* C  the flip queue's pile drained back to queue_base while the time grid runs (core/show.c queue_drain): at a
+     *    camera cut or a frame without new motion, and after a pile that lasted with neither */
+    volatile uint32_t queue_drains, queue_drains_late;
+    /* The system's 120 Hz question alone while the game runs (loader/screen.c ng_hz_ask_*, loader/main.c hz_question;
+     * core/show.c hz_ask_step): at a Frame Rates change to a mode that needs 120 Hz, and once at a start whose own
+     * question said none. L  hz_ask_seq, a new number for each question, written once the one before was answered.
+     * C  at a frame of the game with the stage ended as at a pause (as change_step), never while the game is held:
+     *    hz_ask_put 1 = put, 0 = the system's function not found; hz_ask_offered its answer (above 0 = 120 Hz offered,
+     *    0 = none, below 0 = an error code); hz_ask_ticks the processor's ticks it took on the game's flip thread; then
+     *    hz_ask_done = hz_ask_seq. Nothing of the launch block and nothing of the mode the core runs changes by it */
+    volatile uint32_t hz_ask_seq, hz_ask_done;
+    volatile int32_t hz_ask_put, hz_ask_offered;
+    volatile uint64_t hz_ask_ticks;
+    /* C  debug build: MOTION's GPU time by pass group (core/motion.c, NG_MO_GPU_*), the GPU's clock ticks summed over the
+     *    game frames read back (mo_gpu_frames; mo_gpu_bad: a frame whose stamps were not in order, left out), and the
+     *    clock's rate: its ticks (mo_gpu_span) over the processor's (mo_gpu_span_cpu) from the first frame read to the
+     *    last. The loader writes them as status.txt motion_gpu= */
+    volatile uint64_t mo_gpu[6];
+    volatile uint32_t mo_gpu_frames, mo_gpu_bad;
+    volatile uint64_t mo_gpu_span, mo_gpu_span_cpu;
 };
+/* the groups of mo_gpu, in the order they run in an added frame */
+enum { NG_MO_GPU_UI_LAYER, NG_MO_GPU_FIELD, NG_MO_GPU_HOLES, NG_MO_GPU_HUD, NG_MO_GPU_RESOLVE, NG_MO_GPU_GUARD, NG_MO_GPU_GROUPS };
 
 /* The core's answer to a Frame Rates change while the game runs (struct ng_shared change_why) */
 enum ng_change_why {

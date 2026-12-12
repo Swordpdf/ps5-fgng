@@ -87,6 +87,7 @@ struct ng_words {
 #define NG_BARRIER_WORDS      17u
 #define NG_WAIT_WORDS         9u
 #define NG_DONE_WORDS         8u
+#define NG_STAMP_WORDS        8u
 
 /* One compute dispatch: registers, user data (the table address), the dispatch itself, and the flush that holds
  * the command processor until its waves have finished.
@@ -110,6 +111,11 @@ void ng_emit_barrier(struct ng_words *w, uint64_t fence, uint32_t value);
 /* The end of a block whose results the CPU reads: writes the GPU's L2 cache back to memory, then writes `value`
  * (32 bits) to `marker`. Without it the CPU can read memory the GPU has not written yet. */
 void ng_emit_done(struct ng_words *w, uint64_t marker, uint32_t value);
+
+/* The GPU's 64-bit clock written to `at` (8 bytes, 8-aligned) once every dispatch before it has finished: the
+ * barrier's end-of-pipe event, with the clock as its data. It holds nothing up. Debug build: MOTION's GPU time by
+ * pass group (core/motion.c) */
+void ng_emit_stamp(struct ng_words *w, uint64_t at);
 
 /* Hold the command processor until the 64-bit value at `address` is >= value. */
 void ng_emit_wait(struct ng_words *w, uint64_t address, uint32_t value);

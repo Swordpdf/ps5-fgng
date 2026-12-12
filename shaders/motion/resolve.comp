@@ -101,10 +101,13 @@ void main()
     const ivec2 r = clamp(ivec2(vec2(p) / s), ivec2(0), ng.render_size - 1);
     const uint cell = uint(r.y * ng.render_size.x + r.x);
     const bool prev = (ng.flags & FLAG_PREV) != 0u;
+    // this pixel in A and in B: read once here, for every rule that asks (fill_fix's still place, the hold's first
+    // round, ui_edge_px)
+    const vec4 a0 = px(older, p), b0 = px(newer, p);
     Point pt = Point(unpackHalf2x16(field.f[cell * 2u]), cell_depth(field.f[cell * 2u + 1u]), keys.k[cell] == 0u, false, false,
                      false, vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0));
     if (prev)
-        fill_fix(pt, p, r, t, s, size);
+        fill_fix(pt, p, r, t, s, size, a0, b0);
     const bool hole = pt.hole;
     const float depth = pt.depth;
     const vec2 mr = pt.m; // render pixels
@@ -114,7 +117,6 @@ void main()
     const vec2 rqA = sharp(qA), rqB = sharp(qB); // where the two reads really are
     const vec4 cA = textureLod(older, rqA / size, 0.0) * 255.0;
     const vec4 cB = textureLod(newer, rqB / size, 0.0) * 255.0;
-    const vec4 a0 = px(older, p), b0 = px(newer, p);
     const vec4 nr = t < 0.5 ? a0 : b0; // the nearer game frame at this pixel
     const bool moving = dot(m, m) > 4.0;
     const bool inA = all(greaterThanEqual(qA, vec2(0.0))) && all(lessThan(qA, size));
@@ -310,11 +312,22 @@ void main()
     const bool passLike = passPan && (ng.flags & FLAG_PASS_LIKE) != 0u;
 
     // --- is this motion this pixel's? (hold.glsl) Not on the HUD: the UI rules below hold that ---
+    // the shadow hold (with rule 5's sample like this place) while the player travels over the ground (ps5-mvfg's
+    // travel cue, the HUD check's half 0), or always (hold_fix 4)
+    const bool travel = drive_hold((ng.flags & FLAG_HOLD_ALWAYS) != 0u, ui.frame, uist.w[ST_DRIVE]);
     bool tHeld = false;
     if (!keep && !uiA && !uiB && float(p.y) >= 300.0 * K && !on_minimap(c, 40.0, K) && !passHold) {
-        float car_depth;
-        const ivec2 car = car_texel(car_depth);
-        tHeld = held(p, r, qA, qB, cA, cB, visA, visB, m, s, size, car_depth);
+        // the player's car is looked for only while travelling
+        float car_depth = 0.0;
+        ivec2 car = ivec2(0);
+        if (travel)
+            car = car_texel(car_depth);
+        const bool reject = held(p, r, qA, qB, cA, cB, a0, b0, visA, visB, m, s, size, travel, car_depth);
+        tHeld = reject && travel;
+        if (reject && !travel) {
+            o = nr; // r17 alone: the motion is not this pixel's, the nearer game frame (ps5-mvfg's rule 1)
+            rule = 1;
+        }
         if (tHeld) {
             // from the two game frames where the player's car puts the pixel at time t (the shadow follows the car),
             // crossfaded: the nearer frame alone showed A, A, B, B
@@ -359,8 +372,10 @@ void main()
         } else if (du < 0.25 * dw && du < 24.0 && dw > 48.0 && same) {
             o = mix(a0, b0, t); // nearly still here while the samples differ much: a shadow that stays on the screen
             rule = 4;
-        } else if (dw > 40.0 && !keep && !passLike) {
-            o = mx3(ad3(cA, nr)) <= mx3(ad3(cB, nr)) ? cA : cB; // both "visible" but different things: the one like this place
+        } else if (dw > 40.0 && !keep && !(travel && passLike)) {
+            // both "visible" but different things: one solid copy. With the shadow hold the one like this place
+            // (ps5-mvfg's rule 8, r18 round 4: lit road beside the car's shadow), else the one nearer in time (his rule 7)
+            o = !travel ? (t < 0.5 ? cA : cB) : mx3(ad3(cA, nr)) <= mx3(ad3(cB, nr)) ? cA : cB;
             rule = 5;
         }
     }
@@ -397,7 +412,7 @@ void main()
     // mark at this place: an overexposed sky carries the full mark, and a leaf or post crossing it in a fast pan was
     // cut off. Real UI with structure at this place (ui_edge_px) still is
     const bool passUI = passPan && (ng.flags & FLAG_PASS_UI) != 0u && inA && inB && !uiA && !uiB;
-    // first what each rule by the mark asks of this place, then whether it has UI structure (ui_edge_px: 33 reads),
+    // first what each rule by the mark asks of this place, then whether it has UI structure (ui_edge_px: 32 reads),
     // asked once and only where a rule's answer depends on it
     bool want67 = false; // UI over the generated world (rules 6, 7)
     vec4 ow = vec4(0.0);
@@ -418,7 +433,7 @@ void main()
     const bool world_crosses = inA && inB && !uiA && !uiB && max(cA.a, cB.a) < 200.0;
     const bool askEdge = passUI ? want67 || (!stripHold && (both8 || both9)) :
                                   !want67 && !stripHold && (both8 ? world_crosses : both9 && nr.a >= UI_A);
-    const bool edge = askEdge && ui_edge_px(p);
+    const bool edge = askEdge && ui_edge_px(p, b0);
     bool ui_done = false;
     if (want67 && (!passUI || edge)) {
         const float al = clamp((nr.a - ow.a) / (255.0 - ow.a), 0.0, 1.0);
@@ -451,13 +466,16 @@ void main()
 #endif
 
     // --- the exact masks: the UI itself from the nearer game frame, UI that moves with the world where it is at t ---
+    const ivec2 p4 = ivec2(floor(c * ui_scale()));
+    const uint nearMask = t < 0.5 ? ui.maskA : ui.maskB;
+    // the nearer frame's mask here, read once for UI motion, rule 11 and the tint (ui_masks 2), where one of them runs
+    const bool tinted = (ui.flags & (UI_TINT | UI_MASKS)) == (UI_TINT | UI_MASKS);
+    const bool nearUI = (exact || tinted) && uim(nearMask, p4);
     bool drawn = false, gone = false;
     vec4 drawn_c = vec4(0.0);
     if (exact && (ui.flags & UI_MOTION) != 0u)
-        drawn = ui_moved(c, t, size, drawn_c, gone);
-    const ivec2 p4 = ivec2(floor(c * ui_scale()));
-    const uint nearMask = t < 0.5 ? ui.maskA : ui.maskB;
-    if (exact && !gone && uim(nearMask, p4)) {
+        drawn = ui_moved(c, t, size, nearUI, drawn_c, gone);
+    if (exact && !gone && nearUI) {
         o = nr;
         rule = 11;
     }
@@ -475,7 +493,7 @@ void main()
 #endif
     if ((ui.flags & UI_TINT) != 0u && drawn)
         o.rgb = mix(o.rgb, vec3(0.0, tint, tint), 0.6);
-    else if ((ui.flags & (UI_TINT | UI_MASKS)) == (UI_TINT | UI_MASKS) && !gone && uim(nearMask, p4))
+    else if (tinted && !gone && nearUI)
         o.rgb = mix(o.rgb, vec3(tint, 0.0, tint), 0.6);
     if (rule == 0 && !nearhud && inA && pt.carried && hole)
         o = seam_feather(o, pt, qB, s, size);

@@ -42,6 +42,32 @@ other output resolutions than 4K, 60 Hz output, and the base PS5. Each of these 
 - **An older ps5-mvfg build moves FGNG's folder.** A ps5-mvfg build (before FGNG) moves every `/data/ps5-fg-<name>`
   it finds into `/data/ps5-fg/switches/<name>`, and `/data/ps5-fg-ng` is one of them: after it ran, FGNG starts with
   its defaults, and the earlier settings and `report.zip` are in `/data/ps5-fg/switches/ng`. Seen on a PS5 Pro.
+- **FGNG does not go in beside another payload (launch code 7).** The game runs without FGNG, and the notification
+  says that the game did not stop for NG's launch writes, or that another payload holds or debugs the game while it
+  starts (named when the system gives its name). Another payload loaded or autoloaded with FGNG keeps the game from
+  stopping at its start; seen with a payload named "onionhen", and FGNG ran once it was removed. FGNG now stops the
+  game up to 3 times before it gives up (never when the game is being debugged), and `blackbox.txt` has one line on
+  what the last stop saw (`launch: pid ... not held in ... stops`). It never writes into a game it could not stop.
+  Start the game without that payload: take it out of the autoload, restart the PS5, send FGNG, start the game.
+- **Two different `report.zip` files.** FGNG's report is `/data/ps5-fg-ng/report.zip`. `/data/ps5-fg/report.zip` is
+  the old ps5-mvfg payload's own report, written at every start of that payload: a fresh one there means that payload
+  still ran that day (often from an autoload), not FGNG. Send the one from `/data/ps5-fg-ng`; its `report.txt` begins
+  with `ps5-fg-ng report` and has a `report number:` line.
+- **Launch Render Size 1080p looks softer than TAA Render 1080p.** Both render at 1080p, but at Launch Render Size
+  the game makes its whole picture at 1080p and scales it to 4K, while TAA Render 1080p (Game TAA, with TAA Live
+  Sizes On and Launch Render Size As shipped) upscales it to 1440p with the game's TAA. Testers saw far roads look wet
+  at Launch Render Size 1080p and not with TAA Render 1080p. The launch size stays as it is: the game's L3+R3 effect
+  needs the render and the TAA's output the same size from the start. For the TAA's upscale, start with Launch Render
+  Size As shipped and set TAA Live Sizes On, then TAA Render 1080p (Texture Detail On sharpens the textures there).
+- **Frame Rates went back to 30 to 60 by itself.** When you pick 40 to 120 or 60 to 120 (or a Preset that sets one)
+  while the game runs, FGNG asks the screen at once. A screen without 120 Hz (the console's 120 Hz output off, a 60 Hz
+  TV) gets Frame Rates set back to what it was, or to 30 to 60, and a notification says why. Turn on the console's
+  120 Hz output and pick the mode again.
+- **40 to 120 or 60 to 120 runs as 30 to 60.** When the screen offers no 120 Hz at a game start, that start runs as
+  30 to 60 and FGNG asks the screen again once you play. When it says no 120 Hz again, the next starts are made for 30
+  to 60, and the notification at the start names the Frame Rates row and says why. Every start still asks the screen:
+  once it offers 120 Hz again, the notification says so and the next game start runs the mode set. A TV on another
+  input while the game started, or a question that failed, does not change the next start.
 
 The Field of View 110 to 140 % (`fov`) of 1.0.0-beta4 broke scopes and first person (the game's view at 180 degrees);
 it now changes the game's camera itself (`docs/PATCHES.md`, The field of view), and at 140 % third person, first
@@ -60,14 +86,23 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
 
   An LSFG-only build of FGNG is planned as a separate build.
 - **Frame rates** (`mode`): 30 to 60, 40 to 120 (two added frames), 60 to 120. The two 120 modes need a 120 Hz
-  screen; NG asks for 120 Hz output and lifts the game's frame limit itself. Unlocked (`mode=3`, ps5-mvfg's
+  screen; NG asks for 120 Hz output and lifts the game's frame limit itself. Picked while the game runs on a screen
+  without 120 Hz, the row goes back at once (see Known issues). Unlocked (`mode=3`, ps5-mvfg's
   UNLOCKED): no added frames, the frame limit lifted and the game's own frames shown as fast as the game makes them;
-  the text layer still draws on them.
-- **Render size** (`render`, `settings.txt` only, read at the game's start): ps5-mvfg's render profiles, the game's
+  the text layer still draws on them. A change in the game's own graphics settings sets the game's 30 FPS lock again;
+  Unlocked takes it back within about a second. Frame Generation Off gives the
+  game as it ships: its own frame limit and its own frame rate lock, as the game had set them, until Frame Generation
+  is On again.
+- **Render size** (the row Launch Render Size, read at the game's start): ps5-mvfg's render profiles, the game's
   render size as NN/60 of 4K (NN 27 to 40: 35 = 2240 x 1260, 33 = 2112 x 1188, 31 = 1984 x 1116, his Balanced, Fast
-  and Perf). Written into the game's own upscaler (TAA2U) and, on a Pro at 30 to 60 with PSSR as the game ships it,
-  PSSR's share too. Above 30 FPS on a Pro the auto upscaler's PSSR 35 % keeps PSSR's share. Fewer pixels give 60
-  to 120 and Unlocked more real frames on a base PS5 or with game TAA.
+  and Perf; the row offers 1260p, 1188p, 1116p and 1080p). Written into the game's own upscaler (TAA2U) and, on a Pro
+  at 30 to 60 with PSSR as the game ships it, PSSR's share too. Above 30 FPS on a Pro the auto upscaler's PSSR 35 %
+  keeps PSSR's share. Fewer pixels give 60 to 120 and Unlocked more real frames on a base PS5 or with game TAA. With
+  the game's TAA the whole picture is made at that size and then scaled to 4K: the TAA does not upscale, as ps5-mvfg's
+  sizes do it (with the render below the TAA's output from the game's start, the game's L3+R3 effect shows garbage).
+  The live rows under Game TAA work the other way: TAA Render lowers only the render, and the TAA upscales it to
+  1440p, or to 4K with TAA Output. So Launch Render Size 1080p and TAA Render 1080p are not the same picture, and
+  Texture Detail acts only with the live rows (where the render is below the TAA's output).
 - **HDR**: 10-bit output found by itself (`hdr`, `core/hdr.c`), with 10-bit variants of NG's passes.
 - **Picture**: sharpening and colour presets (`sharpen`, `color`, `core/post.c`), the game's UI kept exactly by its
   own UI layer (`ui_masks`, `hud`), scene changes as REAL, BLEND or MIXED (`scenes`).
@@ -106,7 +141,9 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
   field and No lens flare are on by default, as in ps5-mvfg; the others NG's settings do not cover (No Bloom, No
   Camera Shake, ultrawide, Dismemberment, ...) are off until their row (FGNG Settings > More Game Patches, the
   settings `vi_*`) or an older line `patch_<id>=1` in `settings.txt` turns one on, at the next game start; two that
-  write the same bytes never both go in.
+  write the same bytes never both go in. Field of View, No Dark Edges, Gore on Dead Bodies and Explosion
+  Dismemberment go in and out while the game runs, as soon as their row is stepped (`status.txt` `patch_live=`): their
+  game code is checked byte for byte with the game held, and a write that cannot be done waits for the next start.
 - **Pause-menu tab** (see below): FGNG's settings in the game's own Settings menu, tab "FGNG Settings", with a second
   tab "FGNG Graphics" for the game's hidden Graphics page.
 - **Presets** (`preset`): AUTO, QUALITY, BALANCED, PERFORMANCE, with ps5-mvfg's values (`loader/preset.c`): they set
@@ -155,21 +192,28 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
   waits for the next start, and at the end of a start that was refused or went wrong (where the menu's Write Report
   may not be there), said in that start's notification; a start that went well gets no notification. So a tester who
   had a problem has its bundle without having asked for one first. Turning Write Report On writes one at once, also
-  while the game runs (for a problem in a long game: Off, then On); the file `/data/ps5-fg-ng/report` (an empty file
-  or folder, removed after) writes one too, also with Write Report Off. Off: none is written by itself, not even at a
-  start that went wrong. The bundle before is kept as `report-prev.zip`, except that a bundle of a start that went
-  well does not push one of a start that went wrong, or one asked for, out of it (it then replaces a good start's
-  `report.zip` in place): such a report stays through any number of good games after it, and with none the last two
-  games are kept. The settings page has both (Download report.zip, Download report-prev.zip), and the failed start's
-  notification says that its bundle is `report-prev.zip` after another game. A game closed by the player in NG's first
-  10 to 20 s, or before NG showed 300 frames, counts as a start that went wrong (the next start is left alone for it,
-  as before). A start left alone because ps5-mvfg runs gets one at the first such start of the loader's life only.
-  None is written by itself for a start left alone by Auto-Launch Off, a game that was already running when NG was
-  sent, a game version NG does not know, a second FGNG copy that ends at once, a loader that went down during the
-  start, a game that closed before NG wrote anything, or the start left alone after one that went wrong in the same
-  loader's life (that one has it). After this update Write Report is On once, also where it showed Off before (that
-  Off was the leftover of the old Write Report, a request for one report that went back to Off). When the write fails,
-  `status.txt` `report=` says so; the notification does not.
+  while the game runs (for a problem in a long game: Off, then On; a quick Off and On counts, the menu's Off is seen
+  even before the setting follows it), and a notification gives its number and time; the file `/data/ps5-fg-ng/report`
+  (an empty file or folder, removed after) writes one too, also with Write Report Off. `report.txt` begins with what
+  tells an old bundle from a new one: `written:` (the console's clock), `asked:` (the end of a game, a problem, Write
+  Report or the report file), `report number:` (one more with each bundle this console writes, kept in
+  `state/report-count.txt`) and `build:`. A `report.zip` copied while a game still runs is from before that game,
+  unless Write Report was turned On in it or NG ended in it. Its settings are the ones the game start ran with
+  (`settings not at their default:`, read at its launch), and apart from them what changed since, with the rows that
+  act only at the next start (Launch Render Size, say) on a line of their own. Off: none is written by itself, not
+  even at a start that went wrong. The bundle before is kept as `report-prev.zip`, except that a bundle of a start
+  that went well does not push one of a start that went wrong, or one asked for, out of it (it then replaces a good
+  start's `report.zip` in place): such a report stays through any number of good games after it, and with none the
+  last two games are kept. The settings page has both (Download report.zip, Download report-prev.zip), and the failed
+  start's notification says that its bundle is `report-prev.zip` after another game. A game closed by the player in
+  NG's first 10 to 20 s, or before NG showed 300 frames, counts as a start that went wrong (the next start is left
+  alone for it, as before). A start left alone because ps5-mvfg runs gets one at the first such start of the loader's
+  life only. None is written by itself for a start left alone by Auto-Launch Off, a game that was already running when
+  NG was sent, a game version NG does not know, a second FGNG copy that ends at once, a loader that went down during
+  the start, a game that closed before NG wrote anything, or the start left alone after one that went wrong in the
+  same loader's life (that one has it). After this update Write Report is On once, also where it showed Off before
+  (that Off was the leftover of the old Write Report, a request for one report that went back to Off). When the write
+  fails, `status.txt` `report=` says so; the notification does not.
 - **Settings page for a phone or a PC** (`web`, on by default; `loader/web.c`): the loader serves every setting of
   this build as one web page at `http://<the console's address>:8111/` (`web_port`), for a browser on the same
   network. A change there is a line of `settings.txt`, as a row of the game's menu makes it, and shows in the menu's
@@ -265,8 +309,12 @@ that no screen shows, and NG's text hook answers that list's texts with FGNG's n
 Upscaler and Field of View among them; `status.txt` `game_menu_lists=` says which rows have one). Four rows stay
 numbers: Sharpening and Counter Background (0 to 100) and Queue (1 to 4) are amounts, and TAA Render names its values in
 its description (no free list of the game's has 3 options). An on/off row is the game's own toggle with its Off and On names.
-A change in a row takes effect about a second after you step it; no button is needed. Rows marked "Takes effect at the
-next game start" are read when the game starts. The game never saves these rows: the loader keeps them in step with
+A change in a row takes effect about a second after you step it; no button is needed. A row that takes effect only at
+the next game start has the mark " *" after its title and its description ends with "Takes effect at the next game
+start."; once you change it while the game runs, its description says "Changed: waits for the next game start.", one
+notification names the rows you changed (one for a run of steps, not one per step), and `status.txt` `restart_wait=`
+lists the rows that wait, until the game starts again. A row set back to the value the game started with waits no
+more. The rows of "FGNG Graphics" are the game's own and none waits for a start. The game never saves these rows: the loader keeps them in step with
 `settings.txt` both ways while it runs. `game_menu=0` leaves the game's menu as it is. The debug build's switch
 `menu_page=1` puts the first 18 rows at the top of the game's Display tab instead, with no tab of its own and no menu
 block, so without Skip Intro and Auto-Launch (a console trial).
@@ -338,6 +386,7 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 | `report`, `report.zip`, `report-prev.zip` | a report request, the bundle, the bundle before |
 | `web.txt`, `web-key.txt` | the settings page's address with its code (while the page is on), and the code alone: 6 digits, made at the first start (remove the file for a new one). Neither goes into a report |
 | `state/uimask-ok.txt` | UI layers confirmed in earlier games (the UI masks start at once with a known layer) |
+| `state/report-count.txt` | the number of the last `report.zip` written (`report number:` in its `report.txt`) |
 | `state/loader.pid` | the running loader: its process and start time |
 | `state/unhealthy` | NG is in a start that has not run well yet; still there at the next start, that start is left alone |
 | `stop` | make it to end NG: the core leaves the game and gives its memory back, the loader ends |

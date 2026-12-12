@@ -5,8 +5,9 @@
  *   L   written by the loader
  *   C   written by the core, at the game's flip
  *
- * struct ng_fx_block lives NG_FX_OFFSET from struct ng_shared: in the room kept for that struct, before struct
- * ng_webqr at its end (struct ng_shared ends before it; an assert in loader/inject.c says so). The loader fills it from the game profile (struct ng_game live.fx) when the live render's size entry goes in
+ * struct ng_fx_block lives NG_FX_OFFSET from struct ng_shared: after the game patches' words (0xf00 .. 0xf90,
+ * common/ng_ui.h), at the end of the game's spare data (the loader refuses a profile whose spare data ends before it).
+ * The loader fills it from the game profile (struct ng_game live.fx) when the live render's size entry goes in
  * (loader/live.c) and clears it at NG's stop; base = 0 tells the core that nothing of the effect is known.
  *
  * The record (struct ng_fx_report) lives in the core's own memory; the block's `report` names it. Only the core writes
@@ -17,9 +18,9 @@
 
 #include <stdint.h>
 
-#include "ng_webqr.h"
+#include "ng_ui.h"
 
-#define NG_FX_OFFSET 0x700u /* from struct ng_shared: after it, before struct ng_webqr */
+#define NG_FX_OFFSET 0xf90u /* from struct ng_shared: after the game patches' words */
 
 /* The game's places, from its image base; the offsets in the game's objects are one byte each. Per image (colour,
  * mask) the game keeps two globals, each a pointer to a view object whose texture object is `view_texture` on: one of
@@ -46,7 +47,8 @@ struct ng_fx_block {
 };
 
 _Static_assert(sizeof(struct ng_fx_block) == 64, "struct ng_fx_block is 64 bytes");
-_Static_assert(NG_FX_OFFSET + sizeof(struct ng_fx_block) <= NG_WEBQR_OFFSET, "struct ng_fx_block runs into struct ng_webqr");
+_Static_assert(NG_FX_OFFSET >= NG_SPARE_PATCH_HI, "struct ng_fx_block runs into the patches' words");
+_Static_assert(NG_FX_OFFSET + sizeof(struct ng_fx_block) <= 0x1000u, "struct ng_fx_block runs past the game's 4 KiB of spare data");
 
 #define NG_FX_MAGIC 0x3158464c474e4746ull /* "FGNGLFX1" */
 

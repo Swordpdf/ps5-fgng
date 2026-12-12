@@ -34,7 +34,7 @@ void ng_extras_launched(void);
 
 /* Twice a second while the core stays (r, s and cfg given), and about once a second while the loader waits for a
  * game (all NULL): the hitch ring, the sensor history, a report when one is asked for (Write Report turned On, or the
- * file /data/ps5-fg-ng/report) */
+ * file /data/ps5-fg-ng/report): a black box line, and a notification with its number when it was written */
 void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s, const struct ng_cfg *cfg);
 
 /* report.zip with the settings `cfg`: NG_REPORT_ASKED from the tick above; by itself at the end of a start (loader/
@@ -42,6 +42,9 @@ void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s
  * so; loader/report.c decides which bundle stays as report-prev.zip). Returns 0, or -1 with the last bundle left as it
  * was */
 int ng_extras_report(const struct ng_cfg *cfg, int kind, const char *why);
+/* the build report.txt names ("1.0.0-beta5, release build"), once at the loader's start */
+void ng_extras_build(const char *build);
+
 /* the last report's status line (report=...), "" before the first */
 const char *ng_extras_report_said(void);
 

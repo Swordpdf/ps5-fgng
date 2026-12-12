@@ -2,6 +2,7 @@
 # MOTION, after ps5-mvfg's method: shaders/common/ng_motion.glsl names the passes and their order
 snap snap.comp
 clear clear.comp
+prep clear.comp -DPREP=1
 keys scatter.comp
 write scatter.comp -DWRITE=1
 down down.comp

@@ -837,6 +837,75 @@ static void happy_path(void)
     EXPECT(ng_gametab_tick(&cfg) == 0 && ng_gametab_tick(&cfg) == 0 && cfg.sharpen == 12 && cfg.queue == 3);
 }
 
+/* Write Report turned Off and On in the menu (loader/gametab.h ng_gametab_turned_on): seen also when the On comes
+ * before the Off could reach the settings, by the ticks and by the looks between them, while settings.txt is written
+ * only on a value read twice. A row NG wrote from settings.txt, a page built again and a hook that does not answer are
+ * not the player's turn */
+static void menu_turns(void)
+{
+    struct ng_cfg cfg;
+    ng_cfg_defaults(&cfg);
+    put_file(settings, "report=1\n");
+    fresh_game();
+    ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
+    ng_gametab_prepare(&cfg, settings);
+    ng_gametab_launch(G, &io, STUB_BYTES, APPLY_BYTES);
+    EXPECT(ng_gametab_added());
+    menu_live();
+    built(1);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && word("report") == 1 && cfg.report == 1);
+    EXPECT(ng_gametab_turned_on("report") == 0); /* asked once: watched from now on */
+    /* Off on one tick, On again before the next: the setting never follows (settings.txt keeps report=1), the turn is
+     * seen once */
+    set_word("report", 0);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.report == 1);
+    set_word("report", 1);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.report == 1 && file_has(settings, "report=1"));
+    EXPECT(ng_gametab_turned_on("report") == 1 && ng_gametab_turned_on("report") == 0);
+    /* Off and On between two ticks: only the looks between them see it */
+    set_word("report", 0);
+    ng_gametab_watch();
+    set_word("report", 1);
+    ng_gametab_watch();
+    EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.report == 1 && ng_gametab_turned_on("report") == 1);
+    /* Off long enough to reach the settings, then On: one turn, when the menu shows the On */
+    set_word("report", 0);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && ng_gametab_tick(&cfg) == 1 && cfg.report == 0 && file_has(settings, "report=0"));
+    EXPECT(ng_gametab_turned_on("report") == 0);
+    set_word("report", 1);
+    EXPECT(ng_gametab_tick(&cfg) == 0 && ng_gametab_turned_on("report") == 1);
+    EXPECT(ng_gametab_tick(&cfg) == 1 && cfg.report == 1 && ng_gametab_turned_on("report") == 0);
+    /* Off and On by settings.txt (the row written by NG): not the player's turn */
+    cfg.report = 0;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && word("report") == 0 && ng_gametab_tick(&cfg) == 0);
+    cfg.report = 1;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && word("report") == 1 && ng_gametab_tick(&cfg) == 0);
+    EXPECT(ng_gametab_turned_on("report") == 0);
+    /* the page built again since the tick: the looks between ticks read nothing (its rows are the settings) */
+    built(1);
+    set_word("report", 0);
+    reads = 0;
+    ng_gametab_watch();
+    EXPECT(reads == 1);
+    set_word("report", 1);
+    ng_gametab_watch();
+    EXPECT(ng_gametab_tick(&cfg) == 0 && ng_gametab_turned_on("report") == 0);
+    /* FGNG's hook not answering at a look between ticks: that look counts for nothing */
+    const uint8_t site_was = mem[TEXT_SITE];
+    mem[TEXT_SITE] = 0;
+    set_word("report", 0);
+    ng_gametab_watch();
+    mem[TEXT_SITE] = site_was;
+    set_word("report", 1);
+    ng_gametab_watch();
+    EXPECT(ng_gametab_turned_on("report") == 0);
+    /* a row not in the tab, or not ON/OFF */
+    EXPECT(ng_gametab_turned_on("no_such_row") == 0 && ng_gametab_turned_on("sharpen") == 0);
+    char status[2048];
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "; 3 turned Off and On (Write Report), ") != NULL);
+}
+
 /* the menu and settings.txt kept in step when it goes less plainly: a game whose memory goes before the page was
  * ever built, a refused look that ends the tick, changes on neighbouring ticks, 3 rows that keep their new values,
  * and the page built again over a change that waits for its second read */
@@ -1093,12 +1162,13 @@ static void menu_block(void)
         EXPECT(!*block_desc(0x12345678) && !*block_desc(T->menu_key0));
         for (unsigned j = 1; j < T->graphics_descs; j++)
             EXPECT(*(const uint32_t *)(blk + T->menu_gkeys + 4 * (j - 1)) < *(const uint32_t *)(blk + T->menu_gkeys + 4 * j));
-        /* the text piece's answer for the run's first key: the block's object, its text the first block row's title */
+        /* the text piece's answer for the run's first key: the block's object, its text the first block row's title (with the
+         * mark of a row that takes effect at the next start) */
         const uint8_t *o = blk + T->menu_objects;
         uint64_t text;
         memcpy(&text, o + 8, 8);
         EXPECT(T->row[T->rows_base].space && !strcmp(T->row[T->rows_base].name, "skip_intro"));
-        EXPECT(text >= MB_AT && text < MB_AT + T->menu_content && !strcmp((const char *)blk + (text - MB_AT), "Skip Intro"));
+        EXPECT(text >= MB_AT && text < MB_AT + T->menu_content && !strcmp((const char *)blk + (text - MB_AT), "Skip Intro *"));
     }
     ng_gametab_status(status, sizeof status);
     snprintf(want, sizeof want, "game_menu=added: %u rows in its own tab \"FGNG Settings\"", T->rows);
@@ -3689,6 +3759,138 @@ static void keep_graphics(void)
     memset(mem + E->preset_at, 0, 4);
 }
 
+/* --- a row's second description while its change waits for the next start (ng_gametab_wait_texts) --- */
+static const char *waiting[2];
+static int waits_of(const char *name)
+{
+    for (unsigned i = 0; i < 2; i++)
+        if (waiting[i] && !strcmp(waiting[i], name))
+            return 1;
+    return 0;
+}
+
+static void wait_texts(void)
+{
+    struct ng_cfg cfg;
+    char status[16384];
+    ng_cfg_defaults(&cfg);
+    put_file(settings, "");
+    menu_start(&cfg);
+    const struct ng_gametab_row *img = NULL, *blr = NULL;
+    for (unsigned i = 0; i < T->rows; i++) {
+        const struct ng_gametab_row *r = &T->row[i];
+        if (r->wait_text && !r->space && !img)
+            img = r;
+        if (r->wait_text && r->space && !blr)
+            blr = r;
+    }
+    EXPECT(img && blr);
+    if (!img || !blr)
+        return;
+    waiting[0] = img->name, waiting[1] = blr->name;
+    /* NG's menu block not live: the second descriptions are not there, nothing is written */
+    unsigned w = writes;
+    EXPECT(!ng_gametab_wait_due(waits_of) && ng_gametab_wait_texts(waits_of) == 0 && writes == w);
+
+    menu_live();
+    built(1);
+    EXPECT(ng_gametab_tick(&cfg) == 0);
+    const uint64_t own_i = GAME_BASE + img->desc_text, own_b = MB_AT + blr->desc_text;
+    uint8_t *const ip = mem + img->desc_ptr, *const bp = blk + blr->desc_ptr;
+    uint64_t v;
+    memcpy(&v, ip, 8);
+    EXPECT(v == own_i);
+    memcpy(&v, bp, 8);
+    EXPECT(v == own_b);
+    EXPECT(strstr((const char *)blk + img->wait_text, "* Changed: waits for the next game start.") &&
+           strstr((const char *)blk + blr->wait_text, "* Changed: waits for the next game start."));
+
+    /* both rows wait: their text objects point at the second description */
+    EXPECT(ng_gametab_wait_due(waits_of) && ng_gametab_wait_texts(waits_of) == 2);
+    memcpy(&v, ip, 8);
+    EXPECT(v == MB_AT + img->wait_text);
+    memcpy(&v, bp, 8);
+    EXPECT(v == MB_AT + blr->wait_text);
+    EXPECT(!ng_gametab_wait_due(waits_of) && ng_gametab_wait_texts(waits_of) == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "game_menu_wait_texts=2 rows show that their change waits for the next start; 2 moves, 0 refused\n"));
+
+    /* a later run of the loader while both show their second descriptions: the rows taken over, with that state */
+    writes = 0;
+    ng_gametab_attach(G, &io);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(ng_gametab_added() && writes == 0 && strstr(status, "game_menu_block=live at") &&
+           strstr(status, "taken over from an earlier run"));
+    EXPECT(strstr(status, "game_menu_wait_texts=2 rows show that their change waits for the next start; 0 moves, 0 refused\n"));
+    EXPECT(!ng_gametab_wait_due(waits_of) && ng_gametab_wait_texts(waits_of) == 0 && writes == 0);
+    /* ... and one row's text object at another row's second description, in either space: not what this build leaves.
+     * The image's row: the rows not taken over; the block's row: the block's rows not taken over */
+    {
+        const uint64_t wrong_i = MB_AT + blr->wait_text, wrong_b = MB_AT + img->wait_text, second_i = MB_AT + img->wait_text,
+                       second_b = MB_AT + blr->wait_text;
+        memcpy(ip, &wrong_i, 8);
+        ng_gametab_attach(G, &io);
+        EXPECT(!ng_gametab_added() && writes == 0);
+        memcpy(ip, &own_i, 8);
+        memcpy(bp, &wrong_b, 8);
+        ng_gametab_attach(G, &io);
+        ng_gametab_status(status, sizeof status);
+        EXPECT(ng_gametab_added() && writes == 0 && strstr(status, "does not hold what this build writes there"));
+        /* the block not taken over (a byte aside) while the image's row points into it: refused */
+        memcpy(ip, &second_i, 8);
+        memcpy(bp, &second_b, 8);
+        blk[T->menu_objects + 3] ^= 1;
+        ng_gametab_attach(G, &io);
+        ng_gametab_status(status, sizeof status);
+        EXPECT(!ng_gametab_added() && writes == 0 && strstr(status, "game_menu=not added: refused: the text object of "
+                                                                     "the row ") &&
+               strstr(status, "points into NG's menu block, which is not taken over\n"));
+        blk[T->menu_objects + 3] ^= 1;
+        /* the image's row at its own description, the block's at its second: taken over, each as it shows; the image's
+         * row is then moved as it waits */
+        memcpy(ip, &own_i, 8);
+        ng_gametab_attach(G, &io);
+        ng_gametab_status(status, sizeof status);
+        EXPECT(ng_gametab_added() && strstr(status, "game_menu_wait_texts=1 rows show"));
+        EXPECT(ng_gametab_wait_due(waits_of) && ng_gametab_wait_texts(waits_of) == 1);
+        memcpy(&v, ip, 8);
+        EXPECT(v == second_i && writes == 1);
+    }
+
+    /* back as the game runs: their own descriptions again */
+    waiting[0] = waiting[1] = NULL;
+    EXPECT(ng_gametab_wait_due(waits_of) && ng_gametab_wait_texts(waits_of) == 2);
+    memcpy(&v, ip, 8);
+    EXPECT(v == own_i);
+    memcpy(&v, bp, 8);
+    EXPECT(v == own_b);
+
+    /* a text object that holds neither of the row's strings: left alone, not tried again until the row asks for its own */
+    const uint64_t other = GAME_BASE + 0x123450;
+    memcpy(ip, &other, 8);
+    waiting[0] = img->name;
+    w = writes;
+    EXPECT(ng_gametab_wait_due(waits_of) && ng_gametab_wait_texts(waits_of) == 0 && writes == w);
+    memcpy(&v, ip, 8);
+    EXPECT(v == other && !ng_gametab_wait_due(waits_of));
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "1 refused, the last: ") && strstr(status, "neither of its descriptions"));
+    memcpy(ip, &own_i, 8);
+    waiting[0] = NULL;
+    EXPECT(!ng_gametab_wait_due(waits_of)); /* shown as wanted: the refusal forgotten */
+    waiting[0] = img->name;
+    EXPECT(ng_gametab_wait_due(waits_of));
+
+    /* the game could not be held: not tried again until the row asks for the other */
+    ng_gametab_wait_refused(waits_of, "the game could not be held");
+    EXPECT(!ng_gametab_wait_due(waits_of));
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "2 refused, the last: the game could not be held\n"));
+    memcpy(&v, ip, 8);
+    EXPECT(v == own_i);
+    waiting[0] = NULL;
+}
+
 int main(int argc, char **argv)
 {
     snprintf(dir, sizeof dir, "%s", argc > 1 ? argv[1] : "/tmp/ng_gametab_test");
@@ -3705,6 +3907,7 @@ int main(int argc, char **argv)
      * their page in the block (FGNG's own page only) */
     EXPECT(T->rows > 0 && T->pages == 2 * T->rows_base + 2 && T->page_own != T->page_display && T->page_display == 0x8cb118f1);
     happy_path();
+    menu_turns();
     menu_sync();
     menu_block();
     taa_rows();
@@ -3717,6 +3920,7 @@ int main(int argc, char **argv)
     pause_pictures();
     pause_from_and_scale();
     refusals();
+    wait_texts();
     free(mem);
     free(pad_was);
     printf("%s gametab_test\n", fails ? "FAILED" : "ok");

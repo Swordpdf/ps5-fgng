@@ -33,6 +33,7 @@
 #include "../common/ng_game.h"
 #include "../common/ng_inject.h"
 #include "gametab.h"
+#include "hold.h"
 #include "inject.h"
 #include "access.h"
 #include "blackbox.h"
@@ -98,7 +99,6 @@ static void sleep_ms(unsigned ms)
 void (*ng_inject_idle)(unsigned ms);
 struct ng_webqr ng_webqr_block;
 _Static_assert(sizeof(struct ng_shared) <= NG_WEBQR_OFFSET, "struct ng_shared runs into struct ng_webqr (common/ng_webqr.h)");
-_Static_assert(sizeof(struct ng_shared) <= NG_FX_OFFSET, "struct ng_shared runs into struct ng_fx_block (common/ng_fx.h)");
 
 /* a sleep in one of the two long waits (loader/inject.h ng_inject_idle) */
 static void idle_ms(unsigned ms)
@@ -343,55 +343,116 @@ static int threads_held(pid_t pid, int *deep, char *what, size_t cap)
     return held == 1 && *deep ? 2 : held;
 }
 
+/* What the last stop that did not hold saw (loader/hold.h), read before its SIGCONT: the launch's black box line and
+ * its text for the player when it gives up */
+static struct ng_stop_seen stop_seen;
+
+/* the record of process `pid` (KERN_PROC_PID) into buf; NULL when it cannot be read */
+static const struct kinfo_proc *proc_record(pid_t pid, unsigned char *buf, size_t cap)
+{
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, pid };
+    size_t len = cap;
+    if (pid <= 0 || sysctl(mib, 4, buf, &len, NULL, 0) != 0 || len < sizeof(struct kinfo_proc))
+        return NULL;
+    const struct kinfo_proc *ki = (const struct kinfo_proc *)buf;
+    return ki->ki_pid == pid ? ki : NULL;
+}
+
+/* stop_seen for a stop of `pid` that did not hold: whether the game is traced and by whom (P_TRACED, ki_tracer: the
+ * PS5's system may leave the tracer out), and its threads as the stop leaves them. Reads only */
+static void stop_seen_take(pid_t pid, const struct ng_stop_passes *passes, long long ms)
+{
+    static unsigned char buf[8192]; /* the system's record can be larger than the SDK's struct */
+    struct ng_stop_seen *s = &stop_seen;
+    memset(s, 0, sizeof *s);
+    s->passes = *passes, s->ms = ms, s->running = -1;
+    const struct kinfo_proc *ki = proc_record(pid, buf, sizeof buf);
+    if (ki) {
+        s->traced = (ki->ki_flag & P_TRACED) != 0;
+        s->tracer = ki->ki_tracer;
+    }
+    const struct kinfo_proc *tr = s->traced ? proc_record(s->tracer, buf, sizeof buf) : NULL;
+    if (tr)
+        snprintf(s->tracer_name, sizeof s->tracer_name, "%.19s", tr->ki_comm);
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID | KERN_PROC_INC_THREAD, (int)pid };
+    size_t len = 0;
+    if (sysctl(mib, 4, NULL, &len, NULL, 0) != 0 || len < sizeof(struct kinfo_proc))
+        return;
+    len += len / 4;
+    uint8_t *all = malloc(len);
+    if (!all || sysctl(mib, 4, all, &len, NULL, 0) != 0 || len < sizeof(struct kinfo_proc)) {
+        free(all);
+        return;
+    }
+    s->running = 0;
+    for (uint8_t *p = all; p + sizeof(struct kinfo_proc) <= all + len;) {
+        const struct kinfo_proc *t = (const struct kinfo_proc *)p;
+        if (t->ki_structsize < (int)sizeof(struct kinfo_proc) || t->ki_pid != pid)
+            break;
+        s->threads++;
+        if (t->ki_stat != SSTOP && !s->running++) {
+            s->tid = t->ki_tid, s->state = t->ki_stat;
+            snprintf(s->name, sizeof s->name, "%.16s", t->ki_tdname);
+            snprintf(s->wait, sizeof s->wait, "%.8s", t->ki_wmesg);
+        }
+        p += t->ki_structsize;
+    }
+    free(all);
+    if (!s->threads)
+        s->running = -1;
+}
+
 /* SIGSTOP, then up to 500 ms until every thread is held (threads_held). A thread that still sleeps in the system after
  * that (a wait of a driver that lasts) does not keep NG out of the game: the game counts as held then, with one black
  * box line. When the thread records cannot be read, they are asked again within the 500 ms (the game may be making
  * threads meanwhile); only when no try could read them is the first thread's state taken, as before. The end looks at
- * the last pass only: a pass that saw the game run again counts as not held */
+ * the last pass only: a pass that saw the game run again counts as not held (loader/hold.h). A stop that does not hold
+ * leaves stop_seen, read before its SIGCONT */
 static int stop(pid_t pid)
 {
     static pid_t said_pid;
     /* the PS5 was seen to give no thread records at all (2026-12-09, firmware 11.60): each stop then took 2.2 s, the
-     * calls themselves being slow. After 10 tries in a row with none read, the first thread's state is taken, here
-     * and in every later stop of this loader's life */
+     * calls themselves being slow. After NG_STOP_UNREAD tries with none read since the SIGSTOP, the first thread's state
+     * is taken, here and in every later stop of this loader's life. A stop that read the records once is judged by them
+     * to its end (ng_stop_unreadable) */
     static int no_records;
+    memset(&stop_seen, 0, sizeof stop_seen);
+    stop_seen.running = -1;
     if (kill(pid, SIGSTOP) != 0)
         return -1;
-    int last = 0, deep = 0, tries = 0, unread = 0;
+    struct ng_stop_passes p = { 0 };
+    int deep = 0;
     char what[20] = "";
     const long long t0 = ng_bb_ms();
     while (ng_bb_ms() - t0 < 500) {
-        last = 0;
-        if (stopped(pid) == 1) {
-            if (no_records) {
-                held_pid = pid;
-                return 0;
-            }
-            last = threads_held(pid, &deep, what, sizeof what);
-            if (last == 1) {
-                held_pid = pid;
-                return 0;
-            }
-            tries++;
-            unread += last == -1;
-            if (last == -1 && unread == tries && tries >= 10)
-                break;
+        const int first = stopped(pid) == 1;
+        if (first && no_records) {
+            held_pid = pid;
+            return 0;
         }
+        ng_stop_pass(&p, first, first ? threads_held(pid, &deep, what, sizeof what) : 0);
+        if (p.last == 1) {
+            held_pid = pid;
+            return 0;
+        }
+        if (ng_stop_unreadable(&p))
+            break;
         sleep_ms(2);
     }
-    if (last == 2 || (last == -1 && unread == tries)) {
-        if (said_pid != pid && last == 2)
+    if (ng_stop_held(&p)) {
+        if (said_pid != pid && p.last == 2)
             ng_bb_nosync("pid %d: after 500 ms %d of its threads still sleep in the system where no signal reaches them "
                          "(the first: %s): held as it is", (int)pid, deep, what);
-        else if (last == -1 && !no_records)
+        else if (p.last == -1 && !no_records)
             ng_bb_nosync("pid %d: its threads' records could not be read (%d tries, %lld ms): held by its first thread's "
-                         "state, now and in later stops", (int)pid, tries, ng_bb_ms() - t0);
-        if (last == -1)
+                         "state, now and in later stops", (int)pid, p.tries, ng_bb_ms() - t0);
+        if (p.last == -1)
             no_records = 1;
         said_pid = pid;
         held_pid = pid;
         return 0;
     }
+    stop_seen_take(pid, &p, ng_bb_ms() - t0);
     kill(pid, SIGCONT);
     return -1;
 }
@@ -894,6 +955,7 @@ int ng_inject_limit_live(struct ng_launch_result *r, int lift)
         return -1;
     r->unlock = r->unlock ? r->unlock : 2;
     r->limit_back = 0;
+    r->off_back = 0; /* NG's step is in: Frame Generation Off puts the game's own back again at the next tick */
     return act;
 }
 
@@ -901,7 +963,7 @@ int ng_inject_limit_hold(struct ng_launch_result *r)
 {
     const struct ng_patch *p = r->game ? step_place(r->game) : NULL;
     uint8_t have[4];
-    if (r->unlock != 2 || r->limit_back != 0 || !p || !r->base || r->pid <= 0 || gone(r->pid) ||
+    if (r->unlock != 2 || r->limit_back != 0 || r->off_back > 0 || !p || !r->base || r->pid <= 0 || gone(r->pid) ||
         rd(r->pid, r->base + p->at, have, 4) != 0)
         return 0;
     const int act = ng_screen_step_lift(have, p->now, p->was, ng_inject_step_count(r));
@@ -911,6 +973,31 @@ int ng_inject_limit_hold(struct ng_launch_result *r)
         return -1;
     r->step_relifts++;
     return 1;
+}
+
+int ng_inject_limit_off(struct ng_launch_result *r, int off)
+{
+    const int act = ng_screen_off_step(off, r->unlock, r->limit_back, r->off_back);
+    if (!off)
+        r->off_back = 0; /* On: nothing of Off's stays to undo after this */
+    if (!act)
+        return 0;
+    const struct ng_patch *p = r->game ? step_place(r->game) : NULL;
+    if (act == NG_OFF_STEP_BACK) {
+        const int was = r->off_back;
+        r->off_back = p && r->base && r->pid > 0 && !gone(r->pid) ? step_back(r->game, r->pid, r->base, ng_inject_step_count(r))
+                                                                   : -1;
+        return r->off_back > 0 ? 1 : was < 0 ? 0 : -1;
+    }
+    /* NG_OFF_STEP_LIFT: NG's step over the game's own (its stock one, or 1 / N), never over another value */
+    uint8_t have[4];
+    if (!p || !r->base || r->pid <= 0 || gone(r->pid) || rd(r->pid, r->base + p->at, have, 4) != 0)
+        return -1;
+    const int lift = ng_screen_step_lift(have, p->now, p->was, ng_inject_step_count(r));
+    if (lift < 0 || (lift > 0 && (wr(r->pid, r->base + p->at, p->now, 4) != 0 || rd(r->pid, r->base + p->at, have, 4) != 0 ||
+                                  memcmp(have, p->now, 4))))
+        return -1;
+    return 2;
 }
 
 int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*waiting)(void), int (*starting)(void),
@@ -967,7 +1054,7 @@ int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*wa
     uint64_t base = 0, original = 0, slot = 0;
     struct ng_launch l;
     memset(&l, 0, sizeof l);
-    int ready = 0, shape_ok = 0, foreign = 0;
+    int ready = 0, shape_ok = 0, foreign = 0, hold_fails = 0;
     unsigned t = 0;
     ng_bb_nosync("launch: about to look for the register import in pid %d", (int)pid);
 look:
@@ -1093,16 +1180,32 @@ look:
         STOP(NG_INJ_INTERNAL, "the launch blob inside the loader is damaged");
 
     /* a game that is gone once stopped is ending; one that does not stop in time runs on: nothing is written either
-     * way, and only the first is reported as ended (crash1.json change 11) */
+     * way, and only the first is reported as ended (crash1.json change 11). One that runs on was resumed: it is
+     * stopped again after the look below, as for the system's functions not linked yet, up to NG_HOLD_TRIES stops
+     * within the 15 s, never when it is traced (loader/hold.h) */
     ng_bb_nosync("launch: about to stop pid %d for the lookups and the launch writes", (int)pid);
+    const long long stop_t0 = ng_bb_ms();
     const int held = hold(pid, r->pid_start);
     if (held == NG_INJ_GAME_GONE) {
         bb_gone(pid, "at the stop for the launch writes");
         STOP(NG_INJ_GAME_GONE, "the game ended while it started (it was gone at the stop for the write)");
     }
     if (held != 0) {
+        hold_fails++;
+        t += (unsigned)(ng_bb_ms() - stop_t0);
+        if (ng_hold_again(hold_fails, stop_seen.traced, t, 15000)) {
+            ng_bb_nosync("launch: pid %d did not stop in time (%d of %d): resumed, about to try again", (int)pid,
+                         hold_fails, NG_HOLD_TRIES);
+            sleep_ms(90);
+            t += 90;
+            goto look;
+        }
+        char line[512];
+        ng_stop_seen_text(line, sizeof line, (int)pid, hold_fails, &stop_seen);
+        ng_bb("%s", line);
         ng_bb("launch: pid %d did not stop in time and runs on: nothing written", (int)pid);
-        STOP(NG_INJ_WRITE, "the game could not be stopped for NG's launch writes, so nothing was written");
+        ng_stop_why(r->why, sizeof r->why, hold_fails, &stop_seen);
+        return NG_INJ_WRITE;
     }
     /* The console and the mode this start is made for, now that the game runs (the caller: the settings, the preset,
      * the patches' settings): the direct memory this process reads is the console's only with a game there, and the
@@ -1135,7 +1238,7 @@ look:
           "places), the frame limit (%d places), the patches, the menu rows and the register slot at %#llx",
           model == NG_MODEL_PRO ? "PS5 Pro" : model == NG_MODEL_BASE ? "base PS5" : "not known (state/console.txt)",
           told ? ", the game was told base PS5 by another tool" : "", mode, run,
-          hz120 ? "asked for" : l.hz_want == 2 ? "not asked: the screen had none at the last start" : "not asked",
+          hz120 ? "asked for" : l.hz_want == 2 ? "not asked: the screen had none at the starts before" : "not asked",
           (unsigned long long)launch_at, (unsigned long long)stub_at,
           budget_ok ? budget_n : 0, unlock_ok ? unlock_n : 0, (unsigned long long)slot);
     /* the skip marker on the disk before the first write (loader/life.c): not earlier, the game raced then */
@@ -1325,6 +1428,28 @@ static void live_resume(void)
 static void live_note(const char *line)
 {
     ng_bb("%s", line);
+}
+
+int ng_inject_held(pid_t pid, long long start, void (*fn)(void *arg), void *arg, char *why, size_t cap)
+{
+    static unsigned char buf[8192];
+    const struct kinfo_proc *ki = pid > 0 ? proc_record(pid, buf, sizeof buf) : NULL;
+    if (pid <= 0 || game_ended(pid) || !ki) {
+        snprintf(why, cap, "the game is not there");
+        return -1;
+    }
+    if (ki->ki_flag & P_TRACED) { /* its debugger may let it run at any moment (loader/hold.h) */
+        snprintf(why, cap, "a debugger is attached to the game, so NG cannot hold it");
+        return -1;
+    }
+    const int held = hold(pid, start);
+    if (held != 0) {
+        snprintf(why, cap, "%s", held == NG_INJ_GAME_GONE ? "the game ended" : "the game could not be held");
+        return -1;
+    }
+    fn(arg);
+    resume(pid);
+    return 0;
 }
 
 void ng_inject_image_out(pid_t pid, long long start)
@@ -1519,6 +1644,27 @@ int ng_inject_change_answered(struct ng_launch *launch)
     return 1;
 }
 
+/* the 120 Hz question alone (ng_inject_hz_ask): written by the probe's resident loop. seq 0 = not written yet */
+static struct { int pending; uint32_t seq; int answered; int32_t put, offered; uint64_t ticks; } hz_q;
+void ng_inject_hz_ask(void)
+{
+    hz_q.pending = 1, hz_q.seq = 0, hz_q.answered = 0;
+}
+
+void ng_inject_hz_drop(void)
+{
+    hz_q.pending = 0, hz_q.seq = 0, hz_q.answered = 0;
+}
+
+int ng_inject_hz_answered(int32_t *put, int32_t *offered, uint64_t *ticks)
+{
+    if (!hz_q.answered)
+        return 0;
+    *put = hz_q.put, *offered = hz_q.offered, *ticks = hz_q.ticks;
+    hz_q.answered = 0;
+    return 1;
+}
+
 static int32_t run_mode, run_force, run_limit_back, run_flip_wide; /* ng_inject_run_set */
 void ng_inject_run_set(int32_t mode, int force, int32_t limit_back, int flip_wide)
 {
@@ -1536,6 +1682,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     /* a probe again within the same start: its core's change_seq and change_done start at 0, so a change written to the
      * core before (seq) is not that core's. One still waiting is asked of this core (the resident loop below) */
     change.seq = 0, change.answered = 0;
+    hz_q.seq = 0, hz_q.answered = 0; /* the same for the 120 Hz question */
 
     rights();
 
@@ -1585,7 +1732,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
 
     /* 4 */
     const uint64_t shared_at = base + game->shared_at;
-    if (sizeof(struct ng_shared) > NG_LAUNCH_OFFSET || NG_LAUNCH_OFFSET + sizeof(struct ng_launch) > game->shared_bytes)
+    if (sizeof(struct ng_shared) > NG_LAUNCH_OFFSET || NG_LAUNCH_OFFSET + sizeof(struct ng_launch) > game->shared_bytes ||
+        NG_FX_OFFSET + sizeof(struct ng_fx_block) > game->shared_bytes)
         STOP(NG_INJ_INTERNAL, "the shared block does not fit the profile");
     uint64_t magic = 0;
     if (rd(pid, shared_at, &magic, 8) != 0)
@@ -1706,6 +1854,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             s.step_at = base + game->unlock_data;
             memcpy(&s.step_stock, game->unlock[i].was, 4);
         }
+    s.rate_own_at = game->flip_interval ? base + game->flip_interval : 0; /* the game's own flip rate (core/show.c) */
     if (strlen(image_path) >= sizeof s.image_path)
         STOP(NG_INJ_INTERNAL, "the core image path is too long");
     strcpy(s.image_path, image_path);
@@ -1999,8 +2148,10 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             if (!resident)
                 ng_bb("probe: the core runs and stays (resident)");
             ++resident;
-            if (resident % 2 == 0) /* the Settings menu, for the card and the counter (core/text.c in_menu) */
+            if (resident % 2 == 0) { /* the Settings menu, for the card and the counter (core/text.c in_menu) */
                 webqr_menu(pid, shared_at, cfg, &webqr_look, &webqr_pending, &webqr_sent);
+                ng_gametab_watch(); /* Write Report turned Off and On between two ticks (loader/gametab.h) */
+            }
             if (resident % 25)
                 continue;
             r->shared = s;
@@ -2016,6 +2167,10 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             if (change.seq && s.change_done == change.seq) { /* the core answered: with the launch block as it is now */
                 if (rd(pid, s.launch_at, &change.launch, sizeof change.launch) == 0)
                     change.pending = 0, change.seq = 0, change.answered = 1;
+            }
+            if (hz_q.seq && s.hz_ask_done == hz_q.seq) { /* the core answered the 120 Hz question */
+                hz_q.put = s.hz_ask_put, hz_q.offered = s.hz_ask_offered, hz_q.ticks = s.hz_ask_ticks;
+                hz_q.pending = 0, hz_q.seq = 0, hz_q.answered = 1;
             }
             { /* the frames the core laid the settings card out on, for status.txt (loader/main.c web_qr_panel=) */
                 uint32_t laid = 0;
@@ -2049,6 +2204,13 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                     wr(pid, shared_at + offsetof(struct ng_shared, change_hz), &change.hz, 4) == 0 &&
                     (wr(pid, seq_at, &seq, 4) == 0 || (rd(pid, seq_at, &seq_now, 4) == 0 && seq_now == seq)))
                     change.seq = seq; /* a write said refused that took all the same: not written twice */
+            }
+            if (hz_q.pending && !hz_q.seq && s.hz_ask_seq == s.hz_ask_done) { /* the 120 Hz question: one number */
+                const uint32_t seq = s.hz_ask_done + 1;
+                const uint64_t seq_at = shared_at + offsetof(struct ng_shared, hz_ask_seq);
+                uint32_t seq_now = 0;
+                if (wr(pid, seq_at, &seq, 4) == 0 || (rd(pid, seq_at, &seq_now, 4) == 0 && seq_now == seq))
+                    hz_q.seq = seq;
             }
             /* the settings page's address for the screen, when it changed: its text and modules first, then the head
              * with the new seq, only once they went in, so that a core that sees the new seq finds them (core/text.c

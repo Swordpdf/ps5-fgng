@@ -8,7 +8,9 @@
  *      marked taken in the loader's copy, so NG's stubs keep clear of it
  *   3. ng_patch_launch (inject, the game stopped, after NG's own writes): the optional patches a patch_<id>=1 line asks
  *      for, then the game's rules pick the patches; each one all or none, then the XML entries all or none each
- *   4. ng_patch_status (main): one line per patch for status.txt; the details go to the log file
+ *   4. ng_patch_live (main's tick, the game held by inject's ng_inject_held): the patches of the game's live table go in
+ *      and out as the settings change while the game runs, all or none each; a refusal waits for the next start
+ *   5. ng_patch_status (main): one line per patch for status.txt; the details go to the log file
  */
 #ifndef NG_LOADER_PATCH_H
 #define NG_LOADER_PATCH_H
@@ -135,6 +137,27 @@ int ng_patch_apply_alone(const struct ng_game *game, const struct ng_patch_io *i
  * read (why) */
 int ng_patch_state_alone(const struct ng_game *game, const struct ng_patch_io *io, char *why, size_t cap);
 
+/* While the game runs, after ng_patch_launch: the patches that go in and out live (common/ng_patch.h struct
+ * ng_patch_live), brought to what `cfg` asks, through the launch's reads and writes. ng_patch_live_due: 1 = one of them
+ * is not as cfg asks and was not refused for that state (no game access). ng_patch_live: the game must be held; every
+ * patch to go out first, then every one to go in, each all or none (loader/patch.c). A refused one is not tried again
+ * until its setting asks for the other state, and its row waits for the next start. Returns how many went in or out;
+ * `said` gets one line for the black box. ng_patch_live_refused: the game could not be held (`why`): every patch due is
+ * refused so */
+int ng_patch_live_due(const struct ng_cfg *cfg);
+int ng_patch_live(const struct ng_cfg *cfg, char *said, size_t cap);
+/* patches.txt with what ng_patch_live said: after the game runs again, never while it is held */
+void ng_patch_live_log(void);
+void ng_patch_live_refused(const struct ng_cfg *cfg, const char *why);
+/* 1 = the setting `name` has live patches in some game's table */
+int ng_patch_live_row(const char *name);
+/* The setting `name` as cfg has it: 1 = what it asks waits for the next start (its live write was refused), 0 = in the
+ * game, a live write is due, or the launch itself refused it with the row as it is (the start ran so; not tried while
+ * the game runs until the row asks for the other state); -1 = no live writes at this start (the launch did not apply
+ * the patches). A patch the launch put in by its own line patch_<id> (not by the row) is not taken out until the row's
+ * value differs from the launch's */
+int ng_patch_live_waits(const struct ng_cfg *cfg, const char *name);
+
 /* 1 = what ng_patch_prepare read changed since: settings.txt, the PS Patch System's file, the folder's XML files (one
  * added, taken away or changed). The loader prepares again in its wait for the game (loader/main.c waiting), so the
  * start takes the files and settings as they are when the game starts, as ps5-mvfg reads them at the launch. Never
@@ -166,7 +189,8 @@ void ng_patch_reset(void);
  * this game; or how many of the entries asked for went in, and the first that did not with why. Returns the length */
 int ng_patch_xml_note(char *out, size_t cap);
 
-/* host tests: a patch's result. 0 none, 1 applied, 2 already, 3 refused; why may be NULL */
+/* host tests: a patch's result. 0 none, 1 applied, 2 already, 3 refused, 4 taken out while the game ran; why may be
+ * NULL */
 int ng_patch_result(int index, const char **why);
 /* host tests: an XML entry's result by its place in the list: 0 none, 1 off, 2 to apply, 3 applied, 4 already,
  * 5 refused (why); -1 = no such entry */

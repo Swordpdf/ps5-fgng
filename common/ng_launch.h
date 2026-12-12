@@ -305,11 +305,20 @@ static inline uint64_t ng_display_taken(uint64_t measured, uint64_t wait0, uint6
  * before the game's first registration (core/regstub.c, built freestanding: inlined, no call of its own) and the core at
  * a Frame Rates change while the game runs (core/show.c change_step). The caller checks that both functions were found */
 typedef int32_t (*ng_output_fn)(int32_t, uint32_t, const void *, const void *, const void *);
+
+/* The system's question alone: above 0 = the screen on `handle` offers 120 Hz output, 0 = none, below 0 = an error code
+ * (no answer about the screen). Also the core's question while the game runs (core/show.c hz_ask_step), which writes
+ * nothing of the launch block. The caller checks that fn_output_supported was found */
+static inline __attribute__((always_inline)) int32_t ng_launch_offers_120hz(const struct ng_launch *l, uint64_t handle)
+{
+    return ((ng_output_fn)l->fn_output_supported)((int32_t)handle, NG_OUTPUT_120HZ, 0, 0, 0);
+}
+
 static inline __attribute__((always_inline)) void ng_launch_ask_120hz(struct ng_launch *l, uint64_t handle)
 {
     l->hz_asked = 1;
     l->hz_rc = -1;
-    l->hz_supported = ((ng_output_fn)l->fn_output_supported)((int32_t)handle, NG_OUTPUT_120HZ, 0, 0, 0);
+    l->hz_supported = ng_launch_offers_120hz(l, handle);
     if (l->hz_supported > 0 && l->hz_want == 1)
         l->hz_rc = ((ng_output_fn)l->fn_configure_output)((int32_t)handle, NG_OUTPUT_120HZ, 0, 0, 0);
     l->hz_asked = 2;

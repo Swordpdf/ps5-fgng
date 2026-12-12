@@ -163,7 +163,7 @@ struct motion_block {
     float t;
     uint32_t cur, prev, flags;
     int32_t fine_w, fine_h;
-    uint32_t fine, pad0;
+    uint32_t fine, reach; /* the pyramid up at level 0: where the field's level REACH_LEVEL starts (core/motion.c) */
     int32_t coarse_w, coarse_h;
     uint32_t coarse, pad1;
 };
@@ -249,6 +249,8 @@ static inline int32_t mode_run(void)
 }
 void output_look(uint64_t handle, int first); /* the output's own status for status.txt (the switch output_read at the probe) */
 void rate_back(void);
+void rate_own_take(void);                         /* the game's own flip rate into rate_restore, where it is known */
+int32_t rate_ours(uint64_t handle, int32_t rate); /* NG's flip rate set, the game's own taken first */
 void tables_refresh(void);
 struct ng_image block_rows(uint64_t address); /* a block as plain rows of COPY_WIDTH texels, every byte of it */
 void copy_setup(struct ng_shared *s);
@@ -309,6 +311,7 @@ void scene_flip(int showing); /* every flip core/show.c sees, first thing; showi
 void scene_start(void);       /* core/show.c: the stage starts in this flip; it is counted as one that showed */
 uint32_t scene_plan(int fresh);
 int scene_trial_cut(void); /* this frame of the game is a cut by the trial scope_cut alone */
+int scene_unseen(void);    /* this frame of the game starts a camera cut or has no new motion */
 int snap_take(void);       /* the generators' after_apply: 1 = this call may put its snapshot (one for each frame) */
 
 /* hdr.c */

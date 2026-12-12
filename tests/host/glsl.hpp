@@ -296,7 +296,7 @@ inline ivec2 imageSize(const image2D &im) { return ivec2(im.w, im.h); }
 
 /* what a pass is given (tools/glsl2cpp.py writes each pass's run(), which takes its bindings from here by name) */
 struct Env {
-    uint32_t *NgSnap, *NgKeys, *NgField, *NgUiBuf, *NgUiState, *NgGuard;
+    uint32_t *NgSnap, *NgDil, *NgKeys, *NgField, *NgUiBuf, *NgUiState, *NgGuard;
     sampler2D older, newer, motion, depth;
     image2D dst;
     const void *NgMotion, *NgUi;

@@ -16,7 +16,10 @@
  * His render rows: 1440p (as the game started), 1080p (1/2 of the 3840-wide display), 720p (1/3), only when the game
  * started at 1440p or 1080p, never above the size it started with. His output rows: 1440p, or the display's size (post
  * chain 1.0: 3840 x 2160, the game's display buffers; the console scales them to the TV) only when the game started at
- * its own 2/3 and 2/3; at the display's size the render is 1/2 of it at most.
+ * its own 2/3 and 2/3; at the display's size the render is 1/2 of it at most. A render row lowers the render scale
+ * only: the TAA upscales it to the post chain. The launch size (Launch Render Size, games/gta6/patches.c render_size)
+ * gives both scales its share, so its post chain is that size too: 1080p there is not TAA Render 1080p here (the reason
+ * the two differ is in patches.c).
  *
  * The texture LOD bias (lod_bias) is the upscaler's blob's (core/applystub.c): this file only says it is wanted, and
  * only with live_taa (the rows of the section Game TAA do nothing while TAA Live Sizes is Off).

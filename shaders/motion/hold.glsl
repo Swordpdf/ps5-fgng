@@ -8,8 +8,11 @@
 // unlike each other (both visible) or unlike the place (one visible) is held: taken from the two game frames
 // where the player's car puts it, crossfaded.
 // ps5-mvfg's r17 (after the temporal motion validation of HSgod/ps5-fpsunlocker-gta6, GPL-3.0) and r18 with its
-// rounds; the numbers are theirs, found on the console and offline on capture sets.
-// Needs: older / newer, snap, motion_of(), depth_of(), px(), mx3(), ad3().
+// rounds; the numbers are theirs, found on the console and offline on capture sets. r18 and its rounds (one sample
+// against the place, the tests on means) only while his travel cue has the player travelling over the ground
+// (ng_hud.glsl drive_hold, his TEST 5V): without it only r17 runs, and the resolve shows a pixel it rejects from the
+// nearer game frame, not held.
+// Needs: older / newer, snap, motion_of(), depth_of(), mx3(), ad3().
 
 // the minimap panel's rounded rectangle, grown by `grow` pixels (positions of a 3840 x 2160 picture)
 bool on_minimap(vec2 q, float grow, float k)
@@ -58,13 +61,21 @@ bool darker(vec4 a, vec4 b)
     return min(la, lb) <= 0.8 * max(la, lb);
 }
 
-// Is the pixel p held? cA, cB: the warped samples (0..255) at qA, qB; m: the motion used; r: p's texel.
-bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, bool visA, bool visB, vec2 m, float s, vec2 size, float car_depth)
+// Is the pixel p held (or, without travel, rejected by r17)? cA, cB: the warped samples (0..255) at qA, qB; pa, pb: p
+// itself in A and in B (px(), read by the caller); m: the motion used; r: p's texel; travel: r18 and its rounds run
+// (ng_hud.glsl drive_hold); car_depth: the player's car's depth (car_texel), read only with travel.
+bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, vec4 pa, vec4 pb, bool visA, bool visB, vec2 m, float s,
+          vec2 size, bool travel, float car_depth)
 {
     const vec2 c = vec2(p) + 0.5;
     bool hold = false;
-    if (dot(m, m) > 4.0 && (visA || visB)) {
-        const vec4 pa = px(older, p), pb = px(newer, p);
+#if !NG_HDR
+    // the means at this place in A and in B: the same for rounds 2 and 6 (and for every added frame), so read once
+    // here, at the first round that needs them (where both rounds run: 24 filtered reads, not 32)
+    vec4 bA = vec4(0.0), bB = vec4(0.0);
+    bool means = false;
+#endif
+    if (dot(m, m) > 4.0 && ((visA && visB) || (travel && (visA || visB)))) {
         const vec4 lone = visA ? cA : cB;
         // both visible: the two samples against each other; one: against this pixel in A and in B, the closer
         const float err = visA && visB ? mx3(ad3(cA, cB)) : min(mx3(ad3(lone, pa)), mx3(ad3(lone, pb)));
@@ -75,23 +86,27 @@ bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, bool visA, bool 
         // only where the pixel itself stays put: road passing under the car fails the colour test too
         hold = err > tol && err > still && still < 24.0;
 #if !NG_HDR // ps5-mvfg: the rounds on means are for 8-bit buffers only (mvfg.comp r18 rounds 2, 4 and 6)
-        if (!hold) {
+        if (!hold && travel) {
             // over textured road the grain runs under the shadow and the pixel is not still although the shadow is:
-            // the same test on means, where the grain averages out
-            const vec4 bA = mean4(older, c, size), bB = mean4(newer, c, size);
-            const vec4 bqA = mean4(older, qA, size), bqB = mean4(newer, qB, size);
-            const vec4 bL = visA ? bqA : bqB;
+            // the same test on means, where the grain averages out. It holds only where the place's means are still
+            // (sb < 24): the samples' means are read only there, and only the visible samples' (the one compared)
+            bA = mean4(older, c, size), bB = mean4(newer, c, size);
+            means = true;
             const float sb = 63.75 * mx3(ad3(bA, bB));
-            const float eb = visA && visB ? mx3(ad3(bqA, bqB)) : min(mx3(ad3(bL, bA)), mx3(ad3(bL, bB)));
-            hold = 63.75 * eb > min(71.0, max(16.0, 0.75 * sb)) && sb < 24.0;
-            // hold_fix 2: the same pairs, by a factor
-            if (hold && (ng.flags & FLAG_HOLD_DARK) != 0u)
-                hold = visA && visB ? darker(bqA, bqB) : darker(bL, bA) && darker(bL, bB);
+            if (sb < 24.0) {
+                const vec4 bqA = visA ? mean4(older, qA, size) : vec4(0.0), bqB = visB ? mean4(newer, qB, size) : vec4(0.0);
+                const vec4 bL = visA ? bqA : bqB;
+                const float eb = visA && visB ? mx3(ad3(bqA, bqB)) : min(mx3(ad3(bL, bA)), mx3(ad3(bL, bB)));
+                hold = 63.75 * eb > min(71.0, max(16.0, 0.75 * sb));
+                // hold_fix 2: the same pairs, by a factor
+                if (hold && (ng.flags & FLAG_HOLD_DARK) != 0u)
+                    hold = visA && visB ? darker(bqA, bqB) : darker(bL, bA) && darker(bL, bB);
+            }
         }
 #endif
     }
 #if !NG_HDR
-    if (!hold) {
+    if (!hold && travel) {
         // The tests above use the samples of this added frame's time: a pixel could be held in one added frame and
         // warped in the next (flicker). One more that is the same for both: B's own vector here, samples half way.
         // Near the player only (within twice the car's distance: the shadow is on the ground beside it).
@@ -106,13 +121,16 @@ bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, bool visA, bool 
         const bool inside = (ng.flags & FLAG_HOLD_EDGE) == 0u ||
                             (all(greaterThanEqual(min(hA, hB), vec2(9.0))) && all(lessThanEqual(max(hA, hB), size - 9.0)));
         if (depth_of(ng.cur, r) >= 0.5 * car_depth && dot(m5, m5) > 4.0 && dot(m5, m5) < 1e6 && inside) {
-            const vec4 bA = mean4(older, c, size), bB = mean4(newer, c, size);
-            const vec4 bqA = mean4(older, hA, size), bqB = mean4(newer, hB, size);
+            if (!means)
+                bA = mean4(older, c, size), bB = mean4(newer, c, size);
             const float s6 = 63.75 * mx3(ad3(bA, bB));
-            const float e6 = 63.75 * max(mx3(ad3(bqA, bqB)), min(mx3(ad3(bqA, bA)), mx3(ad3(bqB, bB))));
-            hold = e6 > min(71.0, max(16.0, 0.75 * s6)) && s6 < 24.0;
-            if (hold && (ng.flags & FLAG_HOLD_DARK) != 0u) // hold_fix 2, as above
-                hold = darker(bqA, bqB) || (darker(bqA, bA) && darker(bqB, bB));
+            if (s6 < 24.0) { // as above: the half-way means are read only where the place's are still
+                const vec4 bqA = mean4(older, hA, size), bqB = mean4(newer, hB, size);
+                const float e6 = 63.75 * max(mx3(ad3(bqA, bqB)), min(mx3(ad3(bqA, bA)), mx3(ad3(bqB, bB))));
+                hold = e6 > min(71.0, max(16.0, 0.75 * s6));
+                if (hold && (ng.flags & FLAG_HOLD_DARK) != 0u) // hold_fix 2, as above
+                    hold = darker(bqA, bqB) || (darker(bqA, bA) && darker(bqB, bB));
+            }
         }
     }
 #endif

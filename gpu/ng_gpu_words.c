@@ -336,6 +336,24 @@ void ng_emit_barrier(struct ng_words *w, uint64_t fence, uint32_t value)
     wait_words(p + 8, fence, value);
 }
 
+/* RELEASE_MEM as the barrier's, with data select 3: the GPU's 64-bit clock counter in place of a value */
+#define STAMP_DATA 0x60000000u
+
+void ng_emit_stamp(struct ng_words *w, uint64_t at)
+{
+    uint32_t *p = take(w, NG_STAMP_WORDS);
+    if (!p)
+        return;
+    p[0] = RELEASE_HEADER;
+    p[1] = RELEASE_EVENT;
+    p[2] = STAMP_DATA;
+    p[3] = (uint32_t)at;
+    p[4] = (uint32_t)(at >> 32);
+    p[5] = 0;
+    p[6] = 0;
+    p[7] = 0;
+}
+
 /* RELEASE_MEM: end-of-pipe event 40 with the cache action "write L2 back and invalidate it" (control 0x30c),
  * writing a 32-bit value to memory */
 #define DONE_EVENT 0x0030c528u

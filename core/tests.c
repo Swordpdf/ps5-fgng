@@ -131,10 +131,11 @@ void display_take(void)
 /* The display's frame over two of its own. Each wait and the measure kept, for mode_run (with force_120hz=1 a "no" is
  * overruled only by two answered waits of 120 Hz each), for display_take (the VRR rule takes one wait alone) and for
  * status.txt output_decision=; then display_take, the
- * game's own flip rate for the end (rate_restore, by the game's frame time base_ticks, measured before), and the
- * output's own status. At the start of frame generation, and after a 120 Hz request while the game runs
- * (core/show.c change_step): an output that went from 60 to 120 Hz gets the restore a start at 120 Hz would measure,
- * so the stage's pauses and the stop do not put a 60 Hz rate back on it */
+ * game's own flip rate for the end (rate_restore: the game's own where the profile knows its place, else by the game's
+ * frame time base_ticks, measured before), and the output's own status. At the start of frame generation, and after a
+ * 120 Hz request while the game runs (core/show.c change_step): where the game's own is not known, an output that went
+ * from 60 to 120 Hz gets the restore a start at 120 Hz would measure, so the stage's pauses and the stop do not put a
+ * 60 Hz rate back on it */
 void display_measure(uint64_t handle)
 {
     ((wait_fn)g->fn_wait_vblank)((int32_t)handle);
@@ -148,9 +149,13 @@ void display_measure(uint64_t handle)
     const uint64_t measured_vblank = (v2 - v0) / 2;
     g->vblank_measured = measured_vblank;
     display_take();
-    /* what the game's rate was, for the end: display frames per frame of the game, less one; the system knows 0..2 */
+    /* what the game's rate was, for the end: its own where the profile names the place its present keeps it
+     * (core/show.c rate_own_take); else display frames per frame of the game, less one (the system knows 0..2), a guess
+     * from the game's frame time, which is wrong where the game's frame limit is lifted or the screen has VRR */
     const uint64_t per = measured_vblank ? (g->base_ticks + measured_vblank / 2) / measured_vblank : 2; /* as measured */
     g->rate_restore = per > 3 ? 2 : per ? (int32_t)per - 1 : 0;
+    g->rate_restore_own = 0;
+    rate_own_take();
     output_look(handle, 1);
 }
 
@@ -172,7 +177,7 @@ void frame_time_measure(uint64_t handle, uint32_t now, int ours)
         return;
     g->base_ticks = (t - show_t0) / MEASURE_FLIPS;
     display_measure(handle); /* and rate_restore, by base_ticks */
-    g->rate_rc = ((rate_fn)g->fn_set_flip_rate)((int32_t)handle, show_first_rate(handle));
+    g->rate_rc = rate_ours(handle, show_first_rate(handle)); /* the game's own rate taken first (rate_own_take) */
     if (g->rate_rc != 0) {
         g->copy_detail = -111;
         g->copy = NG_COPY_UNFIT;

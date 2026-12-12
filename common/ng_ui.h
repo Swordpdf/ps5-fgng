@@ -73,6 +73,11 @@ struct ng_ui {
                                      *    (the minimap's rings by its place), the HUD check's answer */
     volatile uint32_t exact_gaps;   /* C  of them: the masks on (the self-check agrees) but not both there that frame */
     volatile uint32_t exact_drops;  /* C  times the exact masks went from in use to not in use between two such frames */
+    volatile uint32_t drop_note;    /* C  the render thread's notes done (note_seq / 2) when the core last dropped the
+                                     *    layer; written first, then drop_want, then `want` */
+    volatile uint32_t drop_want;    /* C  the `want` that drop set: drop_note is of that drop only while the two match.
+                                     *    The loader then walks the notes made since the drop (one more to spare), not
+                                     *    only those made since its own poll saw it (a menu closed between two polls) */
 };
 
 _Static_assert(sizeof(struct ng_ui) <= 0x100, "struct ng_ui must fit the spare data");

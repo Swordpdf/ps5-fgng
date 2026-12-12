@@ -85,6 +85,19 @@ struct ng_patch_switch {
     const char *id;
 };
 
+/* An optional or built-in patch that may go in and out while the game runs (loader/patch.c ng_patch_live), wanted as at
+ * the start: by the switch at `offset` holding `value`. Never in while a patch whose id begins with `apart` is in (NULL =
+ * none): the change waits for the next start then. Only patches whose every line keeps the game's instruction starts
+ * both ways, or whose added starts nothing reaches, and whose code runs again at each use: the game's table says how
+ * for each one (games/<name>/patches.c live) */
+struct ng_patch_live {
+    const char *name;   /* the switch, as in settings.txt */
+    uint16_t offset;    /* of the switch in struct ng_cfg */
+    int32_t value;
+    const char *id;
+    const char *apart;
+};
+
 struct ng_patch_set {
     const char *title_id, *version; /* the same as the game's struct ng_game */
     const struct ng_patch_def *patch;
@@ -124,6 +137,9 @@ struct ng_patch_set {
     /* the patch of the table written also at a start NG otherwise leaves alone, with the switch closefix_left = 1 (the
      * game's close fix; loader/patch.c ng_patch_apply_alone). NULL = none */
     const char *alone;
+    /* the patches that go in and out while the game runs, when their setting changes (struct ng_patch_live) */
+    const struct ng_patch_live *live;
+    unsigned live_count;
 };
 
 extern const struct ng_patch_set *const ng_patch_sets[];

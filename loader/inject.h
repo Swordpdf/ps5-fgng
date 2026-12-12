@@ -91,6 +91,8 @@ struct ng_launch_result {
                                  * switch limit_back is 0) */
     int32_t step_count;         /* N of the game's frame step (the profile's step_count), read only while the frame limit
                                  * is lifted: -1 = not read (yet) */
+    int off_back;               /* the row Frame Generation Off (ng_inject_limit_off): 1 = the game's own frame step is
+                                 * back for it, -1 = it could not be put back, 0 = neither */
     uint64_t base;              /* the game's image base, 0 = not known */
     int mode_launch;            /* the mode the start was made for (ng_mode_launch); -1 = no launch stop (a game NG's
                                  * launch block was in already: the caller's guess) */
@@ -153,6 +155,17 @@ void ng_inject_change(int32_t mode, uint32_t hz, int32_t back_on);
  * `launch` the launch block as read then (the core's 120 Hz request writes hz_*); 0 = not yet */
 int ng_inject_change_answered(struct ng_launch *launch);
 
+/* The system's 120 Hz question alone while the game runs (loader/main.c hz_question; core/show.c hz_ask_step): the
+ * probe's resident loop writes a new struct ng_shared hz_ask_seq once the core answered the question before; a probe
+ * again within the start asks it of its own core. ng_inject_hz_drop forgets one the loader gave up on (an answer that
+ * comes later is not taken) */
+void ng_inject_hz_ask(void);
+void ng_inject_hz_drop(void);
+
+/* 1 once the core answered: put (0 = the system's function not found), the system's answer, the ticks it took; 0 = not
+ * yet */
+int ng_inject_hz_answered(int32_t *put, int32_t *offered, uint64_t *ticks);
+
 /* The game's frame limit while the game runs (ps5-mvfg's live_step, m3b3/loop_label_inline.inc: of the limit's places
  * only the frame step matters while frame generation runs, and it is data): lift 1 = NG's step (the profile's
  * unlock_data `now`) over the game's own (its stock one, or 1 / N where limit_back put it back), r->unlock 2 when the
@@ -167,9 +180,23 @@ int ng_inject_limit_live(struct ng_launch_result *r, int lift);
  * poll (he never saw the game do it). 1 = written again, 0 = nothing to do, -1 = a value NG does not know: left */
 int ng_inject_limit_hold(struct ng_launch_result *r);
 
+/* Each tick, the row Frame Generation (`off` 1 = Off): Off gives the game as it ships, so where NG's frame step is in
+ * the game (lifted at the launch or while the game runs, not put back) the game's own goes back (step_back, 1 / N), and
+ * at On NG's goes in again where the start still lifts it (a Frame Rates change while Off may have put the game's own
+ * back for good: then it stays). The core puts the game's own flip rate back itself (core/show.c rate_back). Data only,
+ * as ng_inject_limit_live, nothing with the game held; ng_inject_limit_hold leaves a step put back here alone.
+ * Returns 1 = put back, 2 = lifted again, -1 = could not be put back (once: it is tried again at each tick, quietly),
+ * 0 = nothing to do (r->off_back says the state) */
+int ng_inject_limit_off(struct ng_launch_result *r, int off);
+
 /* 1 = the game `pid`'s flip import is linked to the system (the PLT links at the first call: before it the slot points
  * into the game, and the probe would refuse it as a hook). Read only */
 int ng_inject_flip_linked(pid_t pid);
+
+/* A few writes while the game runs (loader/main.c live_writes: the live patches, FGNG's row descriptions): the game
+ * `pid` (started at `start`) held as for the launch's writes, fn(arg) run, the game resumed. 0 = fn ran; -1 = it did not
+ * (why): the game is gone or traced (a debugger may let it run at any moment: loader/hold.h), or did not hold */
+int ng_inject_held(pid_t pid, long long start, void (*fn)(void *arg), void *arg, char *why, size_t cap);
 
 /* The pause image's hook (loader/gametab.c) out when the loader ends without the held stop at the core's end (it
  * stopped before the core went in, or that stop could not hold the game): the game `pid` (started at `start`, -1 = not

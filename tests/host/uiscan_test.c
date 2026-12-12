@@ -162,6 +162,37 @@ int main(void)
     polls(&game, 162, 200, &w, &c);
     EXPECT(w == 2 && c == 2 && block.scans == 46);
 
+    /* The core's mark of its drop (core/ui.c forget: drop_note, drop_want, then want), the layer found before it. 0: a
+     * menu closes before the loader's next poll: that poll walks a note the game made after the drop and publishes the
+     * layer. 1: the mark is of another drop: only notes from that poll on, as without a mark (the next poll finds it).
+     * 2: a poll in the menu (no note since the drop) walks nothing; the first poll after it finds the layer */
+    for (int k = 0; k < 3; k++) {
+        ng_ui_reset();
+        memset(&block, 0, sizeof block);
+        image_there = 1;
+        EXPECT(ng_ui_begin(&game, 1, BLOCK, wr) == 1);
+        note(CMD_UI, 1);
+        polls(&game, 1, 1, &w, &c);
+        EXPECT(block.gen == 1);
+        block.drop_note = block.note_seq / 2; /* notes of frames 0 to 2 done */
+        block.drop_want = k == 1 ? 7 : 1;
+        block.want = 1;
+        if (k == 2) {
+            polls(&game, 2, 2, &w, &c);
+            EXPECT(w == 0 && block.gen == 1);
+        }
+        note(CMD_UI, 4); /* the game's frames after the menu: 3 and 4 noted, 5 being noted */
+        polls(&game, 3, 3, &w, &c);
+        if (k == 1) {
+            EXPECT(w == 0 && block.gen == 1);
+            note(CMD_UI, 7);
+            polls(&game, 4, 4, &w, &c);
+        }
+        EXPECT(w == 1 && block.gen == 2 && block.gen_want == 1 && !memcmp((const void *)block.words, layer, 32));
+        if (fails)
+            printf("  the drop's mark, case %d: walks %u gen %u\n", k, w, block.gen);
+    }
+
     /* a game that has the layer: found at the first walk and published, then looked at every NG_UI_LOOK_EVERY polls
      * (the counters written with it); nothing else is written while it stays */
     ng_ui_reset();

@@ -70,7 +70,8 @@ void ng_gametab_launch(const struct ng_game *game, const struct ng_patch_io *io,
 uint32_t ng_gametab_code_bytes(const struct ng_game *game, const struct ng_patch_io *io);
 void ng_gametab_plan(uint32_t code_at, const char *why);
 
-/* the loader was sent again while the game runs: takes the rows over when an earlier run put them in */
+/* the loader was sent again while the game runs: takes the rows over when an earlier run put them in; a row's text
+ * object may hold its own description or its second one (ng_gametab_wait_texts), and the row's state is taken with it */
 void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io);
 
 /* another mod's settings tab at NG's places (VI-Patch's "Unlock hidden settings"): a sentence for the user, or NULL */
@@ -96,6 +97,27 @@ void ng_gametab_model(int model);
 /* returns 1 when a row changed in the menu changed cfg */
 int ng_gametab_tick(struct ng_cfg *cfg);
 int ng_gametab_rows_tick(struct ng_cfg *cfg);
+
+/* An ON/OFF row of FGNG's tab whose turning On is an act (Write Report writes a report then): 1 = since the last call,
+ * a look of the live menu found it Off and a later one On. A menu change reaches the settings only at its second equal
+ * read (nothing is written on a value read once), so an Off the player turned On again within about a second never
+ * reaches them: this sees it. Looks: each tick's, and ng_gametab_watch's between ticks, which reads the rows asked for
+ * here. A row NG wrote (the settings in it) is not the player's turn. 0 for a row not in this game's tab */
+int ng_gametab_turned_on(const char *name);
+
+/* Between two ticks while the core stays (every 40 ms, loader/inject.c): the rows asked for by ng_gametab_turned_on,
+ * read only, as the tick reads them (the page not built again since, FGNG's hook answering before and after) */
+void ng_gametab_watch(void);
+
+/* The rows whose change waits for the next game start (`waits(name)` 1: loader/restart.c) show their second
+ * description (struct ng_gametab_row wait_text), the others their own; only rows that have one, once NG's menu block is
+ * live. ng_gametab_wait_due: 1 = a row shows the other one and a held write was not refused for it (no game access).
+ * ng_gametab_wait_texts: the game must be held (loader/inject.c ng_inject_held): each such row's text object's string
+ * pointer moved, only where it holds one of the row's two; returns the rows moved. ng_gametab_wait_refused: the game
+ * could not be held (`why`): not tried again until a row asks for the other description */
+int ng_gametab_wait_due(int (*waits)(const char *name));
+int ng_gametab_wait_texts(int (*waits)(const char *name));
+void ng_gametab_wait_refused(int (*waits)(const char *name), const char *why);
 
 int ng_gametab_status(char *out, size_t cap);
 

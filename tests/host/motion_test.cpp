@@ -2,10 +2,12 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Each pass is its .comp file as written, turned into C++ by tools/glsl2cpp.py (tests/host/glsl.hpp has the GLSL
- * it needs): snap for each game frame, then for the added frame clear, keys, write, the pyramid down and up, holes and
- * the resolve, with the blocks and flags core/motion.c gives them (core/motion_flags.h for the rule settings). The
- * resolve is built with NG_DEBUG_BUILD, so a run with debug view 13 shows which rule drew each pixel: the tests read
- * that picture (white = held by hold.glsl, yellow = the still overlay rule) besides the real one.
+ * it needs): snap for each game frame, then for the added frame prep (the clear with the dilation, as a game frame's
+ * first added frame has it), keys, write, the pyramid down and up, holes and the resolve, with the blocks and flags
+ * core/motion.c gives them (core/motion_flags.h for the rule settings); and the HUD check's half 0 (uihud.comp) for
+ * the travel cue the resolve reads. The resolve is built with NG_DEBUG_BUILD, so a run with debug view 13 shows which
+ * rule drew each pixel: the tests read that picture (white = held by hold.glsl, yellow = the still overlay rule)
+ * besides the real one.
  * The scenes are at 960 x 540 shown from a 480 x 270 render (s = 2), a quarter of 4K, at driving speed (120 shown
  * pixels a game frame here: 480 at 4K); one added frame at t = 1/2 (30 to 60). The HUD's places scale with the
  * size as the resolve scales them. The Guard (guard.comp) is not run: the scenes have no "player" it would take.
@@ -24,13 +26,14 @@ using namespace glsl;
 
 #define PASS(name) namespace glsl { namespace name { void run(Env &env, int w, int h); } }
 PASS(pass_snap)
-PASS(pass_clear)
+PASS(pass_prep)
 PASS(pass_keys)
 PASS(pass_write)
 PASS(pass_down)
 PASS(pass_up)
 PASS(pass_holes)
 PASS(pass_resolve)
+PASS(pass_hud0)
 
 static int fails;
 #define EXPECT(cond, ...) \
@@ -50,7 +53,7 @@ struct NgMotion {
     float t;
     uint cur, prev, flags;
     ivec2 fine_size;
-    uint fine, pad0;
+    uint fine, reach;
     ivec2 coarse_size;
     uint coarse, pad1;
 };
@@ -68,6 +71,7 @@ enum : uint { FLAG_PREV = 1u, FLAG_LEVEL0 = 4u, FLAG_VIEW = 16u };
  * use, hud_fix 8 (ps5-mvfg's nearhudskip) */
 enum : uint { UI_MASKS = 1u, UI_EXACT = 2u, UI_HUD = 16u, UI_MARKS_ONLY = 128u, UI_NEARHUD_SKIP = 1024u };
 static const uint UI_WORDS = 6u * 120u * 2160u + 3u * 4096u + 2u * 8160u + 3u * 8160u * 8u, ST_WORDS = 32u + 256u;
+static const uint ST_DRIVE = 18u; /* ng_ui.glsl: the travel cue's state word (ng_hud.glsl drive_next) */
 
 static const int W = 960, H = 540, RW = 480, RH = 270, S = 2, LEVELS = 10;
 
@@ -85,8 +89,20 @@ struct Run {
     int32_t same_place = NG_DEF_same_place, hold_fix = NG_DEF_hold_fix, pan_fix = NG_DEF_pan_fix;
     uint ui_flags = UI_HUD | UI_MARKS_ONLY; /* hud 0, no UI layer: the rules by the game's mark */
     uint view = 0;                          /* debug view (13: the rule per pixel) */
+    uint drive = 0;                         /* the travel cue's word (ST_DRIVE) as the HUD check left it; 0: none for
+                                             * this frame (the hold runs, as before the cue) */
     std::vector<uint8_t> out = std::vector<uint8_t>(W * H * 4);
 };
+
+/* sums over what the passes wrote in every run of this test (the field after the holes pass, the resolve's picture):
+ * a change that must keep the picture bit for bit keeps both (printed at the end) */
+static uint64_t sum_field = 1469598103934665603ull, sum_picture = 1469598103934665603ull;
+static int sum_runs;
+static void sum_add(uint64_t *sum, const void *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        *sum = (*sum ^ ((const uint8_t *)p)[i]) * 1099511628211ull;
+}
 
 /* core/motion.c motion_ready + motion_emit for one added frame at t = 1/2 from A (older) and B (newer) */
 static void generate(const Frame &A, const Frame &B, Run &run)
@@ -96,10 +112,12 @@ static void generate(const Frame &A, const Frame &B, Run &run)
     uint at[LEVELS], cells = 0;
     for (int i = 0, w = RW, h = RH; i < LEVELS; i++, w = (w + 1) / 2, h = (h + 1) / 2)
         lw[i] = w, lh[i] = h, at[i] = cells * 2u, cells += (uint)(w * h);
-    std::vector<uint32_t> snap(texels * 2u * 3u), keys(texels), field(cells * 2u), uibuf(UI_WORDS), uist(ST_WORDS);
+    std::vector<uint32_t> snap(texels * 2u * 3u), dil(texels * 2u), keys(texels), field(cells * 2u), uibuf(UI_WORDS),
+        uist(ST_WORDS);
     Env env = {};
-    env.NgSnap = snap.data(), env.NgKeys = keys.data(), env.NgField = field.data();
+    env.NgSnap = snap.data(), env.NgDil = dil.data(), env.NgKeys = keys.data(), env.NgField = field.data();
     env.NgUiBuf = uibuf.data(), env.NgUiState = uist.data();
+    uist[ST_DRIVE] = run.drive;
     NgMotion blk = {};
     blk.render_size = ivec2(RW, RH), blk.display_size = ivec2(W, H);
     env.NgMotion = &blk, env.NgMotion_size = sizeof blk;
@@ -116,11 +134,11 @@ static void generate(const Frame &A, const Frame &B, Run &run)
                        (run.view ? FLAG_VIEW | run.view << 8 : 0u);
     auto pair = [&](int i) {
         blk.flags = flags | (i == 0 ? FLAG_LEVEL0 : 0u);
-        blk.fine_size = ivec2(lw[i], lh[i]), blk.fine = at[i];
+        blk.fine_size = ivec2(lw[i], lh[i]), blk.fine = at[i], blk.reach = at[6]; /* motion.c's REACH_LEVEL */
         blk.coarse_size = ivec2(lw[i + 1], lh[i + 1]), blk.coarse = at[i + 1];
     };
     pair(0);
-    pass_clear::run(env, RW, RH);
+    pass_prep::run(env, RW, RH);
     pass_keys::run(env, RW, RH);
     pass_write::run(env, RW, RH);
     for (int i = 0; i < LEVELS - 1; i++)
@@ -137,6 +155,9 @@ static void generate(const Frame &A, const Frame &B, Run &run)
     env.newer = sampler2D{ B.rgba.data(), W, H };
     env.dst = image2D{ run.out.data(), W, H };
     pass_resolve::run(env, W, H);
+    sum_add(&sum_field, field.data(), field.size() * 4);
+    sum_add(&sum_picture, run.out.data(), run.out.size());
+    sum_runs++;
 }
 
 /* debug view 13 at p: the rule that drew the pixel, by its colour over the dimmed picture (resolve.comp's end) */
@@ -491,6 +512,80 @@ static void test_nearhud(void)
     printf("  nearhud (5Y): corner kept %d of %d with the exact masks; top band matched %d of %d\n", kept_exact, corner, lifted, n);
 }
 
+/* ---- 8. ps5-mvfg's travel cue (his TEST 5V, #230): the hold only while the player travels over the ground ----
+ * First the resolve with the cue as the HUD check leaves it, on test 3's scene (the car's shadow on the screen in both
+ * frames while the road runs under it, held): no cue for the frame (as before the cue), travelling, on foot, on foot
+ * with hold_fix 4 (his holdalways). Then the HUD check's half 0 itself (uihud.comp) on B's snapshot of three scenes,
+ * three game frames each: a ground plane below a sky, the player at 62 % of the height on it (the depth of the ground
+ * there), and the camera driving forward at 0.5 m a game frame, turning on the spot (every texel 25 render pixels
+ * across, the player too), or walking forward at 0.1 m */
+static uint drive_word(uint frame, uint latch) { return frame << 8 | latch; }
+
+static void test_travel(void)
+{
+    Frame A, B;
+    scene_box(A, B);
+    Run none, drive, foot, always;
+    none.view = drive.view = foot.view = always.view = 13;
+    drive.drive = drive_word(2u, 45u), foot.drive = drive_word(2u, 0u), always.drive = foot.drive, always.hold_fix = 4;
+    generate(A, B, none);
+    generate(A, B, drive);
+    generate(A, B, foot);
+    generate(A, B, always);
+    int all;
+    const int held = count_rule(none, 615, 315, 685, 355, R_HELD, &all);
+    const int held_foot = count_rule(foot, 0, 0, W, H, R_HELD, nullptr);
+    EXPECT(held == all, "no cue for the frame: the shadow held on %d of %d pixels", held, all);
+    EXPECT(drive.out == none.out && always.out == none.out, "travelling or hold_fix 4: not the picture of the hold as before");
+    EXPECT(held_foot == 0, "on foot: %d pixels held", held_foot);
+    Run none_pic, foot_pic; /* the real pictures: on foot the shadow comes from r17 or the warp, not held */
+    foot_pic.drive = foot.drive;
+    generate(A, B, none_pic);
+    generate(A, B, foot_pic);
+    int differ = 0;
+    for (int i = 0; i < W * H; i++)
+        differ += memcmp(&none_pic.out[4 * i], &foot_pic.out[4 * i], 4) != 0;
+    EXPECT(differ > 0, "on foot: the picture the same as with the hold");
+
+    /* the cue's count, in the HUD check's half 0 */
+    const uint texels = RW * RH;
+    std::vector<uint32_t> snap(texels * 2u), uibuf(UI_WORDS), uist(ST_WORDS);
+    Env env = {};
+    env.NgSnap = snap.data(), env.NgUiBuf = uibuf.data(), env.NgUiState = uist.data();
+    env.older = sampler2D{ A.rgba.data(), W, H };
+    env.newer = sampler2D{ B.rgba.data(), W, H };
+    NgUi ui = {};
+    ui.flags = UI_HUD, ui.render_size = ivec2(RW, RH), ui.display_size = ivec2(W, H), ui.snapB = 0u;
+    env.NgUi = &ui, env.NgUi_size = sizeof ui;
+    uint latch[3];
+    for (int sc = 0; sc < 3; sc++) {
+        const float v = sc == 0 ? 0.5f : sc == 2 ? 0.1f : 0.0f; /* forward, metres a game frame */
+        for (int y = 0; y < RH; y++)
+            for (int x = 0; x < RW; x++) {
+                const uint i = (uint)(y * RW + x) * 2u;
+                if (y <= RH * 45 / 100) { /* the sky: depth 0 and the game's no-motion vector */
+                    snap[i] = packHalf2x16(vec2(-10000.0f)), snap[i + 1u] = floatBitsToUint(0.0f);
+                    continue;
+                }
+                const float z = 3.0f * (float)RH / ((float)y - 0.45f * (float)RH); /* the ground, metres */
+                const vec2 m = sc == 1 ? vec2(25.0f, 0.0f) : vec2(-((float)x - (float)(RW / 2)) * v / z, 0.0f);
+                snap[i] = packHalf2x16(m), snap[i + 1u] = floatBitsToUint(0.05f / z);
+            }
+        uist[ST_DRIVE] = 0u;
+        for (uint fr = 10u; fr < 13u; fr++) {
+            ui.frame = fr;
+            pass_hud0::run(env, 1, 1);
+        }
+        EXPECT(uist[ST_DRIVE] >> 8 == 12u, "scene %d: the cue not written for frame 12 (%08x)", sc, uist[ST_DRIVE]);
+        latch[sc] = uist[ST_DRIVE] & 63u;
+    }
+    EXPECT(latch[0] == 45u, "driving at 0.5 m a game frame: the latch %u, not 45", latch[0]);
+    EXPECT(latch[1] == 0u && latch[2] == 0u, "turning on the spot / walking: the latch %u / %u, not 0", latch[1], latch[2]);
+    printf("  travel cue: shadow held %d of %d without a cue, the same picture travelling and with hold_fix 4, %d held on "
+           "foot (%d pixels differ); latch driving %u, turning %u, walking %u\n", held, all, held_foot, differ, latch[0],
+           latch[1], latch[2]);
+}
+
 /* ---- 0. the harness itself: a plain pan comes out as the frame at t = 1/2, exactly ---- */
 static void test_plain_pan(void)
 {
@@ -515,19 +610,123 @@ static void test_plain_pan(void)
     EXPECT(bad == 0, "a plain pan: %d pixels unlike the frame at t = 1/2", bad);
 }
 
+/* ---- 6. a sky: holes far from anything scattered ----
+ * A pan with the game's no-motion vector (-10000, -10000) over the top half of the screen, as its sky has: every sky
+ * texel is thrown off the screen by the scatter, so the field there is holes more than 64 texels from any scattered
+ * texel (the pyramid's level-0 rule 1 finds nothing there and the coarser levels fill them). Nothing is asserted on
+ * the picture: the run is for the sums (main) of the field and the picture over such holes, with and without A's
+ * snapshot's rules (pan_fix 0 and its default) and in debug view 12 (the field) */
+static void scene_sky(Frame &A, Frame &B)
+{
+    const float V = 90.0f; /* to the right, shown pixels a game frame */
+    for (int k = 0; k < 2; k++) {
+        Frame &f = k ? B : A;
+        const float shift = k ? V : 0.0f;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                const float u = (float)x - shift;
+                if (y < H / 2)
+                    set_px(f, x, y, 20 + 30 * noise(u * 0.25f, (float)y * 0.25f), 30, 70);
+                else
+                    set_px(f, x, y, 50 + 160 * noise(u, (float)y), 80 + 90 * noise(u + 300, (float)y), 60);
+            }
+        set_field(f, vec2(-V / S, 0.0f), 40.0f);
+        for (int y = 0; y < RH / 2; y++)
+            for (int x = 0; x < RW; x++)
+                f.motion[y * RW + x] = vec4(-10000.0f, -10000.0f, 0, 0), f.depth[y * RW + x] = vec4(0.0f);
+        for (int y = 100; y < 190; y++) /* a tower against the sky, nearer: 20 m */
+            for (int x = 300 + (k ? (int)V / S : 0); x < 330 + (k ? (int)V / S : 0); x++)
+                f.depth[y * RW + x] = vec4(0.05f / 20.0f, 0, 0, 0), f.motion[y * RW + x] = vec4(-V / S, 0.0f, 0, 0);
+    }
+}
+
+static void test_sky(void)
+{
+    Frame A, B;
+    scene_sky(A, B);
+    Run plain, ps0, field;
+    ps0.pan_fix = 0;
+    field.view = 12;
+    generate(A, B, plain);
+    generate(A, B, ps0);
+    generate(A, B, field);
+}
+
+/* ---- 7. a still place under a passing thing, and still UI over a pan ----
+ * For the sums (main), as 6: two scenes whose pixels reach the resolve's rules that read this pixel in A and in B
+ * besides the plain blend. First a still world with a thing passing over it between A and B: where the field holds the
+ * thing at t = 1/2 the place is still in both frames (fill_fix's still place), except over a light that changes
+ * between them. Then a pan under a still UI box by the game's mark, half of it one colour and half stripes, so close
+ * to the left edge that the world behind it is off the screen in the other frame: rule 8 asks ui_edge_px there */
+static void scene_still_place(Frame &A, Frame &B)
+{
+    for (int k = 0; k < 2; k++) {
+        Frame &f = k ? B : A;
+        const int x0 = k ? 320 : 200; /* the thing, shown pixels: 120 to the right from A to B, 48 x 48 */
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                const float n = noise((float)x, (float)y);
+                float r = 50 + 160 * n, g = 70 + 120 * noise((float)x + 500, (float)y), b = 60 + 80 * n;
+                if (k && x >= 260 && x < 290 && y >= 300 && y < 348) /* the light, brighter in B */
+                    r += 40, g += 40, b += 40;
+                if (x >= x0 && x < x0 + 48 && y >= 300 && y < 348)
+                    r = 220, g = 60 + 40 * noise((float)x * 2, (float)y * 2), b = 40;
+                set_px(f, x, y, r, g, b);
+            }
+        set_field(f, vec2(0.0f), 30.0f);
+        for (int y = 150; y < 174; y++)
+            for (int x = x0 / S; x < x0 / S + 24; x++) /* its texels: 5 m away */
+                f.motion[y * RW + x] = vec4(-120.0f / S, 0.0f, 0, 0), f.depth[y * RW + x] = vec4(0.05f / 5.0f, 0, 0, 0);
+    }
+}
+
+static void scene_ui_box(Frame &A, Frame &B)
+{
+    const float V = 120.0f; /* to the right, shown pixels a game frame */
+    for (int k = 0; k < 2; k++) {
+        Frame &f = k ? B : A;
+        const float shift = k ? V : 0.0f;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                const float u = (float)x - shift;
+                set_px(f, x, y, 40 + 170 * noise(u, (float)y), 60 + 140 * noise(u + 300, (float)y), 80);
+                if (x >= 70 && x < 116 && y >= 100 && y < 160) { /* the box: one colour, then stripes from x 100 */
+                    const bool light = x >= 100 && x % 6 >= 3;
+                    const float r = x < 100 ? 200.0f : light ? 230.0f : 30.0f, b = x < 100 ? 60.0f : light ? 230.0f : 200.0f;
+                    f.rgba[y * W + x] = vec4(q8(r), q8(x < 100 ? 200.0f : r), q8(b), 1.0f);
+                }
+            }
+        set_field(f, vec2(-V / S, 0.0f), 80.0f);
+    }
+}
+
+static void test_still_ui(void)
+{
+    Frame A, B;
+    scene_still_place(A, B);
+    Run still;
+    generate(A, B, still);
+    scene_ui_box(A, B);
+    Run box;
+    generate(A, B, box);
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : nullptr;
     struct { const char *name; void (*fn)(void); } tests[] = {
         { "pan", test_plain_pan }, { "same_place", test_same_place }, { "hold_edge", test_hold_edge }, { "hold_dark", test_hold_dark },
-        { "nearhud", test_nearhud },
+        { "nearhud", test_nearhud }, { "sky", test_sky }, { "still_ui", test_still_ui }, { "travel", test_travel },
     };
     for (auto &t : tests)
         if (!only || !strcmp(only, t.name))
             t.fn();
+    printf("  sums of %d runs: field %016llx, picture %016llx\n", sum_runs, (unsigned long long)sum_field,
+           (unsigned long long)sum_picture);
     if (fails)
         printf("FAILED motion_test: %d\n", fails);
     else
-        printf("ok motion_test: the MOTION shaders on the PC (a pan, same_place, hold_fix 1 and 2, nearhud)\n");
+        printf("ok motion_test: the MOTION shaders on the PC (a pan, same_place, hold_fix 1 and 2, nearhud, the travel cue; a sky and a "
+               "still place for the sums)\n");
     return fails != 0;
 }

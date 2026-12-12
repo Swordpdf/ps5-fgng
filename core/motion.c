@@ -11,7 +11,9 @@
  * frame is the nearer game frame as it is (scene.c decides; ps5-mvfg's rule).
  *
  * Memory. The passes work in plain buffers sized for the game's render size at that moment: SLOTS snapshot slots
- * (the newer frame's, the one before's, and one the game's next frame may already write), the keys, the field with its pyramid. They are taken from the game's
+ * (the newer frame's, the one before's, and one the game's next frame may already write), the keys, the field with its
+ * pyramid, the Guard's buffer and the dilated copy of the newer frame's snapshot (shaders/motion/clear.comp, PREP: made
+ * once per game frame, read by every added frame's scatter). They are taken from the game's
  * free direct memory when MOTION first runs and anew when the render size grows; the stub gives them back at the
  * stop (struct ng_shared: motion_base).
  *
@@ -23,14 +25,15 @@
 #include "core.h"
 #include "motion_flags.h"
 
-enum { SH_RESOLVE, SH_SNAP, SH_CLEAR, SH_KEYS, SH_WRITE, SH_DOWN, SH_UP, SH_HOLES,
+enum { SH_RESOLVE, SH_SNAP, SH_CLEAR, SH_PREP, SH_KEYS, SH_WRITE, SH_DOWN, SH_UP, SH_HOLES,
        SH_GUARD_REF, SH_GUARD_MASK, SH_GUARD_GROW, SH_GUARD_REC, SH_GUARD_APPLY, SH_COUNT };
 extern const uint8_t ng_motion_resolve[], ng_motion_resolve_end[], ng_motion_snap[], ng_motion_snap_end[],
-    ng_motion_clear[], ng_motion_clear_end[], ng_motion_keys[], ng_motion_keys_end[], ng_motion_write[],
-    ng_motion_write_end[], ng_motion_down[], ng_motion_down_end[], ng_motion_up[], ng_motion_up_end[],
-    ng_motion_holes[], ng_motion_holes_end[], ng_motion_guard_ref[], ng_motion_guard_ref_end[], ng_motion_guard_mask[],
-    ng_motion_guard_mask_end[], ng_motion_guard_grow[], ng_motion_guard_grow_end[], ng_motion_guard_rec[],
-    ng_motion_guard_rec_end[], ng_motion_guard_apply[], ng_motion_guard_apply_end[];
+    ng_motion_clear[], ng_motion_clear_end[], ng_motion_prep[], ng_motion_prep_end[], ng_motion_keys[],
+    ng_motion_keys_end[], ng_motion_write[], ng_motion_write_end[], ng_motion_down[], ng_motion_down_end[],
+    ng_motion_up[], ng_motion_up_end[], ng_motion_holes[], ng_motion_holes_end[], ng_motion_guard_ref[],
+    ng_motion_guard_ref_end[], ng_motion_guard_mask[], ng_motion_guard_mask_end[], ng_motion_guard_grow[],
+    ng_motion_guard_grow_end[], ng_motion_guard_rec[], ng_motion_guard_rec_end[], ng_motion_guard_apply[],
+    ng_motion_guard_apply_end[];
 #define FLAG_PREV    1u
 #define FLAG_COUNTER 2u
 #define FLAG_LEVEL0  4u
@@ -45,12 +48,15 @@ extern const uint8_t ng_motion_resolve[], ng_motion_resolve_end[], ng_motion_sna
  * in a pan at 2560 x 1440, and very fast pans left a band of double image at the screen's edge */
 #define LEVELS 10u
 #define PAIRS  (LEVELS - 1)
+#define REACH_LEVEL 6u /* the pyramid up at level 0 looks at most 64 texels out (shaders/motion/up.comp): one cell of
+                        * this level */
+_Static_assert(REACH_LEVEL < LEVELS && (1u << REACH_LEVEL) == 64u, "up.comp's reach is 64 texels, a cell of level 6");
 #define SLOTS  3u /* snapshots kept apart. The game's render thread is a frame ahead of the flip: with two, its next
                    * snapshot wrote the slot the flip's passes still read (console, 0.5.0: the right third of the older
                    * frame's depth was the next frame's) */
 #define FRAMES 2u /* added frames for one frame of the game, at most */
 #define RING   FRAME_RING /* frames whose tables are kept apart: core/show.c keeps fewer in flight (core.h) */
-/* the tables of one frame, in the order they run */
+/* the tables of one frame, in the order they run (T_CLEAR: the clear, or the prep in a game frame's first) */
 enum { T_CLEAR, T_KEYS, T_WRITE, T_DOWN, T_UP = T_DOWN + PAIRS, T_HOLES = T_UP + PAIRS, T_RESOLVE,
        T_GUARD_REF, T_GUARD_MASK, T_GUARD_GROW, T_GUARD_REC, T_GUARD_APPLY, T_COUNT };
 #define RING_TABLES 0x300u /* a ring place: its blocks (one for each pair of levels), then from here its tables */
@@ -69,7 +75,8 @@ static uint8_t *work;
 static int64_t work_phys;
 static uint64_t work_bytes, work_texels, work_room; /* texels: the render size it is laid out for; room: the largest it holds */
 static uint32_t level_w[LEVELS], level_h[LEVELS], level_at[LEVELS]; /* at: in words, from the field's start */
-static uint64_t snap_bytes, keys_at, keys_bytes, field_at, field_bytes, guard_at, guard_bytes; /* at: bytes from the start of `work` */
+/* at: bytes from the start of `work` */
+static uint64_t snap_bytes, keys_at, keys_bytes, field_at, field_bytes, guard_at, guard_bytes, dil_at, dil_bytes;
 
 /* the snapshot */
 static uint32_t snap_words[16]; /* the game's words for its motion image, then its depth image: what the set in use is for */
@@ -97,6 +104,80 @@ _Static_assert(UI_COUNT <= 0xff, "a UI pass's table number is a byte");
 _Static_assert(OFF_MOTION_RING + RING * FRAMES * MOTION_RING_STEP <= OFF_UI, "MOTION's ring runs into the UI places");
 _Static_assert(OFF_UI + RING * FRAMES * UI_PLACE_STEP <= OFF_UI_STATE, "the UI places of MOTION's ring overlap the UI state");
 static uint32_t plan_count, plan_place;
+
+#ifdef NG_DEBUG_BUILD
+/* GPU time by pass group (status.txt motion_gpu=, struct ng_shared mo_gpu): motion_emit writes the GPU's clock
+ * (ng_emit_stamp) before the first pass and after the last pass of each group of an added frame, into the frame's place
+ * of STAMP_MAX stamps; the frame that takes that place again, RING frames later, adds them up (the one before is done
+ * on the GPU then: core/show.c keeps fewer in flight). A group's time is from the stamp before it to its own: its
+ * passes and the barriers between them. With fsr3_cost 4 a pass that runs beside the next gets no stamp: its time
+ * goes to the next one's group */
+#define STAMPS    0xc00u /* from OFF_MOTION */
+#define STAMP_MAX 24u
+_Static_assert(0x400u + 2u * SLOTS * TABLE2_STEP <= STAMPS && STAMPS + RING * STAMP_MAX * 8u <= OFF_MOTION_RING - OFF_MOTION,
+               "MOTION's stamps overlap the snapshot's tables or its ring");
+static uint8_t stamp_group[RING][STAMP_MAX]; /* the group each stamp ends (NG_MO_GPU_*) */
+static uint32_t stamp_n[RING], stamp_ring;   /* stamps written for each place (0 = none to read); this frame's place */
+static uint64_t stamp_cpu[RING], stamp_first, stamp_first_cpu; /* the processor's ticks at each frame's emit; the first read */
+
+static uint64_t *stamps(uint32_t r)
+{
+    return (uint64_t *)(gpu + OFF_MOTION + STAMPS + r * STAMP_MAX * 8u);
+}
+
+static uint32_t group_of(const struct pass *p)
+{
+    if (p->shader >= SH_COUNT)
+        return p->shader - SH_COUNT == UI_MASK || p->shader - SH_COUNT == UI_CHECK ? NG_MO_GPU_UI_LAYER : NG_MO_GPU_HUD;
+    return p->shader == SH_RESOLVE ? NG_MO_GPU_RESOLVE : p->shader == SH_HOLES ? NG_MO_GPU_HOLES :
+           p->shader >= SH_GUARD_REF ? NG_MO_GPU_GUARD : NG_MO_GPU_FIELD;
+}
+
+/* the stamps of the frame that had place r: into the sums, then zeros in their place (a frame whose words never ran
+ * on the GPU leaves them so, and is left out) */
+static void stamps_read(uint32_t r)
+{
+    const uint32_t n = stamp_n[r];
+    stamp_n[r] = 0;
+    if (n < 2)
+        return;
+    uint64_t *const s = stamps(r);
+    flush(s, n * 8u); /* the GPU wrote them: the CPU's copy of those lines goes */
+    uint64_t sum[NG_MO_GPU_GROUPS] = { 0 };
+    int bad = 0;
+    for (uint32_t i = 1; i < n && !bad; i++) {
+        bad = !s[i - 1] || s[i] < s[i - 1];
+        sum[stamp_group[r][i]] += s[i] - s[i - 1];
+    }
+    if (bad) {
+        g->mo_gpu_bad++;
+    } else {
+        for (uint32_t k = 0; k < NG_MO_GPU_GROUPS; k++)
+            g->mo_gpu[k] += sum[k];
+        g->mo_gpu_frames++;
+        if (!stamp_first)
+            stamp_first = s[0], stamp_first_cpu = stamp_cpu[r];
+        else
+            g->mo_gpu_span = s[0] - stamp_first, g->mo_gpu_span_cpu = stamp_cpu[r] - stamp_first_cpu;
+    }
+    for (uint32_t i = 0; i < n; i++)
+        s[i] = 0;
+    flush(s, n * 8u);
+}
+
+static int stamp_put(struct cb_head *cb, uint32_t group)
+{
+    uint32_t words[NG_STAMP_WORDS];
+    struct ng_words w = { words, words + NG_STAMP_WORDS, 0 };
+    const uint32_t i = stamp_n[stamp_ring];
+    if (i >= STAMP_MAX)
+        return 0;
+    ng_emit_stamp(&w, (uint64_t)(uintptr_t)(stamps(stamp_ring) + i));
+    stamp_group[stamp_ring][i] = (uint8_t)group;
+    stamp_n[stamp_ring] = i + 1;
+    return put(cb, words, NG_STAMP_WORDS);
+}
+#endif
 
 static uint64_t code_at(uint32_t shader)
 {
@@ -176,7 +257,7 @@ static int shaders_fit(void)
 {
     static const struct { uint8_t shader, binding, stride; } want[] = {
         {SH_SNAP, 1, 48}, {SH_SNAP, 2, 48}, {SH_SNAP, 3, 16},
-        {SH_CLEAR, 1, 16}, {SH_CLEAR, 2, 16},
+        {SH_CLEAR, 1, 16}, {SH_CLEAR, 2, 16}, {SH_PREP, 1, 16}, {SH_PREP, 2, 16}, {SH_PREP, 3, 16}, {SH_PREP, 4, 16},
         {SH_KEYS, 1, 16}, {SH_KEYS, 2, 16},
         {SH_WRITE, 1, 16}, {SH_WRITE, 2, 16}, {SH_WRITE, 3, 16},
         {SH_DOWN, 1, 16}, {SH_UP, 1, 16},
@@ -229,7 +310,8 @@ static int work_take(uint32_t w, uint32_t h, int may_drop)
     const uint64_t guard = (1 + 2 * (uint64_t)((w + 7) / 8) * ((h + 7) / 8) + texels) * 4;
     /* the game's UI layer's masks and UI motion are not in it: core/ui.c takes their buffer apart, and only once the
      * loader names a layer */
-    const uint64_t bytes = (texels * 8 * SLOTS + texels * 4 + cells * 8 + guard + GPU_ALIGN - 1) & ~(uint64_t)(GPU_ALIGN - 1);
+    const uint64_t bytes = (texels * 8 * SLOTS + texels * 4 + cells * 8 + guard + texels * 8 /* the dilated copy */ +
+                            GPU_ALIGN - 1) & ~(uint64_t)(GPU_ALIGN - 1);
     if (!work || bytes > work_bytes) {
         if (work && !may_drop)
             return 0;
@@ -261,6 +343,7 @@ static int work_take(uint32_t w, uint32_t h, int may_drop)
     keys_at = snap_bytes, keys_bytes = texels * 4;
     field_at = keys_at + keys_bytes, field_bytes = cells * 8;
     guard_at = field_at + field_bytes, guard_bytes = guard;
+    dil_at = guard_at + guard_bytes, dil_bytes = texels * 8;
     uint32_t at = 0;
     for (uint32_t i = 0, lw = w, lh = h; i < LEVELS; i++, lw = (lw + 1) / 2, lh = (lh + 1) / 2) {
         level_w[i] = lw, level_h[i] = lh, level_at[i] = at;
@@ -390,15 +473,16 @@ static void ui_stage(uint32_t stage, uint32_t j)
 /* every shader checked and its code in NG's GPU block (once; the region is MOTION's alone). 1 = in place */
 static int code_place(void)
 {
-    static const uint8_t *const files[SH_COUNT] = { ng_motion_resolve, ng_motion_snap, ng_motion_clear, ng_motion_keys,
-                                                    ng_motion_write, ng_motion_down, ng_motion_up, ng_motion_holes,
-                                                    ng_motion_guard_ref, ng_motion_guard_mask, ng_motion_guard_grow,
-                                                    ng_motion_guard_rec, ng_motion_guard_apply };
+    static const uint8_t *const files[SH_COUNT] = { ng_motion_resolve, ng_motion_snap, ng_motion_clear, ng_motion_prep,
+                                                    ng_motion_keys, ng_motion_write, ng_motion_down, ng_motion_up,
+                                                    ng_motion_holes, ng_motion_guard_ref, ng_motion_guard_mask,
+                                                    ng_motion_guard_grow, ng_motion_guard_rec, ng_motion_guard_apply };
     static const uint8_t *const ends[SH_COUNT] = { ng_motion_resolve_end, ng_motion_snap_end, ng_motion_clear_end,
-                                                   ng_motion_keys_end, ng_motion_write_end, ng_motion_down_end,
-                                                   ng_motion_up_end, ng_motion_holes_end, ng_motion_guard_ref_end,
-                                                   ng_motion_guard_mask_end, ng_motion_guard_grow_end,
-                                                   ng_motion_guard_rec_end, ng_motion_guard_apply_end };
+                                                   ng_motion_prep_end, ng_motion_keys_end, ng_motion_write_end,
+                                                   ng_motion_down_end, ng_motion_up_end, ng_motion_holes_end,
+                                                   ng_motion_guard_ref_end, ng_motion_guard_mask_end,
+                                                   ng_motion_guard_grow_end, ng_motion_guard_rec_end,
+                                                   ng_motion_guard_apply_end };
     if (!overlay_shader) /* the tile test's shader: the code's high address bits are checked against it */
         return 0;
     if (!code_state) {
@@ -491,6 +575,10 @@ int motion_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int id
     unused = 0;
 
     /* this frame's block and tables */
+#ifdef NG_DEBUG_BUILD
+    stamp_ring = frame_no % RING;
+    stamps_read(stamp_ring); /* the frame RING before, which had this place */
+#endif
     const uint32_t place0 = (frame_no++ % RING) * FRAMES;
     const uint32_t texel_words = (uint32_t)work_texels * 2;
     const uint32_t cur = (uint32_t)((snap_used + SLOTS - 1) % SLOTS) * texel_words;
@@ -520,6 +608,7 @@ int motion_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int id
             block.cur = cur, block.prev = before;
             block.flags = flags | (i == 0 ? FLAG_LEVEL0 : 0);
             block.fine_w = (int32_t)level_w[i], block.fine_h = (int32_t)level_h[i], block.fine = level_at[i];
+            block.reach = level_at[REACH_LEVEL];
             block.coarse_w = (int32_t)level_w[i + 1], block.coarse_h = (int32_t)level_h[i + 1], block.coarse = level_at[i + 1];
             copy(ring_block(ring, i), &block, sizeof block);
         }
@@ -527,19 +616,26 @@ int motion_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int id
         uint8_t *t;
         if (!(flags & FLAG_REAL)) {
             const uint32_t rw = level_w[0], rh = level_h[0];
+            /* the first added frame's clear also dilates B's motion for the scatters of every one (ps5-mvfg's pass 1):
+             * the same each time, so made once per game frame */
+            const uint32_t clear = j == 0 ? SH_PREP : SH_CLEAR;
             t = ring_table(ring, T_CLEAR);
-            bind_block(t, SH_CLEAR, 0, ring_block(ring, 0));
-            bind_buffer(t, SH_CLEAR, 1, keys_at, keys_bytes);
-            bind_buffer(t, SH_CLEAR, 2, field_at, field_bytes);
-            plan_add(SH_CLEAR, T_CLEAR, rw, rh);
+            bind_block(t, clear, 0, ring_block(ring, 0));
+            bind_buffer(t, clear, 1, keys_at, keys_bytes);
+            bind_buffer(t, clear, 2, field_at, field_bytes);
+            if (clear == SH_PREP) {
+                bind_buffer(t, SH_PREP, 3, 0, snap_bytes);
+                bind_buffer(t, SH_PREP, 4, dil_at, dil_bytes);
+            }
+            plan_add(clear, T_CLEAR, rw, rh);
             t = ring_table(ring, T_KEYS);
             bind_block(t, SH_KEYS, 0, ring_block(ring, 0));
-            bind_buffer(t, SH_KEYS, 1, 0, snap_bytes);
+            bind_buffer(t, SH_KEYS, 1, dil_at, dil_bytes);
             bind_buffer(t, SH_KEYS, 2, keys_at, keys_bytes);
             plan_add(SH_KEYS, T_KEYS, rw, rh);
             t = ring_table(ring, T_WRITE);
             bind_block(t, SH_WRITE, 0, ring_block(ring, 0));
-            bind_buffer(t, SH_WRITE, 1, 0, snap_bytes);
+            bind_buffer(t, SH_WRITE, 1, dil_at, dil_bytes);
             bind_buffer(t, SH_WRITE, 2, keys_at, keys_bytes);
             bind_buffer(t, SH_WRITE, 3, field_at, field_bytes);
             plan_add(SH_WRITE, T_WRITE, rw, rh);
@@ -633,6 +729,12 @@ int motion_emit(struct cb_head *cb)
 {
     const int pairs = (NG_SW(&cfg, fsr3_cost) & 4) != 0;
     int joined = 0; /* this pass runs beside the one before: no barrier before it */
+#ifdef NG_DEBUG_BUILD
+    stamp_n[stamp_ring] = 0;
+    stamp_cpu[stamp_ring] = ticks();
+    if (plan_count && stamp_put(cb, 0) != 0) /* the start: its group is not read */
+        return -1;
+#endif
     for (uint32_t i = 0; i < plan_count; i++) {
         uint32_t words[NG_BARRIER_WORDS + NG_DISPATCH_MAX_WORDS];
         struct ng_words w = { words, words + sizeof words / sizeof words[0], 0 };
@@ -653,6 +755,12 @@ int motion_emit(struct cb_head *cb)
         }
         if (put(cb, words, (uint32_t)(w.at - words)) != 0)
             return -1;
+#ifdef NG_DEBUG_BUILD
+        /* the last pass of its group in this added frame: the group's end (not inside a pair that runs side by side) */
+        if (!next && (i + 1 == plan_count || plan[i + 1].place != plan[i].place || group_of(&plan[i + 1]) != group_of(&plan[i])) &&
+            stamp_put(cb, group_of(&plan[i])) != 0)
+            return -1;
+#endif
     }
     return 0;
 }

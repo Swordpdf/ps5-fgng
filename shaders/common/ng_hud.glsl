@@ -199,4 +199,33 @@ bool hud_element_up(bool fresh, uint e, uint votes, uint holds)
     return fresh && (hud_votes_up(e, votes & 0xffffu, votes >> 16) || ((holds >> (6u * e)) & 63u) != 0u);
 }
 
+// ps5-mvfg's travel cue for the shadow hold (his TEST 5V, #230): is the player travelling over the ground (a car at
+// speed)? The hold (hold.glsl: one warped sample against the place, and the tests on means) is for a shadow that moves
+// over the surface it lies on, the car's at speed; on foot the same tests fired around the character, who stays put on
+// the screen while the scene turns behind her, and her outline came out doubled. The HUD check's half 0 counts, once per
+// game frame, of up to ten pairs of points beside the player those that travelled DRIVE_ON metres or more
+// (uihud.comp drive_pairs); its state word ST_DRIVE holds the frame (24 bits), the run of frames with travel (2 bits)
+// and the latch (6 bits). Half of at least three pairs, three frames in a row: the hold is on for the next DRIVE_HOLD.
+const uint DRIVE_HOLD = 45u;        // game frames the hold stays on after the last that saw travel (1.5 s at 30)
+const uint DRIVE_SEQ = 0x00ffffffu; // the frame number's bits the word keeps
+
+// the state word for this frame, from the word before and this frame's pairs: nv counted, `moved` of them travelled
+uint drive_next(uint frame, uint was, uint nv, uint moved)
+{
+    const bool cont = (was >> 8) == ((frame - 1u) & DRIVE_SEQ);
+    uint latch = cont ? was & 63u : 0u, run = cont ? (was >> 6) & 3u : 0u;
+    latch = latch > 0u ? latch - 1u : 0u;
+    run = nv >= 3u && 2u * moved >= nv ? (run < 3u ? run + 1u : 3u) : 0u;
+    if (run >= 3u)
+        latch = DRIVE_HOLD;
+    return ((frame & DRIVE_SEQ) << 8) | (run << 6) | latch;
+}
+
+// the hold wanted in this game frame: hold_fix 4 (always, ps5-mvfg's holdalways), no cue for this frame (the HUD check
+// did not run: hud 2; ps5-mvfg keeps the hold on then, as before the cue), or the cue's latch on
+bool drive_hold(bool always, uint frame, uint word)
+{
+    return always || (word >> 8) != (frame & DRIVE_SEQ) || (word & 63u) != 0u;
+}
+
 #endif

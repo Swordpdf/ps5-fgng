@@ -135,6 +135,11 @@ struct ng_gametab_row {
                              * Restore All write into the row (the loader keeps it at the preset's or NG's default) */
     uint8_t keep;           /* 1 = the game never resets the row (its record's flag 4: Restore Default grey, Restore
                              * All leaves it alone; games/<name>/gametab.py RESTORE_KEEPS) */
+    /* the description's text object (its u64 string pointer at desc_ptr, in the row's space) and the string it holds as
+     * made (desc_text, in the same space); wait_text: the row's second description, in NG's menu block, which says that a
+     * change waits for the next start (0 = none: a row that takes effect at once). The loader points the text object at
+     * the one that holds, with the game held (loader/gametab.c ng_gametab_wait_texts) */
+    uint32_t desc_ptr, desc_text, wait_text;
 };
 
 /* A row of FGNG Graphics NG keeps over a restart (setting graphics_keep, loader/gametab.c gfx_*): its line in

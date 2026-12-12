@@ -11,15 +11,18 @@
 
 struct ng_shared; /* common/ng_inject.h */
 
-/* The screen as the last start found it: 1 = 120 Hz offered, 0 = none, NG_SCREEN_UNKNOWN = no file (or not ours) */
+/* The screen as the starts before found it: 1 = 120 Hz offered, 0 = none (a settled answer: the question put again once
+ * the game ran, or at a Frame Rates change), NG_SCREEN_UNKNOWN = no file (or not ours) */
 int ng_screen_read(const char *path);
 
-/* This start's answer in its launch block: 1, 0, or NG_SCREEN_UNKNOWN when the question was not answered */
+/* This start's answer in its launch block: 1, 0, or NG_SCREEN_UNKNOWN when the question was not answered or failed (an
+ * error code from the system: no answer about the screen) */
 int ng_screen_answer(const struct ng_launch *l);
 
-/* Keeps this start's answer for the next start, when there is one and it is not `known` already. 1 = written, 0 =
- * nothing to write, -1 = the file could not be written */
-int ng_screen_keep(const char *path, const struct ng_launch *l, int known);
+/* Keeps an answer for the next start: `said` 1 = 120 Hz offered, 0 = none; NG_SCREEN_UNKNOWN (a question that failed or
+ * was not put) keeps nothing. *kept is the file's hz120 as this start knows it, and follows what is written. 1 =
+ * written, 0 = nothing to write (the file says so already), -1 = the file could not be written */
+int ng_screen_keep(const char *path, int said, int *kept);
 
 /* What the core found of the display and the output while it runs (struct ng_shared), for status.txt output_decision=
  * and output_status=. Times in the processor's ticks, as the core has them: decided by common/ng_launch.h's functions
@@ -56,6 +59,11 @@ struct ng_screen_run {
     int mode;                   /* the setting `mode` */
     int by_preset;              /* 1 = the preset set it (loader/preset.c), 0 = settings.txt or the game's menu */
     int known;                  /* the screen at the launch (ng_screen_read) */
+    int kept;                   /* the screen as state/screen.txt has it now (ng_screen_keep): `known` until an answer of
+                                 * this start is kept */
+    int again;                  /* the start's question put again once frame generation runs (ng_screen_start_keep):
+                                 * 0 = not asked for, 1 = waits, 2 = answered (kept holds it), -1 = failed, not put or
+                                 * given up */
     int launch;                 /* the mode the start was made for (ng_mode_launch); -1 = NG made no launch here */
     int unlock;                 /* struct ng_launch_result unlock and limit_back */
     int limit_back;
@@ -82,11 +90,24 @@ int ng_screen_mode(const struct ng_screen_run *s);
 /* The screen as the launch takes it (ng_mode_launch): a "no" from the last start does not count with force_120hz=2 */
 int ng_screen_launch_known(int known, int force);
 
-/* Keeps this start's screen for the next one at the core's display measure, for a start whose "no" waited for it
- * (ng_mode_run_waits, loader/main.c): "120 Hz" when the measure gives the mode (ng_screen_measured 1: both waits
- * answered, each 120 Hz; ps5-mvfg's menu_screen_120 takes a measured 100 Hz or more as a 120 Hz screen too), else the
- * answer as ng_screen_keep. 1 = written, 0 = nothing to write, -1 = the file could not be written */
-int ng_screen_keep_measured(const char *path, const struct ng_screen_run *s);
+/* What this start keeps of its own answer (the question at the game's first registration), at the launch or, for a
+ * start whose "no" waited for the display measure (ng_mode_run_waits, loader/main.c), at the measure or when it will
+ * not come:
+ *   NG_START_KEEP_YES: "120 Hz", kept at once: the answer, or the measure when it gives the mode (ng_screen_measured 1:
+ *     both waits answered, each 120 Hz; ps5-mvfg's menu_screen_120 takes a measured 100 Hz or more as a 120 Hz screen);
+ *   NG_START_KEEP_AGAIN: "none" with a mode that needs 120 Hz, the file not "no" already: nothing kept yet. The question
+ *     is put again once frame generation runs (loader/main.c hz_question), minutes later with the game in front of the
+ *     player, and that answer is kept. The first is put while the screen's link may not be settled (a TV on another
+ *     input, the console's 120 Hz output off for a while): one such answer alone must not make the next start a 30 to
+ *     60 one;
+ *   NG_START_KEEP_NOTHING: a question that failed or was not put, a "none" the file has already, or a "none" with a mode
+ *     that needs no 120 Hz (a change to one puts the question then: ng_hz_ask_next) */
+enum ng_start_keep { NG_START_KEEP_NOTHING, NG_START_KEEP_YES, NG_START_KEEP_AGAIN };
+int ng_screen_start_keep(const struct ng_screen_run *s);
+
+/* The player's notification when the start's question put again says 120 Hz (NG_START_KEEP_AGAIN, then "yes") and the
+ * start runs another mode than the one set: the next start gets it. 1 = text in out */
+int ng_screen_again_note(char *out, size_t cap, const struct ng_screen_run *s);
 
 /* status.txt: the lines screen_120hz= and mode_run=. Returns the length written (< cap), 0 when it does not fit */
 int ng_screen_status(char *out, size_t cap, const struct ng_screen_run *s);
@@ -193,6 +214,80 @@ int ng_change_note(char *out, size_t cap, const struct ng_change *c, const struc
  * written (< cap), 0 when it does not fit */
 int ng_change_status(char *out, size_t cap, const struct ng_change *c, const struct ng_screen_run *s, int want, int now);
 
+/* --- The system's 120 Hz question alone while the game runs (struct ng_shared hz_ask_*; core/show.c hz_ask_step), in
+ * loader/main.c hz_question, each tick before mode_change:
+ *   - a change of the setting `mode` to one that needs 120 Hz (the row Frame Rates, or the row Preset that sets it)
+ *     puts the question at once (NG_HZ_ASK_CHANGE). "None": the setting goes back (NG_HZ_SAID_BACK) to the mode before
+ *     the change, or to 30 to 60 where that one needs 120 Hz too: ng_mode_launch with a screen that offers none, the
+ *     rule a start is made by, so the row never holds a mode this screen cannot run. One notification says why
+ *     (ng_hz_ask_note) and the "no" is kept. "Yes": kept, the setting stays. A question that failed (an error code),
+ *     was not put (the system's function not found) or got no answer in NG_HZ_ASK_WAIT_MS changes nothing; blackbox.txt
+ *     says so. While NG is not in the game no question can be put (NG_HZ_NEXT_CANNOT): nothing changes, the next start
+ *     asks. With mode_now=1 the change itself is asked of the core only after this (ng_hz_ask_holds). As at the start,
+ *     force_120hz=1 takes a "none" as "yes" where this start's display measure found 120 Hz output, and with
+ *     force_120hz=2 a "none" sets nothing back (struct ng_hz_ask measured, force);
+ *   - once at a start whose own question said none (ng_screen_start_keep NG_START_KEEP_AGAIN: NG_HZ_ASK_START): the
+ *     answer is kept (a "none" now is a "no": the next start is made for 30 to 60), the setting stays */
+#define NG_HZ_ASK_WAIT_MS 10000 /* the core answers at its next frame of the game, a few frames after the stage ended */
+enum ng_hz_kind { NG_HZ_ASK_NONE, NG_HZ_ASK_CHANGE, NG_HZ_ASK_START };
+struct ng_hz_ask {
+    int last;          /* the setting `mode` this tracks (the last tick's, or the one set back to); -1 = no tick yet */
+    int kind;          /* the question that waits for the core (enum ng_hz_kind) */
+    int was;           /* the kind of the question that ended last (answered or given up) */
+    int from;          /* NG_HZ_ASK_CHANGE: the setting before the change */
+    long long at;      /* when it was asked, ms */
+    int start_due;     /* 1 = the start's question waits to be put again (NG_START_KEEP_AGAIN) */
+    int asked, answered, failed, late, cannot, backs; /* counts at this start: failed = an error code or not put */
+    int put;           /* the last answer: put (0 = the system's function not found), its answer and time */
+    int32_t offered;
+    double ms;
+    int back_from, back_to, back_rc; /* the last setting back: the mode, the one set, ng_settings_set's answer */
+    int back_was;      /* and the mode before that change (back_to unless it needs 120 Hz too: then 30 to 60) */
+    /* set by the caller before an answer: this start's display measure (ng_screen_measured) and force_120hz. With
+     * force_120hz=1 a "none" counts as "yes" where the measure found 120 Hz output (NG_RUN_NO_MEASURED: a screen whose
+     * system says none at 120 Hz, as at the start); with force_120hz=2 (40 to 120 and 60 to 120 run as set whatever
+     * the system answers) a "none" is kept and sets nothing back */
+    int measured, force;
+    int overruled;     /* answers "none" taken as "yes" by the measure */
+};
+#define NG_HZ_ASK_INIT { .last = -1 }
+
+enum ng_hz_next {
+    NG_HZ_NEXT_NONE,   /* nothing to ask */
+    NG_HZ_NEXT_ASK,    /* put the question now (loader/inject.c ng_inject_hz_ask) */
+    NG_HZ_NEXT_WAIT,   /* a question waits for the core */
+    NG_HZ_NEXT_LATE,   /* no answer in NG_HZ_ASK_WAIT_MS: given up (ng_inject_hz_drop), nothing changes */
+    NG_HZ_NEXT_CANNOT, /* a change to a 120 Hz mode, and no question can be put (`can_put` 0): nothing changes */
+};
+
+/* Each tick: `want` the setting `mode` now, `can_put` 1 = NG's core is in the game, `now` ms */
+int ng_hz_ask_next(struct ng_hz_ask *a, int want, int can_put, long long now);
+
+enum ng_hz_said {
+    NG_HZ_SAID_FAILED, /* an error code, or not put: nothing kept, nothing changes */
+    NG_HZ_SAID_YES,    /* 120 Hz offered: kept */
+    NG_HZ_SAID_NONE,   /* none: kept as a "no"; nothing set back (the start's question, or the setting needs no 120 Hz
+                        * now) */
+    NG_HZ_SAID_BACK,   /* none at a change: kept as a "no", and the setting goes back to *to */
+};
+
+/* The core's answer (`put`, `offered`, `ms` the time it took), with `want` the setting now. Returns enum ng_hz_said */
+int ng_hz_ask_answer(struct ng_hz_ask *a, int want, int put, int32_t offered, double ms, int *to);
+
+/* 1 = a Frame Rates change must not be asked of the core now (mode_now=1, loader/main.c mode_change): a question waits,
+ * or the setting `want` is one the question has not decided yet (a change seen this tick, a setting back not in
+ * settings.txt's read yet) */
+int ng_hz_ask_holds(const struct ng_hz_ask *a, int want);
+
+/* The player's notification for NG_HZ_SAID_BACK (a->back_*): the row set back, or, where settings.txt could not be
+ * written, what to set; where the mode before the change needs 120 Hz too, it says so (the row goes to 30 to 60, not
+ * back to it). 1 = text in out */
+int ng_hz_ask_note(char *out, size_t cap, const struct ng_hz_ask *a);
+
+/* status.txt hz_question=: the questions of this start and the last answer. Returns the length written (< cap), 0 when
+ * it does not fit */
+int ng_hz_ask_status(char *out, size_t cap, const struct ng_hz_ask *a);
+
 /* The game's frame limit lifted while the game runs (loader/inject.c ng_inject_limit_live, ng_inject_limit_hold;
  * ps5-mvfg's live_step): `have` the game's frame step now, `lifted` NG's value, `stock` the game's as it ships, `n` its
  * frame step count (games/<name> step_count). 0 = NG's already, nothing to write; 1 = write `lifted`: the step holds
@@ -205,6 +300,12 @@ int ng_screen_step_lift(const uint8_t have[4], const uint8_t lifted[4], const ui
  * `lifted` NG's value there. 0 = the step is that value already, nothing to write; 1 = write `put`; -1 = nothing may be
  * written: n is not a count the game could ask for (1 to 240), or the step holds neither (not NG's bytes) */
 int ng_screen_step_back(uint8_t put[4], const uint8_t have[4], const uint8_t lifted[4], int32_t n);
+
+/* The game's frame step and the row Frame Generation, at a tick (loader/inject.c ng_inject_limit_off): `off` 1 = Off;
+ * `unlock` and `limit_back` as struct ng_launch_result has them (NG's step is meant to be in the game: lifted, not put
+ * back); `off_back` 1 = the game's own is back for Off, -1 = that failed, 0 = neither. What to do now */
+enum { NG_OFF_STEP_NONE, NG_OFF_STEP_BACK, NG_OFF_STEP_LIFT };
+int ng_screen_off_step(int off, int unlock, int limit_back, int off_back);
 
 /* --- the console's model (common/ng_patch.h NG_MODEL_*), decided at each game start ---
  * The loader reads the console's direct memory (loader/patch.c ng_patch_model): before a game runs this process sees

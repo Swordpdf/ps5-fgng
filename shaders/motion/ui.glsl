@@ -46,11 +46,11 @@ bool ui_at(sampler2D own, sampler2D other, vec2 q)
 }
 
 // still UI with structure around q: a marked texel near it, the same in both frames, of another colour than q.
-// A blown-out sky is marked too and has none.
-bool ui_edge_px(ivec2 q)
+// A blown-out sky is marked too and has none. bq: q in B (px(newer, q)), which the caller has read already.
+bool ui_edge_px(ivec2 q, vec4 bq)
 {
     const ivec2 DIRS[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
-    const vec3 b0 = px(newer, q).rgb;
+    const vec3 b0 = bq.rgb;
     bool found = false;
     for (int k = 0; k < 16; k++) { // no return from inside the loop: the console's compiler did not take that form
         const ivec2 at = q + DIRS[k & 3] * (4 + 6 * (k >> 2));

@@ -32,9 +32,9 @@ struct ng_report_in {
     const char *xml_dir;   /* the players' XML patch files: names and sizes only */
     const char *psp_file;  /* the PS Patch System's file: its size only */
     const char *head;      /* lines the caller knows (console, game profile, preset, hitches), each ending in \n */
-    int kind;              /* NG_REPORT_ASKED: Write Report turned On, or the report file. Written by itself (Write
-                            * Report On): NG_REPORT_PROBLEM at a start that was refused or went wrong, `why` says how;
-                            * NG_REPORT_ENDED at the end of a start NG went into that went well */
+    int kind;              /* NG_REPORT_ASKED: Write Report turned On, or the report file (`why` says which). Written by
+                            * itself (Write Report On): NG_REPORT_PROBLEM at a start that was refused or went wrong, `why`
+                            * says how; NG_REPORT_ENDED at the end of a start NG went into that went well */
     const char *why;
 };
 
@@ -48,7 +48,27 @@ int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap);
 
 /* Write Report turned On (the setting report 0, now 1): 1 = a report now, asked for. `seen` keeps the value of the
  * last call: -1 before the first, so a setting found On when the loader starts asks for nothing. `now` -1: the settings
- * could not be read, `seen` stays (the defaults in their place would turn a Write Report Off On) */
-int ng_report_turned_on(int *seen, int now);
+ * could not be read, `seen` stays (the defaults in their place would turn a Write Report Off On). `menu_on` 1: the game's
+ * menu showed the row turned Off and On since the last call (loader/gametab.h ng_gametab_turned_on), also when the
+ * setting never followed the Off (a menu change reaches the settings at its second equal read): a report now, and the
+ * setting's On that may follow at the next call asks for none more */
+int ng_report_turned_on(int *seen, int now, int menu_on);
+
+/* the build named in report.txt ("1.0.0-beta5, release build") */
+void ng_report_build(const char *build);
+
+/* the notification for the last report written: "report.zip number N was written (time) ...". 0 = none written yet */
+int ng_report_note(char *out, size_t cap);
+
+/* the last report's number (report.txt's "report number:"), 0 = none written in this loader's life */
+unsigned ng_report_number(void);
+
+struct ng_cfg;
+
+/* report.txt's settings lines: those not at their default ("settings not at their default:", the line the support bot
+ * reads) as the game start ran with them (`ran`, read at its launch stop; NULL: no launch stop at this start, `now` is
+ * shown), then what changed since that launch (`now`: settings.txt at the last read), the rows that act only at the next
+ * start apart. Returns the length written (< cap) */
+int ng_report_settings(char *out, size_t cap, const struct ng_cfg *ran, const struct ng_cfg *now);
 
 #endif

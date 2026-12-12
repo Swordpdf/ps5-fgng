@@ -247,6 +247,8 @@ static void remember(const char *path, const uint32_t w[8])
 _Static_assert(offsetof(struct ng_ui, links) == offsetof(struct ng_ui, scans) + 4 &&
                    offsetof(struct ng_ui, tables) == offsetof(struct ng_ui, scans) + 8,
                "struct ng_ui_counts is written over scans, links and tables in one piece");
+_Static_assert(offsetof(struct ng_ui, drop_want) == offsetof(struct ng_ui, drop_note) + 4,
+               "the drop's mark is read in one piece");
 
 int ng_ui_walk_due(uint32_t poll, int have, int again, uint32_t misses)
 {
@@ -325,11 +327,18 @@ void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_
     }
     const int again = u.want != st.want_seen; /* the core dropped the layer: whatever is found is new */
     if (again) {
-        /* The game may have made its images anew: the notes from before may name the old layer, and that image may
-         * still be readable for a moment before the game frees it. Only notes the render thread makes from now on
-         * (one more to spare) are walked */
+        /* The game may have made its images anew: the notes from before the drop may name the old layer, and that
+         * image may still be readable for a moment before the game frees it. Only notes the render thread made after
+         * the core's drop (one more to spare) are walked. The core marks where the notes were at its drop (drop_note,
+         * read again here, after `want`: it wrote the mark before `want`); a mark of another drop, or none, leaves the
+         * notes from now on, as without it. After a menu (no notes in it) the game's first frames already have notes
+         * past the mark, so a poll that comes after the menu closed walks them at once, as at the game's start */
         st.want_seen = u.want, st.have = 0;
         st.after = (u.note_seq & ~1u) / 2 + 1;
+        uint32_t mark[2]; /* drop_note, drop_want */
+        if (rd(pid, block_at + offsetof(struct ng_ui, drop_note), mark, sizeof mark) == 0 && mark[1] == u.want &&
+            mark[0] + 1 < st.after)
+            st.after = mark[0] + 1;
         st.misses = 0; /* a new search: walks every poll again */
     }
     if (ng_ui_walk_due(st.polls, st.have, again, st.misses)) {

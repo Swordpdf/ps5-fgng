@@ -174,6 +174,13 @@ void scene_start(void)
     scene_count((const struct ng_apply *)((const uint8_t *)g + NG_APPLY_OFFSET), held_flip.calls, held_flip.cuts);
 }
 
+/* this frame of the game starts a camera cut, or has no new motion (a menu, a loading screen): a frame whose time
+ * from the frame before nobody can see (core/show.c queue_drain) */
+int scene_unseen(void)
+{
+    return cut_now || stale_now;
+}
+
 /* this frame of the game is a camera cut by the trial alone (scope_cut): FSR3 takes it as its own cut (core/fsr3.c) */
 int scene_trial_cut(void)
 {

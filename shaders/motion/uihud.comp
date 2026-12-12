@@ -5,9 +5,11 @@
 //
 // ps5-mvfg's PASS 7 (Sword and contributors; the places and numbers are theirs, measured on the console, 8-bit
 // buffers). Three compiled halves (-DHALF=n), as its half_:
-//   0  one invocation: the elements' hold counters from the last frame's votes, the votes cleared; then (unless the
-//      setting hud is 1: always) the minimap - 12 of 16 points inside its panel carry the game's UI mark in A and B -
-//      and the compass - its centre marker, a dark ring with a flat grey fill, in A or B -> ST_HUD
+//   0  one invocation: the travel cue for the shadow hold (ps5-mvfg's TEST 5V: from B's snapshot, ng_hud.glsl
+//      drive_next) -> ST_DRIVE; then, except with 10-bit buffers without the element boxes (there the cue alone),
+//      the elements' hold counters from the last frame's votes, the votes cleared; then (unless the setting hud is 1:
+//      always) the minimap - 12 of 16 points inside its panel carry the game's UI mark in A and B - and the compass -
+//      its centre marker, a dark ring with a flat grey fill, in A or B -> ST_HUD
 //   1  the elements (money, status bars, vehicle popup, phone, notification): their still edges, as votes. Only
 //      where the game's mark cannot do their job (UI_BOXES): with 8-bit buffers it can, and the boxes showed as
 //      rectangles in fast pans. ps5-mvfg runs it with 10-bit buffers; NG there with the setting hud_fix 4 (a trial
@@ -43,6 +45,80 @@ float mx3(vec3 v) { return max(v.r, max(v.g, v.b)); }
 // hud_box, hud_votes_up, ...)
 
 #if HALF == 0
+layout(set = 0, binding = 5, std430) readonly buffer NgSnap { uint data[]; } snap;
+
+// B's snapshot at texel q: its motion (render pixels), its depth (reversed; metres as ng_motion.glsl's metres())
+uint snap_at(ivec2 q) { return ui.snapB + uint(q.y * ui.render_size.x + q.x) * 2u; }
+vec2 snap_motion(ivec2 q) { return unpackHalf2x16(snap.data[snap_at(q)]); }
+float snap_depth(ivec2 q) { return uintBitsToFloat(snap.data[snap_at(q) + 1u]); }
+float metres(float d) { return d > 0.0 ? 0.05 / d : 1e5; }
+
+const float DRIVE_ON = 0.20; // metres a game frame: 22 km/h at 30 game frames a second, 29 km/h at 40
+
+// the row of column x where the world is as far away as the player (zp metres): the best of 24 rows in the lower
+// half; -1: none within 12 %
+int drive_row(int x, float zp)
+{
+    int best = -1;
+    float be = 0.12;
+    for (int j = 0; j < 24; j++) {
+        const int y = int(float(ui.render_size.y) * (0.50 + 0.02 * float(j)));
+        const float e = abs(metres(snap_depth(ivec2(x, y))) / zp - 1.0);
+        if (e < be) {
+            be = e;
+            best = y;
+        }
+    }
+    return best;
+}
+
+// The travel cue's count (ps5-mvfg's pass 7 half 0, TEST 5V; his numbers): ten pairs of points, each the same
+// distance left and right of the frame's middle, in the row where the world is as far away as the player (drive_row:
+// the ground beside her feet or the car's wheels, or a wall there). Travel along the view moves the two points of a
+// pair apart or together: their vectors' difference x depth / their distance on the screen, whatever the field of
+// view. Travel across the view moves both the same way against the player's own vector (depth / the focal length,
+// taken as 0.6 of the width). A camera that turns around the player moves the two points of a pair against each
+// other in depth only, which cancels (single points by their own flow read that as travel). Returns the pairs counted;
+// moved: those that travelled DRIVE_ON or more
+uint drive_pairs(out uint moved)
+{
+    const int rw = ui.render_size.x;
+    // the player: the nearest of five points across the screen at 62 % of its height (as the Guard and the hold find
+    // her)
+    const int py = int(float(ui.render_size.y) * 0.62);
+    ivec2 pq = ivec2(int(float(rw) * 0.44), py);
+    float pd = -1.0;
+    for (int j = 0; j < 5; j++) {
+        const ivec2 q = ivec2(int(float(rw) * (0.44 + 0.03 * float(j))), py);
+        const float d = snap_depth(q);
+        if (d > pd) {
+            pd = d;
+            pq = q;
+        }
+    }
+    const vec2 mp = snap_motion(pq);
+    const float lim = float(rw) * float(rw); // longer: the sky's no-motion vector
+    const float zp = metres(pd);
+    uint nv = 0u;
+    moved = 0u;
+    for (int k = 0; pd > 0.0 && dot(mp, mp) < lim && k < 10; k++) {
+        const int du = int(float(rw) * (0.09 + 0.02 * float(k)));
+        const int xl = rw / 2 - du, xr = rw / 2 + du;
+        const int yl = drive_row(xl, zp), yr = drive_row(xr, zp);
+        if (yl < 0 || yr < 0)
+            continue;
+        const vec2 ml = snap_motion(ivec2(xl, yl)), mr = snap_motion(ivec2(xr, yr));
+        if (dot(ml, ml) >= lim || dot(mr, mr) >= lim)
+            continue;
+        const float z = 0.5 * (metres(snap_depth(ivec2(xl, yl))) + metres(snap_depth(ivec2(xr, yr))));
+        const float along = abs(mr.x - ml.x) * z / (2.0 * float(du));
+        const float across = abs(0.5 * (mr.x + ml.x) - mp.x) * z / (0.6 * float(rw));
+        nv++;
+        moved += length(vec2(along, across)) >= DRIVE_ON ? 1u : 0u;
+    }
+    return nv;
+}
+
 const ivec2 DIRS[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, 1), ivec2(0, -1));
 const ivec2 FILL[4] = ivec2[4](ivec2(1908, 70), ivec2(1932, 70), ivec2(1920, 84), ivec2(1920, 56));
 // the compass's centre marker: each of four radii crosses something black, the fill is one flat grey clearly brighter
@@ -66,6 +142,13 @@ void main()
 {
 #if HALF == 0
     if (gl_GlobalInvocationID.x != 0u || gl_GlobalInvocationID.y != 0u)
+        return;
+    // the travel cue: this pass runs only in frames with B's snapshot (the added frames are made)
+    uint moved;
+    const uint nv = drive_pairs(moved);
+    uist.w[ST_DRIVE] = drive_next(ui.frame, uist.w[ST_DRIVE], nv, moved);
+    // 10-bit buffers without the element boxes: no HUD check (the 10-bit resolve holds the minimap by its place)
+    if ((ui.flags & UI_HDR) != 0u && (ui.flags & UI_BOXES) == 0u)
         return;
     // what the state words hold, by the game frame this half last ran in (ng_hud.glsl hud_carry): with 10-bit buffers
     // it runs only while the element boxes are on (hud_fix 4, no exact masks), and the votes and holds left from the

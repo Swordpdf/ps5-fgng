@@ -7,7 +7,8 @@
 //
 // The passes, in order (the method is ps5-mvfg's, by Sword):
 //   snap     B's motion and depth copied while the game's upscaler reads them (the game reuses that memory later)
-//   clear    the keys and the field's level 0 emptied
+//   clear    the keys and the field's level 0 emptied; in a game frame's first added frame (prep) also B's motion
+//            dilated (each texel the nearest of its 3x3) into a copy every added frame's scatter reads
 //   scatter  each of B's texels moved to where it is at time t, twice: first only its depth as a key (the nearest
 //            wins), then the winners' motion into the field
 //   down/up  a pyramid over the field: holes (what B hides) take the motion of the background beside them
@@ -17,7 +18,8 @@
 // Buffers are plain rows of 32-bit words, sized for the live render size (ng.render_size); nothing is laid out for
 // a largest size.
 //   snapshot  two words a texel: motion (two half floats), depth (a float). Two slots: B's and A's.
-//   keys      one word a texel: 0 = nothing was scattered here (a hole), else the depth's bits + 1
+//   dilated   B's snapshot, each texel the motion and depth (never below 0) of the nearest of its 3x3 (clear.comp)
+//   keys     one word a texel: 0 = nothing was scattered here (a hole), else the depth's bits + 1
 //   field     two words a cell: motion, and the depth with its two lowest bits replaced by the cell's state.
 //             Level 0 has the render size; each further level half of it, rounded up.
 #ifndef NG_MOTION_GLSL
@@ -32,7 +34,7 @@ layout(set = 0, binding = 0, std140) uniform NgMotion {
     uint  flags;
     ivec2 fine_size;    // pyramid passes: the finer level
     uint  fine;         //   where it starts in the field, in words
-    uint  pad0;
+    uint  reach;        // pyramid up at level 0: where level 6 starts (cells of 64 x 64 texels: up.comp's reach)
     ivec2 coarse_size;  // pyramid passes: the coarser level
     uint  coarse;
     uint  pad1;
@@ -56,6 +58,7 @@ const uint FLAG_PASS_UI = 0x100000u;  // the UI rules by the mark (6 to 9) not t
 const uint FLAG_SAME_UNKNOWN = 0x200000u; // same_place 2: the two same-place rules where the UI is not known (nostillmean)
 const uint FLAG_HOLD_EDGE = 0x400000u;  // hold_fix 1: the hold's half-way test (hold.glsl) only with both its places inside
 const uint FLAG_HOLD_DARK = 0x800000u;  // hold_fix 2: the hold's tests on means also need one side clearly darker
+const uint FLAG_HOLD_ALWAYS = 0x1000000u; // hold_fix 4: the hold without the travel cue (ng_hud.glsl drive_hold)
 
 const float NEAR = 0.05;
 const uint EMPTY = 0u, FILLED = 1u, SCATTERED = 2u; // a field cell's state

@@ -2079,6 +2079,191 @@ static void camera_fov(void)
 #endif
 }
 
+/* --- the live patches (games/gta6/patches.c live): in and out while the game runs, all of a patch or none --- */
+static void live_patches(void)
+{
+    struct ng_cfg cfg;
+    char said[300];
+    const struct ng_patch_def *f110 = def_of(idx("fov-110")), *f140 = def_of(idx("fov-140"));
+    const struct ng_patch_def *boom = def_of(idx("vi-explosion-dismemberment"));
+    const uint32_t cave = f110->line[0].at, hook = f110->line[1].at;
+    EXPECT(cave == FOV_CAVE && hook == FOV_EXIT && f140->line[0].at == cave);
+
+    ng_patch_reset(); /* before a start: no live writes */
+    ng_cfg_defaults(&cfg);
+    cfg.fov = 110;
+    EXPECT(!ng_patch_live_due(&cfg) && ng_patch_live_waits(&cfg, "fov") == -1 && ng_patch_live(&cfg, said, sizeof said) == 0);
+    EXPECT(ng_patch_live_row("fov") && ng_patch_live_row("vi_gore") && ng_patch_live_row("vi_no_dark_edges") &&
+           ng_patch_live_row("vi_explosion_dismember") && !ng_patch_live_row("vi_no_dof") && !ng_patch_live_row("mode"));
+
+    stock();
+    ng_cfg_defaults(&cfg);
+    launch(&cfg, PRO, 0);
+    EXPECT(holds("vi-no-dark-edges", 1) && holds("fov-110", 0) && holds("vi-gore-dead-bodies", 0));
+    EXPECT(!ng_patch_live_due(&cfg) && ng_patch_live_waits(&cfg, "fov") == 0);
+    EXPECT(status_has("patch_live=0 written while the game ran; waiting for the next start: none\n"));
+
+    /* in: the cave before its hook, then the hook */
+    cfg.vi_gore = 1, cfg.fov = 120;
+    EXPECT(ng_patch_live_due(&cfg) && ng_patch_live(&cfg, said, sizeof said) == 2);
+    EXPECT(holds("vi-gore-dead-bodies", 1) && holds("fov-120", 1) && result("fov-120") == 1);
+    EXPECT(strstr(said, "fov-120 in") && strstr(said, "vi-gore-dead-bodies in") && !strstr(said, "refused"));
+    EXPECT(!ng_patch_live_due(&cfg) && status_has("patch_fov-120=applied: put in while the game ran\n"));
+    EXPECT(status_has("patch_live=2 written while the game ran; waiting for the next start: none\n"));
+
+    /* another of the group: the first one's hook out (its cave stays), the other's cave over it, then its hook */
+    cfg.fov = 140;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 2 && holds("fov-140", 1) && result("fov-120") == 4 && result("fov-140") == 1);
+    EXPECT(strstr(said, "fov-120 out, fov-140 in"));
+    EXPECT(status_has("patch_fov-120=out: taken out while the game ran (its code in the code padding stays)\n"));
+
+    /* out: the hook back to the game's bytes, the cave stays where a held thread may be */
+    cfg.fov = 0;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 1 && result("fov-140") == 4);
+    EXPECT(!memcmp(mem + hook, f140->line[1].was, f140->line[1].bytes) &&
+           !memcmp(mem + cave, f140->line[0].now, f140->line[0].bytes));
+    /* in again over the cave another of the group left */
+    cfg.fov = 110;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 1 && holds("fov-110", 1));
+    /* a patch in from the start goes out and in */
+    cfg.vi_no_dark_edges = 0;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 1 && holds("vi-no-dark-edges", 0));
+    cfg.vi_no_dark_edges = 1;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 1 && holds("vi-no-dark-edges", 1));
+
+    /* another tool's bytes: refused, nothing written, not tried again until the setting asks for the other state */
+    const uint8_t keep = mem[boom->line[0].at];
+    mem[boom->line[0].at] = (uint8_t)(boom->line[0].was[0] ^ boom->line[0].now[0] ^ 0x5a);
+    cfg.vi_explosion_dismember = 1;
+    unsigned w = writes;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 0 && writes == w && strstr(said, "refused") &&
+           strstr(said, "another tool's"));
+    EXPECT(!ng_patch_live_due(&cfg) && ng_patch_live_waits(&cfg, "vi_explosion_dismember") == 1 &&
+           ng_patch_live_waits(&cfg, "fov") == 0);
+    EXPECT(status_has("waiting for the next start: vi-explosion-dismemberment in (") && status_has("another tool's"));
+    cfg.vi_explosion_dismember = 0; /* back as the game runs: the refusal is forgotten */
+    EXPECT(!ng_patch_live_due(&cfg) && ng_patch_live_waits(&cfg, "vi_explosion_dismember") == 0);
+    mem[boom->line[0].at] = keep;
+    cfg.vi_explosion_dismember = 1;
+    EXPECT(ng_patch_live_due(&cfg) && ng_patch_live(&cfg, said, sizeof said) == 1 && holds("vi-explosion-dismemberment", 1));
+
+    /* a write that fails: all of the patch put back (the cave written, then the hook failed) */
+    cfg.fov = 0;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 1 && result("fov-110") == 4);
+    cfg.fov = 130;
+    fail_lo = hook, fail_hi = hook + 1, fail_left = 1;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 0);
+    fail_lo = fail_hi = 0, fail_left = 0;
+    EXPECT(!in(idx("fov-130")) && strstr(said, "fov-130 in refused: ") && strstr(said, "all of it put back"));
+    EXPECT(!memcmp(mem + hook, f110->line[1].was, f110->line[1].bytes) &&
+           !memcmp(mem + cave, f110->line[0].now, f110->line[0].bytes));
+    EXPECT(ng_patch_live_waits(&cfg, "fov") == 1 && !ng_patch_live_due(&cfg));
+
+    /* the game could not be held: every patch due waits for the next start */
+    cfg.fov = 0; /* forgets fov-130's refusal */
+    EXPECT(!ng_patch_live_due(&cfg));
+    cfg.vi_gore = 0, cfg.fov = 120;
+    EXPECT(ng_patch_live_due(&cfg));
+    w = writes;
+    ng_patch_live_refused(&cfg, "the game could not be held");
+    EXPECT(!ng_patch_live_due(&cfg) && writes == w && ng_patch_live_waits(&cfg, "vi_gore") == 1 &&
+           ng_patch_live_waits(&cfg, "fov") == 1 && holds("vi-gore-dead-bodies", 1));
+    EXPECT(status_has("vi-gore-dead-bodies out (the game could not be held: at the next start)"));
+
+    /* not while VI-Patch's ultrawide is in (the start's rule: the field of view wins, at a start only) */
+    stock();
+    ng_cfg_defaults(&cfg);
+    cfg.vi_ultrawide = 1;
+    launch(&cfg, PRO, 0);
+    EXPECT(holds("vi-ultrawide-21-9", 1));
+    cfg.fov = 110;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 0 && strstr(said, "not while vi-ultrawide-21-9 is in"));
+    EXPECT(holds("fov-110", 0) && ng_patch_live_waits(&cfg, "fov") == 1);
+
+    /* the launch refused a patch its row wants (another tool's bytes): refused for that state as a live write would be,
+     * so no hold is asked for it while the row stays; the row does not wait (the start ran with it so). The row off and
+     * on again: tried again */
+    stock();
+    mem[boom->line[0].at] = (uint8_t)(boom->line[0].was[0] ^ boom->line[0].now[0] ^ 0x5a);
+    ng_cfg_defaults(&cfg);
+    cfg.vi_explosion_dismember = 1;
+    launch(&cfg, PRO, 0);
+    EXPECT(result("vi-explosion-dismemberment") == 3 && !ng_patch_live_due(&cfg) &&
+           ng_patch_live_waits(&cfg, "vi_explosion_dismember") == 0);
+    w = writes;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 0 && writes == w && !said[0]);
+    EXPECT(status_has("waiting for the next start: vi-explosion-dismemberment in (") && status_has("neither the game's bytes"));
+    cfg.vi_explosion_dismember = 0;
+    EXPECT(!ng_patch_live_due(&cfg) && ng_patch_live_waits(&cfg, "vi_explosion_dismember") == 0);
+    cfg.vi_explosion_dismember = 1;
+    EXPECT(ng_patch_live_due(&cfg) && ng_patch_live(&cfg, said, sizeof said) == 0 && strstr(said, "another tool's") &&
+           ng_patch_live_waits(&cfg, "vi_explosion_dismember") == 1 && !ng_patch_live_due(&cfg));
+    mem[boom->line[0].at] = boom->line[0].was[0];
+
+    /* patches.txt is written after the game runs again (ng_patch_live_log), never by the live write itself, which runs
+     * with the game held */
+    stock();
+    ng_cfg_defaults(&cfg);
+    launch_lines(&cfg, PRO, "");
+    unlink(logf);
+    cfg.vi_gore = 1;
+    struct stat st;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 1 && holds("vi-gore-dead-bodies", 1) && stat(logf, &st) != 0);
+    ng_patch_live_log();
+    {
+        FILE *lf = fopen(logf, "r");
+        static char log[32768];
+        const size_t ln = lf ? fread(log, 1, sizeof log - 1, lf) : 0;
+        if (lf)
+            fclose(lf);
+        log[ln] = 0;
+        EXPECT(strstr(log, "live: vi-gore-dead-bodies in: done\n") != NULL);
+    }
+
+    /* Gore on Dead Bodies and Explosion Dismemberment put in by the players' own lines patch_<id>=1, their rows Off: the
+     * live writes leave them in while the rows stay as at the start (the lines decide this start); once a row changed,
+     * it decides, as it does at the next start */
+    stock();
+    ng_cfg_defaults(&cfg);
+    launch_lines(&cfg, PRO, "patch_vi-gore-dead-bodies=1\npatch_vi-explosion-dismemberment=1\n");
+    EXPECT(holds("vi-gore-dead-bodies", 1) && holds("vi-explosion-dismemberment", 1));
+    w = writes;
+    EXPECT(!ng_patch_live_due(&cfg) && ng_patch_live(&cfg, said, sizeof said) == 0 && writes == w &&
+           ng_patch_live_waits(&cfg, "vi_gore") == 0 && ng_patch_live_waits(&cfg, "vi_explosion_dismember") == 0);
+    EXPECT(holds("vi-gore-dead-bodies", 1) && holds("vi-explosion-dismemberment", 1));
+    cfg.vi_gore = 1; /* the row asks for it: in already */
+    EXPECT(!ng_patch_live_due(&cfg));
+    cfg.vi_gore = 0; /* the row changed back: its own state now, out */
+    EXPECT(ng_patch_live_due(&cfg) && ng_patch_live(&cfg, said, sizeof said) == 1 && holds("vi-gore-dead-bodies", 0) &&
+           holds("vi-explosion-dismemberment", 1) && !ng_patch_live_due(&cfg));
+
+    /* a player's XML entry on its lines: refused */
+    char settings[700], path[700];
+    snprintf(path, sizeof path, "%s/ng-live", dir);
+    mkdir(path, 0777);
+    snprintf(settings, sizeof settings, "%s/ng-live/01.xml", dir);
+    char x[600], addr[16];
+    snprintf(addr, sizeof addr, "%#x", 0x400000 + boom->line[0].at);
+    snprintf(x, sizeof x, "%s<Metadata Title=\"t\" Name=\"mine\" AppVer=\"01.002.001\" AppElf=\"eboot.bin\"><PatchList>"
+             "<Line Type=\"bytes\" Address=\"%s\" Value=\"%02x\"/></PatchList></Metadata>\n</Patch>\n", head, addr,
+             boom->line[0].was[0]);
+    put_file(settings, x);
+    stock();
+    ng_cfg_defaults(&cfg);
+    cfg.xml_patches = 1;
+    set.print_count = 0;
+    ng_patch_prepare(&cfg, path, NULL, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("mine", NULL) == 4); /* the game's own byte: already */
+    cfg.vi_explosion_dismember = 1;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 0 && strstr(said, "a player's XML patch (\"mine\")") &&
+           holds("vi-explosion-dismemberment", 0));
+    unlink(settings);
+    rmdir(path);
+    ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
+    stock();
+}
+
 int main(int argc, char **argv)
 {
     snprintf(dir, sizeof dir, "%s", argc > 1 ? argv[1] : "/tmp/ng_patch_test");
@@ -2098,6 +2283,7 @@ int main(int argc, char **argv)
     pad_plan();
     weather_watch();
     alone_patch();
+    live_patches();
     xml_limits();
     xml_names();
     ng_patch_reset();

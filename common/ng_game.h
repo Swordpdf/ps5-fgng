@@ -111,6 +111,10 @@ struct ng_game {
     struct {
         uint32_t at, next, off;
     } step_count;
+    /* where the game's present keeps the interval (its flip rate + 1, 32 bits) of its last call of the flip rate import
+     * the system took: the rate Frame Generation Off, a pause and the stop put back (core/show.c rate_own_take), read
+     * only. 0 = not known: the rate is then guessed from the game's frame time */
+    uint32_t flip_interval;
 
     /* unused bytes between the end of the code and the next section, where the stub goes */
     uint32_t pad_lo, pad_hi;
