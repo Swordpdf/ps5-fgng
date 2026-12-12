@@ -12,9 +12,14 @@
 // grid for the vehicle stats panel (#145, Aznracer). Compiled twice (-DHALF=n), as his half_:
 //   0  one invocation: the elements' hold counters from the last frame's votes, the votes cleared; then (unless the
 //      setting hud is 1: always) the minimap - 12 of 16 points inside its panel carry the game's UI mark in A and B -
-//      and the compass - its centre marker, a dark ring with a flat grey fill, in A or B -> tags 3: (seq << 5) | bits
+//      and the compass - its centre marker, a dark ring with a flat grey fill, in A or B -> tags 3: (seq << 5) | bits.
+//      NG's own, with hud 1 too and not with 10-bit frames: the minimap's size - 12 of 16 points in the part only the
+//      Large panel (the game's Settings > UI > Minimap Size) covers carry the mark as well, and at most 2 of 8 points
+//      beside and above it do -> bit 2 (HUD_LARGE; the points and the rule are MOTION's, shaders/common/ng_hud.glsl
+//      hud_large_seen: keep them the same)
 //   1  the elements' votes (money, status bars, vehicle popup, phone, notification, the stats panel): their still
-//      edges, FG_HUD_GROUPS work groups, one grid point an invocation
+//      edges, FG_HUD_GROUPS work groups, one grid point an invocation. With the Large panel (half 0's answer of this
+//      frame) the vehicle popup's box is 128 higher: the popup sits on top of the panel (NG's own)
 // Not ported: his travel cue (FSR3's resolve does not read it, and FSR3 keeps no snapshot of the game's motion) and his
 // minimap rim tests, which only his software-unpacked 10-bit path reads (hdr()); NG reads 10-bit frames through the
 // hardware's 2_10_10_10 format, his hardware path, where the mark tests run as with 8-bit frames: the 10-bit frames'
@@ -30,7 +35,7 @@ layout(std430, set = 0, binding = 3) buffer Tags { uint tag[]; } tags; // the re
 // the resolve's flags (core/fsr3.c F_*)
 const uint F_HUD = 4u, F_HUD_EXTRA = 32u, F_HUD_ALWAYS = 64u, F_10BIT = 128u;
 const uint STATS_TAG = 227u; // fi_resolve.comp STATS_TAG
-const uint HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_SHIFT = 5u;
+const uint HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_LARGE = 4u, HUD_SHIFT = 5u, HUD_SEQ = 0x07ffffffu;
 const uint HUD_ELEMENTS = 5u;
 const uint FG_HUD_GROUPS = 128u; // half 1's work groups (core/fsr3.c HUD_GROUPS: keep the two equal)
 const uint HUD_HOLD = 60u;       // game frames an element stays up after its last votes
@@ -109,10 +114,6 @@ void main()
     for (uint i = 4u; i < 9u; i++) // 4..8 the votes (9 to 11: the motion vectors' counts, kept)
         tags.tag[i] = 0u;
     tags.tag[STATS_TAG] = 0u;
-    if ((pc.flags & F_HUD_ALWAYS) != 0u) { // the setting hud 1: the minimap and the compass count as up
-        tags.tag[3] = (pc.seq << HUD_SHIFT) | HUD_MAP | HUD_COMPASS;
-        return;
-    }
     // the minimap: its panel carries the mark (99.3 % of it at 255); the rim tests alone fired on textured ground
     uint inside = 0u;
     for (int j = 0; j < 4; j++)
@@ -120,9 +121,29 @@ void main()
             const ivec2 q = ivec2(150 + 140 * i, 1830 + 65 * j);
             inside += fetch(frameA, q).a >= UI_A && fetch(frameB, q).a >= UI_A ? 1u : 0u;
         }
+    // NG's own: the panel's size. The part only the Large panel covers carries the mark (right of everything a Default
+    // panel shows: its rim's blips reach x 703, the vehicle popup x 675), and the points beside and above the Large
+    // panel do not: an overexposed sky or ground carries the full mark over the whole corner. Not with 10-bit frames
+    // (their alpha reads as 255 everywhere)
+    uint insideL = 0u, outside = 0u;
+    for (int j = 0; j < 4; j++)
+        for (int i = 0; i < 4; i++) {
+            const ivec2 q = ivec2(740 + 40 * i, 1680 + 125 * j);
+            insideL += fetch(frameA, q).a >= UI_A && fetch(frameB, q).a >= UI_A ? 1u : 0u;
+        }
+    for (int j = 0; j < 4; j++) {
+        const ivec2 q0 = ivec2(990, 1700 + 125 * j), q1 = ivec2(740 + 60 * j, 1570);
+        outside += fetch(frameA, q0).a >= UI_A && fetch(frameB, q0).a >= UI_A ? 1u : 0u;
+        outside += fetch(frameA, q1).a >= UI_A && fetch(frameB, q1).a >= UI_A ? 1u : 0u;
+    }
+    const bool large = (pc.flags & F_10BIT) == 0u && inside >= 12u && insideL >= 12u && outside <= 2u;
+    if ((pc.flags & F_HUD_ALWAYS) != 0u) { // the setting hud 1: the minimap and the compass count as up
+        tags.tag[3] = (pc.seq << HUD_SHIFT) | HUD_MAP | HUD_COMPASS | (large ? HUD_LARGE : 0u);
+        return;
+    }
     const bool map = inside >= 12u;
     const bool compass = compass_in(frameA) || compass_in(frameB);
-    tags.tag[3] = (pc.seq << HUD_SHIFT) | (map ? HUD_MAP : 0u) | (compass ? HUD_COMPASS : 0u);
+    tags.tag[3] = (pc.seq << HUD_SHIFT) | (map ? HUD_MAP : 0u) | (compass ? HUD_COMPASS : 0u) | (large ? HUD_LARGE : 0u);
 #else
     if ((pc.flags & F_HUD_EXTRA) == 0u)
         return;
@@ -139,8 +160,10 @@ void main()
     const uint stride = FG_HUD_GROUPS * 64u;
     uint i = gl_GlobalInvocationID.y * (FG_HUD_GROUPS * 8u) + gl_GlobalInvocationID.x;
     uint base = 0u;
+    // NG's own: with the Large panel (half 0's answer of this frame) the popup sits 128 higher, on top of that panel
+    const bool large = (tags.tag[3] >> HUD_SHIFT) == (pc.seq & HUD_SEQ) && (tags.tag[3] & HUD_LARGE) != 0u;
     for (int e = 0; e < 6; e++) {
-        const ivec4 b = BOXES[e];
+        const ivec4 b = e == 2 && large ? ivec4(60, 1387, 675, 1627) : BOXES[e];
         // the grid: x from b.x + 4 while below b.z - 8 in steps of 12, y from b.y + 4 while below b.w - 8 in steps of 10
         const uint nx = uint(max((b.z - b.x - 12 + 11) / 12, 0)), ny = uint(max((b.w - b.y - 12 + 9) / 10, 0));
         for (; i < base + nx * ny; i += stride) {

@@ -13,12 +13,16 @@
 // (ng_hud.glsl drive_hold, his TEST 5V): without it only r17 runs, and the resolve shows a pixel it rejects from the
 // nearer game frame, not held.
 // Needs: older / newer, snap, motion_of(), depth_of(), mx3(), ad3().
+#include "ng_hud.glsl"
 
-// the minimap panel's rounded rectangle, grown by `grow` pixels (positions of a 3840 x 2160 picture)
-bool on_minimap(vec2 q, float grow, float k)
+// the minimap panel's rounded rectangle, grown by `grow` pixels (positions of a 3840 x 2160 picture). large: the
+// Large panel's rectangle in place of the Default one's (NG's own: ng_hud.glsl hud_map_side, hud_large)
+bool on_minimap(vec2 q, float grow, float k, bool large)
 {
     q /= k;
-    return distance(q, clamp(q, vec2(94.0, 1797.0), vec2(638.0, 2075.0))) <= 30.5 + grow;
+    const vec2 lo = vec2(hud_map_side(0u, large), hud_map_side(1u, large));
+    const vec2 hi = vec2(hud_map_side(2u, large), hud_map_side(3u, large));
+    return distance(q, clamp(q, lo, hi)) <= 30.5 + grow;
 }
 
 // the player's car: the nearest of five points across the screen at 62 % of its height. Its texel in the newer

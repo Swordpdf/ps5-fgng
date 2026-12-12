@@ -65,7 +65,8 @@ struct ng_ui {
     volatile int32_t last_r;        /* C  ... and the brightness correlation, x 1000 */
     volatile uint32_t mask_frames;  /* C  game frames the mask pass ran in */
     volatile uint32_t motion_frames; /* C  game frames UI motion ran in */
-    volatile uint32_t hud;          /* C  the HUD check's last answer (bit 0 minimap, 1 compass, 8 = none yet) */
+    volatile uint32_t hud;          /* C  the HUD check's last answer (bit 0 minimap, 1 compass, 2 the Large
+                                     *    minimap panel, 8 = none yet) */
     volatile uint32_t tiles[4];     /* C  UI motion, all frames: tiles with UI, moving, unsure, list overflows */
     volatile uint32_t no_room;      /* C  layers named whose buffer could not be taken (MOTION ran on without masks) */
     volatile uint32_t hud_frames[6]; /* C  MOTION's game frames with added frames, by the HUD rules they ran: the exact masks,

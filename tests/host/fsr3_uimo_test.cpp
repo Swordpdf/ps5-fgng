@@ -781,6 +781,88 @@ static void test_zones()
            tags[UIMO_TAG + 3], tags[UIMO_TAG + 2], lists_wrong(1));
 }
 
+/* NG's own (dev issue 6): with the Large minimap panel (hud.comp's answer in tags 3, bit 2, for this frame or the one
+ * before) the minimap's place is the Large panel's box, x < 950 and y > 1560; without the bit, or with an answer two
+ * frames old, the Default one as in test_zones */
+static void test_zones_large()
+{
+    static const struct { int tx, ty, in_large, in_default; } tile[7] = {
+        { 29, 49, 1, 0 }, { 28, 50, 1, 0 }, { 22, 53, 1, 1 }, { 0, 67, 1, 1 }, /* x 0..959, y 1568.. */
+        { 30, 49, 0, 0 }, { 29, 48, 0, 0 }, { 40, 60, 0, 0 } };
+    for (int mode = 0; mode < 4; mode++) { /* Large this frame, Large the frame before, Default, Large two frames ago */
+        scene(PAN);
+        for (int i = 0; i < 7; i++)
+            element(Box{ tile[i].tx * 32, tile[i].ty * 32, tile[i].tx * 32 + 32, min(tile[i].ty * 32 + 32, OH) }, PAN, P1_RGB);
+        tags[3] = ((seq - (mode == 1 ? 1u : mode == 3 ? 2u : 0u)) << 5) | 1u | (mode == 2 ? 0u : 4u);
+        half(0, 1);
+        half(1, 1);
+        const bool large = mode < 2;
+        for (int i = 0; i < 7; i++) {
+            const uint state = tile_state(tile[i].tx, tile[i].ty);
+            const int in = large ? tile[i].in_large : tile[i].in_default;
+            EXPECT(state == (in ? TS_STILL : TS_MOVING), "mode %d, tile %d, %d (%s the minimap's box): state %u", mode, tile[i].tx,
+                   tile[i].ty, in ? "in" : "outside", state);
+        }
+    }
+}
+
+/* ... and FSR3's resolve with it, without the exact masks (the HUD rules): the Large panel's whole rounded rectangle
+ * from the nearer game frame, as the Default panel's is. The panel carries the game's mark and its map scrolls from A
+ * to B; the resolve runs on the screen's lower left part */
+static bool in_panel(int x, int y, bool large, float grow)
+{
+    const float x0 = 94.0f, y0 = large ? 1669.0f : 1797.0f, x1 = large ? 868.0f : 638.0f, y1 = 2075.0f;
+    const float cx = (float)x + 0.5f, cy = (float)y + 0.5f;
+    const float dx = cx < x0 ? x0 - cx : cx > x1 ? cx - x1 : 0.0f, dy = cy < y0 ? y0 - cy : cy > y1 ? cy - y1 : 0.0f;
+    return dx * dx + dy * dy <= (30.5f + grow) * (30.5f + grow);
+}
+static void test_large_panel()
+{
+    const int X1 = 1200, Y0 = 1400;
+    std::vector<uint8_t> pic[2];
+    int panel = 0, beyond = 0, off[2] = { 0, 0 }, beyond_off[2] = { 0, 0 }, default_off[2] = { 0, 0 }, far = 0;
+    for (int large = 0; large < 2; large++) {
+        scene(PAN);
+        for (int y = Y0; y < OH; y++)
+            for (int x = 0; x < X1; x++) {
+                if (!in_panel(x, y, true, 0.0f))
+                    continue;
+                for (int k = 0; k < 2; k++) {
+                    const float v = (float)(60u + hash2((x + 9 * k) >> 3, (y - 6 * k) >> 3) % 150u) / 255.0f;
+                    (k ? fb : fa)[(size_t)y * OW + x] = vec4(v, v, v, 1.0f);
+                }
+            }
+        tags[3] = (seq << 5) | 1u | (large ? 4u : 0u); /* hud.comp's answer: the minimap up, Default or Large */
+        Fsr3Block b = block(F_HUD | F_HUD_EXTRA | F_FILL_FIX | F_ACTIVE | F_B_PREPPED, 0, 0.5f);
+        b.w = (uint)OW, b.h = (uint)OH, b.ui = 0u;
+        Env env = env_of(b);
+        pic[large].assign((size_t)OW * OH * 4, 0);
+        env.outImg = image2D{ pic[large].data(), OW, OH };
+        env.y0 = Y0;
+        pass_resolve::run(env, X1, OH);
+        for (int y = Y0; y < OH; y++)
+            for (int x = 0; x < X1; x++) {
+                if (!in_panel(x, y, true, -1.0f))
+                    continue;
+                const uint8_t *o = &pic[large][4 * ((size_t)y * OW + x)];
+                const vec4 n = fb[(size_t)y * OW + x]; /* t = 1/2: the nearer frame is B */
+                const bool is_off = o[0] != (uint8_t)(n.x * 255.0f + 0.5f) || o[1] != (uint8_t)(n.y * 255.0f + 0.5f) ||
+                                    o[2] != (uint8_t)(n.z * 255.0f + 0.5f);
+                const bool in_default = in_panel(x, y, false, -1.0f), is_beyond = !in_panel(x, y, false, 110.0f);
+                panel += large, beyond += large && is_beyond;
+                off[large] += is_off, beyond_off[large] += is_off && is_beyond, default_off[large] += is_off && in_default;
+            }
+    }
+    for (int y = Y0; y < OH; y++) /* far from the Large panel and its rings (110 px) nothing changes */
+        for (int x = 0; x < X1; x++)
+            far += !in_panel(x, y, true, 150.0f) && memcmp(&pic[0][4 * ((size_t)y * OW + x)], &pic[1][4 * ((size_t)y * OW + x)], 4) != 0;
+    EXPECT(panel > 350000 && off[1] == 0, "the Large panel: %d of %d pixels not the nearer frame's", off[1], panel);
+    EXPECT(default_off[0] == 0 && far == 0, "by the Default rectangle: %d pixels of the Default panel off; %d pixels far from "
+           "the panel changed with the Large one", default_off[0], far);
+    printf("  fsr3 resolve, the Large minimap panel: %d px, off the nearer frame %d with the Large rectangle, %d by the Default "
+           "one (%d of the %d beyond its rings)\n", panel, off[1], off[0], beyond_off[0], beyond);
+}
+
 /* the numbers the pass shares with the resolve, core/ui.c's buffer and core/fsr3.c's plan */
 static char *slurp(const char *path)
 {
@@ -857,6 +939,8 @@ int main(int argc, char **argv)
     test_edges();
     test_fit();
     test_zones();
+    test_zones_large();
+    test_large_panel();
     test_shared(argv);
     if (fails) {
         printf("fsr3_uimo_test: %d failed\n", fails);

@@ -126,9 +126,14 @@ void main()
     const bool inB = all(greaterThanEqual(qB, -tolB)) && all(lessThan(qB, size + tolB));
     // the exact masks of the game's UI layer for A and B (uiexact.glsl): the UI is held by them, the HUD rules are left out
     const bool exact = (ui.flags & UI_EXACT) != 0u;
-    // where the game draws its HUD the two vehicle rules stay away: still HUD pixels came out wrong with them
+    // the minimap's panel is the Large one (NG's own, uiexact.glsl ui_map_large): every place of the panel below is
+    // the Large rectangle's then
+    const bool mapLarge = ui_map_large();
+    // where the game draws its HUD the two vehicle rules stay away: still HUD pixels came out wrong with them. With the
+    // Large panel the corner is larger by what the panel is (NG's own: 230 wider, 128 higher)
     const bool nearhudBox = float(p.y) < size.y * (300.0 / 2160.0) ||
-                            (float(p.x) < size.x * (850.0 / 3840.0) && float(p.y) > size.y * (1600.0 / 2160.0));
+                            (float(p.x) < (mapLarge ? size.x * (1080.0 / 3840.0) : size.x * (850.0 / 3840.0)) &&
+                             float(p.y) > (mapLarge ? size.y * (1472.0 / 2160.0) : size.y * (1600.0 / 2160.0)));
     // ps5-mvfg's TEST 5Y: in fast-drive captures (his car at 150 to 223 km/h) both added frames showed a box beside the
     // minimap whose right edge was exactly at x = 850 of 4K: the exit band's off-screen rule, the motion check and the
     // band's seam work ran right of it and not inside it, so the band there kept its old seam. With the exact masks the
@@ -200,7 +205,7 @@ void main()
     // the elements that are up (hud_fix 4: ps5-mvfg's boxes with 10-bit buffers; 0 without)
     const uint boxesUp = hudRules ? hdr_elements_up() : 0u;
     if (hudRules) {
-        hdr_panel(qA, qB, inA, inB, K, uiA, uiB);
+        hdr_panel(qA, qB, inA, inB, K, mapLarge, uiA, uiB);
         // the rest of the HUD as a source (ps5-mvfg's in_up_box): a sample that lands in the box of an element that is
         // up would paste a shifted copy of it
         if (boxesUp != 0u && moving) {
@@ -214,12 +219,14 @@ void main()
     // With the exact masks (uiexact.glsl) none of the rules by the mark or the HUD's places run. Without: the setting
     // hud - 0 the minimap's rules while the HUD check sees it up (and with no UI layer in use its rings by its place
     // always), 1 always, 2 none and no rule by the mark at all. ps5-mvfg's minimap rules (its panel as a source, 13,
-    // 14) while it is seen up or with hud 1 (ng_hud.glsl hud_map_rules)
+    // 14) while it is seen up or with hud 1 (ng_hud.glsl hud_map_rules). The panel's rectangle is the Default one or,
+    // while the check sees the Large panel, the Large one (mapLarge)
     const uint mapRules = hud_map_rules(ui.flags, ui_hud());
     const bool map_up = (mapRules & MAP_UP) != 0u;
     const bool map_on = (mapRules & MAP_ON) != 0u;
     const bool strip = hudRules && all(greaterThanEqual(c, vec2(1320.0, 30.0) * K)) && all(lessThan(c, vec2(2520.0, 170.0) * K));
-    const bool mapHold = map_on && on_minimap(c, 40.0, K), mapRej = map_on && on_minimap(c, 110.0, K), mapIn = map_on && on_minimap(c, 34.0, K);
+    const bool mapHold = map_on && on_minimap(c, 40.0, K, mapLarge), mapRej = map_on && on_minimap(c, 110.0, K, mapLarge),
+               mapIn = map_on && on_minimap(c, 34.0, K, mapLarge);
     // ps5-mvfg's compass per pixel (his cmp8, ui.glsl in_compass): while the HUD check sees it up (or with hud 1), the
     // HUD rules on and the exact masks not in use, at a 4K output only (ng_hud.glsl)
     const bool cmp8 = hud_compass_px(ui.flags, ui_hud(), K);
@@ -269,8 +276,8 @@ void main()
         visB = visB && !uiB;
     }
     // the minimap's panel as a source (ps5-mvfg): a sample that lands on it carries the panel's colours
-    if (map_up && (on_minimap(qA, 2.0, K) || on_minimap(qB, 2.0, K))) {
-        const bool panelA = inA && on_minimap(qA, 2.0, K), panelB = inB && on_minimap(qB, 2.0, K);
+    if (map_up && (on_minimap(qA, 2.0, K, mapLarge) || on_minimap(qB, 2.0, K, mapLarge))) {
+        const bool panelA = inA && on_minimap(qA, 2.0, K, mapLarge), panelB = inB && on_minimap(qB, 2.0, K, mapLarge);
         visA = visA && !panelA;
         visB = visB && !panelB;
         uiA = uiA || panelA;
@@ -348,7 +355,7 @@ void main()
     // travel cue, the HUD check's half 0), or always (hold_fix 4)
     const bool travel = drive_hold((ng.flags & FLAG_HOLD_ALWAYS) != 0u, ui.frame, uist.w[ST_DRIVE]);
     bool tHeld = false;
-    if (!keep && !uiA && !uiB && float(p.y) >= 300.0 * K && !on_minimap(c, 40.0, K) && !passHold) {
+    if (!keep && !uiA && !uiB && float(p.y) >= 300.0 * K && !on_minimap(c, 40.0, K, mapLarge) && !passHold) {
         // the player's car is looked for only while travelling
         float car_depth = 0.0;
         ivec2 car = ivec2(0);
@@ -417,7 +424,7 @@ void main()
     // under the mark: no rule per pixel tells it from the world); in the strip around it, where the icons on its rim
     // stick out and slide, a pixel the world's motion does not explain or whose two samples disagree, too. Only while
     // it is seen up (map_up) ---
-    if (map_up && on_minimap(c, 0.0, K)) {
+    if (map_up && on_minimap(c, 0.0, K, mapLarge)) {
         o = nr;
         rule = 13;
     } else if (map_up && mapIn) {
@@ -461,7 +468,7 @@ void main()
     // that piece of world at c -/+ m with no UI over it; its alpha there is the world's.
 #if NG_HDR
     if (hudRules) {
-        const uint held_by = hdr_hold(p, c, m, t, size, K, nr, cA, cB, du, boxesUp, o);
+        const uint held_by = hdr_hold(p, c, m, t, size, K, mapLarge, nr, cA, cB, du, boxesUp, o);
         if (held_by != 0u)
             rule = int(held_by);
     }
@@ -611,7 +618,8 @@ void main()
         // compass's own pixels (16), white = an element's box (15, hud_fix 4); dark red = a world pixel one of whose samples was thrown out as UI. Five
         // squares at the top left say what the frame ran by: 1 the masks (green = exact, in use; yellow = both there,
         // the self-check not agreeing; red = not both there), 2 the minimap (green = up by the check or hud 1, yellow =
-        // only its rings by place (no layer in use), red = not up, white = 10-bit: by its place, black = no HUD rule),
+        // only its rings by place (no layer in use), red = not up, white = 10-bit: by its place, black = no HUD rule;
+        // cyan in place of green = up and the Large panel, NG's own),
         // 3 the output (white = 10-bit, grey = 8-bit), 4 the trials (cyan = the same-place rules run in this frame
         // (same_place), blue = the minimap's hold (hud_fix 2), magenta = the element boxes (hud_fix 4), black = none),
         // 5 an element up (white, 10-bit with hud_fix 4)
@@ -631,7 +639,7 @@ void main()
                 const vec4 mapSq = hudRules ? WHITE : BLACK;
                 const vec4 upSq = boxesUp != 0u ? WHITE : BLACK;
 #else
-                const vec4 mapSq = map_up ? GREEN : map_on ? YELLOW : hudRules ? RED : BLACK;
+                const vec4 mapSq = map_up ? (mapLarge ? vec4(0.0, 1.0, 1.0, 1.0) : GREEN) : map_on ? YELLOW : hudRules ? RED : BLACK;
                 const vec4 upSq = BLACK;
 #endif
                 o = sq == 0 ? (exact ? GREEN : (ui.flags & UI_MASKS) != 0u ? YELLOW : RED) :

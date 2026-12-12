@@ -83,6 +83,7 @@ static const uint UI_WORDS = 6u * 120u * 2160u + 3u * 4096u + 2u * 8160u + 3u * 
 static const uint ST_DRIVE = 18u; /* ng_ui.glsl: the travel cue's state word (ng_hud.glsl drive_next) */
 /* ng_ui.glsl: the HUD check's answer, the elements' votes (1..5); ng_hud.glsl: its bits */
 static const uint ST_HUD = 0u, ST_VOTES = 1u, HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_SHIFT = 5u, HUD_ELEMENTS = 5u;
+static const uint HUD_LARGE = 4u; /* ng_hud.glsl: the minimap's panel is the Large one (NG's own) */
 static const uint HUD_GROUPS = 128u; /* core/ui.c: half 1's work groups of 8 x 8, dispatched HUD_GROUPS * 8 x 8 */
 
 static const int W = 960, H = 540, RW = 480, RH = 270, S = 2, LEVELS = 10;
@@ -115,6 +116,8 @@ struct Run {
     bool compass = false;                   /* the HUD check saw the compass up (ST_HUD's HUD_COMPASS for this frame) */
     bool check = false;                     /* 8-bit: the HUD check's half 0 runs on the frames before the resolve, its
                                              * answer in place of `compass` (the travel cue stays `drive`) */
+    uint hud_on = 0, hud_off = 0;           /* bits put into / taken out of the check's answer before the resolve (with
+                                             * hud_on the answer is this frame's) */
     uint hud_word = 0;                      /* ST_HUD as the resolve read it */
     ivec2 part = ivec2(0);                  /* not 0: the resolve runs on the pixels x < part.x, y < part.y alone (the
                                              * rest of `out` stays 0); every other pass on the whole frame */
@@ -197,6 +200,7 @@ static void generate(const Frame &A, const Frame &B, Run &run)
             run.votes[e] = uist[ST_VOTES + e];
         if (run.compass)
             uist[ST_HUD] |= HUD_COMPASS;
+        uist[ST_HUD] = (uist[ST_HUD] | run.hud_on) & ~run.hud_off;
         run.hud_word = uist[ST_HUD];
         pass_resolveh::run(env, W, H);
     } else {
@@ -207,6 +211,9 @@ static void generate(const Frame &A, const Frame &B, Run &run)
             pass_hud0::run(env, 1, 1);
             uist[ST_DRIVE] = run.drive;
         }
+        if (run.hud_on)
+            uist[ST_HUD] = (ui.frame << HUD_SHIFT) | (uist[ST_HUD] >> HUD_SHIFT == ui.frame ? uist[ST_HUD] & 31u : 0u) | run.hud_on;
+        uist[ST_HUD] &= ~run.hud_off;
         run.hud_word = uist[ST_HUD];
         env.x0 = run.from.x, env.y0 = run.from.y;
         pass_resolve::run(env, run.part.x ? run.part.x : W, run.part.y ? run.part.y : H);
@@ -1653,6 +1660,276 @@ static void test_compass(void)
     test_compass4();
 }
 
+/* ---- 12. the minimap's two sizes (NG's own, dev issue 6) ----
+ * The game's Settings > UI > Minimap Size: Default, the panel ps5-mvfg's rules know, and Large, which keeps the bottom
+ * left corner and is 1.38 times as large. Without the exact masks the part of a Large panel beyond the Default one was
+ * under no minimap rule: its map, which turns under a full mark, was warped and held by the world's rules. The HUD
+ * check now tells the sizes apart by the mark (ng_hud.glsl hud_large_seen) and the rules take the Large rectangle.
+ * The scene, a quarter of 4K, driving forward at speed with the travel cue on: the road runs down the screen at 200 px
+ * a game frame (800 of 4K; the console's captures were taken at 160 to 200 km/h); the panel carries the full mark and
+ * its map scrolls from A to B; around it, as a test wants them, the blips on its rim (marked discs that stick out 26 px
+ * of 4K and slide along it), the vehicle popup on top of the panel (marked, still), and an overexposed ground (the full
+ * mark on the whole lower left quarter of the frame).
+ * What the scene shows of the defect: by the Default rectangle most of a marked Large panel is still kept by the rules
+ * by the mark (rules 1 and 8); the rest, where both samples come from the road beside it, is drawn by the shadow hold
+ * or the warp. The console's debug view 19 showed the shadow hold on the whole part beyond the Default rectangle. */
+static const float MAP_V = 200.0f;
+/* a 3840 x 2160 position in the panel's rounded rectangle grown by `grow` (hold.glsl on_minimap, ng_hud.glsl's numbers) */
+static bool map_in4(float x, float y, bool large, float grow)
+{
+    const float x0 = 94.0f, y0 = large ? 1669.0f : 1797.0f, x1 = large ? 868.0f : 638.0f, y1 = 2075.0f;
+    const float dx = x < x0 ? x0 - x : x > x1 ? x - x1 : 0.0f, dy = y < y0 ? y0 - y : y > y1 ? y - y1 : 0.0f;
+    return dx * dx + dy * dy <= (30.5f + grow) * (30.5f + grow);
+}
+static bool map_px(int x, int y, bool large, float grow) { return map_in4(4.0f * (float)x + 2.0f, 4.0f * (float)y + 2.0f, large, grow); }
+/* the blips: discs of 30 px (4K) centred 4 px inside the panel's outer edge, at the top, the right and the left; they
+ * slide 16 px along the rim from A to B. 0: none here, else which */
+static int map_blip(int x, int y, bool large, int k)
+{
+    const float top = large ? 1638.5f : 1766.5f, right = large ? 898.5f : 668.5f, s = 16.0f * (float)k;
+    const float at[3][2] = { { 300.0f + s, top + 4.0f }, { right - 4.0f, 1900.0f + s }, { 67.5f, 1960.0f - s } };
+    const float x4 = 4.0f * (float)x + 2.0f, y4 = 4.0f * (float)y + 2.0f;
+    for (int i = 0; i < 3; i++)
+        if ((x4 - at[i][0]) * (x4 - at[i][0]) + (y4 - at[i][1]) * (y4 - at[i][1]) <= 30.0f * 30.0f)
+            return i + 1;
+    return 0;
+}
+/* the vehicle popup (measured with the Large panel: x 64..668, y 1398..1624 of 4K, 14 px above the panel; with the
+ * Default one 128 lower) */
+static bool map_popup(int x, int y, bool large)
+{
+    const float top = large ? 1398.0f : 1526.0f, x4 = 4.0f * (float)x + 2.0f, y4 = 4.0f * (float)y + 2.0f;
+    return x4 >= 64.0f && x4 < 668.0f && y4 >= top && y4 < top + 226.0f;
+}
+static float map_world(int x, float v, int c)
+{
+    return c == 0 ? 90 + 120 * noise((float)x, v) : c == 1 ? 90 + 120 * noise((float)x + 300, v) : 100;
+}
+struct MapScene {
+    bool large, blips, popup, bright;
+};
+static void scene_map(Frame &A, Frame &B, const MapScene &sc)
+{
+    for (int k = 0; k < 2; k++) {
+        Frame &f = k ? B : A;
+        const float shift = k ? MAP_V : 0.0f;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                const float v = (float)y - shift;
+                float r = map_world(x, v, 0), g = map_world(x, v, 1), b = map_world(x, v, 2);
+                float a = sc.bright && x < W / 2 && y >= H / 2 ? 255.0f : 0.0f;
+                if (sc.popup && map_popup(x, y, sc.large)) { /* a dark plate with text */
+                    r = g = b = (y % 9 < 6 && hash(x / 3, y / 9) > 0.45f && x % 3 != 2) ? 235.0f : 25.0f;
+                    a = 255.0f;
+                }
+                if (map_px(x, y, sc.large, 0.0f)) { /* the map: grey shapes of 8 px, scrolled by 6 and 4 px in B */
+                    r = g = b = 110.0f + 90.0f * noise((float)x * 2.0f + 12.0f * (float)k, (float)y * 2.0f - 8.0f * (float)k);
+                    a = 255.0f;
+                }
+                const int blip = sc.blips ? map_blip(x, y, sc.large, k) : 0;
+                if (blip)
+                    r = 250.0f, g = blip == 2 ? 100.0f : 250.0f, b = blip == 2 ? 180.0f : 250.0f, a = 255.0f;
+                f.rgba[y * W + x] = vec4(q8(r), q8(g), q8(b), q8(a));
+            }
+        set_field(f, vec2(0.0f, -MAP_V / S), 8.0f);
+    }
+}
+static bool same_px(const Run &r, const Frame &F, int x, int y)
+{
+    const uint8_t *o = &r.out[4 * (y * W + x)];
+    const vec4 t = F.rgba[y * W + x];
+    return o[0] == (uint8_t)(t.x * 255.0f + 0.5f) && o[1] == (uint8_t)(t.y * 255.0f + 0.5f) && o[2] == (uint8_t)(t.z * 255.0f + 0.5f);
+}
+struct MapCount {
+    int panel = 0, panel_off = 0;   /* the panel's pixels; of them not the newer game frame's */
+    int beyond = 0, beyond_off = 0; /* (a Large panel) those beyond the Default panel and its hold ring (40 px) */
+    int blips = 0, blips_off = 0;   /* the blips' pixels outside the panel */
+};
+static MapCount map_count(const Run &r, const Frame &B, const MapScene &sc)
+{
+    MapCount n;
+    for (int y = H / 2; y < H; y++)
+        for (int x = 0; x < W / 2; x++) {
+            const bool off = !same_px(r, B, x, y);
+            if (map_px(x, y, sc.large, -1.0f)) {
+                n.panel++, n.panel_off += off;
+                if (sc.large && !map_px(x, y, false, 40.0f))
+                    n.beyond++, n.beyond_off += off;
+            } else if (sc.blips && map_blip(x, y, sc.large, 1) && !map_px(x, y, sc.large, 1.0f)) {
+                n.blips++, n.blips_off += off;
+            }
+        }
+    return n;
+}
+/* the mean error of the road right of the panel, above the exit band, against the road `n` game frames on from A
+ * (1/2: the truth of the added frame; 1: the newer game frame, what a held road would show) */
+static double map_world_err(const Run &r, float n)
+{
+    double e = 0;
+    int px = 0;
+    for (int y = 250; y < 430; y++)
+        for (int x = 330; x < 620; x++, px++) {
+            const uint8_t *o = &r.out[4 * (y * W + x)];
+            for (int c = 0; c < 3; c++)
+                e += dabs(o[c] - q8(map_world(x, (float)y - MAP_V * n, c)) * 255.0);
+        }
+    return e / (3.0 * px);
+}
+static uint64_t sum_map_default = 1469598103934665603ull;
+static const uint64_t MAP_DEFAULT_SUM = 0x30c4f823d32c8a39ull; /* on the shaders before the Large rule */
+static const int MAP_OFF_MIN = 300; /* (720 when the scene was written) */
+
+static void test_minimap(void)
+{
+    const uint up_map = (2u << HUD_SHIFT) | HUD_MAP;
+    Frame A, B;
+    /* --- the Large panel, UI Masks Off (hud 0, no layer in use): seen by the mark, its whole rectangle held --- */
+    const MapScene large = { true, false, false, false };
+    scene_map(A, B, large);
+    const uint driving = drive_word(2u, 45u);
+    Run up, was;
+    up.check = was.check = true, up.sums = was.sums = false, up.drive = was.drive = driving;
+    was.hud_off = HUD_LARGE; /* the same frames with the answer as before the rule: the Default rectangle */
+    generate(A, B, up);
+    generate(A, B, was);
+    EXPECT(up.hud_word == (up_map | HUD_LARGE), "the Large panel: the check's answer %08x, not minimap + Large", up.hud_word);
+    const MapCount cu = map_count(up, B, large), cw = map_count(was, B, large);
+    EXPECT(cu.panel > 8000 && cu.beyond > 2500, "the scene's Large panel: %d pixels, %d beyond the Default one", cu.panel, cu.beyond);
+    EXPECT(cu.panel_off == 0, "the Large panel: %d of %d pixels not the newer game frame's", cu.panel_off, cu.panel);
+    EXPECT(cw.beyond_off > MAP_OFF_MIN, "the Large panel by the Default rectangle: only %d of %d pixels beyond it off: the "
+           "scene no longer shows dev issue 6", cw.beyond_off, cw.beyond);
+    /* the road still moves right of the panel, and far from it nothing changed (the samples lie straight above and
+     * below a pixel: none right of x 320 reaches the panel, its rings or the corner beside it) */
+    int far = 0;
+    for (int y = 0; y < H; y++)
+        for (int x = 320; x < W; x++)
+            far += memcmp(&up.out[4 * (y * W + x)], &was.out[4 * (y * W + x)], 4) != 0;
+    EXPECT(map_world_err(up, 0.5f) * 2.0 < map_world_err(up, 1.0f) && far == 0, "the Large panel: the road beside it off the "
+           "truth by %.2f (off the newer frame: %.2f), %d pixels far from it changed", map_world_err(up, 0.5f),
+           map_world_err(up, 1.0f), far);
+    /* hud 1 (always): the size is asked all the same */
+    Run always;
+    always.check = true, always.sums = false, always.drive = driving, always.ui_flags = UI_HUD | UI_ALWAYS;
+    generate(A, B, always);
+    const MapCount ca = map_count(always, B, large);
+    EXPECT(always.hud_word == (up_map | HUD_COMPASS | HUD_LARGE) && ca.panel_off == 0,
+           "the Large panel with hud 1: answer %08x, %d of %d pixels not the newer game frame's", always.hud_word, ca.panel_off, ca.panel);
+    /* 10-bit frames carry no mark: the size is never known there, whatever the word says (the picture as before) */
+    Run ten, ten_large;
+    ten.ten = ten_large.ten = true, ten.sums = ten_large.sums = false, ten.drive = ten_large.drive = driving;
+    ten.ui_flags = ten_large.ui_flags = UI_HUD | UI_MARKS_ONLY | UI_HDR;
+    ten_large.hud_on = HUD_LARGE;
+    generate(A, B, ten);
+    generate(A, B, ten_large);
+    EXPECT((ten_large.hud_word & HUD_LARGE) != 0u && ten.out == ten_large.out, "10-bit: the Large bit changed the picture");
+    /* with its blips and the popup on top of it (128 higher than with the Default panel): Large, the blips whole */
+    const MapScene dressed = { true, true, true, false };
+    scene_map(A, B, dressed);
+    Run dr, dr_was;
+    dr.check = dr_was.check = true, dr.sums = dr_was.sums = false, dr.drive = dr_was.drive = driving;
+    dr_was.hud_off = HUD_LARGE;
+    generate(A, B, dr);
+    generate(A, B, dr_was);
+    const MapCount cd = map_count(dr, B, dressed), cdw = map_count(dr_was, B, dressed);
+    EXPECT(dr.hud_word == (up_map | HUD_LARGE) && cd.panel_off == 0 && cd.blips > 200 && cd.blips_off == 0,
+           "the Large panel with blips and popup: answer %08x, panel %d of %d off, blips %d of %d off", dr.hud_word, cd.panel_off,
+           cd.panel, cd.blips_off, cd.blips);
+    /* an overexposed ground around a Large panel carries the mark at the guard points too: the answer is Default, the
+     * picture as before the rule (ng_hud.glsl hud_guard_x) */
+    const MapScene large_bright = { true, true, true, true };
+    scene_map(A, B, large_bright);
+    Run lb;
+    lb.check = true, lb.sums = false, lb.drive = driving;
+    generate(A, B, lb);
+    EXPECT(lb.hud_word == up_map, "a Large panel on overexposed ground: answer %08x, not the Default one", lb.hud_word);
+    printf("  minimap, Large: panel %d px (%d beyond Default's hold ring): off the newer frame %d with the rule, %d of the "
+           "part beyond without; with blips and popup %d and %d of %d blip px (without: %d, %d); the road beside it %.2f "
+           "off the truth, %.2f off the newer frame\n",
+           cu.panel, cu.beyond, cu.panel_off, cw.beyond_off, cd.panel_off, cd.blips_off, cd.blips, cdw.panel_off, cdw.blips_off,
+           map_world_err(up, 0.5f), map_world_err(up, 1.0f));
+
+    /* --- the Default panel never reads as Large: plain, with blips on its rim, with the popup above it, on overexposed
+     * ground, with all of them; hud 0 without a layer, hud 1, 10-bit. Its pictures are the ones from before the rule:
+     * their sum is that of this test run on the shaders before it (the reference tree) --- */
+    int scenes = 0;
+    for (int v = 0; v < 5; v++) {
+        const MapScene sc = { false, v == 1 || v == 4, v == 2 || v == 4, v == 3 || v == 4 };
+        scene_map(A, B, sc);
+        for (int mode = 0; mode < (v == 0 || v == 4 ? 3 : 1); mode++, scenes++) {
+            Run r;
+            r.check = mode != 2, r.sums = false, r.ten = mode == 2, r.drive = driving;
+            r.ui_flags = mode == 0 ? UI_HUD | UI_MARKS_ONLY : mode == 1 ? UI_HUD | UI_ALWAYS : UI_HUD | UI_MARKS_ONLY | UI_HDR;
+            generate(A, B, r);
+            sum_add(&sum_map_default, r.out.data(), r.out.size());
+            EXPECT((r.hud_word & HUD_LARGE) == 0u && (r.hud_word & HUD_MAP) != 0u && r.hud_word >> HUD_SHIFT == 2u,
+                   "the Default panel (blips %d, popup %d, bright %d, mode %d): answer %08x", sc.blips, sc.popup, sc.bright, mode,
+                   r.hud_word);
+            const MapCount c = map_count(r, B, sc);
+            EXPECT(c.panel > 5000 && c.panel_off == 0, "the Default panel (scene %d, mode %d): %d of %d pixels not the newer "
+                   "game frame's", v, mode, c.panel_off, c.panel);
+        }
+    }
+    printf("  minimap, Default: %d runs, none Large; sum %016llx\n", scenes, (unsigned long long)sum_map_default);
+    EXPECT(sum_map_default == MAP_DEFAULT_SUM, "minimap, Default: sum %016llx, not the one before the Large rule",
+           (unsigned long long)sum_map_default);
+
+    /* --- the corner the vehicle rules skip (nearhud, test 4's poles): 230 px of 4K wider with the Large panel. A pole
+     * at render column 120 (x 960..967 of 4K: right of 850, left of 1080), no exact masks --- */
+    scene_band(A, B);
+    for (int y = 0; y < RH; y++)
+        A.depth[y * RW + 120] = vec4(0.05f / 4.0f, 0, 0, 0);
+    Run corner, corner_large;
+    corner.view = corner_large.view = 1, corner.sums = corner_large.sums = false;
+    corner.ui_flags = corner_large.ui_flags = UI_HUD | UI_MASKS;
+    corner_large.hud_on = HUD_LARGE;
+    generate(A, B, corner);
+    generate(A, B, corner_large);
+    int n = 0, kept = 0, blended = 0;
+    for (int y = 485; y < 535; y++)
+        for (int x : { 238, 239, 242, 243 })
+            n++, kept += kept_at(corner, x, y), blended += blended_at(corner_large, x, y);
+    EXPECT(kept == n && blended == n, "beside the Large panel: the band kept on %d of %d pixels with the Default corner, blended "
+           "on %d with the Large one", kept, n, blended);
+    printf("  minimap, Large: the corner beside it: %d of %d band pixels kept by the Default corner, %d blended by the Large one\n",
+           kept, n, blended);
+}
+
+/* UI motion's box for the minimap (uimotion.comp fixed_hud) with the Large panel: UI that fits the world's motion in
+ * the part only the Large box covers (x < 950, y > 1560 of the layer) is held while the check sees the Large panel,
+ * and moves as before without; right of it it moves either way */
+static void test_ui_motion_large(void)
+{
+    const uint maskB = 0u, maskA = 2u * UMN;
+    const UiScene sc = { vec2(32.0f, 0.0f), false };
+    uint state[2][2];
+    for (int large = 0; large < 2; large++) {
+        std::vector<uint32_t> buf(UTL_OFF + 3u * UTN * UTL_K), uist(ST_WORDS), snap((uint)(URW * URH) * 2u);
+        Env env = {};
+        env.NgSnap = snap.data(), env.NgUiBuf = buf.data(), env.NgUiState = uist.data();
+        NgUi ui = {};
+        ui.flags = UI_MASKS, ui.maskB = maskB, ui.maskA = maskA, ui.ntimes = 2, ui.t0 = 1.0f / 3.0f, ui.t1 = 2.0f / 3.0f;
+        ui.render_size = ivec2(URW, URH), ui.display_size = ivec2(UW, UH), ui.to_render = (float)URW / (float)UW;
+        ui.frame = 10u;
+        env.NgUi = &ui, env.NgUi_size = sizeof ui;
+        for (int n = 0; n < 2; n++) {
+            const uint base = n ? maskB : maskA;
+            umask_text(buf, base, 800 + 32 * n, 1640, 64, 40, 6);  /* in the Large box alone */
+            umask_text(buf, base, 1100 + 32 * n, 1640, 64, 40, 6); /* right of it */
+        }
+        usnap_frame(snap, sc);
+        uist[ST_HUD] = (ui.frame << HUD_SHIFT) | HUD_MAP | (large ? HUD_LARGE : 0u);
+        pass_uimo0::run(env, (int)UTX, (int)UTY);
+        pass_uimo1::run(env, (int)UTX, (int)UTY);
+        state[large][0] = ustate(buf, 848, 1656), state[large][1] = ustate(buf, 1148, 1656);
+    }
+    EXPECT(state[0][0] == US_MOVING && state[0][1] == US_MOVING, "the Default panel: tiles %u %u, both moving wanted", state[0][0],
+           state[0][1]);
+    EXPECT(state[1][0] == US_STILL && state[1][1] == US_MOVING, "the Large panel: tiles %u %u, the first held wanted", state[1][0],
+           state[1][1]);
+    printf("  ui motion beside the minimap: Default %u / %u, Large %u / %u (1 held, 2 moving)\n", state[0][0], state[0][1],
+           state[1][0], state[1][1]);
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : nullptr;
@@ -1660,7 +1937,7 @@ int main(int argc, char **argv)
         { "pan", test_plain_pan }, { "same_place", test_same_place }, { "hold_edge", test_hold_edge }, { "hold_dark", test_hold_dark },
         { "nearhud", test_nearhud }, { "sky", test_sky }, { "still_ui", test_still_ui }, { "travel", test_travel },
         { "ui_motion", test_ui_motion }, { "ring", test_ring }, { "phone", test_phone },
-        { "compass", test_compass },
+        { "compass", test_compass }, { "minimap", test_minimap }, { "ui_motion_large", test_ui_motion_large },
     };
     for (auto &t : tests)
         if (!only || !strcmp(only, t.name))
@@ -1673,6 +1950,7 @@ int main(int argc, char **argv)
         printf("FAILED motion_test: %d\n", fails);
     else
         printf("ok motion_test: the MOTION shaders on the PC (a pan, same_place, hold_fix 1 and 2, nearhud, the travel cue, UI motion, "
-               "pan_fix 64's ring, the phone's box with 10-bit frames, the compass per pixel; a sky and a still place for the sums)\n");
+               "pan_fix 64's ring, the phone's box with 10-bit frames, the compass per pixel, the minimap's two sizes; a sky and a still place "
+               "for the sums)\n");
     return fails != 0;
 }

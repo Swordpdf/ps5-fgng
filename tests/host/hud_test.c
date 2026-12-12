@@ -1,7 +1,8 @@
 /* hud_test.c - MOTION's HUD decisions (shaders/common/ng_hud.glsl), the same text the resolve and the HUD check compile.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- *   hud_test <core/ui.c> <resolve.comp> <hdr.glsl> <uihud.comp> <uiexact.glsl>
+ *   hud_test <core/ui.c> <resolve.comp> <hdr.glsl> <uihud.comp> <uiexact.glsl> <hold.glsl> <motion/uimotion.comp>
+ *            <fsr3/hud.comp> <fsr3/fi_resolve.comp> <fsr3/uimotion.comp>
  *
  * ng_hud.glsl is written so that it is valid C as well as GLSL: its integer and scalar logic runs here as the shaders
  * run it. Two parts:
@@ -34,9 +35,9 @@ static int fails;
 /* a file's text (at most 256 KiB) */
 static char *read_text(const char *path)
 {
-    static char texts[5][262144];
+    static char texts[10][262144];
     static int used;
-    char *t = texts[used++ % 5];
+    char *t = texts[used++ % 10];
     FILE *f = fopen(path, "rb");
     const size_t n = f ? fread(t, 1, sizeof texts[0] - 1, f) : 0;
     if (f)
@@ -57,8 +58,9 @@ static const char *must_call(const char *text, const char *file, const char *cal
 }
 
 /* the HUD check's half 0 in C, the helpers called in uihud.comp's order (the carry read before ST_HUD is written; the
- * text check below holds uihud.comp to that order). w = its state words; seen = the minimap's panel in both frames */
-static void half0(uint *w, uint frame, uint flags, bool seen)
+ * text check below holds uihud.comp to that order). w = its state words; seen = the minimap's panel in both frames;
+ * large_seen = the Large panel (hud_large_seen) */
+static void half0_size(uint *w, uint frame, uint flags, bool seen, bool large_seen)
 {
     const uint carry = hud_carry(frame, w[0]);
     uint hold = 0u;
@@ -67,9 +69,28 @@ static void half0(uint *w, uint frame, uint flags, bool seen)
     w[6] = hold;
     for (uint e = 0u; e < HUD_ELEMENTS; e++)
         w[1 + e] = 0u;
+    const uint leftL = hud_map_hold(flags, large_seen, w[19], carry);
+    w[19] = leftL;
+    const bool large = (flags & UI_HDR) == 0u && leftL != 0u;
+    if ((flags & UI_ALWAYS) != 0u) {
+        w[0] = (frame << HUD_SHIFT) | HUD_MAP | HUD_COMPASS | (large ? HUD_LARGE : 0u);
+        return;
+    }
     const uint left = hud_map_hold(flags, seen, w[17], carry);
     w[17] = left;
-    w[0] = (frame << HUD_SHIFT) | ((flags & UI_HDR) != 0u || left != 0u ? HUD_MAP : 0u);
+    const bool map = (flags & UI_HDR) != 0u || left != 0u;
+    w[0] = (frame << HUD_SHIFT) | (map ? HUD_MAP : 0u) | (map && large ? HUD_LARGE : 0u);
+}
+static void half0(uint *w, uint frame, uint flags, bool seen) { half0_size(w, frame, flags, seen, false); }
+
+/* a 3840 x 2160 position inside the minimap panel's rounded rectangle grown by `grow` (hold.glsl on_minimap, in whole
+ * numbers: the distance to the core rectangle, squared, against (30.5 + grow) squared) */
+static bool in_panel(int x, int y, float grow, bool large)
+{
+    const float x0 = hud_map_side(0u, large), y0 = hud_map_side(1u, large), x1 = hud_map_side(2u, large), y1 = hud_map_side(3u, large);
+    const float dx = (float)x < x0 ? x0 - (float)x : (float)x > x1 ? (float)x - x1 : 0.0f;
+    const float dy = (float)y < y0 ? y0 - (float)y : (float)y > y1 ? (float)y - y1 : 0.0f;
+    return dx * dx + dy * dy <= (30.5f + grow) * (30.5f + grow);
 }
 
 /* core/ui.c's #define of a flag, read from its text: they must equal ng_hud.glsl's */
@@ -83,8 +104,9 @@ static long define_of(const char *text, const char *name)
 
 int main(int argc, char **argv)
 {
-    if (argc < 6) {
-        printf("FAIL usage: hud_test <core/ui.c> <resolve.comp> <hdr.glsl> <uihud.comp> <uiexact.glsl>\n");
+    if (argc < 11) {
+        printf("FAIL usage: hud_test <core/ui.c> <resolve.comp> <hdr.glsl> <uihud.comp> <uiexact.glsl> <hold.glsl> "
+               "<motion/uimotion.comp> <fsr3/hud.comp> <fsr3/fi_resolve.comp> <fsr3/uimotion.comp>\n");
         return 1;
     }
     /* --- the flags and HUD_GROUPS: core/ui.c writes and dispatches, the shaders read them --- */
@@ -126,7 +148,7 @@ int main(int argc, char **argv)
         must_call(res, argv[2], "hdr_elements_up()");
         must_call(res, argv[2], "hdr_in_up_box(qA, size, boxesUp)");
         must_call(res, argv[2], "hdr_in_up_box(qB, size, boxesUp)");
-        must_call(res, argv[2], "hdr_hold(p, c, m, t, size, K, nr, cA, cB, du, boxesUp, o)");
+        must_call(res, argv[2], "hdr_hold(p, c, m, t, size, K, mapLarge, nr, cA, cB, du, boxesUp, o)");
         /* PORT (ps5-mvfg's TEST 5Y, 13e23e1): the vehicle rules and the exit band's seam work skip the HUD's places only
          * without the exact masks, or with hud_fix 8 (his nearhudskip). `exact` is read before nearhud, and nearhud is
          * asked at his three places: the motion check on A, the off-screen rule and the seam feather */
@@ -164,6 +186,144 @@ int main(int argc, char **argv)
         must_call(res, argv[2], "drive_hold((ng.flags & FLAG_HOLD_ALWAYS) != 0u, ui.frame, uist.w[ST_DRIVE])");
         must_call(exa, argv[5], "hud_answer(ui.flags, ui.frame, uist.w[ST_HUD])");
         must_call(exa, argv[5], "hud_element_up(hud_fresh(ui.frame, uist.w[ST_HUD]), e, uist.w[ST_VOTES + e], uist.w[ST_HOLD])");
+
+        /* NG's own (dev issue 6): the minimap's size. The check asks it at ng_hud.glsl's points, before hud 1 returns
+         * (so with hud 1 too), and holds it as the minimap's answer; the resolve, the 10-bit rules and UI motion read
+         * it through hud_large, and the panel's rectangle is hud_map_side's wherever MOTION asks for the panel */
+        const char *pts = must_call(hud, argv[4], "ivec2(hud_large_x(k), hud_large_y(k))");
+        const char *gds = must_call(hud, argv[4], "ivec2(hud_guard_x(k), hud_guard_y(k))");
+        const char *lh = must_call(hud, argv[4], "hud_map_hold(ui.flags, hud_large_seen(inside, insideL, outside), uist.w[ST_MAP_LARGE], carry)");
+        const char *alw = must_call(hud, argv[4], "if ((ui.flags & UI_ALWAYS) != 0u) {");
+        EXPECT(carry && pts && gds && lh && alw && carry < pts && pts < lh && gds < lh && lh < alw);
+        must_call(hud, argv[4], "HUD_MAP | HUD_COMPASS | (large ? HUD_LARGE : 0u);");
+        must_call(hud, argv[4], "(map && large ? HUD_LARGE : 0u);");
+        must_call(hud, argv[4], "const bool large = (ui.flags & UI_HDR) == 0u && leftL != 0u;");
+        must_call(exa, argv[5], "bool ui_map_large() { return hud_large(ui.flags, ui.frame, uist.w[ST_HUD]); }");
+        const char *ml = must_call(res, argv[2], "const bool mapLarge = ui_map_large();");
+        EXPECT(ml && nh && ml < nh);
+        must_call(res, argv[2], "hdr_panel(qA, qB, inA, inB, K, mapLarge, uiA, uiB)");
+        EXPECT(!strstr(res, ".0, K)") && !strstr(hdr, ".0, k)")); /* no call of on_minimap without the size */
+        must_call(hdr, argv[3], "on_minimap(c, 0.0, k, large)");
+        must_call(hdr, argv[3], "on_minimap(c, 34.0, k, large)");
+        const char *hold = read_text(argv[6]), *umo = read_text(argv[7]);
+        must_call(hold, argv[6], "bool on_minimap(vec2 q, float grow, float k, bool large)");
+        must_call(hold, argv[6], "vec2(hud_map_side(0u, large), hud_map_side(1u, large))");
+        must_call(hold, argv[6], "vec2(hud_map_side(2u, large), hud_map_side(3u, large))");
+        EXPECT(!strstr(hold, "1797.0") && !strstr(res, "1797.0") && !strstr(hdr, "1797.0")); /* the rectangle in one place */
+        must_call(umo, argv[7], "const bool mapLarge = hud_large(ui.flags, ui.frame, uist.w[ST_HUD]);");
+        must_call(umo, argv[7], "(mapLarge ? o.x < 950 && o.y + 32 > 1592 : o.x < 720 && o.y + 32 > 1720)");
+        /* FSR3 keeps its own copies (its shaders do not include ng_hud.glsl): the same points, rule and rectangles */
+        const char *fh = read_text(argv[8]), *fr = read_text(argv[9]), *fu = read_text(argv[10]);
+        must_call(fh, argv[8], "const ivec2 q = ivec2(740 + 40 * i, 1680 + 125 * j);");
+        must_call(fh, argv[8], "const ivec2 q0 = ivec2(990, 1700 + 125 * j), q1 = ivec2(740 + 60 * j, 1570);");
+        must_call(fh, argv[8], "(pc.flags & F_10BIT) == 0u && inside >= 12u && insideL >= 12u && outside <= 2u;");
+        must_call(fh, argv[8], "const uint HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_LARGE = 4u, HUD_SHIFT = 5u, HUD_SEQ = 0x07ffffffu;");
+        must_call(fh, argv[8], "e == 2 && large ? ivec4(60, 1387, 675, 1627) : BOXES[e]");
+        must_call(fr, argv[9], "large ? vec2(94.0, 1669.0) : vec2(94.0, 1797.0), hi = large ? vec2(868.0, 2075.0) : vec2(638.0, 2075.0);");
+        must_call(fr, argv[9], "const bool map_large = hudFresh && !is_10bit() && (hudBits & 4u) != 0u;");
+        must_call(fr, argv[9], "(large ? q.y >= 1387 && q.y < 1627 : q.y >= 1515 && q.y < 1755)");
+        must_call(fu, argv[10], "(mapLarge ? o.x < 950 && o.y + 32 > 1592 : o.x < 720 && o.y + 32 > 1720)");
+        must_call(fu, argv[10], "(tags.tag[3] & 4u) != 0u;");
+    }
+
+    /* --- NG's own (dev issue 6): the Large minimap panel. Its rectangle, the check's points and rule, the answer --- */
+    {
+        EXPECT(HUD_LARGE == 4u && (HUD_LARGE & (HUD_MAP | HUD_COMPASS)) == 0u && HUD_LARGE < (1u << HUD_SHIFT));
+        /* the two rectangles: ps5-mvfg's Default (94,1797)-(638,2075), and Large measured on the console (outer edge
+         * 63.5..898.5 x 1638.5..2105.5, the same corner radius 30.5 and the same bottom left corner) */
+        EXPECT(hud_map_side(0u, false) == 94.0f && hud_map_side(1u, false) == 1797.0f && hud_map_side(2u, false) == 638.0f &&
+               hud_map_side(3u, false) == 2075.0f);
+        EXPECT(hud_map_side(0u, true) - 30.5f == 63.5f && hud_map_side(1u, true) - 30.5f == 1638.5f &&
+               hud_map_side(2u, true) + 30.5f == 898.5f && hud_map_side(3u, true) + 30.5f == 2105.5f);
+        EXPECT(hud_map_side(0u, true) == hud_map_side(0u, false) && hud_map_side(3u, true) == hud_map_side(3u, false));
+        /* the Default panel lies inside the Large one: a Large panel passes ps5-mvfg's own 16 points too */
+        for (int j = 0; j < 4; j++)
+            for (int i = 0; i < 4; i++)
+                EXPECT(in_panel(150 + 140 * i, 1830 + 65 * j, 0.0f, false) && in_panel(150 + 140 * i, 1830 + 65 * j, 0.0f, true));
+        /* the 16 Large points: inside the Large panel's core rectangle; outside the Default panel grown by its hold
+         * ring's 40 px (its rim and blips: 34), right of the vehicle popup's box (x < 675) and of the Default panel's
+         * fixed-HUD box of UI motion (x < 720) */
+        for (int k = 0; k < 16; k++) {
+            const int x = hud_large_x(k), y = hud_large_y(k);
+            EXPECT((float)x >= hud_map_side(0u, true) && (float)x <= hud_map_side(2u, true) &&
+                   (float)y >= hud_map_side(1u, true) && (float)y <= hud_map_side(3u, true));
+            EXPECT(!in_panel(x, y, 40.0f, false) && x >= hud_box(2u, 2u, false) + 55 && x >= 720);
+            for (int n = 0; n < k; n++)
+                EXPECT(hud_large_x(n) != x || hud_large_y(n) != y);
+        }
+        /* the 8 guard points: outside the Large panel and its rim (34 px), on the 3840 x 2160 picture, four beside it
+         * and four above it; the four above it right of the popup's box, which with a Large panel is up there */
+        int beside = 0, above = 0;
+        for (int k = 0; k < 8; k++) {
+            const int x = hud_guard_x(k), y = hud_guard_y(k);
+            EXPECT(!in_panel(x, y, 34.0f, true) && !in_panel(x, y, 40.0f, false) && x < 3840 && y < 2160);
+            EXPECT(x >= hud_box(2u, 2u, false) + 55);
+            beside += (float)x > hud_map_side(2u, true) + 64.5f && (float)y >= hud_map_side(1u, true);
+            above += (float)y < hud_map_side(1u, true) - 64.5f && (float)x <= hud_map_side(2u, true) + 64.5f;
+        }
+        EXPECT(beside == 4 && above == 4);
+        /* the rule: ps5-mvfg's 12 of 16 for the panel, 12 of the 16 Large points, at most 2 of the guards */
+        EXPECT(hud_large_seen(16u, 16u, 0u) && hud_large_seen(12u, 12u, 2u));
+        EXPECT(!hud_large_seen(11u, 16u, 0u) && !hud_large_seen(16u, 11u, 0u) && !hud_large_seen(16u, 16u, 3u));
+        /* a Default panel: none of the Large points; a mark over the whole corner (an overexposed ground, a 10-bit
+         * frame): every guard */
+        EXPECT(!hud_large_seen(16u, 0u, 0u) && !hud_large_seen(16u, 16u, 8u));
+
+        /* the answer: this frame's or the one before's, as the minimap's; hud_answer's bits are not touched by it */
+        const uint word = (100u << HUD_SHIFT) | HUD_MAP | HUD_LARGE;
+        EXPECT(hud_answer(UI_HUD, 100u, word) == HUD_MAP && hud_answer(UI_HUD, 101u, word | HUD_COMPASS) == (HUD_MAP | HUD_COMPASS));
+        EXPECT(hud_large(UI_HUD, 100u, word) && hud_large(UI_HUD, 101u, word) && !hud_large(UI_HUD, 102u, word) &&
+               !hud_large(UI_HUD, 99u, word));
+        EXPECT(!hud_large(UI_HUD, 100u, word & ~HUD_LARGE));
+        /* with hud 1, with the exact masks, without a layer in use; never with 10-bit buffers (no mark) */
+        EXPECT(hud_large(UI_HUD | UI_ALWAYS, 100u, word) && hud_large(UI_HUD | UI_MASKS | UI_EXACT, 100u, word) &&
+               hud_large(UI_HUD | UI_MARKS_ONLY, 101u, word));
+        EXPECT(!hud_large(UI_HUD | UI_HDR, 100u, word) && !hud_large(UI_HUD | UI_HDR | UI_BOXES | UI_ALWAYS, 100u, word));
+        /* hud 1 with no check's word of this frame: the Default panel, as before */
+        EXPECT(!hud_large(UI_HUD | UI_ALWAYS, 5000u, 0u));
+
+        /* half 0 over game frames. Without hud_fix 2 the size is the check's own, frame by frame, and never without
+         * the minimap */
+        uint st[32] = { 0 };
+        half0_size(st, 100u, UI_HUD, true, true);
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE));
+        half0_size(st, 101u, UI_HUD, true, false);
+        EXPECT((st[0] & 7u) == HUD_MAP && st[19] == 0u);
+        half0_size(st, 102u, UI_HUD, false, false);
+        EXPECT((st[0] & 7u) == 0u);
+        /* hud 1: the size all the same (the check's points are asked before it returns) */
+        half0_size(st, 103u, UI_HUD | UI_ALWAYS, true, true);
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_COMPASS | HUD_LARGE));
+        half0_size(st, 104u, UI_HUD | UI_ALWAYS, true, false);
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_COMPASS));
+        /* 10-bit buffers (the check runs there for the boxes' holds): the minimap up, never Large */
+        half0_size(st, 105u, UI_HUD | UI_HDR | UI_BOXES, true, true);
+        EXPECT((st[0] & 7u) == HUD_MAP);
+        /* hud_fix 2: the size held with the minimap, HUD_HOLD game frames after the last frame it was seen in */
+        memset(st, 0, sizeof st);
+        const uint f = UI_HUD | UI_MAP_HOLD;
+        half0_size(st, 100u, f, true, true);
+        int up = 0, large = 0;
+        for (uint frame = 101u; frame < 300u; frame++) {
+            half0_size(st, frame, f, false, false);
+            up += (st[0] & HUD_MAP) != 0u, large += (st[0] & HUD_LARGE) != 0u;
+            EXPECT(!(st[0] & HUD_LARGE) || (st[0] & HUD_MAP));
+        }
+        EXPECT(up == (int)HUD_HOLD && large == (int)HUD_HOLD);
+        /* the panel switched to Default in the game's settings: Large for HUD_HOLD frames more, then Default */
+        memset(st, 0, sizeof st);
+        half0_size(st, 100u, f, true, true);
+        large = 0;
+        for (uint frame = 101u; frame < 300u; frame++) {
+            half0_size(st, frame, f, true, false);
+            EXPECT(st[0] & HUD_MAP);
+            large += (st[0] & HUD_LARGE) != 0u;
+        }
+        EXPECT(large == (int)HUD_HOLD);
+        /* not carried over a gap in the check's runs */
+        memset(st, 0, sizeof st);
+        half0_size(st, 100u, f, true, true), half0_size(st, 103u, f, true, false);
+        EXPECT((st[0] & 7u) == HUD_MAP && st[19] == 0u);
     }
 
     /* --- the check's answer: this frame's or the one before's, hud 1 always (ps5-mvfg r14) --- */

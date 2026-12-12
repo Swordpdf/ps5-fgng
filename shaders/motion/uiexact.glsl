@@ -67,5 +67,8 @@ bool ui_moved(vec2 c, float t, vec2 size, bool ui_near, out vec4 col, out bool g
 // ng_hud.glsl hud_answer)
 uint ui_hud() { return hud_answer(ui.flags, ui.frame, uist.w[ST_HUD]); }
 
+// the minimap's panel is the Large one (NG's own; ng_hud.glsl hud_large): the check's answer, with hud 1 too
+bool ui_map_large() { return hud_large(ui.flags, ui.frame, uist.w[ST_HUD]); }
+
 // element e (ng_hud.glsl: money, bars, popup, phone, notification) up for this added frame (the check's votes and holds)
 bool ui_element_up(uint e) { return hud_element_up(hud_fresh(ui.frame, uist.w[ST_HUD]), e, uist.w[ST_VOTES + e], uist.w[ST_HOLD]); }

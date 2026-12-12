@@ -424,6 +424,13 @@ int main(void)
                strstr(out, "\nhud_frames=exact masks 900, HUD rules 14 (by the check 5, hud 1 always 3, no layer in use 4, "
                            "10-bit by the minimap's place 2), none (hud 2) 1; masks on but not both there 6, exact masks "
                            "dropped 7 times\n"));
+        /* NG's own (dev issue 6): the Large minimap panel is named; "none yet" stays as it is */
+        u.hud = 5;
+        n = ng_ui_status(out, sizeof out, &u);
+        EXPECT(n > 0 && strstr(out, "hud_check=minimap, large minimap\n"));
+        u.hud = 8;
+        n = ng_ui_status(out, sizeof out, &u);
+        EXPECT(n > 0 && strstr(out, "hud_check=none yet\n"));
         memset(&u, 0xff, sizeof u);
         u.magic = NG_UI_MAGIC;
         u.last_r = -2147483647 - 1;

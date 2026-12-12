@@ -157,6 +157,131 @@ static void test_map_compass()
     EXPECT((tags[3] & 1u) == 1u, "10-bit minimap: %08x", tags[3]);
 }
 
+/* NG's own (dev issue 6): the minimap's size, tags 3 bit 2. The Default panel's outer edge is x 63.5..668.5, y
+ * 1766.5..2105.5 of 4K, the Large one's 63.5..898.5 x 1638.5..2105.5 (shaders/common/ng_hud.glsl hud_map_side); the
+ * check asks 16 points in the part only the Large panel covers and 8 beside and above it */
+static const Box PANEL_DEFAULT = { 64, 1767, 669, 2106 }, PANEL_LARGE = { 64, 1639, 899, 2106 };
+static void mark_box(const Box &b, bool in_a = true)
+{
+    for (int y = b.y0; y < b.y1; y++)
+        for (int x = b.x0; x < b.x1; x++) {
+            if (in_a)
+                mark_at(fa, x, y);
+            mark_at(fb, x, y);
+        }
+}
+static void large_point(int k, int *x, int *y) { *x = 740 + 40 * (k % 4), *y = 1680 + 125 * (k / 4); }
+static void guard_point(int k, int *x, int *y)
+{
+    *x = k < 4 ? 990 : 740 + 60 * (k - 4), *y = k < 4 ? 1700 + 125 * k : 1570;
+}
+static void test_large()
+{
+    const uint F = F_HUD | F_HUD_EXTRA;
+    reset_tags();
+    /* the Large panel, marked in A and B: the minimap up and Large */
+    world(0, 200);
+    mark_box(PANEL_LARGE);
+    check(F);
+    EXPECT(tags[3] == ((seq << 5) | 5u), "the Large panel: %08x (seq %u)", tags[3], seq);
+    /* the Default panel: plain; with blips on its rim (to x 703) and the vehicle popup above it; on an overexposed
+     * ground (the mark on the whole frame): the minimap up, never Large */
+    world(0, 200);
+    mark_box(PANEL_DEFAULT);
+    check(F);
+    EXPECT(tags[3] == ((seq << 5) | 1u), "the Default panel: %08x", tags[3]);
+    mark_box(Box{ 639, 1870, 704, 1935 }), mark_box(Box{ 270, 1737, 335, 1800 }), mark_box(Box{ 34, 1900, 99, 1965 });
+    mark_box(Box{ 64, 1526, 668, 1752 });
+    check(F);
+    EXPECT(tags[3] == ((seq << 5) | 1u), "the Default panel with blips and the popup: %08x", tags[3]);
+    world(0, 200, 255);
+    check(F);
+    EXPECT(tags[3] == ((seq << 5) | 1u), "the mark on the whole frame: %08x", tags[3]);
+    world(0, 200);
+    mark_box(PANEL_LARGE);
+    mark_box(Box{ 0, 1080, 1920, 2160 });
+    check(F);
+    EXPECT(tags[3] == ((seq << 5) | 1u), "a Large panel on overexposed ground: %08x", tags[3]);
+    /* 12 of the 16 Large points (with the Default panel there), and at most 2 of the 8 guard points */
+    for (int n = 11; n <= 12; n++) {
+        world(0, 200);
+        mark_box(PANEL_DEFAULT);
+        for (int k = 0; k < n; k++) {
+            int x, y;
+            large_point(k, &x, &y);
+            mark_at(fa, x, y), mark_at(fb, x, y);
+        }
+        check(F);
+        EXPECT((tags[3] & 7u) == (n >= 12 ? 5u : 1u), "%d Large points: %08x", n, tags[3]);
+    }
+    for (int n = 2; n <= 3; n++) {
+        world(0, 200);
+        mark_box(PANEL_LARGE);
+        for (int k = 0; k < n; k++) {
+            int x, y;
+            guard_point(k * 3, &x, &y); /* beside it and above it */
+            mark_at(fa, x, y), mark_at(fb, x, y);
+        }
+        check(F);
+        EXPECT((tags[3] & 7u) == (n <= 2 ? 5u : 1u), "%d guard points: %08x", n, tags[3]);
+    }
+    /* the points are inside the Large panel and outside the Default one; the guards outside both */
+    for (int k = 0; k < 16; k++) {
+        int x, y;
+        large_point(k, &x, &y);
+        EXPECT(x >= PANEL_LARGE.x0 + 31 && x < PANEL_LARGE.x1 - 31 && y >= PANEL_LARGE.y0 + 31 && y < PANEL_LARGE.y1 - 31 &&
+               x >= PANEL_DEFAULT.x1 + 40, "Large point %d at %d, %d", k, x, y);
+    }
+    for (int k = 0; k < 8; k++) {
+        int x, y;
+        guard_point(k, &x, &y);
+        EXPECT(x >= PANEL_LARGE.x1 + 34 || y < PANEL_LARGE.y0 - 34, "guard point %d at %d, %d", k, x, y);
+    }
+    /* the part beyond the Default panel marked in B only (the size just changed): not Large yet */
+    world(0, 200);
+    mark_box(PANEL_DEFAULT);
+    mark_box(PANEL_LARGE, false);
+    check(F);
+    EXPECT(tags[3] == ((seq << 5) | 1u), "Large in B only: %08x", tags[3]);
+    /* the setting hud 1 (always): the size is asked all the same */
+    world(0, 200);
+    mark_box(PANEL_LARGE);
+    check(F | F_HUD_ALWAYS);
+    EXPECT(tags[3] == ((seq << 5) | 7u), "always, the Large panel: %08x", tags[3]);
+    world(0, 200);
+    mark_box(PANEL_DEFAULT);
+    check(F | F_HUD_ALWAYS);
+    EXPECT(tags[3] == ((seq << 5) | 3u), "always, the Default panel: %08x", tags[3]);
+    /* 10-bit frames (alpha 3 everywhere, read as 255): the minimap up as before, never Large */
+    world(0, pq_of(200), 255);
+    check(F | F_10BIT);
+    EXPECT((tags[3] & 7u) == 1u, "10-bit: %08x", tags[3]);
+
+    /* the vehicle popup's votes: with the Large panel its box is 128 higher (on top of that panel) */
+    const Box up = { 60, 1387, 675, 1627 };
+    reset_tags();
+    world(0, 200);
+    mark_box(PANEL_LARGE);
+    hud(up, 30, 220, 255);
+    check(F);
+    EXPECT(votes(2) == (grid(up) | grid(up) << 16) && grid(up) == grid(BOXES[2]), "the popup above the Large panel: %08x, want "
+           "%u each", votes(2), grid(up));
+    /* the same popup with the Default panel (it is not there then: the Default box sees only its lower rows) */
+    reset_tags();
+    world(0, 200);
+    mark_box(PANEL_DEFAULT);
+    hud(up, 30, 220, 255);
+    check(F);
+    EXPECT((votes(2) & 0xffffu) < grid(up) && (tags[3] & 4u) == 0u, "the higher popup box with the Default panel: %08x", votes(2));
+    /* and the popup at its Default place with the Default panel: every point, as before */
+    reset_tags();
+    world(0, 200);
+    mark_box(PANEL_DEFAULT);
+    hud(BOXES[2], 30, 220, 255);
+    check(F);
+    EXPECT(votes(2) == (grid(BOXES[2]) | grid(BOXES[2]) << 16), "the popup above the Default panel: %08x", votes(2));
+}
+
 static void test_votes()
 {
     /* each element's checkerboard, marked: every grid point votes in both directions */
@@ -279,7 +404,8 @@ static void test_shared(const char *resolve_path, const char *fsr3_path)
     EXPECT(strstr(r, "(e == 1u) ? (nv >= 4u && nh >= 1u) : (e == 3u) ? (nv >= 40u && nh >= 16u) : (nv >= 6u && nh >= 3u)") &&
            strstr(r, "uint v = tags.tag[4u + e];") && strstr(r, "(tags.tag[15] >> (6u * e)) & 63u") &&
            strstr(r, "uint hudBits = tags.tag[3];") && strstr(r, "const uint STATS_TAG = 227u;") &&
-           strstr(r, "const uint HUD_SHIFT = 5u;"),
+           strstr(r, "const uint HUD_SHIFT = 5u;") &&
+           strstr(r, "const bool map_large = hudFresh && !is_10bit() && (hudBits & 4u) != 0u;"),
            "fi_resolve.comp reads the check's answers differently");
     /* core/fsr3.c's dispatch of half 1: the stride the shader takes */
     EXPECT(strstr(c, "#define HUD_GROUPS 128u") && strstr(c, "add(shader, pc, half ? HUD_GROUPS : 1, 1, 1)"),
@@ -352,6 +478,7 @@ int main(int argc, char **argv)
         return 2;
     }
     test_map_compass();
+    test_large();
     test_votes();
     test_holds();
     test_shared(argv[1], argv[2]);

@@ -151,11 +151,13 @@ $(BUILD)/host/blackbox_test.ok: tests/host/blackbox_test.c loader/blackbox.c loa
 
 # MOTION's HUD decisions: shaders/common/ng_hud.glsl is valid C as well as GLSL, its logic runs here as the shaders run it;
 # core/ui.c's flags must equal its own, and the shaders must call it where they decide
-$(BUILD)/host/hud_test.ok: tests/host/hud_test.c shaders/common/ng_hud.glsl core/ui.c shaders/motion/resolve.comp \
-                          shaders/motion/hdr.glsl shaders/motion/uihud.comp shaders/motion/uiexact.glsl
+HUD_TEXTS := core/ui.c shaders/motion/resolve.comp shaders/motion/hdr.glsl shaders/motion/uihud.comp \
+             shaders/motion/uiexact.glsl shaders/motion/hold.glsl shaders/motion/uimotion.comp shaders/fsr3/hud.comp \
+             shaders/fsr3/fi_resolve.comp shaders/fsr3/uimotion.comp
+$(BUILD)/host/hud_test.ok: tests/host/hud_test.c shaders/common/ng_hud.glsl $(HUD_TEXTS)
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/hud_test.c
-	$(@:.ok=) core/ui.c shaders/motion/resolve.comp shaders/motion/hdr.glsl shaders/motion/uihud.comp shaders/motion/uiexact.glsl
+	$(@:.ok=) $(HUD_TEXTS)
 	@touch $@
 
 # the UI layer's search leaves a game alone that has none: walks slow down, counters written on change (loader/uiscan.c)

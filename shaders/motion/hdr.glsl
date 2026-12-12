@@ -9,16 +9,18 @@
 // resolve's in_up_box and its rule 12): with the setting hud_fix 4 (UI_BOXES; his default in HDR, so NG's). Not with
 // the exact UI masks on, nor with the setting hud 2 (resolve.comp: hudRules). The numbers are his (mvfg.comp, the
 // minimap rules with map_up, the boxes), in positions of a 3840 x 2160 picture scaled by k.
+// The minimap's size (NG's own, `large`: ng_hud.glsl hud_large) is never known here: the check tells Default from
+// Large by the mark. The panel's place is the Default one; a Large panel's part beyond it is under no rule by place.
 // Needs: older / newer, on_minimap() (hold.glsl), mx3(), ad3(), px(), ui_element_up() (uiexact.glsl).
 
 const float HDR_WHITE = 166.0; // the UI's paper white in 10-bit units of 255 (ps5-mvfg), not 10000 nits
 
 // a warped sample that lands on the minimap's panel (2 px grown for the filtered read) carries the panel: not the
 // world. Both: the nearer game frame (resolve.comp's rule for two samples thrown out as UI)
-void hdr_panel(vec2 qA, vec2 qB, bool inA, bool inB, float k, inout bool uiA, inout bool uiB)
+void hdr_panel(vec2 qA, vec2 qB, bool inA, bool inB, float k, bool large, inout bool uiA, inout bool uiB)
 {
-    uiA = inA && on_minimap(qA, 2.0, k);
-    uiB = inB && on_minimap(qB, 2.0, k);
+    uiA = inA && on_minimap(qA, 2.0, k, large);
+    uiB = inB && on_minimap(qB, 2.0, k, large);
 }
 
 // the elements that are up this added frame, one bit each (ng_hud.glsl's order), or 0 without UI_BOXES
@@ -61,9 +63,10 @@ bool hdr_box_hold(ivec2 p, vec2 c, vec2 m, float t, vec2 size, vec4 nr, vec4 cA,
 // place the motion gives it in the other frame, or whose two warped samples disagree - is a blip: the nearer game
 // frame too. Returns the rule that replaced o (13 the panel, 14 its rim, as the 8-bit resolve's), else 0.
 // Between the two (ps5-mvfg's order: the panel, the boxes, the rim): the elements' boxes (up: hdr_elements_up), 15
-uint hdr_hold(ivec2 p, vec2 c, vec2 m, float t, vec2 size, float k, vec4 nr, vec4 cA, vec4 cB, float du, uint up, inout vec4 o)
+uint hdr_hold(ivec2 p, vec2 c, vec2 m, float t, vec2 size, float k, bool large, vec4 nr, vec4 cA, vec4 cB, float du, uint up,
+              inout vec4 o)
 {
-    if (on_minimap(c, 0.0, k)) {
+    if (on_minimap(c, 0.0, k, large)) {
         o = nr;
         return 13u;
     }
@@ -73,7 +76,7 @@ uint hdr_hold(ivec2 p, vec2 c, vec2 m, float t, vec2 size, float k, vec4 nr, vec
         o = nr;
         return 15u;
     }
-    if (!on_minimap(c, 34.0, k))
+    if (!on_minimap(c, 34.0, k, large))
         return 0u;
     const vec2 qo = t < 0.5 ? c - m : c + m;
     const vec4 other = (t < 0.5 ? textureLod(newer, qo / size, 0.0) : textureLod(older, qo / size, 0.0)) * 255.0;

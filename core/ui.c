@@ -512,7 +512,7 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
     {
         const uint32_t *st = state_words();
         flush(st, ST_WORDS * 4);
-        u->hud = st[ST_HUD] >> 5 ? st[ST_HUD] & 3u : 8u;
+        u->hud = st[ST_HUD] >> 5 ? st[ST_HUD] & 7u : 8u; /* bit 2: the Large minimap panel (ng_hud.glsl HUD_LARGE) */
         for (uint32_t i = 0; i < 4; i++)
             u->tiles[i] = st[ST_COUNT + (i == 0 ? 2 : i == 1 ? 1 : i == 2 ? 3 : 0)];
     }

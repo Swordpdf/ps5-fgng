@@ -26,6 +26,7 @@ const uint UI_NEARHUD_SKIP = 1024u; // hud_fix 8: the exit band's and the vehicl
 
 // the HUD check's answer in the state word ST_HUD: (frame << HUD_SHIFT) | HUD_* bits
 const uint HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_SHIFT = 5u, HUD_SEQ = 0x07ffffffu;
+const uint HUD_LARGE = 4u;      // NG's own: the minimap's panel is the Large one (the game's Settings > UI > Minimap Size)
 const uint HUD_ELEMENTS = 5u;   // money, status bars, vehicle popup, phone, notification
 const uint HUD_HOLD = 60u;      // game frames an element stays up after its last vote (a damage flash changes every pixel)
 const uint HUD_GROUPS = 128u;   // the HUD check's half 1: core/ui.c dispatches HUD_GROUPS * 8 x 8 threads, one grid point each
@@ -44,6 +45,43 @@ uint hud_answer(uint flags, uint frame, uint word)
 bool hud_fresh(uint frame, uint word)
 {
     return ((frame - (word >> HUD_SHIFT)) & HUD_SEQ) <= 1u;
+}
+
+// NG's own (dev issue 6): the game's minimap has two sizes, Default and Large. ps5-mvfg's rules know the Default
+// panel's place alone, so the part of a Large panel beyond it was under no minimap rule. The HUD check tells the two
+// apart by the mark (hud_large_seen) and says so with HUD_LARGE; every user of the panel's place then takes the Large
+// rectangle. The panel's core rectangle in positions of a 3840 x 2160 picture, side 0..3 = x0 y0 x1 y1; its corners
+// are rounded by 30.5 in both sizes. Large keeps the bottom left corner and is 1.38 times as large (measured on the
+// console: the outer edge x 63.5..898.5, y 1638.5..2105.5; Default 63.5..668.5 x 1766.5..2105.5, ps5-mvfg's)
+float hud_map_side(uint side, bool large)
+{
+    if (large)
+        return side == 0u ? 94.0 : side == 1u ? 1669.0 : side == 2u ? 868.0 : 2075.0;
+    return side == 0u ? 94.0 : side == 1u ? 1797.0 : side == 2u ? 638.0 : 2075.0;
+}
+
+// The HUD check's points for the Large panel, k = 0..15: inside its core rectangle and right of everything a Default
+// panel shows (its rim's blips reach x 703, the vehicle popup above it x 675) ...
+int hud_large_x(int k) { return 740 + 40 * (k & 3); }
+int hud_large_y(int k) { return 1680 + 125 * (k >> 2); }
+// ... and eight points beside and above the Large panel, k = 0..7, more than its rim's 34 px away from it: they must
+// not carry the mark. An overexposed sky or ground carries the full mark over the whole corner, and so does a 10-bit
+// frame everywhere: the Large points alone would read both as a Large panel
+int hud_guard_x(int k) { return k < 4 ? 990 : 740 + 60 * (k - 4); }
+int hud_guard_y(int k) { return k < 4 ? 1700 + 125 * k : 1570; }
+
+// the Large panel seen: the Default points' 12 of 16 (ps5-mvfg's test of the panel), 12 of the 16 Large points, and at
+// most 2 of the 8 guard points marked
+bool hud_large_seen(uint inside, uint insideL, uint outside)
+{
+    return inside >= 12u && insideL >= 12u && outside <= 2u;
+}
+
+// is the panel the Large one for this frame: the check's answer of this frame or the one before says so. Never with
+// 10-bit buffers: they carry no mark, the check cannot tell the sizes apart there and the Default place stays
+bool hud_large(uint flags, uint frame, uint word)
+{
+    return (flags & UI_HDR) == 0u && hud_fresh(frame, word) && (word & HUD_LARGE) != 0u;
 }
 
 // The minimap's rules in the 8-bit resolve, from the flags and the answer:

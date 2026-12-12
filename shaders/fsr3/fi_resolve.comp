@@ -222,9 +222,13 @@ bool ui_at(sampler2D own, sampler2D other, vec2 q, ivec2 hi)
            ui_px(own, other, i + ivec2(0, 1), hi) || ui_px(own, other, i + ivec2(1, 1), hi);
 }
 
-bool on_minimap(vec2 q, float grow)
+/* large (NG's own): the game's Large minimap panel (Settings > UI > Minimap Size), which keeps the bottom left corner
+ * and the corners' radius and is 1.38 times as large; hud.comp's half 0 tells the two sizes apart (tags 3, bit 2).
+ * The two rectangles are shaders/common/ng_hud.glsl's hud_map_side: keep them the same */
+bool on_minimap(vec2 q, float grow, bool large)
 {
-    return distance(q, clamp(q, vec2(94.0, 1797.0), vec2(638.0, 2075.0))) <= 30.5 + grow;
+    const vec2 lo = large ? vec2(94.0, 1669.0) : vec2(94.0, 1797.0), hi = large ? vec2(868.0, 2075.0) : vec2(638.0, 2075.0);
+    return distance(q, clamp(q, lo, hi)) <= 30.5 + grow;
 }
 
 /* TEST 5S (PR #145, hud_panels()): the frosted phone panel itself (80+ votes, 165..205 offline) - its whole box. A small
@@ -248,11 +252,12 @@ bool in_phone_box(ivec2 q, bool phone_up)
     return phone_up && q.x >= 2990 && q.x < 3780 && q.y >= 1560 && q.y < 2112; /* mvfg.comp BOX_PHONE */
 }
 
-bool in_up_box(ivec2 q, bool money_up, bool bars_up, bool popup_up, bool phone_up, bool notif_up)
+/* large (NG's own): the vehicle popup sits on top of the minimap's panel, 128 higher with the Large one */
+bool in_up_box(ivec2 q, bool money_up, bool bars_up, bool popup_up, bool phone_up, bool notif_up, bool large)
 {
     return (money_up && q.x >= 3330 && q.x < 3840 && q.y >= 40   && q.y < 345)  ||
            (bars_up  && q.x >= 60   && q.x < 540  && q.y >= 45   && q.y < 215)  ||
-           (popup_up && q.x >= 60   && q.x < 675  && q.y >= 1515 && q.y < 1755) ||
+           (popup_up && q.x >= 60   && q.x < 675  && (large ? q.y >= 1387 && q.y < 1627 : q.y >= 1515 && q.y < 1755)) ||
            in_phone_box(q, phone_up) ||
            (notif_up && q.x >= 3150 && q.x < 3800 && q.y >= 760  && q.y < 1060); /* mvfg.comp BOX_NOTIF */
 }
@@ -605,6 +610,9 @@ void main()
     bool hudFresh = hudOn && ((hudBits >> HUD_SHIFT) == (pc.seq & HUD_SEQ));
     bool map_up     = hudOn && (hudAlways || (hudFresh && (hudBits & 1u) != 0u));
     bool compass_up = hudOn && (hudAlways || (hudFresh && (hudBits & 2u) != 0u));
+    /* NG's own: the HUD check sees the Large minimap panel (hud.comp, bit 2; never with 10-bit frames): the panel's
+     * rectangle and the vehicle popup's box above it are the Large panel's */
+    const bool map_large = hudFresh && !is_10bit() && (hudBits & 4u) != 0u;
     bool money_up   = hudExtra && element_up(0u, hudFresh);
     bool bars_up    = hudExtra && element_up(1u, hudFresh);
     bool popup_up   = hudExtra && element_up(2u, hudFresh);
@@ -621,7 +629,7 @@ void main()
     /* TEST 5N: always on holds the panel's own rounded rectangle as well (its rim icons get the strip rules below);
      * the old 40..720 x 1720..2150 rectangle held a 680x430 box of the road at the game's rate (a tester's video at
      * speed, 2026-12-06) */
-    if (map_up && on_minimap(c, 0.0))
+    if (map_up && on_minimap(c, 0.0, map_large))
     {
         vec4 hold = tint_ui(t < 0.5 ? texelFetch(frameA, o, 0) : texelFetch(frameB, o, 0), t < 0.5 ? pc.seq - 1u : pc.seq, o);
         imageStore(outImg, o, dbg_on() ? dbg_px(hold, 1) : hold);
@@ -643,7 +651,7 @@ void main()
         uint nearSeq = (t < 0.5) ? (pc.seq - 1u) : pc.seq;
         bool onUi = (exact && uim(nearSeq, o)) ||
                     (hudOn && (on_compass(o, compass_up) ||
-                               in_up_box(o, money_up, bars_up, popup_up, phone_up, notif_up)));
+                               in_up_box(o, money_up, bars_up, popup_up, phone_up, notif_up, map_large)));
         if (!onUi)
         {
             vec2 mOF = textureLod(ofField, clamp(c * invFsz, vec2(0.002), vec2(0.998)), 0.0).xy * 8.0;
@@ -654,14 +662,14 @@ void main()
                 vec2 qBof = c - (1.0 - t) * mOF;
                 bool vA = (qAof.x >= 0.0 && qAof.y >= 0.0 && qAof.x < fsz.x && qAof.y < fsz.y) &&
                           !(exact && uim_at(pc.seq - 1u, qAof)) &&
-                          !(map_up && on_minimap(qAof, 2.0)) &&
+                          !(map_up && on_minimap(qAof, 2.0, map_large)) &&
                           !(hudOn && (on_compass(ivec2(qAof), compass_up) ||
-                                      in_up_box(ivec2(qAof), money_up, bars_up, popup_up, phone_up, notif_up)));
+                                      in_up_box(ivec2(qAof), money_up, bars_up, popup_up, phone_up, notif_up, map_large)));
                 bool vB = (qBof.x >= 0.0 && qBof.y >= 0.0 && qBof.x < fsz.x && qBof.y < fsz.y) &&
                           !(exact && uim_at(pc.seq, qBof)) &&
-                          !(map_up && on_minimap(qBof, 2.0)) &&
+                          !(map_up && on_minimap(qBof, 2.0, map_large)) &&
                           !(hudOn && (on_compass(ivec2(qBof), compass_up) ||
-                                      in_up_box(ivec2(qBof), money_up, bars_up, popup_up, phone_up, notif_up)));
+                                      in_up_box(ivec2(qBof), money_up, bars_up, popup_up, phone_up, notif_up, map_large)));
                 // Persistent depth_tex stays valid even when motion_tex is aliased: reject cross-depth silhouette warps.
                 bool hasDepth = (tPrv == (pc.seq - 1u));
                 bool sameZ = true;
@@ -1033,8 +1041,8 @@ void main()
 
     bool hudBoth = false;
     bool cmp8 = compass_up && !is_10bit(); /* the compass per pixel (ui_opaque_at above), as one box with 10-bit buffers */
-    bool panelA = map_up && on_minimap(qA, 2.0);
-    bool panelB = map_up && on_minimap(qB, 2.0);
+    bool panelA = map_up && on_minimap(qA, 2.0, map_large);
+    bool panelB = map_up && on_minimap(qB, 2.0, map_large);
     if (panelA) visA = false;
     if (panelB) visB = false;
     if (hudOn && m2 > 4.0)
@@ -1052,13 +1060,13 @@ void main()
          * the minimap. With phone_panel = phone_up when it is off, in_panel is main's in_phone_box. */
         const bool cmpBox = compass_up && !cmp8;
         bool hA = inA && (in_panel(iqA, phone_panel) || (hudP ? on_compass_bar(iqA, cmpBox) : on_compass(iqA, cmpBox)) ||
-                          ((in_up_box(iqA, money_up, bars_up, popup_up, hudP && phone_up, notif_up) ||
+                          ((in_up_box(iqA, money_up, bars_up, popup_up, hudP && phone_up, notif_up, map_large) ||
                             (hudP && (on_compass(iqA, cmpBox) || in_stats(iqA, stats_panel)))) &&
                            still_at(iqA, hiPx, srcStill) &&
                            (!hudP || max3(abs(sample_col(frameA, qA, invFsz, hiPx).rgb -
                                               sample_col(frameB, qA - mGame, invFsz, hiPx).rgb)) > 12.0)));
         bool hB = inB && (in_panel(iqB, phone_panel) || (hudP ? on_compass_bar(iqB, cmpBox) : on_compass(iqB, cmpBox)) ||
-                          ((in_up_box(iqB, money_up, bars_up, popup_up, hudP && phone_up, notif_up) ||
+                          ((in_up_box(iqB, money_up, bars_up, popup_up, hudP && phone_up, notif_up, map_large) ||
                             (hudP && (on_compass(iqB, cmpBox) || in_stats(iqB, stats_panel)))) &&
                            still_at(iqB, hiPx, srcStill) &&
                            (!hudP || max3(abs(sample_col(frameB, qB, invFsz, hiPx).rgb -
@@ -1281,10 +1289,10 @@ void main()
                         bool contSurfOF = (zAofN > zP * 0.86 - 0.5 && zAofF < zP * 1.20 + 1.0 &&
                                            zBofN > zP * 0.86 - 0.5 && zBofF < zP * 1.20 + 1.0);
                         bool ofHud = (exact && (uim_at(pc.seq - 1u, qAof) || uim_at(pc.seq, qBof))) ||
-                                     (map_up && (on_minimap(qAof, 2.0) || on_minimap(qBof, 2.0))) ||
+                                     (map_up && (on_minimap(qAof, 2.0, map_large) || on_minimap(qBof, 2.0, map_large))) ||
                                      (hudOn && (on_compass(ivec2(qAof), compass_up) || on_compass(ivec2(qBof), compass_up) ||
-                                                in_up_box(ivec2(qAof), money_up, bars_up, popup_up, phone_up, notif_up) ||
-                                                in_up_box(ivec2(qBof), money_up, bars_up, popup_up, phone_up, notif_up) ||
+                                                in_up_box(ivec2(qAof), money_up, bars_up, popup_up, phone_up, notif_up, map_large) ||
+                                                in_up_box(ivec2(qBof), money_up, bars_up, popup_up, phone_up, notif_up, map_large) ||
                                                 in_stats(ivec2(qAof), stats_panel) || in_stats(ivec2(qBof), stats_panel)));
                         if (!ofHud && (pureSkyOF || contSurfOF))
                         {
@@ -1494,7 +1502,7 @@ void main()
             if (held)
                 outRgb = near0, dbg = 13;
         }
-        else if (on_compass(o, compass_up && !(hudP && cmp8)) || in_up_box(o, money_up, bars_up, popup_up, phone_up, notif_up) ||
+        else if (on_compass(o, compass_up && !(hudP && cmp8)) || in_up_box(o, money_up, bars_up, popup_up, phone_up, notif_up, map_large) ||
                  in_stats(o, stats_panel))
         {
             vec3 other0 = (t < 0.5) ? sample_col(frameB, c - mGame, invFsz, hiPx).rgb
@@ -1518,20 +1526,20 @@ void main()
                 (in_panel(o, phone_panel) && du < 12.0 && unexplained))
                 outRgb = near0, dbg = 13;
         }
-        else if (map_up && on_minimap(c, 34.0))
+        else if (map_up && on_minimap(c, 34.0, map_large))
         {
             vec3 other0 = (t < 0.5) ? sample_col(frameB, c - mGame, invFsz, hiPx).rgb
                                     : sample_col(frameA, c + mGame, invFsz, hiPx).rgb;
             if (dw > mapFringe || max3(abs(near0 - other0)) > mapFringe)
                 outRgb = near0, dbg = 13;
         }
-        else if (map_up && on_minimap(c, 110.0) && dw > mapFringe)
+        else if (map_up && on_minimap(c, 110.0, map_large) && dw > mapFringe)
         {
             outRgb = near0;
             dbg = 13;
         }
         else if (!is_10bit() && m2 > 4.0 && pxA0.a >= 220.0 && pxB0.a >= 220.0 && du < 64.0 &&
-                 !(map_up && on_minimap(c, 110.0)))
+                 !(map_up && on_minimap(c, 110.0, map_large)))
         {
             outRgb = near0;
             dbg = 13;
