@@ -38,12 +38,13 @@ uint mrow(uint base, int y, int x0)
     return s == 0 ? lo : (lo >> uint(s)) | (mword(base, y, wi + 1) << uint(32 - s));
 }
 // pixels of B's mask that A's, moved by d, does not explain - and the other way round - over the tile at o and 32 px
-// around it
-uint misfit(uint bB, uint bA, ivec2 o, vec2 d)
+// around it. The count stops at the end of the row where it reaches stop: a caller that only asks whether it is below
+// stop gets the same answer for less work (stop 0xffffffff: the whole count)
+uint misfit(uint bB, uint bA, ivec2 o, vec2 d, uint stop)
 {
     const ivec2 di = ivec2(round(d));
     uint n = 0u;
-    for (int y = o.y - 32; y < o.y + 64; y++)
+    for (int y = o.y - 32; y < o.y + 64 && n < stop; y++)
         for (int wx = (o.x >> 5) - 1; wx <= (o.x >> 5) + 1; wx++)
             n += uint(bitCount(mword(bB, y, wx) ^ mrow(bA, y - di.y, wx * 32 - di.x)));
     return n;
@@ -68,12 +69,12 @@ vec2 world_d(ivec2 o, int k)
 {
     return world_at(vec2(o) + (k == 5 ? vec2(16.0) : vec2((k & 1) != 0 ? 8.0 : 24.0, (k & 2) != 0 ? 8.0 : 24.0)));
 }
-// the misfit over the tile's own columns and 8 rows above and below (the local search's cheap steps)
-uint misfit_core(uint bB, uint bA, ivec2 o, vec2 d)
+// the misfit over the tile's own columns and 8 rows above and below (the local search's cheap steps); stop as misfit's
+uint misfit_core(uint bB, uint bA, ivec2 o, vec2 d, uint stop)
 {
     const ivec2 di = ivec2(round(d));
     uint n = 0u;
-    for (int y = o.y - 8; y < o.y + 40; y++)
+    for (int y = o.y - 8; y < o.y + 40 && n < stop; y++)
         n += uint(bitCount(mword(bB, y, o.x >> 5) ^ mrow(bA, y - di.y, o.x - di.x)));
     return n;
 }
@@ -115,7 +116,11 @@ void consider(uint bB, uint bA, ivec2 o, vec2 d, inout uint best, inout vec2 bes
     if (length(d) < 1.0)
         return;
     tried = true;
-    const uint m = misfit(bB, bA, o, d);
+    // a misfit of none so far (zero motion, or a candidate that fits): no count can be below it, and near_d is read
+    // only while nothing fits. Else only a count below near_m changes anything (best <= near_m always)
+    if (best == 0u)
+        return;
+    const uint m = misfit(bB, bA, o, d, near_m);
     if (m < near_m) {
         near_m = m;
         near_d = d;
@@ -159,7 +164,7 @@ void main()
     // the neighbour vote: an UNSURE tile moves with the best of its MOVING neighbours' motions if that explains B's
     // mask well enough (1/4 of its pixels, and better than zero)
     if (state == TS_UNSURE) {
-        const uint pop = window_pop(bB, o), mis0 = misfit(bB, bA, o, vec2(0.0));
+        const uint pop = window_pop(bB, o), mis0 = misfit(bB, bA, o, vec2(0.0), 0xffffffffu);
         uint best = mis0;
         vec2 best_d = vec2(0.0);
         for (int k = 0; k < 9; k++) {
@@ -172,7 +177,7 @@ void main()
             const vec2 d = unpackHalf2x16(uibuf.w[TM_OFF + 2u * N]);
             if (length(d) < 1.0)
                 continue;
-            const uint m = misfit(bB, bA, o, d);
+            const uint m = misfit(bB, bA, o, d, best);
             if (m < best) {
                 best = m;
                 best_d = d;
@@ -206,7 +211,7 @@ void main()
         core += uint(bitCount(mword(bB, o.y + y, int(g.x))));
     if (core >= 8u) {
         const uint pop = window_pop(bB, o);
-        const uint mis0 = misfit(bB, bA, o, vec2(0.0));
+        const uint mis0 = misfit(bB, bA, o, vec2(0.0), 0xffffffffu);
         uint best = mis0, near_m = 0xffffffffu;
         vec2 near_d = vec2(0.0);
         bool tried = false;
@@ -214,7 +219,8 @@ void main()
             consider(bB, bA, o, k == 6 ? had_d : world_d(o, k), best, best_d, near_m, near_d, tried);
         const bool fixed_hud = (o.x + 32 > 1320 && o.x < 2520 && o.y < 170) || (o.x < 720 && o.y + 32 > 1720);
         bool searched = false;
-        if (!fits(best, best_d, pop, mis0) && tried && !fixed_hud) {
+        // the search, only where zero motion does not explain B's mask exactly (there it could not change the outcome)
+        if (!fits(best, best_d, pop, mis0) && tried && !fixed_hud && mis0 != 0u) {
             const uint best0 = best;
             // the two farthest of 32 points on 4 rings around the tile (the background a marker behind a wall is over)
             // and the two nearest of the inner 2 rings (a marker on a moving object)
@@ -262,10 +268,10 @@ void main()
                 // a local search around the best fit of all: steps of 4, 2, 1 px within a quarter of its length + 4
                 const float R = 0.25 * length(near_d) + 4.0;
                 vec2 base = near_d;
-                uint bm = misfit_core(bB, bA, o, base);
+                uint bm = misfit_core(bB, bA, o, base, 0xffffffffu);
                 for (int s = 4; s >= 1; s >>= 1) {
                     if (s == 1)
-                        bm = misfit(bB, bA, o, base); // the last step on the full window
+                        bm = misfit(bB, bA, o, base, 0xffffffffu); // the last step on the full window
                     for (int it = 0; it < 2; it++) {
                         vec2 nb = base;
                         uint nm = bm;
@@ -273,7 +279,7 @@ void main()
                             const vec2 d = base + vec2(float(k % 3 - 1), float(k / 3 - 1)) * float(s);
                             if (k == 4 || length(d - near_d) > R)
                                 continue;
-                            const uint m = s == 1 ? misfit(bB, bA, o, d) : misfit_core(bB, bA, o, d);
+                            const uint m = s == 1 ? misfit(bB, bA, o, d, nm) : misfit_core(bB, bA, o, d, nm);
                             if (m < nm) {
                                 nm = m;
                                 nb = d;
@@ -285,7 +291,7 @@ void main()
                         bm = nm;
                     }
                 }
-                const uint m = misfit(bB, bA, o, base);
+                const uint m = misfit(bB, bA, o, base, 0xffffffffu);
                 if (m < best && length(base) >= 1.0) {
                     best = m;
                     best_d = base;

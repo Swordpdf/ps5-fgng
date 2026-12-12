@@ -109,9 +109,11 @@ default; plan in `work/reports/engine/02.md` section 3):
 - The values the game starts with depend on the PS5 preset: the defaults fill 0x3F71D00 reads the console's Pro flag
   at 0x3F71EDE (`8a 05` rel32 -> 0xE0E7650), and the preset (VI-Patch's, built in as ps5-preset and ps5-preset-taa)
   moves that read to 0x9C96BD8 (`graphics_titles.py` ENGINE_PRESET: the rel32 at 0x3F71EE0, `6c 57 17 0a` as the game
-  ships it, `f4 4c d2 05` with the preset). The lines carry the one their start had (`gfx__ps5preset=0` or `1`); a
-  start with the other forgets every `gfx_` line before anything is applied. So a change of Graphics (PS5 Pro), or a
-  Preset or Frame Rates change that changes what Auto picks, forgets them at the next start. Other bytes there: the
+  ships it, `f4 4c d2 05` with the preset). A line is the value the player chose, which the game's apply takes the
+  same with the preset in or out, so a start with the other keeps the lines and applies them: a change of Graphics (PS5
+  Pro), or a Preset or Frame Rates change that changes what Auto picks, keeps the rows set on this page. The lines
+  carry the one their last start had (`gfx__ps5preset=0` or `1`), set to this start's before anything is applied; a
+  line at this start's own value is not applied. Other bytes there: the
   status says refused and nothing is written.
 - This start's values are the live container's (C1 at M+0x808, root +0x410), read once the settings are loaded (M+0x800
   = 2 and bit 3 of M+0x804) and nothing is being applied, before NG writes anything.
@@ -159,7 +161,11 @@ and the question at 0x52CA0DD) and Triangle on the page (the OR of +0x3A, handle
   Transmission (slot 20). Their attribute getters (0x8B162B0 ... 0x8B17070) answer 0xE79938C, so their Square stays
   grey (the owner's decision of 2026-12-10: they stay so). Giving them a Restore would need an attribute object of
   NG's that answers 0xE79938C with nothing, a change of NG's code. To go back on one of them, step it to the value it
-  had at the game's start; their descriptions end with "Set it back by hand." to say so.
+  had at the game's start, or turn On Forget Graphics Changes (FGNG Settings, Tools; the setting `graphics_forget`):
+  every kept row is forgotten, and the next game start has the game's own values on this page. Their descriptions end
+  with "Undo: Forget Graphics Changes." to say so. That row is the way back when a value harms the game: a tester's
+  game kept crashing after Global Illumination and Hair were raised (beta5, B5-31; which values crash is not known),
+  and NG sets a kept value again at every start.
 - Square lights only when the row differs from the record's default (console fact 6: slot 45 was grey at its default,
   slot 43 went back to record default 0), so with NG's defaults it lights exactly when the row differs from this
   start's value.
@@ -171,11 +177,11 @@ and the question at 0x52CA0DD) and Triangle on the page (the OR of +0x3A, handle
 The game's PS5 text data has no text under the description keys of this page's rows, so on the console the
 description panel showed only the row's title. `graphics_titles.py` `GRAPHICS_DESCS` holds a description for each of
 the 55 shown rows. Each is the row's text, then "A change is kept over restarts.", then on the 38 rows the game resets
-"Restore Default: the value at game start." and on the 17 it never resets "Set it back by hand." The generator refuses
-one the panel would cut: more than 135 characters, or more than 3 lines of 45 characters (the limits the FGNG
-Settings descriptions are tested against). Where the setting's nature says it (quality levels of shadows, volumetrics
-and reflections), a text adds "Higher: more GPU time." when the panel has room; a row whose effect NG does not know
-from the game says only "The game's own setting, as the game ships it."
+"Restore Default: the value at game start." and on the 17 it never resets "Undo: Forget Graphics Changes." The
+generator refuses one the panel would cut: more than 135 characters, or more than 3 lines of 45 characters (the
+limits the FGNG Settings descriptions are tested against). Where the setting's nature says it (quality levels of shadows, global
+illumination, hair, volumetrics and reflections), a text adds "Higher: more GPU time." when the panel has room; a row
+whose effect NG does not know from the game says only "The game's own setting, as the game ships it."
 
 - The keys. 50 members have a description key of the game's (the attribute word 0xE799384, which the row fill asks at
   0x52C9FAF and stores at row + 0x20); each was read from the member's attribute getter in the dump. Slots 20, 39, 40,
@@ -217,9 +223,9 @@ from the game says only "The game's own setting, as the game ships it."
 7. Values above the PS5's own (Texture Quality 3, Ray Tracing Quality 3, the level 4 rows) may go over the PS5's memory
    or GPU budget: stutter, or a crash. The game does not keep these values over a restart on the PS5; NG keeps a
    changed row (see "Kept over a restart"), so a bad choice comes back at every start. On Texture Quality and the
-   level 4 rows (the first Graphics section, Square grey) the only ways back are stepping the row back to the value
-   it had at the game's start (NG then forgets the line) or a change of Graphics (PS5 Pro). On the 38 rows the game
-   resets, Restore Default does it too.
+   level 4 rows (the first Graphics section, Square grey) the ways back are stepping the row back to the value it had
+   at the game's start (NG then forgets the line) or Forget Graphics Changes (FGNG Settings, Tools), which forgets
+   every kept row for the next start. On the 38 rows the game resets, Restore Default does it too.
 8. The upscaler rows (FSR Quality, FSR Sharpening): the game's own visibility check lets FSR Quality pass on PS5, so
    the PS5 may use it. Only a console step test can say; then slots 4 and 26 may come back.
 9. The page words of the `video` structure and of slots 2, 4 and 6 change the page answer for every reader, not only

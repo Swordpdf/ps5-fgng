@@ -337,6 +337,31 @@ int ng_settings_unset(const char *path, const char *name, int family)
     return rewrite(path, name, family, 0, NULL);
 }
 
+int ng_settings_count(const char *path, const char *name, int family)
+{
+    static char text[8192];
+    int fd = open(path, O_RDONLY);
+    ssize_t n = 0;
+    if (fd >= 0) {
+        n = read(fd, text, sizeof text);
+        close(fd);
+    }
+    if (n < 0 || n == (ssize_t)sizeof text)
+        return -1;
+    const size_t name_len = strlen(name);
+    int count = 0;
+    for (ssize_t i = 0; i < n;) {
+        ssize_t e = i;
+        while (e < n && text[e] != '\n')
+            e++;
+        const char *at_name;
+        const unsigned len = line_name(text + i, text + e, &at_name);
+        count += (family ? len >= name_len : len == name_len) && !memcmp(at_name, name, name_len);
+        i = e + 1;
+    }
+    return count;
+}
+
 static void stamp(const char *path, struct ng_once *o)
 {
     struct stat st;

@@ -8,8 +8,9 @@
  *            game's motion image surely holds motion only then (core/motion.c). Three slots, one per game frame.
  *   at the flip, in his groups (a barrier only where a group ends; the passes of one group are independent):
  *     1  clear (the prep's bit 9, NG's own pass: shaders/fsr3/fi_mv_prep.comp CLEAR_ONLY), luma of B (480x270),
- *        the optical flow's keys cleared
- *     2  B's motion scattered to the added frame's time: the keys (the nearest wins); luma 480 -> 240
+ *        the optical flow's keys cleared; the HUD check's half 0 (his mvfg.comp PASS 7: shaders/fsr3/hud.comp)
+ *     2  B's motion scattered to the added frame's time: the keys (the nearest wins); luma 480 -> 240; the HUD
+ *        check's half 1, the elements' votes
  *     3  ... the winners' motion into the field (1280x720); luma 240 -> 120
  *     4  the field's pyramid down, four levels in one pass, per added frame; optical flow search, level 2
  *     5  the next four levels; optical flow scale 2 -> 1
@@ -23,9 +24,11 @@
  * the mask pass and its self-check run first in each frame (MOTION's early timing; mvfg.comp passes 11 and 7 half 2),
  * and once the check agrees the resolve holds the UI by the masks of both game frames (his bit 12) in place of every
  * hand-made HUD rule. Without them the resolve keeps the game's UI by its own alpha rule (fi_resolve's ui_at, the same
- * rule as shaders/motion/ui.glsl), which his HUD flag turns on. Not here yet, their places marked "ATTACH": the HUD
- * check's boxes (mvfg.comp PASS 7 halves 0 and 1) and UI motion (PASS 13, his bit 14: without it the UI is held, as in
- * his FSR3 without it).
+ * rule as shaders/motion/ui.glsl), which his HUD flag turns on, and by the HUD check's answers (his pass 7 with his
+ * FSR3's rules, ARC_HUD: shaders/fsr3/hud.comp): the minimap and the compass up, and which of the money, status bars,
+ * vehicle popup, phone, notification and vehicle stats boxes hold. It runs as his, whenever the HUD flag is on (the
+ * setting hud 0 or 1), and its half 1 only with his element boxes (F_HUD_EXTRA). Not here yet, its place marked
+ * "ATTACH": UI motion (PASS 13, his bit 14: without it the UI is held, as in his FSR3 without it).
  *
  * HDR (core/hdr.c): his hardware path (fsr3_hw_hdr_prepare). With 10-bit buffers the frames
  * the passes read and write (B's luma, the resolve's A, B and output) get the 2_10_10_10 descriptors: the GPU
@@ -46,13 +49,13 @@
 #include "core.h"
 
 enum { S_LUMA, S_DOWN, S_SEARCH, S_SCALE, S_OF_CLEAR, S_OF_SCATTER, S_OF_RESOLVE, S_PREP, S_SKEYS, S_SWRITE, S_DOWN4,
-       S_RESOLVE, S_CLEAR, S_UP, S_COUNT };
+       S_RESOLVE, S_CLEAR, S_UP, S_HUD0, S_HUD1, S_COUNT };
 extern const uint8_t ng_fsr3_luma[], ng_fsr3_luma_end[], ng_fsr3_down[], ng_fsr3_down_end[], ng_fsr3_search[],
     ng_fsr3_search_end[], ng_fsr3_scale[], ng_fsr3_scale_end[], ng_fsr3_of_clear[], ng_fsr3_of_clear_end[],
     ng_fsr3_of_scatter[], ng_fsr3_of_scatter_end[], ng_fsr3_of_resolve[], ng_fsr3_of_resolve_end[], ng_fsr3_prep[],
     ng_fsr3_prep_end[], ng_fsr3_skeys[], ng_fsr3_skeys_end[], ng_fsr3_swrite[], ng_fsr3_swrite_end[], ng_fsr3_down4[],
     ng_fsr3_down4_end[], ng_fsr3_resolve[], ng_fsr3_resolve_end[], ng_fsr3_clear[], ng_fsr3_clear_end[], ng_fsr3_up[],
-    ng_fsr3_up_end[];
+    ng_fsr3_up_end[], ng_fsr3_hud0[], ng_fsr3_hud0_end[], ng_fsr3_hud1[], ng_fsr3_hud1_end[];
 
 /* shaders/fsr3/fsr3_block.glsl: his push constants (fsr3.inc struct fsr3_push), then the pass for the PC test */
 struct fsr3_block {
@@ -85,7 +88,7 @@ _Static_assert(sizeof(struct fsr3_block) == UBO_BYTES, "fsr3 block size");
  * ps5vk_draw.c): kept until the GPU ran it. PREP_RING frames is that as far as a GPU lags behind the render thread */
 #define PREP_RING (4u * SLOTS)
 #define OFF_FSR3_PREP (OFF_FSR3_RING + RING * FSR3_RING_STEP) /* the blocks, then the tables from + 0x800 */
-#define PLAN_MAX 40u
+#define PLAN_MAX 48u
 #define WORK_ALIGN 0x10000u
 
 /* his resolve flags (fsr3.inc fsr3_record) */
@@ -117,10 +120,13 @@ _Static_assert(2 * PREP_RING * UBO_BYTES <= 0x800 && OFF_FSR3_PREP + 0x800 + 2 *
                "fsr3 prep blocks and tables");
 _Static_assert(PLAN_MAX * UBO_BYTES <= 0x1000 && 0x1000 + PLAN_MAX * FSR3_TABLE_STEP <= FSR3_RING_STEP, "fsr3 place");
 _Static_assert(OFF_FSR3_RING + RING * FSR3_RING_STEP <= FSR3_END, "fsr3 places end in their region");
-/* the most passes a frame plans: with two added frames 36 of his (fsr3_ready: 3 + 2 + 2 + 3 + 3 + 8 x 2 + 5 + 2) and
- * core/ui.c's two of the frame's start (add_ui). tests/host/fsr3_test.h counts them */
-#define PLAN_PASSES (36u + 2u)
-_Static_assert(PLAN_PASSES <= PLAN_MAX, "a frame's passes do not fit the plan");
+/* the most passes a frame plans: with two added frames 38 of his (fsr3_ready: 4 + 3 + 2 + 3 + 3 + 8 x 2 + 5 + 2) and
+ * core/ui.c's two of the frame's start (add_ui). Fewer than PLAN_MAX: add() keeps the last place for an overflow, which
+ * is never put. tests/host/fsr3_test.h counts them */
+#define PLAN_PASSES (38u + 2u)
+_Static_assert(PLAN_PASSES < PLAN_MAX, "a frame's passes do not fit the plan");
+/* the HUD check's half 1: its work groups of 8 x 8 (shaders/fsr3/hud.comp FG_HUD_GROUPS, his mvfg.inc FG_HUD_GROUPS) */
+#define HUD_GROUPS 128u
 
 enum { ST_NONE, ST_OFF, ST_WAIT, ST_ON, ST_REFUSED, ST_UNFIT };
 
@@ -268,6 +274,8 @@ static int shaders_fit(void)
         {S_RESOLVE, 0, 16}, {S_RESOLVE, 1, 48}, {S_RESOLVE, 2, 48}, {S_RESOLVE, 3, 48}, {S_RESOLVE, 4, 48},
         {S_RESOLVE, 5, 48}, {S_RESOLVE, 6, 48}, {S_RESOLVE, 7, 16}, {S_RESOLVE, 8, 32},
         {S_CLEAR, 4, 32}, {S_CLEAR, 6, 16}, {S_UP, 1, 32}, {S_UP, 2, 32},
+        {S_HUD0, 0, 16}, {S_HUD0, 1, 48}, {S_HUD0, 2, 48}, {S_HUD0, 3, 16},
+        {S_HUD1, 0, 16}, {S_HUD1, 1, 48}, {S_HUD1, 2, 48}, {S_HUD1, 3, 16},
     };
     uint32_t at = 0;
     for (uint32_t i = 0; i < S_COUNT; i++) {
@@ -362,10 +370,12 @@ static int work_take(uint32_t gens)
     gens_max = gens;
     g->motion_phys = (uint64_t)phys, g->motion_bytes = bytes;
     g->motion_base = (uint64_t)(uintptr_t)at; /* last: from here on the stub gives it back at the stop */
-    /* his start values (mvfg.inc): no frame has a tag yet (0xff), the counters 0; the scene change state 0 */
+    /* his start values (mvfg.inc): no frame has a tag yet (0xff), the counters 0; the scene change state 0. The HUD
+     * check's votes (4..8, 227) and holds (15) 0 as well: 0xff there reads as every element held for 62 game frames
+     * from the first check on */
     uint32_t *const tags = (uint32_t *)(work + tags_at);
     for (uint32_t i = 0; i < TAGS_BYTES / 4; i++)
-        tags[i] = i == 9 || i == 10 || i == 11 || (i >= 23 && i <= 30 && i != 28) || (i >= 224 && i <= 226) ? 0 : ~0u;
+        tags[i] = (i >= 4 && i <= 11) || i == 15 || (i >= 23 && i <= 30 && i != 28) || (i >= 224 && i <= 227) ? 0 : ~0u;
     for (uint32_t i = 0; i < (0x100 + MASKS_BYTES) / 4; i++)
         ((uint32_t *)(work + scd_at))[i] = 0;
     flush(work + scd_at, 0x100 + TAGS_BYTES + MASKS_BYTES);
@@ -538,6 +548,18 @@ static void add_resolve(struct fsr3_block *pc, uint32_t g, uint32_t slot, uint32
         bind_buffer(t, S_RESOLVE, 9, masks_at, MASKS_BYTES);
 }
 
+/* the HUD check's half (his mvfg.comp PASS 7 with ARC_HUD: shaders/fsr3/hud.comp), on the same frames A and B as the
+ * resolve, the last pass of its group. Half 0 runs one invocation (his dispatch of 1 x 1); half 1 HUD_GROUPS work
+ * groups, one grid point an invocation */
+static void add_hud(struct fsr3_block *pc, uint32_t half, uint32_t index)
+{
+    const uint32_t shader = half ? S_HUD1 : S_HUD0;
+    uint8_t *t = add(shader, pc, half ? HUD_GROUPS : 1, 1, 1);
+    bind_frame(t, shader, 1, text_older(index), 0);
+    bind_frame(t, shader, 2, launch->game_buffer[index], 0);
+    bind_buffer(t, shader, 3, tags_at, TAGS_BYTES);
+}
+
 /* core/ui.c's passes of the start of the frame (the mask pass and its self-check: MOTION's early timing), each behind
  * a barrier, in the UI place that follows this frame's ring place (core/ui.c: its places follow MOTION's ring, two a
  * place; FSR3 takes the first). In the plan as S_COUNT + the pass, the place the UI place's, gx/gy invocations */
@@ -555,12 +577,14 @@ static int start(uint32_t count)
     static const uint8_t *const files[S_COUNT] = { ng_fsr3_luma, ng_fsr3_down, ng_fsr3_search, ng_fsr3_scale,
                                                    ng_fsr3_of_clear, ng_fsr3_of_scatter, ng_fsr3_of_resolve,
                                                    ng_fsr3_prep, ng_fsr3_skeys, ng_fsr3_swrite, ng_fsr3_down4,
-                                                   ng_fsr3_resolve, ng_fsr3_clear, ng_fsr3_up };
+                                                   ng_fsr3_resolve, ng_fsr3_clear, ng_fsr3_up, ng_fsr3_hud0,
+                                                   ng_fsr3_hud1 };
     static const uint8_t *const ends[S_COUNT] = { ng_fsr3_luma_end, ng_fsr3_down_end, ng_fsr3_search_end,
                                                   ng_fsr3_scale_end, ng_fsr3_of_clear_end, ng_fsr3_of_scatter_end,
                                                   ng_fsr3_of_resolve_end, ng_fsr3_prep_end, ng_fsr3_skeys_end,
                                                   ng_fsr3_swrite_end, ng_fsr3_down4_end, ng_fsr3_resolve_end,
-                                                  ng_fsr3_clear_end, ng_fsr3_up_end };
+                                                  ng_fsr3_clear_end, ng_fsr3_up_end, ng_fsr3_hud0_end,
+                                                  ng_fsr3_hud1_end };
     for (uint32_t i = 0; i < S_COUNT; i++)
         file_of[i] = files[i], file_end[i] = ends[i], sh_of[i] = (const struct ngs_header *)files[i];
     state = ST_UNFIT;
@@ -804,7 +828,12 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
         g->fsr3_as_is++;
     } else {
         uint8_t *t;
-        /* group 1: the scatter's targets cleared (his pass 11's bit 9), B's luma, the optical flow's keys cleared */
+        /* his has_hud: the HUD check runs while the HUD rules are on (the setting hud 0 or 1), its half 1 with his
+         * element boxes. With the exact UI masks the resolve does not read its answers; it runs all the same, as his,
+         * so its holds and answers are current in a frame without them */
+        const int hud = (pc.flags & F_HUD) != 0, hud_votes = hud && (pc.flags & F_HUD_EXTRA);
+        /* group 1: the scatter's targets cleared (his pass 11's bit 9), B's luma, the optical flow's keys cleared, the
+         * HUD check's half 0 (its holds from the last votes, the votes cleared, the minimap and the compass) */
         pc.dir = gens, pc.w = MW, pc.h = MH;
         t = add(S_CLEAR, &pc, ng_groups(MW, 8), ng_groups(MH, 8), 0);
         bind_write(t, S_CLEAR, 4, &lvl[0][1]);
@@ -812,19 +841,22 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
         bind_buffer(t, S_CLEAR, 6, keys_at, keys_bytes);
         add_luma(&pc, cur, frame_b, 0);
         pc.dir = gens, pc.w = of_raw[0].width, pc.h = of_raw[0].height;
-        t = add(S_OF_CLEAR, &pc, of_gx, of_gy, 1);
+        t = add(S_OF_CLEAR, &pc, of_gx, of_gy, !hud);
         bind_read(t, S_OF_CLEAR, 1, &of_raw[0], NG_NEAREST);
         bind_buffer(t, S_OF_CLEAR, 2, of_keys_at, of_keys_bytes);
         bind_write(t, S_OF_CLEAR, 3, &of_ab[0]);
         bind_write(t, S_OF_CLEAR, 4, &of_ab[1]);
-        /* ATTACH: the HUD check, mvfg.comp PASS 7 half 0 (his group 1); with it his barrier moves behind it */
-        /* group 2: B's motion to the added frame's time, the keys; luma 480 -> 240 */
+        if (hud)
+            add_hud(&pc, 0, index);
+        /* group 2: B's motion to the added frame's time, the keys; luma 480 -> 240; the HUD check's half 1 (the
+         * elements' votes, after half 0 cleared them) */
         pc.dir = gens, pc.t = t0, pc.w = MW, pc.h = MH;
         t = add(S_SKEYS, &pc, ng_groups(MW, 8), ng_groups(MH, 8), 0);
         bind_read(t, S_SKEYS, 1, &dm[slot], NG_NEAREST);
         bind_buffer(t, S_SKEYS, 2, keys_at, keys_bytes);
-        add_down(&pc, cur, 0, 1);
-        /* ATTACH: PASS 7 half 1 (his group 2) */
+        add_down(&pc, cur, 0, !hud_votes);
+        if (hud_votes)
+            add_hud(&pc, 1, index);
         /* group 3: the winners into the field; luma 240 -> 120 */
         pc.dir = gens, pc.t = t0, pc.w = MW, pc.h = MH;
         t = add(S_SWRITE, &pc, ng_groups(MW, 8), ng_groups(MH, 8), 0);
@@ -896,8 +928,10 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
 /* the passes fsr3_ready planned; a barrier where one of his groups ends. 0, or fail() was called.
  * Inside a group the passes are independent: none reads or writes what another of the group writes, none writes what
  * another reads. By their bindings (R read, W written; g = each added frame, c = this block's luma set):
- *   1  clear W lvl[g][1], keys | luma R frame B, W luma[c][0] | of_clear R of_raw[0], W of_keys, of_ab[g]
- *   2  skeys R dm[slot], W keys (atomics) | down R luma[c][0], W luma[c][1]
+ *   1  clear W lvl[g][1], keys | luma R frame B, W luma[c][0] | of_clear R of_raw[0], W of_keys, of_ab[g] |
+ *      hud0 R frames A and B, RW tags 3..8, 15, 227
+ *   2  skeys R dm[slot], W keys (atomics) | down R luma[c][0], W luma[c][1] | hud1 R frames A and B, W tags 4..8,
+ *      227 (atomics)
  *   3  swrite R dm[slot], keys, W lvl[g][1] | down R luma[c][1], W luma[c][2]
  *   4  down4 R lvl[g][1], W lvl[g][2..5] (one per g) | search R luma[*][2], of_filt[2], scd, W of_raw[2]
  *   5  down4 R lvl[g][5], W lvl[g][6..9] | scale R luma[*][2], of_raw[2], scd, W of_pred[1]

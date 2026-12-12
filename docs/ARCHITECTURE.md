@@ -559,7 +559,7 @@ the text piece bisects it the same way (a window of 32 keys, 5 steps; at most 62
 NG's with MENU set). Without the block the panel stays empty, as before. Each text fits the panel (135 characters, 3
 lines of 45, checked by the generator) and ends with "A change is kept over restarts." and, on the 38 rows the game
 resets, "Restore Default: the value at game start." or, on the 17 rows whose Restore Default stays grey (the owner's
-decision), "Set it back by hand." The second tab's attribute objects and their answers (848 bytes) go where the
+decision), "Undo: Forget Graphics Changes." The second tab's attribute objects and their answers (848 bytes) go where the
 image's free data has room left after the texts and tables, then into the zeroed words (`tools/gen_gametab.py`); the
 code is 1221 bytes of the 1280 (`GAMETAB_CODE_MAX`) that `tests/host/patch_test.c` proves a place for in the game's
 code padding beside NG's other pieces and the built-in patches. Not yet seen on a console.
@@ -568,8 +568,9 @@ The game does not keep a change on this page over a restart; the loader does (`g
 gx_step, `docs/GRAPHICS_TITLES.md` "Kept over a restart"). It finds the game's settings manager through its holder
 (every class table and four code places checked), takes this start's values from the live container before it writes
 anything, learns a row the player changed while the Settings menu is open or after a build of the page (a `gfx_` line
-in `settings.txt`, with `gfx__ps5preset` for the start values it belongs to; forgotten when the row is back at this
-start's value, and all of them at a start whose values differ: the PS5 preset's displacement at 0x3F71EE0 in or out),
+in `settings.txt`, with `gfx__ps5preset` for the start values it was last kept at; forgotten when the row is back at
+this start's value, kept and applied at a start whose values differ, the PS5 preset's displacement at 0x3F71EE0 in or
+out, and all of them forgotten by the row Forget Graphics Changes, `graphics_forget`),
 and sets the kept rows at each start through the game's own apply (pending container, then the request byte) only
 while the manager is idle on two looks in a row and the Settings menu is known closed. For a row the game applies only
 in a device reset, the reset is asked for through `loader/reset.c` (shared with the TAA Live Sizes rows) once the game
@@ -585,8 +586,8 @@ default and the loader keeps at the preset's (`row_defaults`); the attribute get
 loader puts the row's own line of `settings.txt` behind a `#` and takes the value the game wrote at once. The game
 lights Square for a row whose value differs from that default (0x52CA0A9..0x52CA102: the compare 0x8C426B0, the record
 flag test 0x52CA0C8 `f6 40 1e 04`, the reset question 0x52CA0DD) and refreshes the row after its reset (the row class's
-table +0x78, 0x52E7CC0). The Preset, Auto-Launch, Web Settings Page, Phone Settings (QR Code) and Write Report carry
-record flag 0x4 (`games/gta6/gametab.py` RESTORE_KEEPS, struct ng_gametab_row keep): the game neither lights their
+table +0x78, 0x52E7CC0). The Preset, Auto-Launch, Web Settings Page, Phone Settings (QR Code), Write Report and Forget Graphics
+Changes carry record flag 0x4 (`games/gta6/gametab.py` RESTORE_KEEPS, struct ng_gametab_row keep): the game neither lights their
 Square nor resets them, and a count on them is never a reset. Read from the game's code, not yet run on a console:
 on FGNG Settings, change Sharpening; Square must light, and pressing it must show the preset's value at once.
 
@@ -686,7 +687,7 @@ frame texel and at 4K two, read bilinear by the pass (the edges then as soft as 
 at that size would take 406 KiB, at the 4K size 1.6 MiB; 256 colours found by a median cut of the picture's own colours,
 the picture dithered onto them (Floyd-Steinberg), keep its gradients free of bands at a quarter of RGBA8's size. Index 0
 and 1 draw nothing; 0 also means nothing of the picture within 3 texels. Its place: NG's GPU block 0x1a0000 ..
-0x1bffff, the last 128 KiB of FSR3's region, which FSR3 never used (its places end at 0x17c800; `core/layout.h` asserts
+0x1bffff, the last 128 KiB of FSR3's region, which FSR3 never used (its places end at 0x180800; `core/layout.h` asserts
 the borders, `tests/host/layout_test.c` BREAK 7 and 8). `core/text.c` ready copies it there once with the font, when
 the block is large enough, the file is as `core/text.h` says and the 8-bit pass has its binding 5; else the intro shows
 the outline whatever `intro_style` says. The core image and the loader carry the picture too (102,560 bytes more).

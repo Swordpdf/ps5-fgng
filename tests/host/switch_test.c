@@ -100,13 +100,14 @@ int main(void)
     EXPECT(cfg.intro == 1 && cfg.pause_image == 2 && cfg.pause_image_style == 0 && cfg.pad_hook == 1);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 87); /* with counter_box, hdr_rehold, hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
+    EXPECT(ng_switch_count == 88); /* with counter_box, hdr_rehold, hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
                                     * pause_image_step, pause_image_scale, pad_hook,
                                     * pan_fix, same_place, hold_fix, hud_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
                                     * debugger_wait, menu_graphics, menu_graphics_all, limit_back, force_120hz, flip_wide, output_read, closefix_left, pace_grid,
                                     * rate_again, scope_cut, snap_once, mode_now, graphics_keep,
                                     * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep,
-                                    * haze_fix, fx_memory, web, web_port, web_qr and the 14 vi_* of VI-Patch's patches */
+                                    * haze_fix, fx_memory, web, web_port, web_qr, graphics_forget and the 14 vi_* of VI-Patch's
+                                    * patches */
     /* the debug build sets them for tests: intro 0 (no logo, no banners), pause_image 0 to 2, pause_image_style 0 or 1,
      * pad_hook 0 (the slot left alone) */
     EXPECT(ng_cfg_set(&cfg, "intro", 5, "0", 1) == 0 && NG_SW(&cfg, intro) == 0 && ng_cfg_set(&cfg, "intro", 5, "2", 1) == -3);
@@ -134,13 +135,14 @@ int main(void)
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 71); /* with counter_box, hdr_rehold, hud, ui_masks, intro_style, pause_mark,
+    EXPECT(ng_switch_count == 72); /* with counter_box, hdr_rehold, hud, ui_masks, intro_style, pause_mark,
                                     * pan_fix, same_place, hold_fix, hud_fix,
                                     * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, force_120hz, flip_wide, output_read,
                                     * closefix_left, pace_grid,
                                     * rate_again, scope_cut, snap_once, mode_now, graphics_keep, render,
                                     * pair_drop, live_taa,
-                                    * live_render, live_output, lod_bias, live_keep, haze_fix, web, web_port, web_qr and the 14 vi_* */
+                                    * live_render, live_output, lod_bias, live_keep, haze_fix, web, web_port, web_qr,
+                                    * graphics_forget and the 14 vi_* */
     /* the live render's settings: rows in the section Game TAA (new, unproven on a console), all off by default, the game
      * as before (ps5-mvfg's Upscaling page starts OFF) */
     EXPECT(NG_DEF_live_taa == 0 && NG_DEF_live_render == 0 && NG_DEF_live_output == 0 && NG_DEF_lod_bias == 0 &&
@@ -264,11 +266,11 @@ int main(void)
     EXPECT(NG_DEF_ui_masks == 1 && NG_DEF_hud == 0 && ng_cfg_set(&cfg, "ui_masks", 8, "0", 1) == 0 && cfg.ui_masks == 0 &&
            NG_SW(&cfg, ui_masks) == 0 && ng_cfg_set(&cfg, "hud", 3, "3", 1) == -3);
     /* pan_fix and fsr3_cost (pic1-review): settable in every build until the console proves them. Defaults: pan_fix
-     * 2 and 8, fsr3_cost the table flush (2) only */
+     * 2, 8 and 64 (the dilation's ring), fsr3_cost the table flush (2) only */
     EXPECT(NG_DEF_pan_fix == 10 && NG_DEF_fsr3_cost == 2);
     EXPECT(ng_cfg_set(&cfg, "pan_fix", 7, "0", 1) == 0 && NG_SW(&cfg, pan_fix) == 0 &&
-           ng_cfg_set(&cfg, "pan_fix", 7, "63", 2) == 0 && NG_SW(&cfg, pan_fix) == 63 &&
-           ng_cfg_set(&cfg, "pan_fix", 7, "64", 2) == -3);
+           ng_cfg_set(&cfg, "pan_fix", 7, "127", 3) == 0 && NG_SW(&cfg, pan_fix) == 127 &&
+           ng_cfg_set(&cfg, "pan_fix", 7, "128", 3) == -3);
     /* same_place and hold_fix: MOTION's rules where NG and ps5-mvfg differ, settable in every build for a console A/B.
      * same_place 0 (the two same-place rules nowhere, as 1.0.0-beta1) to 2; hold_fix bits 1, 2 and 4 (ps5-mvfg's
      * holdalways), all off (ps5-mvfg's main) */

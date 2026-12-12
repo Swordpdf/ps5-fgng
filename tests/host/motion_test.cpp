@@ -4,8 +4,8 @@
  * Each pass is its .comp file as written, turned into C++ by tools/glsl2cpp.py (tests/host/glsl.hpp has the GLSL
  * it needs): snap for each game frame, then for the added frame prep (the clear with the dilation, as a game frame's
  * first added frame has it), keys, write, the pyramid down and up, holes and the resolve, with the blocks and flags
- * core/motion.c gives them (core/motion_flags.h for the rule settings); and the HUD check's half 0 (uihud.comp) for
- * the travel cue the resolve reads. The resolve is built with NG_DEBUG_BUILD, so a run with debug view 13 shows which
+ * core/motion.c gives them (core/motion_flags.h for the rule settings); the HUD check's half 0 (uihud.comp) for
+ * the travel cue the resolve reads; and UI motion's two halves (uimotion.comp) on masks of the game's UI layer. The resolve is built with NG_DEBUG_BUILD, so a run with debug view 13 shows which
  * rule drew each pixel: the tests read that picture (white = held by hold.glsl, yellow = the still overlay rule)
  * besides the real one.
  * The scenes are at 960 x 540 shown from a 480 x 270 render (s = 2), a quarter of 4K, at driving speed (120 shown
@@ -34,6 +34,8 @@ PASS(pass_up)
 PASS(pass_holes)
 PASS(pass_resolve)
 PASS(pass_hud0)
+PASS(pass_uimo0)
+PASS(pass_uimo1)
 
 static int fails;
 #define EXPECT(cond, ...) \
@@ -711,12 +713,338 @@ static void test_still_ui(void)
     generate(A, B, box);
 }
 
+/* ---- 9. UI motion (uimotion.comp, ps5-mvfg's PASS 12): which UI moved with the world ----
+ * Its two halves on masks drawn in the UI layer (3840 x 2160) and B's snapshot from a 960 x 540 render, two game
+ * frames in a row (the second reads the first's tiles: the frame before's motion), with the world panning right
+ * 192 layer px a game frame, then standing. The masks: the status bars and the minimap (the fixed HUD), a help text
+ * and an ammo counter whose digits change (still HUD), a prompt that moves with the world, a marker that moves with
+ * the far background in front of a nearer wall, two small elements with motions of their own (one alone, one beside a
+ * still text). The test asserts the tiles' states where the scene decides them, and prints the sum of everything
+ * the halves wrote (the tiles' motions and states, their lists, the counts): a change that must not change the
+ * outcome, such as a cheaper misfit, keeps it. */
+static const int UW = 3840, UH = 2160, UMW = UW / 32, URW = 960, URH = 540;
+static const uint UTX = 120u, UTY = 68u, UTN = UTX * UTY, UTL_K = 8u;
+static const uint UMN = (uint)(UMW * UH), UTM_OFF = 6u * UMN + 3u * 4096u, UTL_OFF = UTM_OFF + 2u * UTN;
+static const uint UST_MO = 8u, UST_MO_HAD = 9u, UST_MO_COUNT = 10u;
+enum : uint { US_NONE = 0u, US_STILL = 1u, US_MOVING = 2u, US_UNSURE = 3u };
+
+static void umask_set(std::vector<uint32_t> &buf, uint base, int x, int y)
+{
+    if (x >= 0 && y >= 0 && x < UW && y < UH)
+        buf[base + (uint)(y * UMW + (x >> 5))] |= 1u << (x & 31);
+}
+/* a text-like block: glyph cells of 4 x 4 px, about half of them set (k: which text) */
+static void umask_text(std::vector<uint32_t> &buf, uint base, int x0, int y0, int w, int h, int k)
+{
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            if (hash(x / 4 + 1000 * k, y / 4) > 0.5f)
+                umask_set(buf, base, x0 + x, y0 + y);
+}
+struct UiScene {
+    vec2 world;     /* the far world's motion, layer px, B's place minus A's */
+    bool moved_hud; /* the ammo digits and the minimap's inside changed between the game frames */
+};
+/* game frame n's mask: element positions advance by their motions once a frame from frame 0 */
+static void umask_frame(std::vector<uint32_t> &buf, uint base, int n, const UiScene &sc)
+{
+    std::fill(buf.begin() + base, buf.begin() + base + UMN, 0u);
+    const ivec2 w = ivec2((int)sc.world.x, (int)sc.world.y) * n;
+    umask_text(buf, base, 1400, 40, 1000, 80, 1);            /* the status bars */
+    umask_text(buf, base, 80, 1740, 560, 360, 2 + (sc.moved_hud ? n : 0)); /* the minimap (its inside changes) */
+    umask_text(buf, base, 100, 300, 600, 160, 3);            /* a help text */
+    umask_text(buf, base, 3300, 1850, 200, 100, 4);          /* the ammo counter's frame */
+    umask_text(buf, base, 3500, 1850, 120, 100, 5 + (sc.moved_hud ? n : 0)); /* its digits */
+    umask_text(buf, base, 1700 + w.x, 900 + w.y, 160, 60, 6); /* a prompt on the world */
+    for (int y = -24; y <= 24; y++)                           /* a marker on the far background: a diamond */
+        for (int x = -24; x <= 24; x++)
+            if (abs(x) + abs(y) <= 24 && abs(x) + abs(y) >= 18)
+                umask_set(buf, base, 2850 + w.x + x, 1300 + w.y + y);
+    const ivec2 e = w + ivec2(13, -9) * n;                    /* an element alone, its own motion */
+    umask_text(buf, base, 1100 + e.x, 1500 + e.y, 64, 40, 7);
+    const ivec2 f = w + ivec2(10, 6) * n;                     /* one beside a still text */
+    umask_text(buf, base, 600 + f.x, 1100 + f.y, 64, 40, 8);
+    umask_text(buf, base, 900, 1080, 120, 80, 9);
+}
+/* B's snapshot: the far world everywhere, a nearer wall (twice the motion) behind the marker */
+static void usnap_frame(std::vector<uint32_t> &snap, const UiScene &sc)
+{
+    const float to_render = (float)URW / (float)UW;
+    for (int y = 0; y < URH; y++)
+        for (int x = 0; x < URW; x++) {
+            const bool wall = x >= 650 && x < 780 && y >= 275 && y < 375; /* layer 2600..3120 x 1100..1500 */
+            const vec2 m = (wall ? sc.world * 2.0f : sc.world) * -to_render;
+            snap[(uint)(y * URW + x) * 2u] = packHalf2x16(m);
+            snap[(uint)(y * URW + x) * 2u + 1u] = floatBitsToUint(0.05f / (wall ? 4.0f : 40.0f));
+        }
+}
+static uint64_t sum_uimo = 1469598103934665603ull;
+static uint ustate(const std::vector<uint32_t> &buf, int x, int y) { return buf[UTM_OFF + 2u * ((uint)(y / 32) * UTX + (uint)(x / 32)) + 1u]; }
+static vec2 umotion(const std::vector<uint32_t> &buf, int x, int y)
+{
+    return unpackHalf2x16(buf[UTM_OFF + 2u * ((uint)(y / 32) * UTX + (uint)(x / 32))]);
+}
+
+static void test_ui_motion(void)
+{
+    const uint maskB = 0u, maskA = 2u * UMN;
+    std::vector<uint32_t> buf(UTL_OFF + 3u * UTN * UTL_K), uist(ST_WORDS), snap((uint)(URW * URH) * 2u);
+    Env env = {};
+    env.NgSnap = snap.data(), env.NgUiBuf = buf.data(), env.NgUiState = uist.data();
+    NgUi ui = {};
+    ui.flags = UI_MASKS, ui.maskB = maskB, ui.maskA = maskA, ui.ntimes = 2, ui.t0 = 1.0f / 3.0f, ui.t1 = 2.0f / 3.0f;
+    ui.render_size = ivec2(URW, URH), ui.display_size = ivec2(UW, UH), ui.to_render = (float)URW / (float)UW;
+    env.NgUi = &ui, env.NgUi_size = sizeof ui;
+    const UiScene scenes[] = { { vec2(192.0f, 0.0f), true }, { vec2(0.0f), true }, { vec2(192.0f, 0.0f), false } };
+    uint frame = 10u;
+    for (const UiScene &sc : scenes)
+        for (int n = 1; n <= 2; n++, frame++) {
+            umask_frame(buf, maskA, n - 1, sc);
+            umask_frame(buf, maskB, n, sc);
+            usnap_frame(snap, sc);
+            ui.frame = frame;
+            pass_uimo0::run(env, (int)UTX, (int)UTY);
+            pass_uimo1::run(env, (int)UTX, (int)UTY);
+            sum_add(&sum_uimo, &buf[UTM_OFF], (UTL_OFF + 3u * UTN * UTL_K - UTM_OFF) * 4u);
+            sum_add(&sum_uimo, &uist[UST_MO], (UST_MO_COUNT + 7u - UST_MO) * 4u);
+            if (&sc != &scenes[0])
+                continue;
+            /* the pan: the fixed HUD and the still texts STILL, the prompt and the marker MOVING with the world, the
+             * element alone with its own motion */
+            EXPECT(ustate(buf, 1600, 64) == US_STILL && ustate(buf, 300, 1900) == US_STILL, "frame %u: the fixed HUD %u %u",
+                   frame, ustate(buf, 1600, 64), ustate(buf, 300, 1900));
+            EXPECT(ustate(buf, 300, 352) == US_STILL && ustate(buf, 3340, 1888) == US_STILL, "frame %u: still text %u %u",
+                   frame, ustate(buf, 300, 352), ustate(buf, 3340, 1888));
+            const int px = 1700 + 192 * n, mx = 2850 + 192 * n;
+            EXPECT(ustate(buf, px + 64, 928) == US_MOVING && umotion(buf, px + 64, 928) == vec2(192.0f, 0.0f),
+                   "frame %u: the prompt %u (%g %g)", frame, ustate(buf, px + 64, 928), umotion(buf, px + 64, 928).x,
+                   umotion(buf, px + 64, 928).y);
+            EXPECT(ustate(buf, mx, 1300) == US_MOVING, "frame %u: the marker %u (%g %g)", frame, ustate(buf, mx, 1300),
+                   umotion(buf, mx, 1300).x, umotion(buf, mx, 1300).y);
+            printf("  ui motion frame %u: element alone %u (%g %g), beside text %u (%g %g); counts", frame,
+                   ustate(buf, 1100 + 205 * n + 16, 1500 - 9 * n + 16), umotion(buf, 1100 + 205 * n + 16, 1500 - 9 * n + 16).x,
+                   umotion(buf, 1100 + 205 * n + 16, 1500 - 9 * n + 16).y, ustate(buf, 600 + 202 * n + 16, 1100 + 6 * n + 16),
+                   umotion(buf, 600 + 202 * n + 16, 1100 + 6 * n + 16).x, umotion(buf, 600 + 202 * n + 16, 1100 + 6 * n + 16).y);
+            for (uint k = 0; k < 7u; k++)
+                printf(" %u", uist[UST_MO_COUNT + k]);
+            printf("\n");
+        }
+    printf("  ui motion: sum %016llx\n", (unsigned long long)sum_uimo);
+    /* the sum of uimotion.comp as it was before misfit's stop and the skips: a change of the work only keeps it */
+    EXPECT(sum_uimo == 0xe61f84801d7090d0ull, "ui motion: sum %016llx, not e61f84801d7090d0: the halves' outcome changed",
+           (unsigned long long)sum_uimo);
+}
+
+/* ---- 10. pan_fix 64: the dilation's ring in a fast pan ----
+ * From a moving car: a fence 4 m away, bars one render texel wide every 8 texels, passing 37 render texels (74 shown
+ * px) a game frame, in front of a far background (60 m) that moves 6 texels, above the player's car (6 m, still on
+ * the screen). The frame at t = 1/2 is known exactly (bars and background half-way), so each shown pixel's error is
+ * measured, by class: the bars, the texel either side of a bar at t (where the dilation, clear.comp, carries the
+ * bar's motion and depth) and the rest of the gaps. Without pan_fix 64 neither sample is visible on the ring and the
+ * resolve took A's sample, background from the bar's whole move away: streaks beside every bar, on foot and in a car
+ * (ps5-mvfg's rules; NG the same). In a car the hold (hold.glsl) also holds the bars (pan_fix 1 is the fix there) and
+ * many gap pixels (its rounds on means: the bars pass through the 16 px means; no fix here).
+ * Then a car whose outline is blended over a render texel, as an upscaled picture has it (there the dilation carries
+ * the blend with the car): crossing the screen fast in front of a still background, and nearly still on the screen
+ * while the background pans (the player's car as the camera turns). The ring rule must not make its outline worse.
+ * And every earlier scene: with pan_fix 64 the picture changes only on the pixels debug view 17 shows cyan (the
+ * rule's own pixels). */
+static const int FENCE_Y0 = 30, FENCE_Y1 = 120, FENCE_GAP = 8;
+static bool fence_bar(float xr, int yr) /* xr: the render column in the fence's own frame */
+{
+    const int k = (int)floor(xr);
+    return yr >= FENCE_Y0 && yr < FENCE_Y1 && ((k % FENCE_GAP) + FENCE_GAP) % FENCE_GAP == 0;
+}
+static void scene_fence(Frame &F, float n, float vf, float vb)
+{
+    const float shown_f = 2.0f * vf * n, shown_b = 2.0f * vb * n;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const float u = (float)x - shown_b, n0 = noise(u, (float)y);
+            float r = 40 + 150 * n0, g = 70 + 120 * noise(u + 700.0f, (float)y), b = 60 + 60 * n0;
+            if (fence_bar(((float)x - shown_f) / 2.0f, y / 2))
+                r = 225 + 20 * noise((float)y * 2.0f, 0.0f), g = 220, b = 190;
+            if (x >= 400 && x < 560 && y >= 280 && y < 370) /* the car */
+                r = 30 + 40 * noise((float)x * 3, (float)y * 3), g = 30, b = 120;
+            set_px(F, x, y, r, g, b);
+        }
+    for (int y = 0; y < RH; y++)
+        for (int x = 0; x < RW; x++) {
+            const bool bar = fence_bar((float)x - vf * n, y), car = x >= 200 && x < 280 && y >= 140 && y < 185;
+            F.motion[y * RW + x] = vec4(car ? 0.0f : bar ? -vf : -vb, 0.0f, 0, 0);
+            F.depth[y * RW + x] = vec4(0.05f / (car ? 6.0f : bar ? 4.0f : 60.0f), 0, 0, 0);
+        }
+}
+/* the class of a shown pixel of the fence at t = 1/2 (vf: the bars' move in render texels): -1 outside it */
+enum { FC_BAR, FC_RING, FC_GAP, FC_N };
+static int fence_class(int x, int y, float vf)
+{
+    const int yr = y / 2;
+    if (x < 100 || x >= W - 100 || yr < FENCE_Y0 + 2 || yr >= FENCE_Y1 - 2)
+        return -1;
+    const float xr = ((float)x + 0.5f - vf) / 2.0f; /* the pixel's centre in the fence's frame at t = 1/2 */
+    const float k = xr - FENCE_GAP * floor(xr / FENCE_GAP); /* 0..8: the bar is 0..1 */
+    return k < 1.0f ? FC_BAR : (k < 2.0f || k >= FENCE_GAP - 1.0f) ? FC_RING : FC_GAP;
+}
+static int px_error(const Run &r, const Frame &T, int x, int y)
+{
+    const uint8_t *o = &r.out[4 * (y * W + x)];
+    const vec4 t = T.rgba[y * W + x];
+    const float tc[3] = { t.x, t.y, t.z };
+    int e = 0;
+    for (int ch = 0; ch < 3; ch++)
+        e = max(e, abs((int)o[ch] - (int)(tc[ch] * 255.0f + 0.5f)));
+    return e;
+}
+struct ClassStats {
+    double err[FC_N] = {};
+    int held[FC_N] = {};
+};
+/* the mean error per class and the pixels held (view 13 white); cls(x, y): the class or -1 */
+template <class F> static ClassStats class_run(const Frame &A, const Frame &B, const Frame &T, int32_t pan_fix, uint drive, F cls)
+{
+    Run pic, v13;
+    pic.pan_fix = v13.pan_fix = pan_fix, pic.drive = v13.drive = drive;
+    pic.ui_flags = v13.ui_flags = 0; /* no HUD rules: the world's rules alone */
+    v13.view = 13;
+    generate(A, B, pic);
+    generate(A, B, v13);
+    ClassStats st;
+    long n[FC_N] = {};
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const int k = cls(x, y);
+            if (k < 0)
+                continue;
+            n[k]++, st.err[k] += px_error(pic, T, x, y), st.held[k] += rule_at(v13, x, y) == R_HELD;
+        }
+    for (int k = 0; k < FC_N; k++)
+        st.err[k] = n[k] ? st.err[k] / (double)n[k] : 0.0;
+    return st;
+}
+
+/* a car 6 m away moving vc render texels a game frame over a far background (60 m) moving vb, its outline blended over
+ * one render texel (2 shown px) as the upscaled picture has it; its texels are those whose centre is on it */
+static void scene_aa_car(Frame &F, float n, float vc, float vb)
+{
+    const float x0 = 300.0f + 2.0f * vc * n, x1 = x0 + 240.0f, y0 = 200.0f, y1 = 330.0f; /* shown px */
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const float xb = (float)x - 2.0f * vb * n, n0 = noise(xb, (float)y);
+            const float bg[3] = { 50 + 160 * n0, 60 + 140 * noise(xb + 500.0f, (float)y), 70 + 50 * n0 };
+            const float u = (float)x + 0.5f - x0;
+            const float car[3] = { 200 + 30 * noise(u * 3.0f, (float)y * 3.0f), 40, 40 };
+            /* the cover of a 2 px wide box at the pixel's centre */
+            const float cx = clamp(min((float)x + 1.5f, x1) - max((float)x - 0.5f, x0), 0.0f, 2.0f) / 2.0f;
+            const float cy = clamp(min((float)y + 1.5f, y1) - max((float)y - 0.5f, y0), 0.0f, 2.0f) / 2.0f;
+            const float a = cx * cy;
+            set_px(F, x, y, mix(bg[0], car[0], a), mix(bg[1], car[1], a), mix(bg[2], car[2], a));
+        }
+    for (int y = 0; y < RH; y++)
+        for (int x = 0; x < RW; x++) {
+            const float sx = 2.0f * (float)x + 1.0f, sy = 2.0f * (float)y + 1.0f;
+            const bool on = sx >= x0 && sx < x1 && sy >= y0 && sy < y1;
+            F.motion[y * RW + x] = vec4(on ? -vc : -vb, 0.0f, 0, 0);
+            F.depth[y * RW + x] = vec4(0.05f / (on ? 6.0f : 60.0f), 0, 0, 0);
+        }
+}
+
+/* a run's picture with and without pan_fix 64: the pixels that differ, those of them view 17 shows cyan */
+static void ring_only(const Frame &A, const Frame &B, Run base, const char *name)
+{
+    base.pan_fix &= ~64;
+    Run on = base, v17 = base;
+    on.pan_fix |= 64, v17.pan_fix |= 64, v17.view = 17;
+    generate(A, B, base);
+    generate(A, B, on);
+    generate(A, B, v17);
+    int differ = 0, outside = 0, cyan = 0;
+    for (int i = 0; i < W * H; i++) {
+        const uint8_t *v = &v17.out[4 * i];
+        const bool ring = v[0] < 80 && v[1] >= 176 && v[2] >= 176;
+        cyan += ring;
+        if (memcmp(&base.out[4 * i], &on.out[4 * i], 4) != 0)
+            differ++, outside += !ring;
+    }
+    EXPECT(outside == 0, "pan_fix 64, %s: %d pixels changed that are not the ring rule's", name, outside);
+    printf("  pan_fix 64 on %s: %d pixels changed, %d the rule's (view 17 cyan)\n", name, differ, cyan);
+}
+
+static void test_ring(void)
+{
+    const float vf = 37.0f, vb = 6.0f;
+    Frame A, B, T;
+    scene_fence(A, 0.0f, vf, vb);
+    scene_fence(B, 1.0f, vf, vb);
+    scene_fence(T, 0.5f, vf, vb);
+    auto fence = [&](int x, int y) { return fence_class(x, y, vf); };
+    const uint drive = drive_word(2u, 45u), foot = drive_word(2u, 0u);
+    const int32_t off = NG_DEF_pan_fix & ~64;
+    const ClassStats f0 = class_run(A, B, T, off, foot, fence), f1 = class_run(A, B, T, off | 64, foot, fence);
+    const ClassStats d0 = class_run(A, B, T, off, drive, fence), d1 = class_run(A, B, T, off | 65, drive, fence);
+    EXPECT(f0.err[FC_RING] > 30.0, "the fence on foot without pan_fix 64: the ring's error only %.1f; the scene no longer shows it", f0.err[FC_RING]);
+    EXPECT(f1.err[FC_RING] < 1.0 && f1.err[FC_GAP] < 1.0 && f1.err[FC_BAR] < 1.0, "the fence on foot, pan_fix 64: errors bar %.1f ring %.1f gap %.1f",
+           f1.err[FC_BAR], f1.err[FC_RING], f1.err[FC_GAP]);
+    EXPECT(d0.held[FC_BAR] > 0 && d1.held[FC_BAR] == 0 && d1.err[FC_BAR] < 1.0 && d1.err[FC_RING] < 1.0,
+           "the fence in a car, pan_fix 1 + 64: bars held %d (without: %d), errors bar %.1f ring %.1f", d1.held[FC_BAR],
+           d0.held[FC_BAR], d1.err[FC_BAR], d1.err[FC_RING]);
+    printf("  fence, mean error bar / ring / gap: on foot %.1f / %.1f / %.1f, with pan_fix 64 %.1f / %.1f / %.1f; in a car %.1f / %.1f / "
+           "%.1f (gap pixels held %d), with pan_fix 1 + 64 %.1f / %.1f / %.1f (held %d)\n", f0.err[FC_BAR], f0.err[FC_RING],
+           f0.err[FC_GAP], f1.err[FC_BAR], f1.err[FC_RING], f1.err[FC_GAP], d0.err[FC_BAR], d0.err[FC_RING], d0.err[FC_GAP],
+           d0.held[FC_GAP], d1.err[FC_BAR], d1.err[FC_RING], d1.err[FC_GAP], d1.held[FC_GAP]);
+
+    /* the blended outline: within 2 render texels of the car's left edge at t (class 0) and its right edge (1), its
+     * inside (2) */
+    Frame CA, CB, CT, DA, DB;
+    const float cases[2][2] = { { 29.5f, 0.0f }, { 1.0f, 30.0f } }; /* crossing; still on the screen in a pan */
+    for (int k = 0; k < 2; k++) {
+        const float vc = cases[k][0], vbg = cases[k][1];
+        scene_aa_car(k ? DA : CA, 0.0f, vc, vbg);
+        scene_aa_car(k ? DB : CB, 1.0f, vc, vbg);
+        scene_aa_car(CT, 0.5f, vc, vbg);
+        auto outline = [&](int x, int y) {
+            const float x0 = 300.0f + vc, x1 = x0 + 240.0f, fx = (float)x + 0.5f;
+            if (y < 210 || y >= 320)
+                return -1;
+            return abs(fx - x0) < 4.0f ? 0 : abs(fx - x1) < 4.0f ? 1 : (fx > x0 + 4.0f && fx < x1 - 4.0f) ? 2 : -1;
+        };
+        const Frame &XA = k ? DA : CA, &XB = k ? DB : CB;
+        const ClassStats c0 = class_run(XA, XB, CT, off, foot, outline), c1 = class_run(XA, XB, CT, off | 64, foot, outline);
+        for (int e = 0; e < 3; e++)
+            EXPECT(c1.err[e] <= c0.err[e] + 0.5, "the blended outline (%s), pan_fix 64: error %.1f in class %d (without %.1f)",
+                   k ? "still, the world panning" : "crossing", c1.err[e], e, c0.err[e]);
+        printf("  a car's blended outline %s, mean error left / right / inside: %.1f / %.1f / %.1f, with pan_fix 64 %.1f / %.1f / %.1f\n",
+               k ? "still in a pan" : "crossing", c0.err[0], c0.err[1], c0.err[2], c1.err[0], c1.err[1], c1.err[2]);
+    }
+
+    /* the earlier scenes */
+    Frame SA, SB;
+    scene_overlay(SA, SB);
+    ring_only(SA, SB, Run(), "the overlay scene");
+    scene_band(SA, SB);
+    ring_only(SA, SB, Run(), "the exit band");
+    scene_box(SA, SB);
+    ring_only(SA, SB, Run(), "the car's box");
+    scene_corner(SA, SB);
+    ring_only(SA, SB, Run(), "the poles in the band");
+    scene_sky(SA, SB);
+    ring_only(SA, SB, Run(), "the sky");
+    scene_still_place(SA, SB);
+    ring_only(SA, SB, Run(), "the still place");
+    scene_ui_box(SA, SB);
+    ring_only(SA, SB, Run(), "the UI box");
+    ring_only(A, B, Run(), "the fence");
+    ring_only(CA, CB, Run(), "the crossing car");
+    ring_only(DA, DB, Run(), "the car in a pan");
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : nullptr;
     struct { const char *name; void (*fn)(void); } tests[] = {
         { "pan", test_plain_pan }, { "same_place", test_same_place }, { "hold_edge", test_hold_edge }, { "hold_dark", test_hold_dark },
         { "nearhud", test_nearhud }, { "sky", test_sky }, { "still_ui", test_still_ui }, { "travel", test_travel },
+        { "ui_motion", test_ui_motion }, { "ring", test_ring },
     };
     for (auto &t : tests)
         if (!only || !strcmp(only, t.name))
@@ -726,7 +1054,7 @@ int main(int argc, char **argv)
     if (fails)
         printf("FAILED motion_test: %d\n", fails);
     else
-        printf("ok motion_test: the MOTION shaders on the PC (a pan, same_place, hold_fix 1 and 2, nearhud, the travel cue; a sky and a "
-               "still place for the sums)\n");
+        printf("ok motion_test: the MOTION shaders on the PC (a pan, same_place, hold_fix 1 and 2, nearhud, the travel cue, UI motion, "
+               "pan_fix 64's ring; a sky and a still place for the sums)\n");
     return fails != 0;
 }

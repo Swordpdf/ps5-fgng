@@ -292,6 +292,48 @@ int main(void)
     empty_reads = 0;
     EXPECT(w == 0 && c == 0 && writes == 0);
 
+    /* the masks' turns (blackbox.txt): a line when they went on or off since the last look, with the self-check's
+     * answers since the turn before; none while they stay; the first NG_UI_TURN_LINES turns of a game, then every
+     * NG_UI_TURN_EVERY'th, and status.txt's turns= counts them all; nothing for a block that is not NG's */
+    {
+        static struct ng_ui u;
+        static char line[480], out[2048];
+        ng_ui_reset();
+        memset(&u, 0, sizeof u);
+        EXPECT(ng_ui_turn(&u, line, sizeof line) == 0);
+        u.magic = NG_UI_MAGIC;
+        u.checks = 5, u.agree = 2, u.few = 3, u.used_gen = u.gen = 1;
+        EXPECT(ng_ui_turn(&u, line, sizeof line) == 0);
+        u.on = 1;
+        u.last_set = 40, u.last_good = 38, u.last_r = 953;
+        EXPECT(ng_ui_turn(&u, line, sizeof line) > 0 &&
+               !strcmp(line, "ui_masks: on (turn 1) at check 5; since the turn before: 5 checks, 2 agree, 3 too little, 0 "
+                             "disagree; the last check: 40 points in B's opaque mask, 38 of them the game's UI mark, r "
+                             "0.953; layer gen 1, in use 1, remembered 0, asked again 0"));
+        EXPECT(ng_ui_turn(&u, line, sizeof line) == 0);
+        u.checks = 30, u.agree = 20, u.few = 6, u.disagree = 4, u.on = 0;
+        u.last_set = 50, u.last_good = 12, u.last_r = -120;
+        EXPECT(ng_ui_turn(&u, line, sizeof line) > 0 &&
+               !strcmp(line, "ui_masks: off (turn 2) at check 30; since the turn before: 25 checks, 18 agree, 3 too "
+                             "little, 4 disagree; the last check: 50 points in B's opaque mask, 12 of them the game's UI "
+                             "mark, r -0.120; layer gen 1, in use 1, remembered 0, asked again 0"));
+        unsigned lines = 0, last = 0;
+        for (unsigned t = 3; t <= 200; t++) {
+            u.on = t & 1, u.checks++;
+            if (ng_ui_turn(&u, line, sizeof line) > 0)
+                lines++, last = t;
+            if (t == NG_UI_TURN_LINES)
+                EXPECT(strstr(line, "(turn 16) ") && strstr(line, "; from here on a line for every 64th turn only"));
+        }
+        EXPECT(lines == NG_UI_TURN_LINES - 2 + 3 && last == 192 && strstr(line, "ui_masks: off (turn 192) "));
+        EXPECT(ng_ui_turn(&u, line, sizeof line) == 0);
+        EXPECT(ng_ui_status(out, sizeof out, &u) > 0 && strstr(out, " confirmed=0 turns=200\n"));
+        /* a new game starts over; a line cut to its buffer */
+        ng_ui_reset();
+        u.on = 1;
+        EXPECT(ng_ui_turn(&u, line, 32) == 31 && strlen(line) == 31 && !strncmp(line, "ui_masks: on (turn 1) at check ", 31));
+    }
+
     /* status.txt: the HUD rules the added frames ran by (core/ui.c hud_frames, exact_gaps, exact_drops); the whole UI
      * text with every counter at its widest stays under the 1024 bytes loader/main.c leaves it */
     {

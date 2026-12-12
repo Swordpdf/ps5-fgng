@@ -70,7 +70,7 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
       $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/hold_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(BUILD)/host/hud_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
       $(BUILD)/host/qr_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/web_test.ok) \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok \
-      $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok
+      $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok
 
 # the pause image's texels (tools/gen_pause_image.py checks its own output), as C arrays for the loader
 $(PAUSE_BINS) &: tools/gen_pause_image.py tools/gen_sunset.py tools/gen_font.py
@@ -234,7 +234,8 @@ $(BUILD)/host/gpu_test.ok: tests/host/gpu_test.c gpu/ng_gpu_words.c gpu/ng_gpu.h
 # MOTION's shaders run on the PC (tests/host/motion_test.cpp): each pass's .comp as C++ by tools/glsl2cpp.py, in
 # $(BUILD)/host/motion. The generated code is the shader's own, so it is built without warnings; the test with them
 MOTION_HOST := snap:snap.comp prep:clear.comp:-DPREP=1 keys:scatter.comp write:scatter.comp:-DWRITE=1 \
-               down:down.comp up:up.comp holes:holes.comp resolve:resolve.comp:-DNG_DEBUG_BUILD=1 hud0:uihud.comp:-DHALF=0
+               down:down.comp up:up.comp holes:holes.comp resolve:resolve.comp:-DNG_DEBUG_BUILD=1 hud0:uihud.comp:-DHALF=0 \
+               uimo0:uimotion.comp:-DHALF=0 uimo1:uimotion.comp:-DHALF=1
 $(BUILD)/host/motion_test.ok: tests/host/motion_test.cpp tests/host/glsl.hpp tools/glsl2cpp.py core/motion_flags.h $(SWITCH_SRC) \
                               $(wildcard shaders/motion/*.comp shaders/motion/*.glsl shaders/common/*.glsl)
 	@mkdir -p $(BUILD)/host/motion
@@ -246,6 +247,19 @@ $(BUILD)/host/motion_test.ok: tests/host/motion_test.cpp tests/host/glsl.hpp too
 	$(HOSTCXX) -std=gnu++20 -O2 -g $(WARN) -Itests/host -o $(@:.ok=) tests/host/motion_test.cpp \
 	    $(foreach p,$(MOTION_HOST),$(BUILD)/host/motion/$(firstword $(subst :, ,$(p))).o)
 	$(@:.ok=)
+	@touch $@
+
+# FSR3's HUD check (shaders/fsr3/hud.comp) on the PC, both halves by tools/glsl2cpp.py as MOTION's above
+$(BUILD)/host/fsr3_hud_test.ok: tests/host/fsr3_hud_test.cpp tests/host/glsl.hpp tools/glsl2cpp.py shaders/fsr3/hud.comp \
+                                shaders/fsr3/fsr3_block.glsl shaders/fsr3/fi_resolve.comp core/fsr3.c
+	@mkdir -p $(BUILD)/host/fsr3
+	@set -e; for n in 0 1; do \
+	    $(PY) tools/glsl2cpp.py shaders/fsr3/hud.comp pass_hud$$n $(BUILD)/host/fsr3/hud$$n.cpp -DHALF=$$n; \
+	    $(HOSTCXX) -std=gnu++20 -O2 -w -Itests/host -c -o $(BUILD)/host/fsr3/hud$$n.o $(BUILD)/host/fsr3/hud$$n.cpp; \
+	done
+	$(HOSTCXX) -std=gnu++20 -O2 -g $(WARN) -Itests/host -o $(@:.ok=) tests/host/fsr3_hud_test.cpp \
+	    $(BUILD)/host/fsr3/hud0.o $(BUILD)/host/fsr3/hud1.o
+	$(@:.ok=) shaders/fsr3/fi_resolve.comp core/fsr3.c
 	@touch $@
 
 define HOST_TEST
@@ -367,7 +381,7 @@ CORE_C     := core/entry.c core/util.c core/probe.c core/show.c core/tests.c cor
               core/motion.c core/post.c core/ui.c gpu/ng_gpu_words.c common/ng_switch.c core/scene.c core/hdr.c core/fsr3.c \
               core/text.c core/textgrid.c core/textinfo.c core/hitch.c core/antilag.c core/fx.c
 # FSR3's shaders in the core (core/blobs_fsr3.S): -DNG_FSR3_<NAME>=<its .ngs> for one flavour
-FSR3_BLOBS := luma down search scale of_clear of_scatter of_resolve prep skeys swrite down4 resolve clear up
+FSR3_BLOBS := luma down search scale of_clear of_scatter of_resolve prep skeys swrite down4 resolve clear up hud0 hud1
 fsr3_blob_defs = $(foreach p,$(FSR3_BLOBS),-DNG_FSR3_$(shell echo $(p) | tr a-z A-Z)='"$(BUILD)/$(1)/shaders/fsr3/$(p).ngs"')
 
 core: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/core/stub.bin $(BUILD)/$(f)/core/regstub.bin $(BUILD)/$(f)/core/applystub.bin \

@@ -12,6 +12,7 @@
 //                  vector filled in from the neighbours;
 //   a still place  A and B show the same thing here, still in both, while the field moves: something only
 //                  passes over between the two frames. The place keeps its own vector.
+// And NG's own (the setting pan_fix, 64; ps5-mvfg has not): the dilation's ring, below.
 // Needs: snap / keys / field, motion_of(), depth_of(), metres(), px(), mx3(), ad3().
 
 struct Point {
@@ -20,6 +21,7 @@ struct Point {
     bool hole;     // B put nothing here
     bool own;      // m is one of A's or the frames' own vectors, not the field's
     bool band;     // in the exit band
+    bool ring;     // pan_fix 64 took the motion of what is seen here (debug view 17)
     bool carried;  // ... with the motion carried on past the edge (the rest of the struct is for this case)
     vec2 mA;       // A's own motion predicted for this content, shown pixels
     vec2 seamB, seamA; // the seam's content in B and in A
@@ -135,6 +137,31 @@ void fill_fix(inout Point pt, ivec2 p, ivec2 r, float t, float s, vec2 size, vec
             pt.band = false;
             pt.carried = false;
             pt.own = true;
+        }
+    }
+    // NG's own (pan_fix 64): the ring of one texel the dilation (clear.comp) puts around a near thing. There the field
+    // has the thing's motion and depth, but neither frame need show the thing at its samples: A's is clearly farther
+    // than the field's surface (the resolve's depth test throws it out), and B's is too, or its own vector is not the
+    // field's (the motion test throws it out). The resolve then took background from the wrong place: in a fast pan the
+    // thing's whole move away (streaks beside thin posts and bars, a crossing car's trailing outline ragged); around a
+    // thing that stays on the screen while the world pans (the player's car) B's sample unmoved at this place, half the
+    // world's move off. Where B shows a clearly farther surface at this place too, the pixel takes that surface's motion
+    // and depth: what is seen here between the two frames (the host test's ring scenes). Not for the sky's no-motion
+    // vector
+    if ((ng.flags & FLAG_PASS_RING) != 0u && !pt.hole && !pt.own) {
+        const vec2 m = pt.m * s;
+        const float far = metres(pt.depth) * 1.3 + 1.0; // the resolve's limit for "A clearly farther"
+        const vec2 qA = c + t * m, qB = c - (1.0 - t) * m;
+        if (on_screen(qA, size) && on_screen(qB, size) && dot(mB0, mB0) < 2560000.0 &&
+            metres(depth_of(ng.prev, ivec2(qA / s))) >= far) {
+            const bool otherB = metres(depth_of(ng.cur, ivec2(qB / s))) >= far ||
+                                (dot(m, m) > 16.0 && length(own_at(ng.cur, qB, s) - m) > 0.25 * length(m) + 6.0);
+            const float dB0 = depth_of(ng.cur, r);
+            if (otherB && metres(dB0) >= far) {
+                pt.m = mB0 / s;
+                pt.depth = dB0;
+                pt.ring = true;
+            }
         }
     }
 }

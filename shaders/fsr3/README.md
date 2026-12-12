@@ -4,6 +4,8 @@ The shaders here are NG's port of ps5-mvfg's `native/m3b3/fsr3/*.comp` (Sword), 
 **FidelityFX SDK** (`GPUOpen-LibrariesAndSDKs/FidelityFX-SDK`, commit `7539ae8b6568ad29ed78a753404351daf3b5cca7`,
 MIT License, `Kits/FidelityFX/framegeneration/fsr3/include/gpu/{opticalflow,frameinterpolation}`).
 `up.comp` is ps5-mvfg's `mvfg.comp` PASS 5 (GPL-3.0-or-later, as NG), the pyramid pass FSR3 shares with MOTION there.
+`hud.comp` is that file's PASS 7 halves 0 and 1 as his FSR3 runs them (with its `ARC_HUD` rules; GPL-3.0-or-later):
+the HUD check whose answers `fi_resolve.comp` reads in its tags.
 
 NG's changes, the same in every file: the values that were push constants are the block at binding 0
 (`fsr3_block.glsl`, same fields, same order), so every other binding is one higher; separate textures are combined

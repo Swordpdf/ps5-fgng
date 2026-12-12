@@ -196,7 +196,7 @@ static struct gx {
     int asked;                    /* an apply was asked for: its result is read once the game took the request byte */
     int reset_due;                /* a deferred row was applied: its device reset is not asked for yet */
     int cut;                      /* settings.txt is 8 KiB or more: read up to its last whole line */
-    unsigned applies, set_back, by_game, learned, forgot, cleared, resets, resets_game, not_taken, refused_lines, failed;
+    unsigned applies, set_back, by_game, learned, forgot, carried, resets, resets_game, not_taken, refused_lines, failed;
     char result[120];             /* the last apply's result */
     char wait[160];               /* why a kept row is not applied now */
     char bad[120];                /* the lines refused (out of range) */
@@ -2642,15 +2642,18 @@ static void restores(const struct ng_gametab *t, struct ng_cfg *cfg, const uint8
  * that reset asked for (loader/reset.c) once the game has taken the apply, so the reset rebuilds with the new value. A
  * row the game does not take from NG's apply is not applied again at this start; a row the game sets back later (a
  * sign-out) is, at most 3 times. A player who never changed a row has no line, and NG writes nothing into the manager.
- * The values the game starts with depend on the PS5 preset (ENGINE_PRESET): the lines carry the one their start had
- * (gfx__ps5preset), and a start with the other forgets them all before anything is applied.
+ * The values the game starts with depend on the PS5 preset (ENGINE_PRESET). A line is the value the player chose, not
+ * a step from the start's value, and the game's apply takes it the same with the preset in or out: a start with the
+ * other keeps the lines and applies them, and the mark of the start they were kept at (gfx__ps5preset) is set to this
+ * start's first. A line at this start's own value is not applied. Forget Graphics Changes (graphics_forget,
+ * ng_gametab_forget) takes them all out.
  * The game's Restore Default and Restore All give a row the default of its member record, and so does its defaults
  * fill at a sign-out (0x3F71D00: its visitor 0xA2B31B0 has the same readers at +0x38 / +0x70 / +0x80). NG writes this
  * start's game value there only while the Settings menu is open with the tab on (the rows the game resets at all:
  * struct ng_gametab_keep reset), so Restore gives this start's value, and the row's line is forgotten when the row is
  * back at it; the game's own bytes go back when the menu closes. */
 
-#define GX_PRESET "_ps5preset" /* gfx__ps5preset=<0|1>: the start the lines were kept at had the PS5 preset in */
+#define GX_PRESET "_ps5preset" /* gfx__ps5preset=<0|1>: the last start the lines were kept at had the PS5 preset in */
 
 static uint32_t gx_word(const struct ng_gametab_keep *k, const uint8_t *root)
 {
@@ -2885,21 +2888,14 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
             /* taken over: a row at its line's value may be an earlier run's apply, not the game's start value */
             G.base_known[i] = !(G.taken_over && has[i] && want[i] == G.base[i]);
         }
-        if (lines && (!marked || mark != (uint32_t)G.preset)) { /* kept at a start with other values */
-            if (ng_settings_unset(S.settings, "gfx_", 1) != 0)
+        if (lines && (!marked || mark != (uint32_t)G.preset)) { /* kept at a start with other values: kept for this one */
+            if (ng_settings_set_word(S.settings, "gfx_" GX_PRESET, (uint32_t)G.preset) != 0)
                 S.file_failed++;
-            else {
-                G.cleared++;
-                marked = 0;
-                memset(has, 0, sizeof has);
-                memset(G.base_known, 1, sizeof G.base_known);
-                lines = 0;
-            }
+            else
+                G.carried++, marked = 1, mark = (uint32_t)G.preset;
         }
         G.have_base = 1, G.gcalls = w[GW_CALLS];
     }
-    if (lines && (!marked || mark != (uint32_t)G.preset))
-        memset(has, 0, sizeof has); /* lines of other start values (settings.txt could not be written): never applied */
     G.state = NG_GX_ON;
     G.why[0] = 0;
     gx_records(t, S.graphics == NG_GR_ON && menu_open);
@@ -3032,6 +3028,17 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
             G.seen[i] = want[i]; /* NG's own write: not a change of the player's */
 }
 
+static unsigned forget_acts; /* Forget Graphics Changes done since the loader was sent (ng_gametab_forget) */
+
+int ng_gametab_forget(const char *settings)
+{
+    const int lines = ng_settings_count(settings, "gfx_", 1), mark = ng_settings_count(settings, "gfx_" GX_PRESET, 0);
+    if (lines < 0 || mark < 0 || ng_settings_unset(settings, "gfx_", 1) != 0)
+        return -1;
+    forget_acts++;
+    return lines - mark;
+}
+
 static int gx_status(char *out, size_t cap)
 {
     const struct ng_gametab *t = S.tab;
@@ -3068,12 +3075,13 @@ static int gx_status(char *out, size_t cap)
     return snprintf(out, cap, "game_graphics_kept=%u row%s off this start's game value%s%s; apply %u time%s (%s), %u device "
                     "reset%s asked (%u more done by a reset of the game's); %u set back by the game and set again, %u not "
                     "taken by the game (not applied again at this start%s), %u changes of the game's own not taken; %u "
-                    "lines written, %u forgotten (back at this start's value), %u times all forgotten (the game started "
-                    "with other graphics than when they were kept); Restore gives this start's value on %u rows while the "
-                    "Settings menu is open%s%s%s%s%s\n",
+                    "lines written, %u forgotten (back at this start's value), %u times kept for a start with other "
+                    "graphics than when they were kept, %u times all forgotten by Forget Graphics Changes; Restore gives "
+                    "this start's value on %u rows while the Settings menu is open%s%s%s%s%s\n",
                     kept, kept == 1 ? "" : "s", rows, over, G.applies, G.applies == 1 ? "" : "s",
                     G.wait[0] ? G.wait : G.result[0] ? G.result : "nothing to apply", G.resets, G.resets == 1 ? "" : "s",
-                    G.resets_game, G.set_back, G.not_taken, refused, G.by_game, G.learned, G.forgot, G.cleared, resets,
+                    G.resets_game, G.set_back, G.not_taken, refused, G.by_game, G.learned, G.forgot, G.carried,
+                    forget_acts, resets,
                     G.failed ? " (a record not as NG read it was left alone)" : "",
                     G.refused_lines ? "; lines refused (out of the row's range): " : "", G.bad,
                     G.cut ? "; settings.txt is 8 KiB or more: new rows cannot be kept" : "",

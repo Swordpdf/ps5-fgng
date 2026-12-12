@@ -105,7 +105,7 @@ void main()
     // round, ui_edge_px)
     const vec4 a0 = px(older, p), b0 = px(newer, p);
     Point pt = Point(unpackHalf2x16(field.f[cell * 2u]), cell_depth(field.f[cell * 2u + 1u]), keys.k[cell] == 0u, false, false,
-                     false, vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0));
+                     false, false, vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0));
     if (prev)
         fill_fix(pt, p, r, t, s, size, a0, b0);
     const bool hole = pt.hole;
@@ -525,10 +525,10 @@ void main()
         // 17: pan_fix's pixels over the nearer frame, dimmed. white = passing with A's snapshot (the field's surface
         // clearly nearer than what both frames have at this place: the rules by this place leave it to the warp, by
         // pan_fix's bits), yellow = passing and held all the same (pan_fix's bit 1 off), red = a hole whose B vector is
-        // the sky's no-motion
+        // the sky's no-motion, cyan = the dilation's ring given the motion of what is seen there (pan_fix 64)
         if (view == 17u)
             o = vec4(nr.rgb / 255.0 * 0.3, 1.0) + (passPan ? (tHeld ? vec4(0.7, 0.7, 0.0, 0.0) : vec4(0.7)) :
-                hole && no_motion(motion_of(ng.cur, r) * s) ? vec4(0.7, 0.0, 0.0, 0.0) : vec4(0.0));
+                hole && no_motion(motion_of(ng.cur, r) * s) ? vec4(0.7, 0.0, 0.0, 0.0) : pt.ring ? vec4(0.0, 0.7, 0.7, 0.0) : vec4(0.0));
         // 15: the UI masks over the nearer frame, dimmed (only when both are there): red = B's, green = A's, yellow =
         // both; blue added = opaque UI in the nearer frame's mask
         // 16: UI motion's tiles (only when this frame has them): grey = no UI, blue = still, yellow = unsure, a MOVING

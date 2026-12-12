@@ -119,6 +119,13 @@ int ng_gametab_wait_due(int (*waits)(const char *name));
 int ng_gametab_wait_texts(int (*waits)(const char *name));
 void ng_gametab_wait_refused(int (*waits)(const char *name), const char *why);
 
+/* Forget Graphics Changes (the setting graphics_forget): every gfx_ line of the settings file `settings` left out, the
+ * start's mark gfx__ps5preset with them, so the next game start has the game's own values on FGNG Graphics. A game
+ * running now keeps the values it has (the game does not keep them over a restart). No game or tab needed. Returns the
+ * rows' lines left out (0: none), or -1 when the file could not be read or written (8 KiB or more): then it is as it
+ * was. status.txt game_graphics_kept= counts the times */
+int ng_gametab_forget(const char *settings);
+
 int ng_gametab_status(char *out, size_t cap);
 
 /* The game's Settings menu, by its row pool (read only, now): 1 open (rows in use), 0 closed, -1 not known (no table for

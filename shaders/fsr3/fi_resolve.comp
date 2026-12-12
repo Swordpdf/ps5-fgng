@@ -255,7 +255,8 @@ bool in_up_box(ivec2 q, bool money_up, bool bars_up, bool popup_up, bool phone_u
            (notif_up && q.x >= 3150 && q.x < 3800 && q.y >= 760  && q.y < 1060); /* mvfg.comp BOX_NOTIF */
 }
 
-/* mvfg.comp pass 7's votes + hold counters (votes_up / element_up there: keep the two in step). Votes packed one
+/* the HUD check's votes + hold counters (shaders/fsr3/hud.comp, mvfg.comp pass 7: keep votes_up there and this in
+ * step; tests/host/fsr3_hud_test.cpp compares them). Votes packed one
  * slot per element: tags.tag[4 + e] = horizontal | vertical << 16; hold counters 6 bits each in tags.tag[15].
  * e: 0 money, 1 status bars (own, lower threshold), 2 vehicle popup, 3 phone notification, 4 mid-right notification */
 bool element_up(uint e, bool fresh)

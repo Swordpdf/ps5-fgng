@@ -249,6 +249,32 @@ static void prepare_patches(const struct ng_cfg *cfg)
     ng_patch_prepare(&made, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, NG_PATCH_LOG, NG_SETTINGS);
 }
 
+static struct ng_once forget_once; /* graphics_forget's line set back to 0: stuck while settings.txt cannot be written */
+
+/* Forget Graphics Changes turned On (its row, or the settings page): the setting goes back to 0 in settings.txt, so the
+ * row shows Off again, and the FGNG Graphics lines go (loader/gametab.c ng_gametab_forget); a blackbox.txt line and a
+ * notification say how many. Before the wait for a game, in the wait when settings.txt changed, and at each tick while
+ * the core stays. When settings.txt cannot be written, the same file asks for nothing more (ng_settings_once) */
+static void forget_step(struct ng_cfg *cfg)
+{
+    if (!NG_SW(cfg, graphics_forget) || !ng_settings_once(NG_SETTINGS, "graphics_forget", 0, &forget_once))
+        return;
+    cfg->graphics_forget = 0;
+    const int rows = forget_once.stuck ? -1 : ng_gametab_forget(NG_SETTINGS);
+    if (rows < 0) {
+        ng_bb("graphics_forget: settings.txt could NOT be written: the FGNG Graphics lines stay");
+        ng_note(NG_NOTE_ALWAYS, "Forget Graphics Changes: the settings file could not be written. Nothing was forgotten.");
+        return;
+    }
+    ng_bb("graphics_forget: %d FGNG Graphics line%s forgotten: the next game start has the game's own values", rows,
+          rows == 1 ? "" : "s");
+    if (rows)
+        ng_note(NG_NOTE_ALWAYS, "FGNG Graphics: %d change%s forgotten. The next game start has the game's own values.",
+                rows, rows == 1 ? "" : "s");
+    else
+        ng_note(NG_NOTE_ALWAYS, "FGNG Graphics: no change was kept. Nothing to forget.");
+}
+
 /* While the loader waits for the game to be started (called about once a second): the status, written at the wait's
  * start and again when what it says changed, at most every few seconds (loader/life.c ng_life_wait_status_due), the
  * players' patches read again when they changed, and 1 when the stop file or a newer loader ends the wait */
@@ -276,6 +302,7 @@ static int waiting(void)
     if (ng_patch_inputs_changed()) { /* an XML file or settings.txt changed while the loader waits: read them again */
         struct ng_cfg now;
         load_settings(&now);
+        forget_step(&now);
         prepare_patches(&now);
         ng_bb_nosync("patches: an XML file or settings.txt changed while the loader waited: read again");
     }
@@ -898,6 +925,7 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
         *cfg = fresh;
     ng_gametab_model(ng_extras_model()); /* the rows' defaults: the preset on this console */
     ng_gametab_tick(cfg); /* FGNG's rows in the game's menu, both ways */
+    forget_step(cfg);     /* after the rows: Forget Graphics Changes turned On in the menu acts in this tick */
     web_tick(cfg);        /* the settings page: the setting web, and its address for the screen (web_qr) */
     if (res->captures != captures) { /* the picture is taken: the setting goes back to 0, in the file too */
         captures = res->captures;
@@ -1171,6 +1199,7 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     screen.force = NG_SW(&boot.cfg, force_120hz), screen.back_on = NG_SW(&boot.cfg, limit_back);
     screen.flip_wide = NG_SW(&boot.cfg, flip_wide);
     screen_launch_known = ng_screen_launch_known(screen.known, screen.force); /* force_120hz=2: a "no" kept does not count */
+    forget_step(&boot.cfg);
     prepare_patches(&boot.cfg); /* applied by the launch */
     ng_gametab_prepare(&boot.cfg, NG_SETTINGS);
     ng_bb("waiting for a game start (mode %d as known before the game, made for %d: 120 Hz screen %d at the last start)",

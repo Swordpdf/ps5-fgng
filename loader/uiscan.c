@@ -272,6 +272,8 @@ static struct {
     uint32_t misses; /* walks in a row that found nothing (up to NG_UI_MISSES_MAX); a poll with no note to walk, or
                       * a note half written, reads nothing of the game's words and is not one */
     struct ng_ui_counts counts, written; /* the walk counters now, and as last written into the game (begin: all 0) */
+    uint32_t on, turns;                  /* the masks as the last ng_ui_turn saw them, and their turns this game */
+    uint32_t at[4];                      /* the self-check's counts at the last turn: checks, agree, few, disagree */
 } st;
 
 /* the loader stays from game to game (loader/main.c run_once): nothing of one game's search is kept for the next */
@@ -396,6 +398,30 @@ void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_
         rd(pid, block_at, copy, sizeof *copy);
 }
 
+_Static_assert(NG_UI_TURN_EVERY == 64, "ng_ui_turn's line names every 64th turn");
+
+int ng_ui_turn(const struct ng_ui *u, char *out, size_t cap)
+{
+    if (u->magic != NG_UI_MAGIC || !u->on == !st.on)
+        return 0;
+    const uint32_t now[4] = { u->checks, u->agree, u->few, u->disagree };
+    uint32_t d[4];
+    for (int i = 0; i < 4; i++)
+        d[i] = now[i] - st.at[i], st.at[i] = now[i];
+    st.on = u->on != 0;
+    st.turns++;
+    if (st.turns > NG_UI_TURN_LINES && st.turns % NG_UI_TURN_EVERY)
+        return 0;
+    const int n = snprintf(out, cap,
+                           "ui_masks: %s (turn %u) at check %u; since the turn before: %u checks, %u agree, %u too "
+                           "little, %u disagree; the last check: %u points in B's opaque mask, %u of them the game's UI "
+                           "mark, r %.3f; layer gen %u, in use %u, remembered %u, asked again %u%s",
+                           st.on ? "on" : "off", st.turns, u->checks, d[0], d[1], d[2], d[3], u->last_set, u->last_good,
+                           (double)u->last_r / 1000.0, u->gen, u->used_gen, u->known, u->want,
+                           st.turns == NG_UI_TURN_LINES ? "; from here on a line for every 64th turn only" : "");
+    return n < 0 ? 0 : (size_t)n >= cap ? (int)cap - 1 : n;
+}
+
 int ng_ui_status(char *out, size_t cap, const struct ng_ui *u)
 {
     if (u->magic != NG_UI_MAGIC)
@@ -404,7 +430,7 @@ int ng_ui_status(char *out, size_t cap, const struct ng_ui *u)
     return snprintf(out, cap,
                     "ui_layer=%s gen=%u in_use=%u remembered=%u walks=%u pieces=%u tables=%u asked_again=%u\n"
                     "ui_words=%08x %08x %08x %08x %08x %08x %08x %08x\n"
-                    "ui_masks=%s checks=%u agree=%u too_little=%u disagree=%u confirmed=%u\n"
+                    "ui_masks=%s checks=%u agree=%u too_little=%u disagree=%u confirmed=%u turns=%u\n"
                     "ui_last_check=%u points in B's opaque mask, %u of them the game's UI mark; r %.3f\n"
                     "ui_frames=masks %u, UI motion %u; layers without room for their buffer %u\n"
                     "ui_tiles=with UI %u moving %u unsure %u list_full %u\n"
@@ -415,7 +441,7 @@ int ng_ui_status(char *out, size_t cap, const struct ng_ui *u)
                     u->gen && (u->words[0] || u->words[1]) ? "found" : "not found", u->gen, u->used_gen, u->known,
                     u->scans, u->links, u->tables, u->want, u->words[0], u->words[1], u->words[2], u->words[3],
                     u->words[4], u->words[5], u->words[6], u->words[7], u->on ? "on" : "off", u->checks, u->agree,
-                    u->few, u->disagree, u->confirmed, u->last_set, u->last_good, (double)u->last_r / 1000.0,
+                    u->few, u->disagree, u->confirmed, st.turns, u->last_set, u->last_good, (double)u->last_r / 1000.0,
                     u->mask_frames, u->motion_frames, u->no_room, u->tiles[0], u->tiles[1], u->tiles[2], u->tiles[3],
                     u->hud & 8 ? "none yet" : hud[u->hud & 3], u->hud_frames[0],
                     u->hud_frames[2] + u->hud_frames[3] + u->hud_frames[4] + u->hud_frames[5], u->hud_frames[5],

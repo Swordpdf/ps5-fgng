@@ -176,7 +176,7 @@ static int hz_start(const char *core_path)
     static const char *const hdr[] = { "resolve_hdr", 0 };
     /* core/fsr3.c S_* from OFF_FSR3_CODE 0x140000 on 256 bytes */
     static const char *const fsr3[] = { "luma", "down", "search", "scale", "of_clear", "of_scatter", "of_resolve", "prep",
-                                        "skeys", "swrite", "down4", "resolve", "clear", "up", 0 };
+                                        "skeys", "swrite", "down4", "resolve", "clear", "up", "hud0", "hud1", 0 };
     hz_n = 0;
     if (hz_load(dir, "motion", 0x58000, 0x1000, motion) || hz_load(dir, "motion", 0x102000, 0x1000, hdr) ||
         hz_load(dir, "fsr3", 0x140000, 0x100, fsr3))
@@ -184,16 +184,17 @@ static int hz_start(const char *core_path)
     /* the reader itself: what the GLSL says of a few bindings. MOTION's resolve: the snapshot, keys and field (3, 4, 5)
      * declared readonly, its frame (6) written, the UI state (9) only read; the Guard's last step writes its frame (5)
      * and only reads the guard buffer (2); FSR3's resolve: tags and masks (7, 9) readonly, its frame (8) written;
-     * prep writes its maps (3, 4, 5) */
+     * prep writes its maps (3, 4, 5); the HUD check's halves write the tags (3) */
     const uint32_t want_ro[][2] = { { 0, 0x238 }, { 13, 0x4 }, { 14 + 1 + 11, 0x280 } };
-    const uint32_t want_w[][2] = { { 0, 0x40 }, { 13, 0x20 }, { 14 + 1 + 11, 0x100 }, { 14 + 1 + 7, 0x38 } };
+    const uint32_t want_w[][2] = { { 0, 0x40 }, { 13, 0x20 }, { 14 + 1 + 11, 0x100 }, { 14 + 1 + 7, 0x38 },
+                                   { 14 + 1 + 14, 0x8 }, { 14 + 1 + 15, 0x8 } };
     for (int i = 0; i < 3; i++)
         if ((hz_sh[want_ro[i][0]].ro & want_ro[i][1]) != want_ro[i][1]) {
             printf("FAIL hazard_test: %s: bindings 0x%x not read-only (0x%x)\n", hz_sh[want_ro[i][0]].name, want_ro[i][1],
                    hz_sh[want_ro[i][0]].ro);
             return -1;
         }
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 6; i++)
         if (hz_sh[want_w[i][0]].ro & want_w[i][1]) {
             printf("FAIL hazard_test: %s: bindings 0x%x not written (0x%x)\n", hz_sh[want_w[i][0]].name, want_w[i][1],
                    hz_sh[want_w[i][0]].ro);

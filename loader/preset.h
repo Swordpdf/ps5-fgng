@@ -57,6 +57,10 @@ int ng_settings_set_word(const char *path, const char *name, uint32_t word);
  * bytes or more or cannot be written (then it is unchanged) */
 int ng_settings_unset(const char *path, const char *name, int family);
 
+/* The lines ng_settings_unset would leave out (the same match); 0 also when there is no file. -1 when the file is 8192
+ * bytes or more (ng_settings_unset could not write it) or its read fails */
+int ng_settings_count(const char *path, const char *name, int family);
+
 /* A setting that asks for one thing once (auto_launch=0), seen set: put back to `value` in the file (auto_launch 1).
  * Returns 1 = do it, 0 = it was done already for this very file: when the file could not be changed
  * (8192 bytes or more, not writable), the file's size and time are kept in `o` and the same file asks for nothing more,

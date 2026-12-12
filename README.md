@@ -38,7 +38,28 @@ other output resolutions than 4K, 60 Hz output, and the base PS5. Each of these 
 
 - **UI masks in a gunfight.** While fighting and aiming, the masks can disagree with the picture and switch off
   (`status.txt` `ui_masks=off`, `disagree=` counting up); they can stay off until the next game start, and the HUD
-  is then not held out of the added frames. Seen on a PS5 Pro with 1.0.0-beta4 and beta5. Open.
+  is then held only by the HUD rules (next point). Seen on a PS5 Pro with 1.0.0-beta4, beta5 and beta6. Open: why the
+  check disagrees there is not known. Each turn of the masks on or off is now a line in `blackbox.txt` (`ui_masks: on`
+  or `off`, with the check's answers since the turn before and the last check; the first 16 turns of a game, then
+  every 64th) and `status.txt` `ui_masks=` counts them (`turns=`): send `report.zip` after such a fight.
+- **The HUD without the UI masks** (UI Masks Off, or after they switched off). MOTION and FSR3 then hold the HUD by
+  their HUD rules (HUD Rules). Up to beta6 FSR3 had no HUD check (ps5-mvfg's pass 7): it held the minimap and the
+  compass only with HUD Rules Always (the presets' choice with HDR), and never the phone, the money, the status bars
+  or the vehicle boxes, so they could break up in its added frames (the phone in a car, the minimap on a bike). This
+  build runs his FSR3 HUD check (not yet run on a console). MOTION holds the phone and those boxes in 10-bit only with
+  the trial `hud_fix` 4 (off). The large minimap is held by neither: the rules know the normal minimap's place only.
+  Keep UI Masks On.
+- **Ghosting while driving** (at the back of the car) **and at the screen's edges** (base PS5): not explained yet;
+  ps5-mvfg has the same rules there.
+- **A value on FGNG Graphics that harms the game comes back at every start.** A tester's game kept crashing after
+  Global Illumination and Hair Quality were raised there (beta5); which values crash is not known. The game itself
+  does not keep these values over a restart on the PS5, FGNG does (`graphics_keep`), also when Graphics (PS5 Pro)
+  changes. To go back: FGNG Settings > Tools > **Forget Graphics Changes** On (also on the settings page while no game
+  runs), then close the game and start it again: it starts with its own values on FGNG Graphics. On a row whose
+  Restore Default lights, Restore Default does it for that row.
+- **A yellow flash for about a second when frame generation starts with HDR on** (reported on beta2). Since beta3
+  FGNG shows the game's own frames until its test of the HDR buffers settles (`status.txt` `hdr=` `held=`); no
+  tester with HDR has confirmed yet that the flash is gone.
 - **An older ps5-mvfg build moves FGNG's folder.** A ps5-mvfg build (before FGNG) moves every `/data/ps5-fg-<name>`
   it finds into `/data/ps5-fg/switches/<name>`, and `/data/ps5-fg-ng` is one of them: after it ran, FGNG starts with
   its defaults, and the earlier settings and `report.zip` are in `/data/ps5-fg/switches/ng`. Seen on a PS5 Pro.
@@ -79,10 +100,13 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
   - **MOTION** (default): the added frame from the game's own motion vectors and depth, ps5-mvfg's method
     (`core/motion.c`, `shaders/motion/`): the newer frame scattered to the added frame's time, holes filled from a
     pyramid, each game frame used only where it really shows the point, the game's UI kept, the Character guard.
-    NG adds its own fast-pan fixes on top (`pan_fix`).
+    NG adds its own fast-pan fixes on top (`pan_fix`), among them the one-texel ring around a near thing in a fast
+    pan (beside thin posts and fence bars, around a car's outline), which takes the background's motion there (bit 64: off by default until its console run).
   - **FSR3**: AMD FidelityFX FSR 3.1 frame interpolation and optical flow, as ps5-mvfg runs it (`core/fsr3.c`,
     `shaders/fsr3/`, adapted from the AMD FidelityFX SDK, MIT). With `ui_masks` the game's UI is kept out of the
-    interpolation by its own UI layer's masks, as for MOTION.
+    interpolation by its own UI layer's masks, as for MOTION; without them by its HUD rules and his FSR3 HUD check
+    (`shaders/fsr3/hud.comp`: the minimap, the compass, the money, status bars, vehicle popup, phone, notifications
+    and the vehicle stats panel).
 
   An LSFG-only build of FGNG is planned as a separate build.
 - **Frame rates** (`mode`): 30 to 60, 40 to 120 (two added frames), 60 to 120. The two 120 modes need a 120 Hz
@@ -157,9 +181,9 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
   meanwhile), and step it back, or press the game's Restore Default (Square) on a row or Restore All (Triangle) on
   the tab: the row goes back to the preset's value (NG's default where the preset sets none) and shows it at once,
   and its own line in `settings.txt` goes behind a `#` (read from the game's code; not yet run on a console). The
-  game never resets the Preset, Auto-Launch, Web Settings Page, Phone Settings (QR Code) and Write Report (their
-  Square stays grey, and Restore All leaves them as they are). `status.txt` `game_menu_restore=` counts the presses
-  and the rows set back.
+  game never resets the Preset, Auto-Launch, Web Settings Page, Phone Settings (QR Code), Write Report and Forget
+  Graphics Changes (their Square stays grey, and Restore All leaves them as they are). `status.txt`
+  `game_menu_restore=` counts the presses and the rows set back.
 - **FGNG Graphics kept over a restart** (`graphics_keep`, on by default): the game does not keep a change made on
   this tab after it starts again, so the loader does. A row changed there is a `gfx_<member>=<value>` line in
   `settings.txt`; at each game start, once the game's settings are loaded and nothing else is pending, the loader
@@ -169,10 +193,14 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
   Restore All (Triangle) did nothing on this page in the console run of 2026-12-10, for a reason not found yet
   (`docs/GRAPHICS_TITLES.md`). The 17 others (the first Graphics section and Alpha Transmission, the game's "no
   reset" rows) keep their grey Square: to go back there, step the row back to the value it had when the game started
-  (the line is forgotten then too). The lines belong to the values the game started with: a start where the game
-  starts with other values (Graphics (PS5 Pro) changed, also through the Preset or through Frame Rates with Auto)
-  forgets every `gfx_` line. `status.txt` `game_graphics_kept=` says what was set, what the game set back or did not
-  take, why an apply waits, and every refusal.
+  (the line is forgotten then too). A start where the game starts with other values (Graphics (PS5 Pro) changed, also
+  through the Preset or through Frame Rates with Auto) keeps the rows set there and sets them again. **Forget Graphics
+  Changes** (FGNG Settings, Tools; `graphics_forget`) forgets every kept row at once, also from the settings page
+  while no game runs: the next game start has the game's own values on FGNG Graphics (the game running now keeps
+  what it has). The row is Off again right after, and a notification says how many rows were forgotten. It is the
+  way back when a value there harms the game, since the loader sets a kept value again at every start.
+  `status.txt` `game_graphics_kept=` says what was set, what the game set back or did not take, why an apply waits,
+  and every refusal.
 - **Hitch recorder**: each frame of the game that takes 1.5 times the frame time the stage aims at is a line of
   `hitches.txt` with what NG was doing then (generator, frames on the GPU, a held queue, a scene change, memory
   taken anew). `status.txt` (`hitches=`) sums them up: count, worst, 1 % low of the last minute, lowest FPS over one

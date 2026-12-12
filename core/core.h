@@ -101,14 +101,14 @@
 _Static_assert(OFF_HDR_TABLE + HDR_TABLES * TABLE2_STEP <= OFF_HDR_CODE, "HDR's tables run into its code");
 _Static_assert(OFF_HDR_CODE % MOTION_CODE_ALIGN == 0 && OFF_HDR_CODE < OFF_HDR_END, "HDR's code place");
 /* FSR3's places (core/fsr3.c), inside 0x140000 .. 0x19ffff: its shaders' code (256-byte steps), then its barrier's
- * fence, then a ring of places (four frames of the game), each with 0x1000 of blocks and its tables: to 0x179000; then
- * the prep's blocks and tables (two sets of a ring of twelve, fsr3.c PREP_RING): to 0x17c800 (0x17c800 .. 0x19ffff
+ * fence, then a ring of places (four frames of the game), each with 0x1000 of blocks and its tables: to 0x17d000; then
+ * the prep's blocks and tables (two sets of a ring of twelve, fsr3.c PREP_RING): to 0x180800 (0x180800 .. 0x19ffff
  * free). Until 2026-12-10 FSR3's region ran to 0x1c0000; its last 128 KiB, never used, now hold the intro's picture */
 #define OFF_FSR3_CODE    0x140000u
 #define OFF_FSR3         0x160000u
 #define OFF_FSR3_RING    0x161000u
 #define FSR3_TABLE_STEP  0x200u  /* its resolve's table is 368 bytes */
-#define FSR3_RING_STEP   0x6000u /* 0x1000 + 40 tables */
+#define FSR3_RING_STEP   0x7000u /* 0x1000 + 48 tables */
 #define FSR3_END         0x1a0000u
 /* the text layer's second place (core/text.c), 0x1a0000 .. 0x1bffff: the intro's sunset look (intro_style 1), the
  * picture of tools/gen_sunset.py (core/text.h TEXT_PICTURE_BYTES), copied in once with the font. The rest of the

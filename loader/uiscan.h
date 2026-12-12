@@ -60,6 +60,16 @@ void ng_ui_reset(void);
 void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_rw rd, ng_ui_wr wr, const char *remember,
                 struct ng_ui *copy);
 
+/* The masks on or off (struct ng_ui on, the core's self-check: off after a few disagreeing checks in a row, on after a
+ * few agreeing, and off while new words wait for their first check) since the last call: one line for blackbox.txt in
+ * out, with the self-check's answers since the turn before, the last check and the layer's words in use, so a report
+ * shows why the masks went off in a game (the status file keeps only the last check). u: the last poll's copy. Returns
+ * its length, 0 = no turn, or a turn past NG_UI_TURN_LINES that is not every NG_UI_TURN_EVERY'th (blackbox.txt stays
+ * small: masks that turn on and off all game long give a line now and then). ng_ui_status's turns= counts them all */
+#define NG_UI_TURN_LINES 16u
+#define NG_UI_TURN_EVERY 64u /* the line of turn NG_UI_TURN_LINES says so (uiscan.c) */
+int ng_ui_turn(const struct ng_ui *u, char *out, size_t cap);
+
 /* status lines about it, into out; returns what snprintf returns */
 int ng_ui_status(char *out, size_t cap, const struct ng_ui *u);
 

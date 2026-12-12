@@ -345,7 +345,8 @@ ENGINE_PROOFS = [
 # Which values the game starts with: its defaults fill 0x3F71D00 reads the console's Pro flag at 0x3F71EDE
 # (`8a 05 <rel32>`: mov al, [rip -> 0xE0E7650]), and the PS5 preset (VI-Patch's, built in as ps5-preset and
 # ps5-preset-taa, games/gta6/patches_gen.c) moves that read to the byte 0x9C96BD8. (where, the game's rel32, the
-# preset's). The lines kept belong to the one the start had (gfx__ps5preset): a start with the other forgets them
+# preset's). The lines kept carry the one their last start had (gfx__ps5preset): a start with the other keeps them and
+# applies them (a line is the player's value, which the game's apply takes the same either way)
 ENGINE_PRESET = (0x3F71EE0, "6c57170a", "f44cd205")
 
 # --- descriptions for the shown rows (docs/GRAPHICS_TITLES.md "Descriptions") ---
@@ -356,18 +357,20 @@ ENGINE_PRESET = (0x3F71EE0, "6c57170a", "f44cd205")
 # NG's menu block (docs/ARCHITECTURE.md). A member without a key (GRAPHICS_DESC_ATTR) gets NG's key
 # joaat("fgng_gdesc_" + its member name in lower case). The panel shows about 3 lines of 45 characters: each text,
 # then GRAPHICS_DESC_KEPT, then GRAPHICS_DESC_RESTORE on the rows the game resets or GRAPHICS_DESC_BY_HAND on the rows
-# it never resets (GRAPHICS_NO_RESET: Restore Default stays grey there, the owner's decision of 2026-12-10).
-# Plain sentences of what each row changes, and on the quality levels of shadows, ray tracing, volumetrics and
-# reflections that a higher one costs more GPU time, where the panel has room (by their nature; not measured on the
-# PS5). A row whose effect NG does not know from the game says only that it is the game's own.
+# it never resets (GRAPHICS_NO_RESET: Restore Default stays grey there, the owner's decision of 2026-12-10; the way back
+# there is FGNG Settings' row Forget Graphics Changes, which forgets every kept row, or the row stepped by hand).
+# Plain sentences of what each row changes, and on the quality levels of shadows, global illumination, hair, ray
+# tracing, volumetrics and reflections that a higher one costs more GPU time, where the panel has room (by their nature,
+# not measured on the PS5; a tester's game kept crashing after Global Illumination and Hair were raised, beta5 B5-31,
+# cause not known). A row whose effect NG does not know from the game says only that it is the game's own.
 GRAPHICS_DESCS = {
     0: (0x0651dd7e, 'Quality of indirect light in shaded areas.'),
     1: (0xbc823ad0, 'Sharpness of textures seen at a slant.'),
     3: (0x713dc7eb, 'Detail of shadows cast by the sun. Higher: more GPU time.'),
-    5: (0x1c34418e, 'Quality of light bouncing between surfaces.'),
-    7: (0x5c7bb3e9, 'Detail of hair.'),
+    5: (0x1c34418e, 'Quality of light bouncing between surfaces. Higher: more GPU time.'),
+    7: (0x5c7bb3e9, 'Detail of hair. Higher: more GPU time.'),
     8: (0x4c716b1d, "Quality of the scene's lighting."),
-    9: (0x2fe9195e, 'Detail of shadows from lamps and other local lights. Higher: more GPU time.'),
+    9: (0x2fe9195e, 'Detail of shadows cast by lamps. Higher: more GPU time.'),
     10: (0x104ac344, 'Detail of reflections in mirrors.'),
     11: (0x965f44b5, 'Detail of smoke, sparks and other particles.'),
     12: (0xe8f5471e, 'Detail of reflections on surfaces.'),
@@ -419,7 +422,7 @@ GRAPHICS_DESCS = {
 }
 GRAPHICS_DESC_KEPT = "A change is kept over restarts."
 GRAPHICS_DESC_RESTORE = "Restore Default: the value at game start."
-GRAPHICS_DESC_BY_HAND = "Set it back by hand."
+GRAPHICS_DESC_BY_HAND = "Undo: Forget Graphics Changes."
 # The shown rows whose member has no description key: {slot: (its member record, the game's attribute object)}. Their
 # getters answer no word 0xE799384 (alphaTransmission 0x8B17070: the int bounds, the reset question, the title;
 # rtDirectionalShadows 0x8B17CB0 and rtLocalShadows 0x8B17CF0: the int bounds, the title; rtLODLightShadows 0x8B17D40

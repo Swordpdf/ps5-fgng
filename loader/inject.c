@@ -2161,8 +2161,12 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 rd(pid, pad_at, &r->pad, sizeof r->pad);
             if (r->apply_hooked)
                 ng_live_tick(game, &live, cfg, apply_at, &r->apply); /* the live render, LOD bias, heat haze */
-            if (r->ui_on)
+            if (r->ui_on) {
                 ng_ui_poll(game, pid, shared_at + NG_UI_OFFSET, ui_rd, wr, NG_UI_REMEMBER_PATH, &r->ui);
+                char turn[480];
+                if (ng_ui_turn(&r->ui, turn, sizeof turn) > 0)
+                    ng_bb("%s", turn); /* the masks on or off: why, for a report (loader/uiscan.h) */
+            }
             rd(pid, shared_at + NG_HITCH_OFFSET, &r->hitch, sizeof r->hitch); /* loader/hitch.c */
             if (change.seq && s.change_done == change.seq) { /* the core answered: with the launch block as it is now */
                 if (rd(pid, s.launch_at, &change.launch, sizeof change.launch) == 0)

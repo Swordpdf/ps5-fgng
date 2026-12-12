@@ -43,3 +43,7 @@ clear fi_mv_prep.comp -DCLEAR_ONLY=1
 # NG *: bit 9's clear of pass 11, at the flip
 up up.comp
 # NG *: mvfg.comp PASS 5, on FSR3's levels
+hud0 hud.comp -DHALF=0
+# NG *: mvfg.comp PASS 7 half 0 with his ARC_HUD (FSR3's HUD check: the minimap, the compass, the elements' holds)
+hud1 hud.comp -DHALF=1
+# NG *: ... half 1 (the elements' votes)

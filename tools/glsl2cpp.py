@@ -50,7 +50,7 @@ def strip_comments(src):
 
 def braces_for_array_constructors(src):
     out, i = [], 0
-    pat = re.compile(r'\b(?:int|uint|float|ivec2|vec2|vec3|vec4)\s*\[\s*\d*\s*\]\s*\(')
+    pat = re.compile(r'\b(?:int|uint|float|ivec2|ivec4|vec2|vec3|vec4)\s*\[\s*\d*\s*\]\s*\(')
     while True:
         m = pat.search(src, i)
         if not m:

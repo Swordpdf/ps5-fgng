@@ -1,4 +1,5 @@
-/* glsl.hpp - just enough GLSL for the PC to run NG's MOTION shaders as they are written (tests/host/motion_test.cpp).
+/* glsl.hpp - just enough GLSL for the PC to run NG's MOTION shaders as they are written (tests/host/motion_test.cpp),
+ * and FSR3's HUD check (tests/host/fsr3_hud_test.cpp).
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * tools/glsl2cpp.py turns a shader's source into C++ inside namespace glsl::<pass>: its bindings become plain
@@ -49,6 +50,9 @@ inline bool isinf(float x) { return __builtin_isinf(x); }
 inline uint floatBitsToUint(float f) { uint u; std::memcpy(&u, &f, 4); return u; }
 inline float uintBitsToFloat(uint u) { float f; std::memcpy(&f, &u, 4); return f; }
 inline uint atomicMax(uint &m, uint v) { const uint was = m; m = max(m, v); return was; }
+inline uint atomicAdd(uint &m, uint v) { const uint was = m; m += v; return was; }
+inline uint atomicCompSwap(uint &m, uint compare, uint v) { const uint was = m; if (was == compare) m = v; return was; }
+inline int bitCount(uint v) { return __builtin_popcount(v); }
 
 /* ---- vectors ---- */
 struct vec3;
@@ -126,6 +130,11 @@ struct uvec2 {
     uvec2(uint a, uint b) : x(a), y(b) {}
     explicit uvec2(const ivec2 &v) : x((uint)v.x), y((uint)v.y) {}
 };
+struct ivec4 {
+    int x, y, z, w;
+    ivec4() : x(0), y(0), z(0), w(0) {}
+    ivec4(int a, int b, int c, int d) : x(a), y(b), z(c), w(d) {}
+};
 struct uvec3 {
     uint x, y, z;
     uvec3() : x(0), y(0), z(0) {}
@@ -166,6 +175,8 @@ template <class T, class U> inline T &operator+=(T &a, const U &b) { return a = 
 template <class T, class U> inline T &operator-=(T &a, const U &b) { return a = a - b; }
 template <class T, class U> inline T &operator*=(T &a, const U &b) { return a = a * b; }
 template <class T, class U> inline T &operator/=(T &a, const U &b) { return a = a / b; }
+inline bool operator==(vec2 a, vec2 b) { return a.x == b.x && a.y == b.y; }
+inline bool operator!=(vec2 a, vec2 b) { return !(a == b); }
 inline bool operator==(vec3 a, vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 inline bool operator!=(vec3 a, vec3 b) { return !(a == b); }
 inline bool operator==(ivec2 a, ivec2 b) { return a.x == b.x && a.y == b.y; }
@@ -192,6 +203,7 @@ inline vec2 clamp(vec2 v, vec2 a, vec2 b) { return min(max(v, a), b); }
 inline vec2 clamp(vec2 v, float a, float b) { return clamp(v, vec2(a), vec2(b)); }
 inline vec3 clamp(vec3 v, vec3 a, vec3 b) { return min(max(v, a), b); }
 inline vec3 clamp(vec3 v, float a, float b) { return clamp(v, vec3(a), vec3(b)); }
+inline vec3 pow(vec3 a, vec3 b) { return vec3(pow(a.x, b.x), pow(a.y, b.y), pow(a.z, b.z)); }
 inline ivec2 clamp(ivec2 v, ivec2 a, ivec2 b) { return min(max(v, a), b); }
 inline vec2 mix(vec2 a, vec2 b, float t) { return a + (b - a) * t; }
 inline vec3 mix(vec3 a, vec3 b, float t) { return a + (b - a) * t; }
@@ -301,6 +313,11 @@ struct Env {
     image2D dst;
     const void *NgMotion, *NgUi;
     size_t NgMotion_size, NgUi_size;
+    /* FSR3's passes (tests/host/fsr3_hud_test.cpp): the block, the frames and the tags */
+    uint32_t *Tags;
+    sampler2D frameA, frameB;
+    const void *Fsr3Block;
+    size_t Fsr3Block_size;
 };
 
 } // namespace glsl

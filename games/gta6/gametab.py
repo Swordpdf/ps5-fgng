@@ -53,8 +53,8 @@ RESET_ASK = dict(back=0x8D4B0BB, name=0xE79938C)
 # Restore All leaves them alone; struct ng_gametab_row keep): the Preset, which Restore All is to make the rows follow
 # again, not change (its default is the preset chosen, so the game would write it back and the loader would forget the
 # line); and the rows a change of mid-game is not what Restore All is for (a web page or a report turned on, a game
-# start without FGNG cancelled)
-RESTORE_KEEPS = ("preset", "auto_launch", "web", "web_qr", "report")
+# start without FGNG cancelled, the kept FGNG Graphics forgotten)
+RESTORE_KEEPS = ("preset", "auto_launch", "web", "web_qr", "report", "graphics_forget")
 # The first BASE_ROWS rows live in the game's own memory proven free (DATA, BSS above), as every row did before; the
 # rows after them live in NG's menu block (MENU_* below). The BSS alone held 21 rows and no more ("no room for values"
 # at 22); 20 left room for the code's two words of the block (MENU, MCALLS). Now the second tab's attribute objects
