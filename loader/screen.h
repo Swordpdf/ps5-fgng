@@ -312,11 +312,24 @@ int ng_screen_off_step(int off, int unlock, int limit_back, int off_back);
  * frames come sooner than 1/N s the game runs fast. As it ships it asks a 60 Hz output for its 30 FPS lock (flip rate 1,
  * interval 60 / N: its present, 0x8522282); on the 120 Hz output a 120 Hz mode leaves (or a screen with VRR) that same
  * rate lets it run up to 60 FPS, and with its step back each frame moved the game 1/30 s: game speed followed the frame
- * rate (beta6). 1 = the game's own flip rate `rate` (what the core puts back at Off, struct ng_shared rate_restore) on a
+ * rate (beta6). The rule is on the game's own rate, not on the one NG holds for Off (core/show.c off_flip): the game
+ * sets its own again at each apply of its video settings, and NG's comes back only after a measure, so the step may
+ * go back only where the game's own rate holds the game too.
+ * 1 = the game's own flip rate `rate` (what the core puts back, struct ng_shared rate_restore) on a
  * steady output of `frame_ms` (the core's display measure: vblank_ticks, the two waits) holds the game at or under N
  * FPS, so its step may go back; 0 = it does not, or that is not known (no measure yet, a frame above 17.5 ms as a screen
  * with VRR idles, waits that differ from the frame): NG's step stays, the game's time is the time its frames take */
 int ng_screen_off_holds(double frame_ms, double wait0_ms, double wait1_ms, int32_t rate, int32_t n);
+
+/* status.txt off_lock=: what Frame Generation Off does with the flip rate (core/show.c off_flip, the setting off_lock),
+ * from struct ng_shared off_why (enum ng_off_why), off_rate, off_fps and off_rc; `display_ms` the display frame the
+ * core runs on. No line end. Returns the length, 0 = no room */
+int ng_screen_off_lock(char *out, size_t cap, uint32_t why, int32_t rate, uint32_t fps, double display_ms, int32_t rc);
+
+/* status.txt frame_limit=, its part for Frame Generation Off where NG's frame step stays (ng_screen_off_holds 0):
+ * `rate` the flip rate NG holds for Off (struct ng_shared off_rate, -1 = none) and `fps` its game rate. Returns the
+ * length, 0 = no room */
+int ng_screen_off_kept(char *out, size_t cap, int32_t rate, uint32_t fps);
 
 /* --- the console's model (common/ng_patch.h NG_MODEL_*), decided at each game start ---
  * The loader reads the console's direct memory (loader/patch.c ng_patch_model): before a game runs this process sees

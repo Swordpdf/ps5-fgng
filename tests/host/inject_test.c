@@ -148,11 +148,14 @@ static void drawn_tsc_set(uint64_t step)
         prctl(PR_SET_TSC, PR_TSC_ENABLE);
     }
 }
+static int rate_refuse_above = -1; /* a system that takes no flip rate above this one; -1 = every rate */
 static int32_t fake_set_flip_rate(int32_t handle, int32_t rate)
 {
     (void)handle;
-    flip_rate = rate;
     rate_calls++;
+    if (rate_refuse_above >= 0 && rate > rate_refuse_above)
+        return (int32_t)0x80290001;
+    flip_rate = rate;
     return 0;
 }
 
@@ -896,6 +899,7 @@ static void start(struct session *t, const char *stub_path, const char *core_pat
     s->entry_offset = head->entry_offset;
     snprintf(s->image_path, sizeof s->image_path, "%s", core_path);
     s->state = NG_ST_ARMED;
+    s->cfg.off_lock = NG_DEF_off_lock; /* Frame Generation Off as a player has it (core/show.c off_flip) */
 
     /* the stub: its bytes on a page that can be executed but not read or written, as in the game */
     uint8_t *code = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -1267,16 +1271,19 @@ static void motion_start(struct session *t, const char *stub, const char *core, 
  * answers output_offer; with output_switch the request switches the display to 120 Hz (vblank_spin halved) a second of
  * the core's clock (output_tsc_hz) after it, as a TV takes its time: the core's re-measure must wait for it */
 static int output_asks, output_requests, output_offer = 1, output_switch;
+static int output_ask_rate = -1, output_request_rate = -1; /* the flip rate set when the last question, request came */
 static int32_t fake_output_supported(int32_t handle, uint32_t what, const void *a, const void *b, const void *c)
 {
     (void)handle, (void)a, (void)b, (void)c;
     output_asks += what == NG_OUTPUT_120HZ;
+    output_ask_rate = flip_rate;
     return output_offer;
 }
 static int32_t fake_configure_output(int32_t handle, uint32_t what, const void *a, const void *b, const void *c)
 {
     (void)handle, (void)a, (void)b, (void)c;
     output_requests += what == NG_OUTPUT_120HZ;
+    output_request_rate = flip_rate;
     if (output_switch)
         output_switch_at = (sim_on ? drawn_tsc : rdtsc_now()) + output_tsc_hz;
     return 0;
@@ -1807,6 +1814,7 @@ static void fix_tests(struct session *t, const char *stub, const char *core, str
         for (int i = 0; i < 4; i++)
             scene_step(&r, 1, 0, 1.0f, -1);
         EXPECT(flip_rate == 1 && t->s->show_flips == shown && t->s->copy == NG_COPY_PAUSED);
+        EXPECT(t->s->off_why == NG_OFF_UNLOCKED && t->s->off_rate == -1); /* no game rate to hold: off_lock does nothing */
         t->s->cfg.enabled = 1;
         for (int i = 0; i < 4; i++)
             scene_step(&r, 1, 0, 1.0f, -1);

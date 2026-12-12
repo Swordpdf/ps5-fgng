@@ -122,6 +122,28 @@ static uint64_t grid_off(unsigned k0, unsigned k, uint64_t p)
     return m < p - m ? m : p - m;
 }
 
+/* a frame of the game as the system holds it with its own flips alone (Frame Generation Off): its flip call waits
+ * while a flip of its own is still queued behind the screen */
+static void grid_step_queued(struct scene_run *r, uint64_t work_ns)
+{
+    grid_step(r, work_ns);
+    for (int i = 0; i < 64 && sim_tail - sim_head > 1; i++) {
+        drawn_tsc = sim_vblank + sim_v;
+        sim_run(drawn_tsc);
+    }
+}
+
+/* Frame Generation Off from a stage that shows: frames until the stage is ended and `frames` more */
+static void grid_fg_off(struct session *t, struct scene_run *r, uint64_t work_ns, int frames)
+{
+    t->s->cfg.enabled = 0;
+    for (int i = 0; i < 200 && t->s->copy != NG_COPY_PAUSED; i++)
+        grid_step(r, work_ns);
+    EXPECT(t->s->copy == NG_COPY_PAUSED);
+    for (int i = 0; i < frames; i++)
+        grid_step_queued(r, work_ns);
+}
+
 static void grid_tests(struct session *t, const char *stub, const char *core, struct ng_launch *l)
 {
     struct scene_run r;
@@ -480,28 +502,269 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
 
     /* 5v. B5-9: a mode with added frames, 40 to 120 at 120 Hz, the game at 25 ms (40 FPS): the rate guessed from its
      * frame time over the display's is 2 (a frame every 3 display frames), not what the game had set (its 30 FPS lock,
-     * rate 1). With the game's own place known (flip_interval) Frame Generation Off and the stop put back rate 1 */
-    for (int own = 0; own < 2; own++) {
+     * rate 1). With the game's own place known (flip_interval) the end of the stage and the stop put back rate 1.
+     * Frame Generation Off then holds the row's 40 FPS (core/show.c off_flip): NG's rate 2 where the game's own is 1;
+     * where the guess is 2 already nothing is set. With off_lock 0 the rate put back stays, as before off_lock */
+    for (int c = 0; c < 4; c++) {
+        const int own = c & 1, lock = c < 2;
         static volatile int32_t interval;
         interval = 2;
         grid_own_at = own ? (uint64_t)(uintptr_t)&interval : 0;
         grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 15000000, 0);
         grid_own_at = 0;
+        t->s->cfg.off_lock = lock;
         for (int i = 0; i < 100; i++)
             grid_step(&r, 15000000);
         EXPECT(t->s->rate_restore_own == (uint32_t)own && t->s->rate_restore == (own ? 1 : 2) && flip_rate == 0);
+        EXPECT(t->s->off_rate == -1 && t->s->off_why == NG_OFF_NOT_OFF);
         t->s->cfg.enabled = 0;
         for (int i = 0; i < 200 && t->s->copy != NG_COPY_PAUSED; i++)
             grid_step(&r, 15000000);
-        EXPECT(t->s->copy == NG_COPY_PAUSED && flip_rate == (own ? 1 : 2));
+        EXPECT(t->s->copy == NG_COPY_PAUSED && flip_rate == (own ? 1 : 2)); /* the stage's end: the game's own */
+        const int calls = rate_calls;
+        for (int i = 0; i < 40; i++)
+            grid_step_queued(&r, 15000000);
+        if (lock && own)
+            EXPECT(flip_rate == 2 && t->s->off_rate == 2 && t->s->off_why == NG_OFF_HELD && t->s->off_fps == 40 &&
+                   t->s->gpu_busy == 1 && rate_calls == calls + 1 && t->s->mode_live == 0 && t->s->rate_asked == 2);
+        else
+            EXPECT(flip_rate == (own ? 1 : 2) && t->s->off_rate == -1 && t->s->gpu_busy == 0 && rate_calls == calls &&
+                   t->s->off_why == (lock ? NG_OFF_OWN : NG_OFF_SWITCH));
         t->s->cfg.enabled = 1;
         for (int i = 0; i < 20 && t->s->copy != NG_COPY_SHOWING; i++)
             grid_step(&r, 15000000);
-        EXPECT(t->s->copy == NG_COPY_SHOWING && flip_rate == 0);
-        printf("  40 to 120, Frame Generation Off: the game's rate put back %d (%s)\n", t->s->rate_restore,
-               own ? "the game's own, as it set it" : "guessed from its frame time");
+        EXPECT(t->s->copy == NG_COPY_SHOWING && flip_rate == 0 && t->s->off_rate == -1 && t->s->off_why == NG_OFF_NOT_OFF &&
+               t->s->rate_restore == (own ? 1 : 2) && t->s->rate_restore_rc == 0);
+        for (int i = 0; i < 40; i++)
+            grid_step(&r, 15000000);
+        EXPECT(t->s->mode_live == 2 && t->s->rate_asked == 0 && t->s->rate_found == 0 && t->s->added_per_frame == 2);
+        printf("  40 to 120, Frame Generation Off, off_lock %d: the game's rate put back %d (%s), held at Off %d\n", lock,
+               t->s->rate_restore, own ? "the game's own, as it set it" : "guessed from its frame time",
+               lock ? 2 : t->s->rate_restore);
         grid_stop(t, core);
         EXPECT(flip_rate == (own ? 1 : 2));
+    }
+
+    /* 5v2. Frame Generation Off holds the game at the row's game rate (off_lock 1, the default), the game's own rate 1
+     * known. 40 to 120 at 120 Hz, the game's work 21.8 ms a frame (the tester's PS5 Pro: 45.8 FPS,
+     * uneven): its frames go up every third display frame, 40.0 a second, where its own rate 1 gave every second or
+     * third. The game's apply of its video settings (its rate 1
+     * again) is answered as while the stage shows (rate_again); the stop puts the game's own back */
+    {
+        static volatile int32_t interval;
+        interval = 2;
+        grid_own_at = (uint64_t)(uintptr_t)&interval;
+        grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 15000000, 0);
+        const uint64_t work = 21800000;
+        grid_own_at = 0;
+        const struct ng_shared *p = t->s;
+        /* off_lock 0 first, the game as before: uneven, above 40 FPS */
+        t->s->cfg.off_lock = 0;
+        grid_fg_off(t, &r, work, 100);
+        uint64_t count0 = sim_shown, at0 = sim_shown_at, t0 = drawn_tsc;
+        int uneven = 0;
+        for (int i = 0; i < 400; i++) {
+            grid_step_queued(&r, work);
+            uneven += sim_shown > count0 && sim_shown_at - at0 != (sim_shown - count0) * 2 * sim_v;
+            count0 = sim_shown, at0 = sim_shown_at;
+        }
+        const int uneven0 = uneven;
+        const double before = 400.0 * 1e9 / (double)(drawn_tsc - t0);
+        EXPECT(flip_rate == 1 && p->off_why == NG_OFF_SWITCH && uneven > 100 && before > 45.0 && before < 47.0);
+        t->s->cfg.off_lock = 1;
+        for (int i = 0; i < 100; i++)
+            grid_step_queued(&r, work);
+        const uint32_t other0 = p->rate_other, again0 = p->rate_again_calls;
+        count0 = sim_shown, at0 = sim_shown_at, t0 = drawn_tsc, uneven = 0;
+        for (int i = 0; i < 400; i++) {
+            grid_step_queued(&r, work);
+            uneven += sim_shown > count0 && sim_shown_at - at0 != (sim_shown - count0) * 3 * sim_v;
+            count0 = sim_shown, at0 = sim_shown_at;
+        }
+        const double fps = 400.0 * 1e9 / (double)(drawn_tsc - t0);
+        EXPECT(flip_rate == 2 && p->off_why == NG_OFF_HELD && p->off_rate == 2 && uneven == 0 && fps > 39.6 && fps < 40.4);
+        EXPECT(p->rate_found == 2 && p->rate_other == other0 && p->rate_again_calls == again0 && p->mode_live == 0 &&
+               p->rate_asked == 2 && p->copy == NG_COPY_PAUSED && p->extra_flips > 0);
+        printf("  40 to 120 at 120 Hz, Frame Generation Off, the game's work 21.8 ms: %.1f FPS at its own rate 1, "
+               "%d of 400 frames not 2 display frames (off_lock 0); %.1f FPS, every frame 3 display frames (off_lock 1, "
+               "NG's rate 2)\n", before, uneven0, fps);
+        /* the game's apply: NG's rate again after a measure, one call */
+        fake_set_flip_rate(2, 1);
+        int back = -1;
+        for (int i = 0; i < 100 && back < 0; i++) {
+            grid_step_queued(&r, work);
+            if (flip_rate == 2)
+                back = i;
+        }
+        EXPECT(back >= 0 && back <= 2 * 16 && p->rate_again_calls == again0 + 1);
+        for (int i = 0; i < 100; i++)
+            grid_step_queued(&r, work);
+        EXPECT(flip_rate == 2 && p->rate_again_calls == again0 + 1 && p->rate_found == 2);
+        t->s->cfg.rate_again = 0; /* off: the game's rate stays */
+        fake_set_flip_rate(2, 1);
+        for (int i = 0; i < 100; i++)
+            grid_step_queued(&r, work);
+        EXPECT(flip_rate == 1 && p->rate_again_calls == again0 + 1 && p->off_rate == 2);
+        t->s->cfg.rate_again = 1; /* at every frame */
+        grid_step_queued(&r, work);
+        EXPECT(flip_rate == 2);
+        t->s->cfg.rate_again = NG_DEF_rate_again;
+        /* the stop while NG's rate holds: the game's own back before the core goes */
+        EXPECT(p->gpu_busy == 1);
+        grid_stop(t, core);
+        EXPECT(flip_rate == 1 && p->rate_restore == 1 && p->rate_restore_rc == 0 && p->gpu_busy == 0);
+    }
+
+    /* 5v3. the rate by the row and the output. 30 to 60 on a 120 Hz output: rate 3, every fourth display frame; a
+     * system that takes no rate above 2 leaves the game's own, says so, and is not asked again. 60 to 120 at 120 Hz and
+     * 30 to 60 at 60 Hz: the game's own rate 1 is the lock, nothing set; with another rate of the game's own (0) NG
+     * holds 1 */
+    {
+        static volatile int32_t interval;
+        interval = 2;
+        for (int refuse = 0; refuse < 2; refuse++) {
+            grid_own_at = (uint64_t)(uintptr_t)&interval;
+            grid_start(t, stub, core, l, &r, 0, 1000000000ull / 120, 1, 15000000, 0);
+            grid_own_at = 0;
+            EXPECT(flip_rate == 1); /* 30 to 60 on 120 Hz: each flip 2 display frames */
+            rate_refuse_above = refuse ? 2 : -1;
+            grid_fg_off(t, &r, 15000000, 40);
+            const int calls = rate_calls;
+            for (int i = 0; i < 200; i++)
+                grid_step_queued(&r, 15000000);
+            if (refuse)
+                EXPECT(flip_rate == 1 && t->s->off_rate == -1 && t->s->off_why == NG_OFF_REFUSED && t->s->off_fps == 30 &&
+                       t->s->off_rc == (int32_t)0x80290001 && rate_calls == calls && t->s->gpu_busy == 0);
+            else
+                EXPECT(flip_rate == 3 && t->s->off_rate == 3 && t->s->off_why == NG_OFF_HELD && t->s->off_fps == 30 &&
+                       t->s->rate_found == 3 && rate_calls == calls);
+            rate_refuse_above = -1;
+            t->s->cfg.enabled = 1;
+            for (int i = 0; i < 20 && t->s->copy != NG_COPY_SHOWING; i++)
+                grid_step(&r, 15000000);
+            EXPECT(t->s->copy == NG_COPY_SHOWING && flip_rate == 1);
+            grid_stop(t, core);
+            EXPECT(flip_rate == 1);
+        }
+        static const struct { int32_t mode; uint64_t v; int32_t interval, rate; uint32_t why, fps; } rows[] = {
+            { 2, 1000000000ull / 120, 2, 1, NG_OFF_OWN, 60 },
+            { 2, 1000000000ull / 120, 1, 1, NG_OFF_HELD, 60 },
+            { 0, 1000000000ull / 60, 2, 1, NG_OFF_OWN, 30 },
+            { 0, 1000000000ull / 60, 1, 1, NG_OFF_HELD, 30 },
+        };
+        for (unsigned c = 0; c < sizeof rows / sizeof rows[0]; c++) {
+            interval = rows[c].interval;
+            grid_own_at = (uint64_t)(uintptr_t)&interval;
+            grid_start(t, stub, core, l, &r, rows[c].mode, rows[c].v, 1, 8000000, 0);
+            grid_own_at = 0;
+            t->s->cfg.enabled = 0;
+            for (int i = 0; i < 200 && t->s->copy != NG_COPY_PAUSED; i++)
+                grid_step(&r, 8000000);
+            const int calls = rate_calls;
+            for (int i = 0; i < 40; i++)
+                grid_step_queued(&r, 8000000);
+            const int held = rows[c].why == NG_OFF_HELD;
+            EXPECT(t->s->copy == NG_COPY_PAUSED && flip_rate == rows[c].rate && t->s->off_why == rows[c].why &&
+                   t->s->off_fps == rows[c].fps && t->s->off_rate == (held ? rows[c].rate : -1) &&
+                   rate_calls == calls + held && t->s->gpu_busy == (uint32_t)held);
+            grid_stop(t, core);
+            EXPECT(flip_rate == rows[c].interval - 1);
+        }
+        printf("  Frame Generation Off: 30 to 60 at 120 Hz held by rate 3 (a refusal leaves the game's own, asked once); "
+               "60 to 120 at 120 Hz and 30 to 60 at 60 Hz: the game's own rate 1, nothing set\n");
+    }
+
+    /* 5v4. never faster than the frame the game is timed for: 40 to 120 at 120 Hz with the game's frame step as it
+     * ships (1/30 s) is held at 30 FPS, rate 3; lifted, at 40 FPS, rate 2. A Frame Rates change while Off (mode_now) to
+     * 30 to 60: the game's own rate back, then rate 3. Back to 40 to 120 with the 120 Hz request (change_hz 1): the
+     * game's own rate is back before the question and the request go, stays through the 2 s, then rate 2. The 120 Hz
+     * question alone: the game's own rate at it too. An output where 40 FPS does not divide (100 Hz), and a screen
+     * with VRR: no rate of NG's, the game's own */
+    {
+        static volatile int32_t interval;
+        static volatile uint32_t step;
+        interval = 2, step = 0x39aec33eu; /* lifted */
+        grid_own_at = (uint64_t)(uintptr_t)&interval;
+        grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 15000000, 0);
+        t->s->step_at = (uint64_t)(uintptr_t)&step, t->s->step_stock = 0x3d088889u;
+        grid_fg_off(t, &r, 15000000, 40);
+        EXPECT(flip_rate == 2 && t->s->off_fps == 40);
+        step = 0x3d088889u; /* the game's own again */
+        grid_step_queued(&r, 15000000);
+        EXPECT(flip_rate == 3 && t->s->off_rate == 3 && t->s->off_fps == 30 && t->s->rate_restore_rc == 0);
+        step = 0x39aec33eu;
+        grid_step_queued(&r, 15000000);
+        EXPECT(flip_rate == 2 && t->s->off_rate == 2 && t->s->off_fps == 40);
+        t->s->step_at = 0;
+        const int calls = rate_calls;
+        t->s->change_mode = 0, t->s->change_hz = 0, t->s->change_back_on = 0;
+        t->s->change_seq = t->s->change_done + 1;
+        for (int i = 0; i < 8; i++)
+            grid_step_queued(&r, 15000000);
+        EXPECT(t->s->change_done == t->s->change_seq && t->s->change_why == NG_CHANGE_APPLIED && t->s->run_mode == 0 &&
+               flip_rate == 3 && t->s->off_rate == 3 && t->s->off_fps == 30 && rate_calls == calls + 2 &&
+               t->s->rate_restore == 1 && t->s->rate_restore_rc == 0 && t->s->copy == NG_COPY_PAUSED);
+        const struct ng_launch keep = *l;
+        {
+            l->fn_output_supported = (uint64_t)(uintptr_t)fake_output_supported;
+            l->fn_configure_output = (uint64_t)(uintptr_t)fake_configure_output;
+            output_offer = 1, output_switch = 0, output_ask_rate = output_request_rate = -1;
+            const int asks = output_asks, requests = output_requests, calls2 = rate_calls;
+            t->s->change_mode = 1, t->s->change_hz = 1, t->s->change_back_on = 0;
+            const uint32_t seq = t->s->change_done + 1;
+            t->s->change_seq = seq;
+            int waited = 0, other = 0;
+            for (int i = 0; i < 400 && t->s->change_done != seq; i++) {
+                grid_step_queued(&r, 15000000);
+                if (t->s->change_done != seq)
+                    waited++, other += flip_rate != 1 || t->s->off_why != NG_OFF_CHANGE || t->s->off_rate != -1;
+            }
+            EXPECT(t->s->change_done == seq && t->s->change_why == NG_CHANGE_APPLIED && t->s->run_mode == 1 &&
+                   output_asks == asks + 1 && output_requests == requests + 1 && output_ask_rate == 1 &&
+                   output_request_rate == 1 && waited > 50 && other == 0 && rate_calls == calls2 + 1);
+            for (int i = 0; i < 8; i++)
+                grid_step_queued(&r, 15000000);
+            EXPECT(flip_rate == 2 && t->s->off_rate == 2 && t->s->off_why == NG_OFF_HELD && t->s->off_fps == 40 &&
+                   rate_calls == calls2 + 2 && t->s->copy == NG_COPY_PAUSED);
+            output_ask_rate = -1;
+            t->s->hz_ask_seq = t->s->hz_ask_done + 1;
+            for (int i = 0; i < 8; i++)
+                grid_step_queued(&r, 15000000);
+            EXPECT(t->s->hz_ask_done == t->s->hz_ask_seq && output_asks == asks + 2 && output_ask_rate == 1 &&
+                   flip_rate == 2 && t->s->off_rate == 2 && t->s->off_why == NG_OFF_HELD && rate_calls == calls2 + 4);
+        }
+        grid_stop(t, core);
+        EXPECT(flip_rate == 1);
+        *l = keep;
+
+        grid_start(t, stub, core, l, &r, 1, 10000000, 1, 15000000, 0); /* 100 Hz */
+        grid_own_at = 0;
+        {
+            const int calls100 = rate_calls;
+            grid_fg_off(t, &r, 15000000, 40);
+            EXPECT(flip_rate == 1 && t->s->off_rate == -1 && t->s->off_why == NG_OFF_NO_OUTPUT && rate_calls == calls100 + 1 &&
+                   t->s->gpu_busy == 0);
+        }
+        grid_stop(t, core);
+
+        l->hz_want = 1, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = 0;
+        grid_force = 1, grid_vrr_ns = 8341675;
+        grid_waits[0] = 8319000, grid_waits[1] = 20884000;
+        grid_own_at = (uint64_t)(uintptr_t)&interval;
+        grid_start(t, stub, core, l, &r, 1, 8341675, 1, 15000000, 0);
+        grid_force = 0, grid_vrr_ns = 0, grid_waits[0] = grid_waits[1] = 0, grid_own_at = 0;
+        EXPECT(t->s->grid_vrr == 1);
+        {
+            const int calls_vrr = rate_calls;
+            grid_fg_off(t, &r, 15000000, 40);
+            EXPECT(flip_rate == 1 && t->s->off_rate == -1 && t->s->off_why == NG_OFF_NO_OUTPUT && rate_calls == calls_vrr + 1 &&
+                   t->s->gpu_busy == 0);
+        }
+        grid_stop(t, core);
+        *l = keep;
+        printf("  Frame Generation Off: 40 to 120 held at 30 FPS while the frame step is the game's own, at 40 FPS lifted; "
+               "30 to 60 picked while Off: rate 3; 40 to 120 picked with the 120 Hz request: the game's own rate at "
+               "the request, then rate 2; 100 Hz and a screen with VRR: the game's own rate\n");
     }
 
     /* 5w. B4-21b: the flip queue's pile one deeper after a GPU-heavy frame. 40 to 120 on the grid with time to spare

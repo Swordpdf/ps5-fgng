@@ -183,7 +183,7 @@ int ng_inject_limit_hold(struct ng_launch_result *r);
 /* Each tick, the row Frame Generation (`off` 1 = Off): Off gives the game as it ships, so where NG's frame step is in
  * the game (lifted at the launch or while the game runs, not put back) the game's own goes back (step_back, 1 / N), and
  * at On NG's goes in again where the start still lifts it (a Frame Rates change while Off may have put the game's own
- * back for good: then it stays). The core puts the game's own flip rate back itself (core/show.c rate_back). Data only,
+ * back for good: then it stays). The flip rate at Off is the core's (core/show.c off_flip). Data only,
  * as ng_inject_limit_live, nothing with the game held; ng_inject_limit_hold leaves a step put back here alone.
  * Returns 1 = put back, 2 = lifted again, -1 = could not be put back (once: it is tried again at each tick, quietly),
  * 0 = nothing to do (r->off_back says the state) */

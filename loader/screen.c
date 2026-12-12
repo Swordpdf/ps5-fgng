@@ -877,6 +877,52 @@ int ng_screen_off_holds(double frame_ms, double wait0_ms, double wait1_ms, int32
     return (double)(rate + 1) * frame_ms >= 1000.0 / (double)n - 0.25;
 }
 
+int ng_screen_off_lock(char *out, size_t cap, uint32_t why, int32_t rate, uint32_t fps, double display_ms, int32_t rc)
+{
+    int n;
+    switch (why) {
+    case NG_OFF_NOT_OFF:
+        n = snprintf(out, cap, "not Off");
+        break;
+    case NG_OFF_HELD:
+        n = snprintf(out, cap, "held at %u FPS: NG's flip rate %d, a frame of the game every %d display frames of %.3f ms",
+                     fps, (int)rate, (int)rate + 1, display_ms);
+        break;
+    case NG_OFF_OWN:
+        n = snprintf(out, cap, "the game's own flip rate gives the row's %u FPS on this output: nothing set", fps);
+        break;
+    case NG_OFF_NO_OUTPUT:
+        n = snprintf(out, cap, "none: this output cannot lock the row's game rate (a screen with VRR, an output rate that "
+                     "does not divide, or no steady measure): the game's own flip rate");
+        break;
+    case NG_OFF_UNLOCKED:
+        n = snprintf(out, cap, "none: started as Unlocked");
+        break;
+    case NG_OFF_SWITCH:
+        n = snprintf(out, cap, "none: off_lock=0");
+        break;
+    case NG_OFF_REFUSED:
+        n = snprintf(out, cap, "none: the system refused the flip rate for %u FPS (answer %#x): the game's own flip rate",
+                     fps, (unsigned)rc);
+        break;
+    case NG_OFF_CHANGE:
+        n = snprintf(out, cap, "none while a Frame Rates change or the 120 Hz question runs: the game's own flip rate");
+        break;
+    default:
+        n = snprintf(out, cap, "?");
+    }
+    return n > 0 && (size_t)n < cap ? n : 0;
+}
+
+int ng_screen_off_kept(char *out, size_t cap, int32_t rate, uint32_t fps)
+{
+    const int n = rate >= 0 ? snprintf(out, cap, "NG's while Frame Generation is Off: the game is held at %u FPS by NG's "
+                                       "flip rate %d (off_lock=), its time follows the time its frames take", fps, (int)rate)
+                            : snprintf(out, cap, "NG's while Frame Generation is Off: the game's own flip rate is not a "
+                                       "30 FPS lock on this output");
+    return n > 0 && (size_t)n < cap ? n : 0;
+}
+
 int ng_screen_off_step(int off, int unlock, int limit_back, int off_back)
 {
     const int lifted = unlock > 0 && limit_back <= 0; /* NG's step is meant to be in the game */

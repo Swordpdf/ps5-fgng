@@ -84,6 +84,37 @@ static inline int ng_mode_asks_120hz(int mode)
     return mode == 1 || mode == 2;
 }
 
+/* The game's frame rate of a mode (the first rate of the row Frame Rates): 30, 40 or 60 FPS; 0 = none (Unlocked, or
+ * not a mode) */
+static inline uint32_t ng_mode_game_fps(int mode)
+{
+    return mode == 0 ? 30u : mode == 1 ? 40u : mode == 2 ? 60u : 0u;
+}
+
+/* The flip rate that holds the game at `fps` with Frame Generation Off (core/show.c off_flip): the game flips once a
+ * frame then, so its flip rate alone is its frame rate, as the game's own 30 FPS lock is (rate 1 on a 60 Hz output).
+ * Display frames a frame of the game, less one: 40 FPS on 119.88 Hz is rate 2 (25.03 ms), 30 FPS rate 3, 60 FPS rate
+ * 1; 30 FPS on 59.94 Hz rate 1. Only on a steady output: the measure's two waits (core/tests.c display_measure) each
+ * within 1.0 ms of the display frame `vblank` the core runs on, none refused (a screen with VRR idles slower, and a
+ * frame forced to 119.88 Hz on an output that waits 60 Hz frames is not what the rate runs on: the bound of
+ * loader/screen.c ng_screen_off_holds). And only where the rate gives `fps` within 2 %, with 1 to 4 display frames a
+ * frame (the game's own call knows no more): not 40 FPS at 60 Hz, nothing at 100 Hz. -1 = no such rate, or not
+ * measured yet */
+static inline int32_t ng_off_rate(uint32_t fps, uint64_t vblank, uint64_t wait0, uint64_t wait1, int32_t rc,
+                                  uint64_t tsc_hz)
+{
+    if (!fps || !vblank || !tsc_hz || rc != 0)
+        return -1;
+    const uint64_t near = tsc_hz / 1000u;
+    if (wait0 + near < vblank || wait0 > vblank + near || wait1 + near < vblank || wait1 > vblank + near)
+        return -1;
+    const uint64_t frame = tsc_hz / fps, n = (frame + vblank / 2) / vblank;
+    if (n < 1 || n > 4)
+        return -1;
+    const uint64_t held = n * vblank, off = held > frame ? held - frame : frame - held;
+    return off * 50u <= frame ? (int32_t)n - 1 : -1;
+}
+
 /* What the screen is known to offer: 1 = 120 Hz, 0 = none, -1 = not known */
 #define NG_SCREEN_UNKNOWN (-1)
 

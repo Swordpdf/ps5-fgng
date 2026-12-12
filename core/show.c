@@ -194,6 +194,7 @@ void copy_setup(struct ng_shared *s)
     tables_refresh();
     antilag_start();
     s->rate_found = -1; /* not measured yet (rate_look) */
+    s->off_rate = -1;   /* none held (off_flip) */
     s->copy = NG_COPY_NONE;
     s->copy_detail = 0;
 }
@@ -790,13 +791,14 @@ static void queue_drain_drop(void) /* a grid that starts anew drains the pile it
  * LOOK_FRAMES frames is the rate's (+ 1): one frame whose flips went up back to back is enough. A rate other than NG's is
  * one the game (or the system) set: rate_again 1 puts NG's back at every frame, 2, the default, at the next frame
  * after such a measure (rate_repair). A flip late for the GPU or the game only reads slower, never faster. A stage that
- * starts or comes back starts a new measure, and rate_found is -1 again until it has one */
+ * starts or comes back starts a new measure, and rate_found is -1 again until it has one. `want` is NG's rate: the
+ * stage's (show_hold - 1), Unlocked's 0, or the one held for Frame Generation Off (off_flip) */
 #define LOOK_FRAMES 16u
 static uint64_t look_count, look_at, look_min;
 static uint32_t look_n, look_new;
 static uint32_t rate_wrong; /* the last measure found another rate than NG's (rate_repair, rate_again 2) */
 static uint32_t rate_wait;  /* measures in a row that must still find another rate before rate_repair calls again */
-static void rate_look(void)
+static void rate_look(int32_t want)
 {
     const uint64_t count = g->flip_status[0], at = g->flip_status[2], v = g->vblank_ticks;
     if (look_new)
@@ -808,8 +810,8 @@ static void rate_look(void)
             const int32_t found = look_min < 2 ? 0 : (int32_t)look_min - 1;
             g->rate_found = found;
             g->rate_checked++;
-            g->rate_other += found != (int32_t)show_hold - 1;
-            rate_wrong = found != (int32_t)show_hold - 1;
+            g->rate_other += found != want;
+            rate_wrong = found != want;
             rate_wait = rate_wrong && rate_wait ? rate_wait - 1 : 0;
             look_n = 0, look_min = 0;
         }
@@ -847,10 +849,11 @@ static void measures_restart(void)
  * at 22 FPS in 40 to 120, not 22 (tests/host/inject_grid.h 5s, and 5t for 60 to 120 at 30 FPS); each such call sets the
  * rate NG holds already. A game's apply within such a stretch is answered after NG_RATE_RETRY + 1 measures at most. A
  * measure that finds NG's rate, or a stage that starts or comes back, ends the wait, so the game's next apply is
- * answered at the next measure. In Unlocked too (unlocked_flip), against its rate 0 */
-static void rate_repair(uint64_t handle)
+ * answered at the next measure. In Unlocked too (unlocked_flip), against its rate 0, and with Frame Generation Off
+ * against the rate held then (off_flip) */
+static void rate_repair(uint64_t handle, int32_t want)
 {
-    g->rate_again_rc = rate_ours(handle, (int32_t)show_hold - 1);
+    g->rate_again_rc = rate_ours(handle, want);
     g->rate_again_calls++;
     rate_wrong = 0, rate_wait = NG_RATE_RETRY;
     rate_look_drop(); /* the next measure from the flips at NG's rate */
@@ -880,16 +883,97 @@ static void unlocked_flip(uint64_t handle, int ours)
         rate_back();
         g->gpu_busy = (uint32_t)text_side_busy();
     } else if (on && ours && rate_set) {
-        rate_look();
+        rate_look(0);
         if (NG_SW(&cfg, rate_again) == 1) { /* ps5-mvfg: at every frame */
             g->rate_again_rc = rate_ours(handle, 0);
             g->rate_again_calls++;
         } else if (NG_SW(&cfg, rate_again) == 2 && rate_wrong && !rate_wait) {
-            rate_repair(handle);
+            rate_repair(handle, 0);
         }
     }
     if (rate_set && ours)
         g->show_flips++;
+    g->off_why = on || g->stop ? NG_OFF_NOT_OFF : NG_OFF_UNLOCKED; /* no game rate to hold at Off (off_flip) */
+}
+
+/* Frame Generation Off in a mode with added frames (the setting off_lock, 1 by default): the game is held at the game
+ * rate of the Frame Rates row this start runs (mode_run: 30, 40 or 60 FPS), by the flip rate alone. With no added
+ * frame the game flips once a frame, so the rate is its frame rate, as the game's own 30 FPS lock is and as the stage's
+ * rate times its flips a frame is while NG shows; before, Off gave the game's own rate, which on the 120 Hz output of
+ * 40 to 120 lets the game run up to 60 FPS, uneven below it (45.8 FPS measured on a PS5 Pro). The rate by
+ * common/ng_launch.h ng_off_rate: only on a steady output whose rate gives the game rate (120 Hz: 40 FPS rate 2, 30 FPS
+ * rate 3, 60 FPS rate 1; 60 Hz: 30 FPS rate 1), not on a screen with VRR, and never above 30 FPS while the game's frame
+ * step reads as the game ships it (grid_base's read: the game's time step is 1/30 s at least then, so faster frames
+ * would run the game fast). Where that rate is the game's own (rate_restore) nothing is set; where the system refuses
+ * it nothing is set either and it is not asked again until another rate is wanted. Else as before: the game's own.
+ * Called at each flip while the stage is ended as at a pause; `ours` 1 = a flip NG may set a rate at. While NG's rate
+ * holds it is watched and set again as the stage's is (rate_look, rate_again: the game sets its own at each apply of
+ * its video settings), rate_set and g->gpu_busy are 1 as in Unlocked, so the stub leaves the core in at the stop until
+ * the game's own rate is back, and every way out goes through rate_back: at On (before the stage sets its rate), at the
+ * stop, at another rate wanted (the frame step lifted again), and with `wait` 1: a Frame Rates change with mode_now or
+ * the 120 Hz question is due (change_step, hz_ask_step), which the caller runs after this, so the system's output
+ * calls find the game's own rate as they do from the stage (show: `off`); NG's rate comes again, by the mode then,
+ * at the first flip after the answer */
+static int32_t off_held = -1;  /* NG's rate for Off as set, -1 = none */
+static int32_t off_tried = -1; /* the rate the system refused, not asked again; -1 = none */
+static void off_flip(uint64_t handle, int ours, int wait)
+{
+    uint32_t why = NG_OFF_NOT_OFF, fps = 0;
+    int32_t want = -1;
+    if (!NG_SW(&cfg, enabled) && !g->stop) {
+        if (!NG_SW(&cfg, off_lock)) {
+            why = NG_OFF_SWITCH;
+        } else if (wait) {
+            why = NG_OFF_CHANGE;
+        } else {
+            fps = ng_mode_game_fps(mode_run());
+            if (fps > 30u && g->step_at && *(const volatile uint32_t *)(uintptr_t)g->step_at == g->step_stock)
+                fps = 30u;
+            if (!g->grid_vrr)
+                want = ng_off_rate(fps, g->vblank_ticks, g->vblank_wait[0], g->vblank_wait[1], g->vblank_wait_rc, g->tsc_hz);
+            why = NG_OFF_NO_OUTPUT;
+            if (want >= 0) {
+                rate_own_take();
+                if (want == g->rate_restore)
+                    want = -1, why = NG_OFF_OWN;
+            }
+        }
+    }
+    if (want < 0)
+        off_tried = -1;
+    if (off_held >= 0 && want != off_held) { /* the game's own rate back */
+        rate_back();
+        off_held = -1;
+        g->off_rate = -1, g->rate_found = -1;
+        g->gpu_busy = (uint32_t)text_side_busy();
+        measures_restart();
+    }
+    if (ours && want >= 0 && off_held < 0 && want != off_tried) {
+        off_tried = want;
+        g->off_rc = rate_ours(handle, want);
+        if (g->off_rc == 0) {
+            rate_set = 1, rate_handle = handle;
+            off_held = want;
+            g->gpu_busy = 1;
+            g->mode_live = 0, g->rate_asked = (uint32_t)want; /* no stage: status.txt flip_rate_live= reads NG's rate for Off */
+            measures_restart();
+        }
+    } else if (ours && off_held >= 0) {
+        rate_look(off_held);
+        if (NG_SW(&cfg, rate_again) == 1) {
+            g->rate_again_rc = rate_ours(handle, off_held);
+            g->rate_again_calls++;
+        } else if (NG_SW(&cfg, rate_again) == 2 && rate_wrong && !rate_wait) {
+            rate_repair(handle, off_held);
+        }
+    }
+    if (off_held >= 0)
+        why = NG_OFF_HELD;
+    else if (want >= 0 && want == off_tried)
+        why = NG_OFF_REFUSED;
+    else if (want >= 0)
+        return; /* not a flip NG may set the rate at: at the next */
+    g->off_rate = off_held, g->off_why = why, g->off_fps = fps;
 }
 
 /* the display frame taken anew (flip_check_take, change_step): the grid and the measure of the flip rate start again,
@@ -1198,9 +1282,13 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
      * shows, before anything below can leave the flip out, whatever the generator (core/scene.c) */
     scene_flip(g->copy == NG_COPY_SHOWING && !unlocked);
     /* a stage that starts or comes back starts a new grid and a new measure of the rate; Unlocked shows no stage, and
-     * unlocked_flip measures the rate of the game's own flips at every frame */
-    if (g->copy != NG_COPY_SHOWING && !unlocked)
-        measures_restart(), check_anchor.count = 0;
+     * unlocked_flip measures the rate of the game's own flips at every frame, as off_flip does while NG's rate holds
+     * for Frame Generation Off */
+    if (g->copy != NG_COPY_SHOWING && !unlocked) {
+        check_anchor.count = 0;
+        if (off_held < 0)
+            measures_restart();
+    }
     if (handle == launch->handle) /* the game's flip mode (sceAgcDcbSetFlip's), for the flip check and status.txt */
         g->flip_mode = (uint32_t)d, follow_calls++;
 
@@ -1257,9 +1345,12 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         flip_status(handle); /* the loader's rates come from it */
         hdr_watch();         /* paused for HDR (core/hdr.c): until the game's buffers and NG's registration agree */
         grid_measure(ticks());
-        changing = !g->stop && change_step(handle); /* a Frame Rates change while the game runs */
-        if (!g->stop)
-            hz_ask_step(handle); /* the 120 Hz question alone: answered at this frame, nothing waits for it */
+    }
+    if (g->copy == NG_COPY_PAUSED) /* Frame Generation Off: NG's flip rate for the row's game rate, and its way out */
+        off_flip(handle, ours, change_due() || hz_ask_due());
+    if (g->copy == NG_COPY_PAUSED && ours && !g->stop) {
+        changing = change_step(handle); /* a Frame Rates change while the game runs */
+        hz_ask_step(handle);            /* the 120 Hz question alone: answered at this frame, nothing waits for it */
     }
     if (g->copy == NG_COPY_PAUSED && ours && NG_SW(&cfg, enabled) && !g->stop && !hdr_paused() && !changing &&
         rate_ours(handle, show_rate(handle)) == 0) {
@@ -1358,7 +1449,7 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         g->rate_again_rc = rate_ours(handle, (int32_t)show_hold - 1);
         g->rate_again_calls++;
     } else if (NG_SW(&cfg, rate_again) == 2 && rate_wrong && !rate_wait) /* a measure found another rate: NG's again, once */
-        rate_repair(handle);
+        rate_repair(handle, (int32_t)show_hold - 1);
     /* the time grid first (ps5-mvfg's order: his frame limit, then the display's back-pressure); its period from the
      * frames this stage added to the frame before (the mix adds one where MOTION adds two) */
     int placed = 0;
@@ -1388,7 +1479,7 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     release_last = released;
     if (waiting > g->queue_max)
         g->queue_max = waiting;
-    rate_look();
+    rate_look((int32_t)show_hold - 1);
     output_look(handle, 0);
     grid_measure(released);
     /* The hold ran out: PACE_MAX display frames, and still more flips wait than `queue` lets (pace_full). ps5-mvfg's

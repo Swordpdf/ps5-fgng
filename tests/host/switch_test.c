@@ -100,11 +100,11 @@ int main(void)
     EXPECT(cfg.intro == 1 && cfg.pause_image == 2 && cfg.pause_image_style == 0 && cfg.pad_hook == 1);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 90); /* with counter_box, hdr_rehold, hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
+    EXPECT(ng_switch_count == 91); /* with counter_box, hdr_rehold, hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
                                     * pause_image_step, pause_image_scale, pad_hook,
                                     * pan_fix, same_place, hold_fix, hud_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
                                     * debugger_wait, menu_graphics, menu_graphics_all, limit_back, force_120hz, flip_wide, output_read, closefix_left, first_twice, slow_test_us, pace_grid,
-                                    * rate_again, scope_cut, snap_once, mode_now, graphics_keep,
+                                    * rate_again, off_lock, scope_cut, snap_once, mode_now, graphics_keep,
                                     * render, pair_drop, live_taa, live_render, live_output, lod_bias, live_keep,
                                     * haze_fix, fx_memory, web, web_port, web_qr, graphics_forget and the 14 vi_* of VI-Patch's
                                     * patches */
@@ -135,11 +135,11 @@ int main(void)
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 74); /* with counter_box, hdr_rehold, hud, ui_masks, intro_style, pause_mark,
+    EXPECT(ng_switch_count == 75); /* with counter_box, hdr_rehold, hud, ui_masks, intro_style, pause_mark,
                                     * pan_fix, same_place, hold_fix, hud_fix,
                                     * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, force_120hz, flip_wide, output_read,
                                     * closefix_left, first_twice, slow_test_us, pace_grid,
-                                    * rate_again, scope_cut, snap_once, mode_now, graphics_keep, render,
+                                    * rate_again, off_lock, scope_cut, snap_once, mode_now, graphics_keep, render,
                                     * pair_drop, live_taa,
                                     * live_render, live_output, lod_bias, live_keep, haze_fix, web, web_port, web_qr,
                                     * graphics_forget and the 14 vi_* */
@@ -181,6 +181,11 @@ int main(void)
     EXPECT(NG_DEF_output_read == 0 && cfg.output_read == 0 && ng_cfg_set(&cfg, "output_read", 11, "2", 1) == -3);
     /* rate_again: 2 by default since the console run of 2026-12-10 (core/show.c rate_repair), 0 and 1 stay choices */
     EXPECT(NG_DEF_rate_again == 2 && cfg.rate_again == 2 && ng_cfg_set(&cfg, "rate_again", 10, "3", 1) == -3);
+    /* off_lock: Frame Generation Off holds the game at the row's game rate by default (core/show.c off_flip), 0 = the
+     * game's own flip rate */
+    EXPECT(NG_DEF_off_lock == 1 && cfg.off_lock == 1 && ng_cfg_set(&cfg, "off_lock", 8, "2", 1) == -3 &&
+           ng_cfg_set(&cfg, "off_lock", 8, "0", 1) == 0 && cfg.off_lock == 0);
+    cfg.off_lock = 1;
     /* graphics_keep: FGNG Graphics' rows kept over a restart, on by default, 0 or 1; the trials menu_follow and
      * menu_restore are gone (Restore works by default) */
     EXPECT(NG_DEF_graphics_keep == 1 && cfg.graphics_keep == 1 && ng_cfg_set(&cfg, "graphics_keep", 13, "2", 1) == -3 &&

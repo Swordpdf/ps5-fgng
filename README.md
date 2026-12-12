@@ -131,11 +131,19 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
   without 120 Hz, the row goes back at once (see Known issues). Unlocked (`mode=3`, ps5-mvfg's
   UNLOCKED): no added frames, the frame limit lifted and the game's own frames shown as fast as the game makes them;
   the text layer still draws on them. A change in the game's own graphics settings sets the game's 30 FPS lock again;
-  Unlocked takes it back within about a second. Frame Generation Off gives the
-  game its own frame rate lock, as the game had set it, until Frame Generation is On again, and on a 60 Hz output its
-  own frame limit too. On a 120 Hz output (40 to 120, Unlocked) or a screen with VRR the game's own lock lets it run
-  up to 60 FPS, and its own frame limit would then make the game run fast (each frame is 1/30 s of game time): there
-  NG's frame limit stays, so the game runs at its real speed at any frame rate.
+  Unlocked takes it back within about a second.
+- **Frame Generation Off**: no added frames, and the game is held at the first rate of the row Frame Rates as the
+  start runs it: 40 FPS with 40 to 120, 30 FPS with 30 to 60, 60 FPS with 60 to 120, every frame the same number of
+  display frames (on a 120 Hz output every third, fourth or second; on a 60 Hz output 30 FPS, every second, which
+  is the game's own lock). NG holds it with the flip rate, the way the game holds its own 30 FPS, and sets it again
+  after a change in the game's graphics settings, within about a second. Where the output cannot lock that rate (a
+  screen with VRR, an output rate that does not divide, a start made as Unlocked) Off gives the game its own frame
+  rate lock, as the game had set it: on a 120 Hz output that lets it run up to 60 FPS, unevenly below that. Game
+  speed is right in each case: on a 60 Hz output the game's own frame limit goes back too; on a 120 Hz output or a
+  screen with VRR NG's frame limit stays, so the game's time follows the time its frames take, and while the game's
+  own frame limit is in the game Off never holds it above 30 FPS. `status.txt` `off_lock=` says what Off does and
+  why, `frame_limit=` whose frame limit is in the game. The tuning switch `off_lock` (docs/SWITCHES.md) set to 0
+  gives the game's own lock at Off everywhere, as before.
 - **Render size** (the row Launch Render Size, read at the game's start): ps5-mvfg's render profiles, the game's
   render size as NN/60 of 4K (NN 27 to 40: 35 = 2240 x 1260, 33 = 2112 x 1188, 31 = 1984 x 1116, his Balanced, Fast
   and Perf; the row offers 1260p, 1188p, 1116p and 1080p). Written into the game's own upscaler (TAA2U) and, on a Pro

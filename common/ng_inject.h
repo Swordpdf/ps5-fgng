@@ -334,8 +334,15 @@ struct ng_shared {
      *    flip_interval), 0 = not known. C  read before each of NG's calls (core/show.c rate_own_take): rate_restore_own
      *    1 = rate_restore is the game's own rate as the game set it, 0 = guessed from the game's frame time (core/tests.c
      *    display_measure) */
+    volatile uint32_t rate_restore_own; /* (before rate_own_at: it takes the four bytes that were padding there) */
     uint64_t rate_own_at;
-    volatile uint32_t rate_restore_own;
+    /* C  Frame Generation Off (core/show.c off_flip, the setting off_lock): off_rate = the flip rate NG holds so that
+     *    the game runs at the game rate of the Frame Rates row this start runs, -1 = none; off_why = enum ng_off_why;
+     *    off_fps = that game rate (0 = none: not Off, or Unlocked); off_rc = the system's answer to NG's last call that
+     *    set such a rate */
+    volatile int16_t off_rate;
+    volatile uint8_t off_why, off_fps;
+    volatile int32_t off_rc;
     /* C  the flip queue's pile drained back to queue_base while the time grid runs (core/show.c queue_drain): at a
      *    camera cut or a frame without new motion, and after a pile that lasted with neither */
     volatile uint32_t queue_drains, queue_drains_late;
@@ -367,6 +374,19 @@ enum ng_change_why {
                          * for two (core/fsr3.c fsr3_room). Nothing changed */
     NG_CHANGE_NOT_LIVE, /* refused: Unlocked, or not a mode (core/show.c change_step). Nothing changed. A guard only:
                          * the loader never asks such a change (loader/screen.c ng_change_next decides it) */
+};
+
+/* Frame Generation Off and NG's flip rate (struct ng_shared off_why) */
+enum ng_off_why {
+    NG_OFF_NOT_OFF,   /* Frame Generation is On, or the core is stopping */
+    NG_OFF_HELD,      /* NG's rate off_rate holds the game at off_fps */
+    NG_OFF_OWN,       /* the game's own flip rate is that rate already: nothing set */
+    NG_OFF_NO_OUTPUT, /* no rate of this output gives off_fps: a screen with VRR, an output that is not steady or whose
+                       * rate does not divide, or no measure yet. The game's own flip rate */
+    NG_OFF_UNLOCKED,  /* the start was made as Unlocked: no game rate to hold */
+    NG_OFF_SWITCH,    /* the setting off_lock is 0 */
+    NG_OFF_REFUSED,   /* the system refused the rate (off_rc): the game's own flip rate */
+    NG_OFF_CHANGE,    /* a Frame Rates change or the 120 Hz question is due: the game's own flip rate until its answer */
 };
 
 /* What the core did for a change it applied (struct ng_shared change_did), bits */

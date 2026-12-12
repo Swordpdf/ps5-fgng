@@ -1619,6 +1619,64 @@ static void test_off_holds(void)
     EXPECT(ng_screen_off_holds(16.683, 16.68, 16.69, 1, 60) == 1); /* a step of 1/60 s under a 30 FPS rate: fine */
 }
 
+/* Frame Generation Off holds the game at the game rate of the Frame Rates row (core/show.c off_flip, the setting
+ * off_lock): the flip rate for it by the output (common/ng_launch.h ng_off_rate), and status.txt's words */
+static void test_off_lock(void)
+{
+    const uint64_t hz = 1000000000ull, v120 = 8342000, v60 = 16683000;
+    char line[256];
+    EXPECT(ng_mode_game_fps(0) == 30 && ng_mode_game_fps(1) == 40 && ng_mode_game_fps(2) == 60 && ng_mode_game_fps(3) == 0 &&
+           ng_mode_game_fps(-1) == 0 && ng_mode_game_fps(4) == 0);
+    /* 119.88 Hz: 40 FPS every third display frame (25.03 ms), 30 FPS every fourth, 60 FPS every second */
+    EXPECT(ng_off_rate(40, v120, v120, v120, 0, hz) == 2 && ng_off_rate(30, v120, v120, v120, 0, hz) == 3 &&
+           ng_off_rate(60, v120, v120, v120, 0, hz) == 1);
+    EXPECT(ng_off_rate(40, 8333333, 8333333, 8333333, 0, hz) == 2); /* 120.00 Hz */
+    /* 59.94 and 60 Hz: 30 FPS every second, 60 FPS every one; 40 FPS does not divide */
+    EXPECT(ng_off_rate(30, v60, v60, v60, 0, hz) == 1 && ng_off_rate(30, 16667000, 16667000, 16667000, 0, hz) == 1 &&
+           ng_off_rate(60, v60, v60, v60, 0, hz) == 0 && ng_off_rate(40, v60, v60, v60, 0, hz) == -1);
+    /* 100 Hz and 50 Hz: neither 40 nor 30 FPS; at 240 Hz 30 FPS is more display frames than the rate knows */
+    EXPECT(ng_off_rate(40, 10000000, 10000000, 10000000, 0, hz) == -1 &&
+           ng_off_rate(30, 10000000, 10000000, 10000000, 0, hz) == -1 &&
+           ng_off_rate(30, 20000000, 20000000, 20000000, 0, hz) == -1 &&
+           ng_off_rate(30, 4166667, 4166667, 4166667, 0, hz) == -1);
+    /* not a steady output: the waits of a screen with VRR, a frame forced to 119.88 Hz on an output that waits 60 Hz
+     * frames, a VRR screen idling, a wait refused; and nothing measured */
+    EXPECT(ng_off_rate(40, v120, 8340000, 20900000, 0, hz) == -1 && ng_off_rate(40, v120, 16680000, 16690000, 0, hz) == -1 &&
+           ng_off_rate(30, 20900000, 20900000, 20900000, 0, hz) == -1 && ng_off_rate(40, v120, v120, v120, -1, hz) == -1);
+    EXPECT(ng_off_rate(0, v120, v120, v120, 0, hz) == -1 && ng_off_rate(40, 0, 0, 0, 0, hz) == -1 &&
+           ng_off_rate(40, v120, v120, v120, 0, 0) == -1);
+    /* the waits within 1.0 ms of the display frame, as ng_screen_off_holds */
+    EXPECT(ng_off_rate(40, v120, v120 - 900000, v120 + 900000, 0, hz) == 2 &&
+           ng_off_rate(40, v120, v120 - 1100000, v120, 0, hz) == -1 && ng_off_rate(40, v120, v120, v120 + 1100000, 0, hz) == -1);
+
+    /* status.txt off_lock= */
+    EXPECT(ng_screen_off_lock(line, sizeof line, NG_OFF_NOT_OFF, -1, 0, 8.342, 0) > 0 && !strcmp(line, "not Off"));
+    EXPECT(ng_screen_off_lock(line, sizeof line, NG_OFF_HELD, 2, 40, 8.342, 0) > 0 &&
+           !strcmp(line, "held at 40 FPS: NG's flip rate 2, a frame of the game every 3 display frames of 8.342 ms"));
+    EXPECT(ng_screen_off_lock(line, sizeof line, NG_OFF_OWN, -1, 30, 16.683, 0) > 0 &&
+           !strcmp(line, "the game's own flip rate gives the row's 30 FPS on this output: nothing set"));
+    EXPECT(ng_screen_off_lock(line, sizeof line, NG_OFF_NO_OUTPUT, -1, 40, 8.342, 0) > 0 &&
+           strstr(line, "none: this output cannot lock the row's game rate") && strstr(line, "VRR") &&
+           strstr(line, "the game's own flip rate"));
+    EXPECT(ng_screen_off_lock(line, sizeof line, NG_OFF_UNLOCKED, -1, 0, 16.683, 0) > 0 &&
+           !strcmp(line, "none: started as Unlocked"));
+    EXPECT(ng_screen_off_lock(line, sizeof line, NG_OFF_SWITCH, -1, 0, 8.342, 0) > 0 && !strcmp(line, "none: off_lock=0"));
+    EXPECT(ng_screen_off_lock(line, sizeof line, NG_OFF_REFUSED, -1, 30, 8.342, (int32_t)0x80290001) > 0 &&
+           !strcmp(line, "none: the system refused the flip rate for 30 FPS (answer 0x80290001): the game's own flip rate"));
+    EXPECT(ng_screen_off_lock(line, sizeof line, 99, -1, 0, 8.342, 0) > 0 && !strcmp(line, "?"));
+    EXPECT(ng_screen_off_lock(line, sizeof line, NG_OFF_CHANGE, -1, 0, 8.342, 0) > 0 &&
+           !strcmp(line, "none while a Frame Rates change or the 120 Hz question runs: the game's own flip rate"));
+    EXPECT(ng_screen_off_lock(line, 20, NG_OFF_HELD, 2, 40, 8.342, 0) == 0); /* no room */
+
+    /* status.txt frame_limit=, where NG's frame step stays for Off: held by NG's rate, or the game's own rate */
+    EXPECT(ng_screen_off_kept(line, sizeof line, 2, 40) > 0 &&
+           !strcmp(line, "NG's while Frame Generation is Off: the game is held at 40 FPS by NG's flip rate 2 (off_lock=), its "
+                         "time follows the time its frames take"));
+    EXPECT(ng_screen_off_kept(line, sizeof line, -1, 40) > 0 &&
+           !strcmp(line, "NG's while Frame Generation is Off: the game's own flip rate is not a 30 FPS lock on this output"));
+    EXPECT(ng_screen_off_kept(line, 40, 2, 40) == 0);
+}
+
 /* What state/screen.txt keeps (ng_screen_keep): an answer that says something of the screen, written when the file
  * says otherwise; a question that failed or was not put keeps nothing. *kept follows the file */
 static void test_screen_kept(void)
@@ -2729,6 +2787,7 @@ int main(int argc, char **argv)
     test_hz_cases();
     test_off_step();
     test_off_holds();
+    test_off_lock();
     test_added();
     test_change();
     test_console();

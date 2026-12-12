@@ -384,6 +384,9 @@ static struct ng_restart restart; /* the rows whose change waits for the next st
 static struct ng_life_hold hold_wait;
 /* 1 = Frame Generation is Off and NG's frame step stays in the game (tick, loader/screen.c ng_screen_off_holds) */
 static int off_kept;
+/* the core's flip rate for Frame Generation Off as the last tick read it (struct ng_shared off_why, off_rate) */
+static uint32_t off_why_seen;
+static int32_t off_rate_seen = -1;
 
 static int write_status(const char *state, int code)
 {
@@ -392,7 +395,7 @@ static int write_status(const char *state, int code)
     const struct ng_launch *l = &lr.launch;
     /* the game's frame limit: as the last write while the game runs left it (a Frame Rates change, mode_change), else as
      * the launch did */
-    char limit[256];
+    char limit[384];
     if (change.limit_rc > 0 && change.limit_act == 1)
         snprintf(limit, sizeof limit, "lifted while the game runs (Frame Rates changed)");
     else if (change.limit_rc > 0)
@@ -413,9 +416,11 @@ static int write_status(const char *state, int code)
     if (lr.off_back && strlen(limit) + 80 < sizeof limit) /* ng_inject_limit_off */
         snprintf(limit + strlen(limit), sizeof limit - strlen(limit), "; %s", lr.off_back > 0
                  ? "the game's own while Frame Generation is Off" : "Frame Generation is Off, and it could NOT be put back");
-    else if (off_kept && strlen(limit) + 96 < sizeof limit) /* tick: ng_screen_off_holds */
-        snprintf(limit + strlen(limit), sizeof limit - strlen(limit), "; NG's while Frame Generation is Off: the game's "
-                 "own flip rate is not a 30 FPS lock on this output");
+    else if (off_kept && strlen(limit) + 160 < sizeof limit) { /* tick: ng_screen_off_holds */
+        char kept[160];
+        if (ng_screen_off_kept(kept, sizeof kept, p->off_rate, p->off_fps))
+            snprintf(limit + strlen(limit), sizeof limit - strlen(limit), "; %s", kept);
+    }
     int n = snprintf(text, sizeof text,
                      "version=" NG_VERSION "\n"
                      "build=" NG_FLAVOUR "\n"
@@ -574,7 +579,7 @@ static int write_status(const char *state, int code)
         const uint64_t vb = p->grid_vblank ? p->grid_vblank : p->vblank_ticks;
         int other;
         const uint32_t rate = ng_rate_live(p, &other);
-        char live[80] = "none yet (starting, or Unlocked)";
+        char live[80] = "none yet (starting, Unlocked, or Frame Generation Off)";
         if (p->mode_live && p->added_per_frame && vb && tsc_hz) {
             const double shown = (double)tsc_hz / (double)vb / (double)(rate + 1);
             snprintf(live, sizeof live, "%.0f to %.0f%s", shown / (double)(p->added_per_frame + 1), shown,
@@ -593,7 +598,7 @@ static int write_status(const char *state, int code)
                       "the display frame, the flip rate found (until it is measured, the one NG asked) and the frames "
                       "added to each frame of the game; the mode asked: %s; mode_run= is the start's)\n"
                       "flip_rate_live=asked %u, found %d (display frames a flip, less one: the fewest seen in 16 frames, "
-                      "by the flip status; -1 = not measured since the stage last started) in %u measures of 16 frames, "
+                      "by the flip status; -1 = not measured since the stage, or NG's rate for Frame Generation Off, last started) in %u measures of 16 frames, "
                       "%u of them with another rate than asked; set again at each frame %s, %u calls, last answer %#x\n"
                       "pace_grid=%s period_ms=%.3f floor_fps=%u (0 = none: the game's frame limit is lifted) waits=%u "
                       "(%.1f ms in all) late_kept=%u new_grids=%u started_after_pile=%u pile_drained=%u (%u of them "
@@ -608,6 +613,13 @@ static int write_status(const char *state, int code)
                       (double)p->grid_period * to_ms, p->grid_floor_fps, p->grid_waits,
                       (double)p->grid_wait_ticks * to_ms, p->grid_late, p->grid_anchors, p->grid_drains,
                       p->queue_drains, p->queue_drains_late, (double)p->grid_vblank * to_ms, grid_how, p->grid_fits, p->grid_fit_refused, p->grid_fit_breaks);
+    }
+    if (n > 0 && (size_t)n < sizeof text - 384) { /* Frame Generation Off and the flip rate (core/show.c off_flip) */
+        char off_how[256];
+        if (ng_screen_off_lock(off_how, sizeof off_how, p->off_why, p->off_rate, p->off_fps,
+                               (double)p->vblank_ticks * to_ms, p->off_rc))
+            n += snprintf(text + n, sizeof text - (size_t)n, "off_lock=%s (the setting off_lock=%d)\n", off_how,
+                          (int)p->cfg.off_lock);
     }
     if (n > 0 && (size_t)n < sizeof text - 256) /* core/fsr3.c; its memory is motion_memory */
         n += snprintf(text + n, sizeof text - (size_t)n,
@@ -967,11 +979,13 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
     const int relift = ng_inject_limit_hold(&lr); /* a frame step lifted while the game runs stays lifted */
     if (relift > 0 && (lr.step_relifts <= 8 || lr.step_relifts % 100 == 0))
         ng_bb("mode_change: the game put its own frame step back: NG's written again (%u so far)", lr.step_relifts);
-    /* Frame Generation Off gives the game as it ships: its own flip rate by the core, and its own frame step here where
-     * that rate holds the game at or under the step's frame rate on this output (loader/screen.c ng_screen_off_holds: a
-     * steady 60 Hz). On the 120 Hz output of a 120 Hz mode, or a screen with VRR, the game's own rate lets it run up to
-     * 60 FPS, and with its 1/30 s step back the game ran fast (beta6): NG's step stays, the game's time follows the
-     * time its frames take */
+    /* Frame Generation Off: the core holds the game at the row's game rate by its flip rate where the output can lock
+     * it (core/show.c off_flip, the setting off_lock), else it gives the game's own flip rate. The game's own frame
+     * step goes back here where the game's own rate holds the game at or under the step's frame rate on this output
+     * (loader/screen.c ng_screen_off_holds: a steady 60 Hz), by the game's own rate and not by NG's for Off: the game
+     * sets its own again at each apply of its video settings. On the 120 Hz output of a 120 Hz mode, or a screen with
+     * VRR, the game's own rate lets it run up to 60 FPS, and with its 1/30 s step back the game ran fast (beta6): NG's
+     * step stays, the game's time follows the time its frames take */
     const int off = !NG_SW(cfg, enabled);
     const double tick_ms = p->tsc_hz ? 1000.0 / (double)p->tsc_hz : 0.0;
     const int holds = off && ng_screen_off_holds(screen.display_ms, (double)p->vblank_wait[0] * tick_ms,
@@ -985,6 +999,12 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
                      "rate"
                    : "the step follows the row again");
     off_kept = kept;
+    if (p->off_why != off_why_seen || p->off_rate != off_rate_seen) { /* the core's flip rate for Off, as it changes */
+        char how[256];
+        off_why_seen = p->off_why, off_rate_seen = p->off_rate;
+        if (ng_screen_off_lock(how, sizeof how, p->off_why, p->off_rate, p->off_fps, screen.display_ms, p->off_rc))
+            ng_bb("frame generation off, the flip rate: %s", how);
+    }
     const int off_rc = ng_inject_limit_off(&lr, off && holds);
     if (off_rc)
         ng_bb("frame generation %s: the game's frame step %s (N %d)", NG_SW(cfg, enabled) ? "on" : "off",
@@ -1211,6 +1231,7 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     memset(&screen, 0, sizeof screen);
     screen_measure_done = 0, screen_note_due = 0, screen_keep_due = 0, screen_wait_from = 0;
     change = (struct ng_change)NG_CHANGE_INIT, change_want = -1, off_kept = 0;
+    off_why_seen = NG_OFF_NOT_OFF, off_rate_seen = -1;
     hz_ask = (struct ng_hz_ask)NG_HZ_ASK_INIT;
     ng_inject_hz_drop();
     screen.known = screen.kept = ng_screen_read(NG_SCREEN);
