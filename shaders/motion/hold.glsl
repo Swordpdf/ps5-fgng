@@ -83,8 +83,15 @@ bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, vec4 pa, vec4 pb
         const float relax = min(30.0, max(0.0, 0.5 * length(m) - 6.0)); // fast pans: both-visible only
         const float base = min(71.0, max(25.0, 0.75 * still));
         const float tol = visA && visB ? min(71.0, max(25.0, 0.75 * still) + relax) : base;
-        // only where the pixel itself stays put: road passing under the car fails the colour test too
-        hold = err > tol && err > still && still < 24.0;
+        // only where the pixel itself stays put: road passing under the car fails the colour test too.
+        // hold_fix 8 (NG's own; the console, 2026-12-12, debug view 19): in the exit band at speed only A's sample is
+        // there, and where it lands in the car's shadow it is far darker than this place in both game frames. Over
+        // road with texture the place changes by more than 24 between A and B (the grain and its marks run under the
+        // shadow), the means below change with it, and single pixels and clumps of the shadow's copy stayed: dark
+        // specks on the road behind the car above 160 km/h. With one sample only, a place that changed by half of
+        // what the sample is off at most still counts as staying put
+        const bool put = still < 24.0 || ((ng.flags & FLAG_HOLD_LONE) != 0u && !(visA && visB) && err > 2.0 * still);
+        hold = err > tol && err > still && put;
 #if !NG_HDR // ps5-mvfg: the rounds on means are for 8-bit buffers only (mvfg.comp r18 rounds 2, 4 and 6)
         if (!hold && travel) {
             // over textured road the grain runs under the shadow and the pixel is not still although the shadow is:

@@ -59,6 +59,7 @@ const uint FLAG_SAME_UNKNOWN = 0x200000u; // same_place 2: the two same-place ru
 const uint FLAG_HOLD_EDGE = 0x400000u;  // hold_fix 1: the hold's half-way test (hold.glsl) only with both its places inside
 const uint FLAG_HOLD_DARK = 0x800000u;  // hold_fix 2: the hold's tests on means also need one side clearly darker
 const uint FLAG_HOLD_ALWAYS = 0x1000000u; // hold_fix 4: the hold without the travel cue (ng_hud.glsl drive_hold)
+const uint FLAG_HOLD_LONE = 0x4000000u; // hold_fix 8: one sample only, far off the place: held over textured road too (hold.glsl)
 const uint FLAG_PASS_RING = 0x2000000u; // pan_fix 64: the dilation's ring takes the motion of what is seen there (fill.glsl)
 
 const float NEAR = 0.05;
