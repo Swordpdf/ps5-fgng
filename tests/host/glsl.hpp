@@ -324,6 +324,8 @@ struct Env {
     uint32_t *Masks;
     sampler2D dm, ofField, gameMvField, dmPrev, dmCurr;
     image2D outImg;
+    /* a pass on a part of its image: run() starts at (x0, y0), not at 0 (and ends at the w, h it is given) */
+    int x0, y0;
 };
 
 } // namespace glsl

@@ -15,7 +15,7 @@
  * size as the resolve scales them. The compass's per-pixel rule runs at a 4K output alone: its scene also runs at
  * 3840 x 2160, the resolve there on the part of the frame around the bar (Run.part). The Guard (guard.comp) is not run: the scenes have no "player" it would take.
  * What a test proves: the shaders' own logic on these frames. Not the console's compiler, precision or timing.
- * Usage: motion_test [rule]  (no argument: every test)
+ * Usage: motion_test [rule]  (no argument: every test but `specks`, issue #7's scene, which runs by its name alone)
  */
 #include <cstdio>
 #include <cstring>
@@ -91,9 +91,9 @@ static const int W = 960, H = 540, RW = 480, RH = 270, S = 2, LEVELS = 10;
 struct Frame {
     int w, h, rw, rh;
     std::vector<vec4> rgba, motion, depth;
-    explicit Frame(int width = W, int height = H)
-        : w(width), h(height), rw(width / S), rh(height / S), rgba((size_t)width * (size_t)height),
-          motion((size_t)rw * (size_t)rh), depth((size_t)rw * (size_t)rh)
+    explicit Frame(int width = W, int height = H, int render_w = 0, int render_h = 0)
+        : w(width), h(height), rw(render_w ? render_w : width / S), rh(render_h ? render_h : height / S),
+          rgba((size_t)width * (size_t)height), motion((size_t)rw * (size_t)rh), depth((size_t)rw * (size_t)rh)
     {
     }
 };
@@ -117,6 +117,9 @@ struct Run {
     uint hud_word = 0;                      /* ST_HUD as the resolve read it */
     ivec2 part = ivec2(0);                  /* not 0: the resolve runs on the pixels x < part.x, y < part.y alone (the
                                              * rest of `out` stays 0); every other pass on the whole frame */
+    ivec2 from = ivec2(0);                  /* ... and from this pixel on */
+    float t = 0.5f;                         /* the added frame's time */
+    bool sums = true;                       /* the run counts in the sums below */
     std::vector<uint8_t> out = std::vector<uint8_t>(W * H * 4); /* the added frame, at the frames' size */
 };
 
@@ -157,7 +160,7 @@ static void generate(const Frame &A, const Frame &B, Run &run)
         env.depth = sampler2D{ f.depth.data(), RW, RH };
         pass_snap::run(env, RW, RH);
     }
-    blk.t = 0.5f, blk.cur = slotB, blk.prev = slotA;
+    blk.t = run.t, blk.cur = slotB, blk.prev = slotA;
     const uint flags = FLAG_PREV | motion_rule_flags(run.same_place, run.hold_fix, run.pan_fix) |
                        (run.view ? FLAG_VIEW | run.view << 8 : 0u);
     auto pair = [&](int i) {
@@ -204,8 +207,12 @@ static void generate(const Frame &A, const Frame &B, Run &run)
             uist[ST_DRIVE] = run.drive;
         }
         run.hud_word = uist[ST_HUD];
+        env.x0 = run.from.x, env.y0 = run.from.y;
         pass_resolve::run(env, run.part.x ? run.part.x : W, run.part.y ? run.part.y : H);
+        env.x0 = env.y0 = 0;
     }
+    if (!run.sums)
+        return;
     sum_add(&sum_field, field.data(), field.size() * 4);
     sum_add(&sum_picture, run.out.data(), run.out.size());
     sum_runs++;
@@ -635,6 +642,187 @@ static void test_travel(void)
     printf("  travel cue: shadow held %d of %d without a cue, the same picture travelling and with hold_fix 4, %d held on "
            "foot (%d pixels differ); latch driving %u, turning %u, walking %u\n", held, all, held_foot, differ, latch[0],
            latch[1], latch[2]);
+}
+
+/* ---- 9. issue #7's dark specks below the car's shadow, over road with texture (hold_fix 8) ----
+ * The chase camera at 3840 x 2160 from a 2560 x 1440 render, its numbers read off the owner's capture at 198 km/h:
+ * the horizon on row 980, the camera 1.8 m up, focal length 2316 px, the car's rear 6.3 m away and still on the
+ * screen, 1.74 m of road a game frame (55 m/s at 31.7 ms). The road is a ground plane with a texture of the world,
+ * spatially correlated as concrete is (stains, cracks, aggregate): value noise of 1.5, 4 and 9 cm (6 to 24 px on the
+ * screen below the car), darker blotches, and a fine grain of 3 mm; luma about 200 of 255, sd about 16. Its motion and
+ * depth are the plane's, exact. The car's hard shadow lies on it at 30 % of the light, fixed on the screen; its texels
+ * carry the road's motion. The travel cue is on. Counted in the added frames at t = 1/3, 1/2 and 2/3, on the road below
+ * the shadow: the pixels darker by more than 50 than the true frame without the shadow and darker than 100 (specks: the
+ * shadow is 75 at most, the road 123 at least; more than 50 below the truth alone is also a sample of other, darker
+ * road, about 2350 pixels at each t with no shadow at all). Without the car and its shadow, the same road: the pixels
+ * held (debug view 13 white, rule 10), with hold_fix 0 and with 8. 4K frames, about 25 s: run by its name alone.
+ * An earlier version of this scene with white grain (per-pixel noise) had 14 to 22 specks: the tests on means average
+ * white grain out. On the console the specks sit in clumps on the road's features, where the means change too.
+ * What it shows (2026-12-12; road luma 199, sd 15.2, the place changes by more than 24 from A to B on 23 % of it):
+ *   specks, t 1/3, 1/2, 2/3   hold_fix 0: 361, 848, 364, every one in the exit band; hold_fix 8: 30, 107, 3
+ *   plain road held, 3 t      hold_fix 0: 998007 of 3366000; hold_fix 8: 998027
+ * The same texture at sd 12.4 (amplitudes about 0.8 times these): hold_fix 0 141, 468, 149; hold_fix 8 1, 0, 0;
+ * plain road held 653236 with both. How the counts scale with the road's contrast on the console is not known. */
+static const int KW = 3840, KH = 2160, KRW = 2560, KRH = 1440;
+static const double K_F = 2316.0, K_CAM = 1.8, K_H0 = 980.0, K_CX = 1920.0, K_CAR_Z = 6.3;
+static const double K_STEP = 55.0 * 0.0317; /* metres a game frame */
+static bool chase_car(double x, double y)
+{
+    return __builtin_fabs(x - K_CX) < 1.0 * K_F / K_CAR_Z && y >= 1140.0 && y < K_H0 + K_F * K_CAM / K_CAR_Z;
+}
+/* the shadow on the ground: 2.2 m across, from 5.2 to 6.4 m, rounded */
+static bool chase_shadow(double x, double y)
+{
+    const double z = K_F * K_CAM / (y - K_H0), X = (x - K_CX) * z / K_F;
+    const double u = (X - 0.25) / 1.1, v = (z - 5.8) / 0.6;
+    return u * u * u * u + v * v * v * v <= 1.0;
+}
+/* value noise of the world, -1..1, features of `cell` metres; seed: one lattice per octave */
+static double world_noise(double X, double Z, double cell, int seed)
+{
+    const double x = X / cell, z = Z / cell;
+    const double fx0 = __builtin_floor(x), fz0 = __builtin_floor(z);
+    const int ix = (int)fx0 + seed * 7919, iz = (int)fz0 - seed * 104729;
+    double fx = x - fx0, fz = z - fz0;
+    fx = fx * fx * (3 - 2 * fx), fz = fz * fz * (3 - 2 * fz);
+    const double a = hash(ix, iz), b = hash(ix + 1, iz), c = hash(ix, iz + 1), d = hash(ix + 1, iz + 1);
+    return 2.0 * ((a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fz) - 1.0;
+}
+/* the road's luma offset at a point of the world */
+static double road_at(double X, double Z)
+{
+    const double n1 = world_noise(X, Z, 0.015, 1), n2 = world_noise(X, Z, 0.04, 2), n3 = world_noise(X, Z, 0.09, 3);
+    const double grain = hash((int)__builtin_floor(X / 0.003) + 5003, (int)__builtin_floor(Z / 0.003)) * 2.0 - 1.0;
+    double l = 12.0 * n1 + 14.0 * n2 + 9.0 * n3 + 6.0 * grain;
+    const double s = world_noise(X, Z, 0.06, 4); /* blotches: stains and oil, 30 darker */
+    if (s > 0.35)
+        l -= 36.0 * (s > 0.6 ? 1.0 : (s - 0.35) / 0.25);
+    return l;
+}
+/* the road at the shown pixel, the camera n game frames on from A: four taps down the pixel's length of road (the
+ * texture filter) */
+static float chase_road(int x, int y, double n)
+{
+    double sum = 0.0;
+    for (int k = 0; k < 4; k++) {
+        const double z = K_F * K_CAM / ((double)y + 0.125 + 0.25 * k - K_H0), X = ((double)x + 0.5 - K_CX) * z / K_F;
+        sum += road_at(X, z + n * K_STEP);
+    }
+    return (float)(sum / 4.0);
+}
+/* the game frame n game frames on from A, with or without the car and its shadow */
+static void chase_frame(Frame &f, double n, bool car, bool shadow)
+{
+    for (int y = 0; y < KH; y++)
+        for (int x = 0; x < KW; x++) {
+            float r, g, b;
+            if (car && chase_car(x + 0.5, y + 0.5)) {
+                r = 20 + 30 * noise((float)x * 3, (float)y * 3), g = 30, b = 70;
+            } else if (y <= (int)K_H0) {
+                r = 150, g = 185, b = 225; /* the sky */
+            } else {
+                const float l = chase_road(x, y, n);
+                r = 213 + l, g = 205 + l, b = 187 + l; /* sunlit concrete: luma 200 */
+                if (car && shadow && chase_shadow(x + 0.5, y + 0.5))
+                    r *= 0.3f, g *= 0.3f, b *= 0.3f;
+            }
+            f.rgba[(size_t)y * KW + x] = vec4(q8(r), q8(g), q8(b), 0.0f);
+        }
+    const double s = (double)KW / KRW;
+    for (int y = 0; y < KRH; y++)
+        for (int x = 0; x < KRW; x++) {
+            const double X0 = (x + 0.5) * s, Y0 = (y + 0.5) * s;
+            vec4 m(0.0f), d(0.0f);
+            if (car && chase_car(X0, Y0)) {
+                d = vec4((float)(0.05 / K_CAR_Z), 0, 0, 0);
+            } else if (Y0 < K_H0 + 1.0) {
+                m = vec4(-10000.0f, -10000.0f, 0, 0); /* the sky: the game's no-motion vector, depth 0 */
+            } else { /* the ground: where this point was a game frame before */
+                const double z = K_F * K_CAM / (Y0 - K_H0), zA = z + K_STEP;
+                m = vec4((float)((K_CX + (X0 - K_CX) * z / zA - X0) / s), (float)((K_H0 + K_F * K_CAM / zA - Y0) / s), 0, 0);
+                d = vec4((float)(0.05 / z), 0, 0, 0);
+            }
+            f.motion[(size_t)y * KRW + x] = m, f.depth[(size_t)y * KRW + x] = d;
+        }
+}
+static float luma_of(float r, float g, float b) { return 0.299f * r + 0.587f * g + 0.114f * b; }
+
+static void test_specks(void)
+{
+    const int X0 = 1300, Y0 = 1790, X1 = 2800, Y1 = 2160; /* the road below the shadow, down to the screen's edge */
+    const int PX0 = 1200, PY0 = 1500, PX1 = 2900;          /* the part the resolve runs on (to the screen's edge) */
+    Frame A(KW, KH, KRW, KRH), B(KW, KH, KRW, KRH), T(KW, KH, KRW, KRH);
+    /* the texture: its luma on the counted road in A, and how much the place changes from A to B there */
+    chase_frame(A, 0.0, false, false);
+    chase_frame(B, 1.0, false, false);
+    double s1 = 0, s2 = 0;
+    int n = 0, moved = 0;
+    for (int y = Y0; y < Y1; y++)
+        for (int x = X0; x < X1; x++, n++) {
+            const vec4 a = A.rgba[(size_t)y * KW + x], b = B.rgba[(size_t)y * KW + x];
+            const double l = 255.0 * luma_of(a.x, a.y, a.z);
+            s1 += l, s2 += l * l;
+            moved += 255.0f * __builtin_fabsf(a.y - b.y) > 24.0f;
+        }
+    const double mean = s1 / n, sd = __builtin_sqrt(s2 / n - mean * mean);
+    printf("  specks: road luma %.0f, sd %.1f; the place changes by more than 24 from A to B on %.0f %% of its pixels\n", mean,
+           sd, 100.0 * moved / n);
+    /* without the car: the pixels held over the plain road, hold_fix 0 and 8 */
+    int held_road[2] = { 0, 0 }, road_all = 0;
+    for (float t : { 1.0f / 3.0f, 0.5f, 2.0f / 3.0f })
+        for (int fix = 0; fix < 2; fix++) {
+            Run r;
+            r.t = t, r.sums = false, r.drive = drive_word(2u, 45u), r.hold_fix = fix ? 8 : 0, r.view = 13;
+            r.from = ivec2(PX0, PY0), r.part = ivec2(PX1, KH);
+            generate(A, B, r);
+            for (int y = PY0; y < KH; y++)
+                for (int x = PX0; x < PX1; x++) {
+                    const uint8_t *v = &r.out[4 * ((size_t)y * KW + x)];
+                    held_road[fix] += v[0] >= 176 && v[1] >= 176 && v[2] >= 176; /* view 13 white: rule 10 */
+                    road_all += !fix;
+                }
+        }
+    printf("  specks: without the car, pixels held of %d over t 1/3, 1/2, 2/3: hold_fix 0 %d, hold_fix 8 %d\n", road_all,
+           held_road[0], held_road[1]);
+    /* with the car and its shadow */
+    chase_frame(A, 0.0, true, true);
+    chase_frame(B, 1.0, true, true);
+    int specks_all[2] = { 0, 0 }, band_all[2] = { 0, 0 };
+    for (float t : { 1.0f / 3.0f, 0.5f, 2.0f / 3.0f }) {
+        chase_frame(T, t, true, false); /* the truth below the shadow: the road, no copy of it */
+        Run vis;
+        vis.t = t, vis.sums = false, vis.drive = drive_word(2u, 45u), vis.view = 1;
+        vis.from = ivec2(PX0, PY0), vis.part = ivec2(PX1, KH);
+        generate(A, B, vis);
+        int specks[2] = { 0, 0 }, band[2] = { 0, 0 }, below[2] = { 0, 0 };
+        for (int fix = 0; fix < 2; fix++) {
+            Run pic;
+            pic.t = t, pic.sums = false, pic.drive = drive_word(2u, 45u), pic.hold_fix = fix ? 8 : 0;
+            pic.from = ivec2(PX0, PY0), pic.part = ivec2(PX1, KH);
+            generate(A, B, pic);
+            for (int y = Y0; y < Y1; y++)
+                for (int x = X0; x < X1; x++) {
+                    const size_t i = (size_t)y * KW + x;
+                    const uint8_t *o = &pic.out[4 * i];
+                    const float l = luma_of(o[0], o[1], o[2]);
+                    if (l >= 255.0f * luma_of(T.rgba[i].x, T.rgba[i].y, T.rgba[i].z) - 50.0f)
+                        continue;
+                    below[fix]++;
+                    if (l >= 100.0f) /* the road's own darkness (a sample of other road), not the shadow's */
+                        continue;
+                    specks[fix]++;
+                    band[fix] += vis.out[4 * i] == 255; /* view 1 red: a hole (here the exit band) */
+                }
+            specks_all[fix] += specks[fix], band_all[fix] += band[fix];
+        }
+        printf("    t %.2f: specks of %d pixels: hold_fix 0 %d (%d in the exit band), hold_fix 8 %d (%d); more than 50 below "
+               "the truth at all %d, %d\n", t, n, specks[0], band[0], specks[1], band[1], below[0], below[1]);
+    }
+    EXPECT(band_all[0] > 600, "hold_fix 0: only %d specks in the exit band: the scene no longer shows issue #7", band_all[0]);
+    EXPECT(band_all[1] * 5 <= band_all[0], "hold_fix 8: %d specks in the exit band, hold_fix 0 %d: not a fifth or less",
+           band_all[1], band_all[0]);
+    EXPECT(held_road[1] <= held_road[0] + held_road[0] / 100, "hold_fix 8 holds %d pixels of the plain road, hold_fix 0 %d: "
+           "more than 1 %% more", held_road[1], held_road[0]);
 }
 
 /* ---- 0. the harness itself: a plain pan comes out as the frame at t = 1/2, exactly ---- */
@@ -1554,6 +1742,8 @@ int main(int argc, char **argv)
     for (auto &t : tests)
         if (!only || !strcmp(only, t.name))
             t.fn();
+    if (only && !strcmp(only, "specks"))
+        test_specks(); /* issue #7's scene: by name only */
     printf("  sums of %d runs: field %016llx, picture %016llx\n", sum_runs, (unsigned long long)sum_field,
            (unsigned long long)sum_picture);
     if (fails)

@@ -127,7 +127,7 @@ def main():
         glue += ["#ifdef NG_HAS_%s" % var, "    %s.%s = env.%s;" % (var, member, b), "#endif"]
     for v in samplers + images:
         glue += ["#ifdef NG_HAS_%s" % v, "    %s = env.%s;" % (v, v), "#endif"]
-    glue += ["    for (int y = 0; y < h; y++)", "        for (int x = 0; x < w; x++) {",
+    glue += ["    for (int y = env.y0; y < h; y++)", "        for (int x = env.x0; x < w; x++) {",
              "            gl_GlobalInvocationID = uvec3((uint)x, (uint)y, 0u);", "            main_();", "        }", "}"]
 
     with open(out_path, "w") as f:
