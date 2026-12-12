@@ -61,6 +61,11 @@ int post_emit(struct cb_head *cb, uint32_t index)
 {
     if ((!NG_SW(&cfg, sharpen) && !NG_SW(&cfg, color)) || !overlay_shader || state == 2)
         return 0; /* overlay_shader: set when the tile test passed, so the display's layout is proven */
+    /* as ps5-mvfg's post (post_rcas.inc hdr_settled) and NG's FSR3: not while the buffer test may change the path.
+     * The pass would read the frame in one encoding and the next frames in the other: colours off for the answers'
+     * time (dev issue #10: a green shift for a while with HDR output, then normal) */
+    if (hdr_pending())
+        return 0;
     if (!state) {
         state = 2;
         sharpen = (const struct ngs_header *)ng_post_sharpen;
