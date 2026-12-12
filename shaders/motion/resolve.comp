@@ -558,6 +558,7 @@ void main()
     o /= 255.0;
 #ifdef NG_DEBUG_BUILD
     if ((ng.flags & FLAG_VIEW) != 0u) {
+        const vec4 result = o; // the added frame's pixel as drawn, for view 19
         // red = a hole, green = one frame only (half: A, full: B), blue = neither (half: the farther sample, full:
         // the game's frame as it is)
         const uint view = (ng.flags >> 8) & 0xffu; // bits 8..15 (pan_fix's from bit 16)
@@ -640,6 +641,14 @@ void main()
                                (ui.flags & UI_MAP_HOLD) != 0u ? vec4(0.0, 0.0, 1.0, 1.0) :
                                (ui.flags & UI_BOXES) != 0u ? vec4(1.0, 0.0, 1.0, 1.0) : BLACK) : upSq;
             }
+        }
+        // 19: the added frame as drawn, tinted by how the pixel was made, so that one capture shows a defect and its
+        // rule: blue = held (the shadow hold), red = a hole outside the exit band, yellow = the exit band, green = one
+        // sample only (A or B), magenta = a UI rule, cyan = the sample like the place (5), no tint = the plain blend
+        if (view == 19u) {
+            const vec3 tintOf = rule == 10 ? vec3(0.0, 0.0, 1.0) : rule >= 6 ? vec3(1.0, 0.0, 1.0) : rule == 5 ? vec3(0.0, 1.0, 1.0) :
+                                pt.band ? vec3(1.0, 1.0, 0.0) : hole ? vec3(1.0, 0.0, 0.0) : visA != visB ? vec3(0.0, 1.0, 0.0) : vec3(-1.0);
+            o = vec4(tintOf.x < 0.0 ? result.rgb : mix(result.rgb, tintOf, 0.3), 1.0);
         }
 #if NG_HDR
         o.rgb *= HDR_WHITE / 255.0;
