@@ -273,8 +273,8 @@ int main(void)
            ng_cfg_set(&cfg, "pan_fix", 7, "128", 3) == -3);
     /* same_place and hold_fix: MOTION's rules where NG and ps5-mvfg differ, settable in every build for a console A/B.
      * same_place 0 (the two same-place rules nowhere, as 1.0.0-beta1) to 2; hold_fix bits 1, 2, 4 (ps5-mvfg's
-     * holdalways) and 8, all off (ps5-mvfg's main) */
-    EXPECT(NG_DEF_same_place == 0 && NG_DEF_hold_fix == 0);
+     * holdalways) and 8; 8 alone is the default (dev issue #7), the others off as on ps5-mvfg's main */
+    EXPECT(NG_DEF_same_place == 0 && NG_DEF_hold_fix == 8);
     EXPECT(ng_cfg_set(&cfg, "same_place", 10, "2", 1) == 0 && NG_SW(&cfg, same_place) == 2 &&
            ng_cfg_set(&cfg, "same_place", 10, "3", 1) == -3 && NG_SW(&cfg, same_place) == 2 &&
            ng_cfg_set(&cfg, "hold_fix", 8, "15", 2) == 0 && NG_SW(&cfg, hold_fix) == 15 &&

@@ -399,11 +399,11 @@ static void test_hold_edge(void)
     int all;
     const int held = count_rule(fixed, 300, 490, 900, 524, R_HELD, &all);
     const int band = count_rule(fixed, 300, 490, 900, 524, R_BAND, nullptr);
-    EXPECT(NG_DEF_hold_fix == 0, "hold_fix's default is %d (ps5-mvfg's main until a console A/B)", NG_DEF_hold_fix);
+    EXPECT(NG_DEF_hold_fix == 8, "hold_fix's default is %d (8: bit 8 alone, bits 1 and 2 off until a console A/B)", NG_DEF_hold_fix);
     EXPECT(held == 0, "hold_fix 1: %d of %d pixels of the exit band held by a read past the screen's edge", held, all);
     EXPECT(band == all, "hold_fix 1: %d of %d pixels of the exit band warped as the band", band, all);
-    Run old; /* the default, hold_fix 0 */
-    old.view = 13;
+    Run old; /* ps5-mvfg's main, hold_fix 0 */
+    old.view = 13, old.hold_fix = 0;
     generate(A, B, old);
     const int held0 = count_rule(old, 300, 490, 900, 524, R_HELD, nullptr);
     EXPECT(held0 > all / 2, "hold_fix 0 (ps5-mvfg's main): only %d of %d held; the scene no longer shows the edge read", held0, all);
