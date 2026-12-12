@@ -495,6 +495,52 @@ vec4 tint_ui(vec4 raw, uint nearSeq, ivec2 o)
     return encode_px(mix(px.rgb, is_10bit() ? vec3(166.0, 0.0, 166.0) : vec3(255.0, 0.0, 255.0), 0.6), px.a);
 }
 
+#ifdef NG_DEBUG_BUILD
+/* NG's own, the debug build only (the setting debug_view 19, bit 15: core/fsr3.c): the added frame as drawn, each
+ * pixel tinted by the rule that made it, as MOTION's view 19 (shaders/motion/resolve.comp), the same colours where
+ * the meaning is the same. His view above (bit 11, debug_view 20) says which branch; this one says what issue #7
+ * asks of a shadow: held or warped, re-lit or not, in the exit band or not.
+ *  1 magenta    a UI rule (his 13)
+ *  2 blue       held by the shadow hold (tHeld): A and B at this place, crossfaded
+ *  3 white      held or picked by his older rules: no sample left (12), a screen-still place not re-lit (3, 7, 9)
+ *  4 cyan       the warp re-lit to this place's brightness (shade_mix), lit_still at least a half
+ *  5 dark cyan  the re-light asked for, lit_still under a half: mostly the plain warp
+ *  6 yellow     a hole of the exit band, A's sample (his 6, 11)
+ *  7 orange     a hole of the exit band, another sample
+ *  8 red        another hole
+ *  9 lime       the shadow's edge: one warped sample (his 15)
+ * 10 green      one sample only, not re-lit (his 6, 8, 10, 11)
+ * 11 dark blue  optical flow (his 4)
+ * 12 grey       both samples, more than half way to the nearer frame's alone (his 5)
+ *  0 no tint    the plain blend; and the paths that end early (a still pixel, the minimap's hold, optical flow alone)
+ * With bit 19 (the PC test only): red = the class * 16, green = his branch * 16, blue = 255 on a hole. */
+bool ng_view() { return (pc.flags & 32768u) != 0u; }
+vec3 ng_class_col(int k)
+{
+    if (k == 1) return vec3(1.0, 0.0, 1.0);
+    if (k == 2) return vec3(0.0, 0.0, 1.0);
+    if (k == 3) return vec3(1.0);
+    if (k == 4) return vec3(0.0, 1.0, 1.0);
+    if (k == 5) return vec3(0.0, 0.5, 0.5);
+    if (k == 6) return vec3(1.0, 1.0, 0.0);
+    if (k == 7) return vec3(1.0, 0.5, 0.0);
+    if (k == 8) return vec3(1.0, 0.0, 0.0);
+    if (k == 9) return vec3(0.6, 1.0, 0.0);
+    if (k == 10) return vec3(0.0, 1.0, 0.0);
+    if (k == 11) return vec3(0.0, 0.0, 0.5);
+    return vec3(0.5);
+}
+/* four squares of 48 px at the top left, what the frame ran by: 1 in_car (green = the blend's re-light may run, red =
+ * not: on foot, on a bike, a car too narrow on the screen), 2 the added frame's time (grey = 1/2, dark = 1/3, white =
+ * 2/3), 3 the output (white = 10-bit, grey = 8-bit), 4 green = a generated frame, red = a real frame as it is (the
+ * first, a stale or a cut one). -1: o is not in a square */
+int ng_square(ivec2 o)
+{
+    const ivec2 q = o - 16;
+    return (q.x < 0 || q.y < 0 || q.y >= 48 || q.x >= 4 * 64 || (q.x & 63) >= 48) ? -1 : q.x >> 6;
+}
+#endif
+
 void main()
 {
     ivec2 o = ivec2(gl_GlobalInvocationID.xy);
@@ -518,6 +564,18 @@ void main()
     bool passthrough = copyOrFirst || (mvCorruptCur && ofDisabled) || ((pc.flags & 8u) != 0u) ||
                        (tCur == (pc.seq | STALE)) || (tPrv == ((pc.seq - 1u) | STALE)) ||
                        (tCur == (pc.seq | CUT)) || (tCur != pc.seq);
+#ifdef NG_DEBUG_BUILD
+    if (ng_view() && ng_square(o) >= 0)
+    {
+        const int sq = ng_square(o);
+        const vec3 col = sq == 0 ? (in_car(ivec2(int(MW) - 1, int(MH) - 1)) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)) :
+                         sq == 1 ? vec3(pc.t < 0.4 ? 0.25 : pc.t < 0.6 ? 0.5 : 1.0) :
+                         sq == 2 ? vec3(is_10bit() ? 1.0 : 0.5) :
+                         passthrough ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+        imageStore(outImg, o, encode_px(col * (is_10bit() ? 166.0 : 255.0), decode_px(texelFetch(frameB, o, 0)).a));
+        return;
+    }
+#endif
     if (passthrough)
     {
         bool useB = copyOrFirst || (tCur != pc.seq) || (pc.t >= 0.5);
@@ -1523,6 +1581,22 @@ void main()
         uim(t < 0.5 ? pc.seq - 1u : pc.seq, o))
         outRgb = mix(outRgb, is_10bit() ? vec3(166.0, 0.0, 166.0) : vec3(255.0, 0.0, 255.0), 0.6); // HDR: ~UI paper white
 
+#ifdef NG_DEBUG_BUILD
+    if (ng_view())
+    {
+        const float lit = shadeW >= 0.0 ? shadeK * lit_still(o, hiPx) : -1.0;
+        const bool band = hole && (exitX || exitBand);
+        const int k = dbg == 13 ? 1 : (tHeld && dbg == 12) ? 2 :
+                      (dbg == 12 || ((dbg == 3 || dbg == 7 || dbg == 9) && lit < 0.0)) ? 3 :
+                      lit >= 0.5 ? 4 : lit >= 0.0 ? 5 : band ? ((dbg == 6 || dbg == 11) ? 6 : 7) : hole ? 8 :
+                      dbg == 15 ? 9 : dbg >= 6 ? 10 : dbg == 4 ? 11 :
+                      (dbg == 5 && dw > 0.5 * (blendThr + snapThr)) ? 12 : 0;
+        if (dbg_ids())
+            outRgb = vec3(float(k) * 16.0, float(dbg) * 16.0, hole ? 255.0 : 0.0);
+        else if (k != 0)
+            outRgb = mix(clamp(outRgb, vec3(0.0), vec3(255.0)), ng_class_col(k) * (is_10bit() ? 166.0 : 255.0), 0.3);
+    }
+#endif
     if (dbg_on())
     {
         vec3 tint = dbg_col(dbg);

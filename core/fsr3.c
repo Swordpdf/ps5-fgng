@@ -119,6 +119,12 @@ _Static_assert(sizeof(struct fsr3_block) == UBO_BYTES, "fsr3 block size");
 /* NG's own (bit 16, free in his resolve): the shadow hold not on a thin thing passing over a still place (the setting
  * pan_fix, its bit 32; shaders/fsr3/fi_resolve.comp) */
 #define F_PASSING    65536u
+#ifdef NG_DEBUG_BUILD
+/* the resolve's views (the setting debug_view; shaders/fsr3/fi_resolve.comp): NG's own (bit 15, compiled in the debug
+ * build only), and his two as they are (his switches fsr3-dbg, bit 11, and exitdebug, bit 23) */
+#define F_NG_VIEW    32768u
+#define F_HIS_VIEWS  (2048u | 8388608u)
+#endif
 /* the setting fsr3_cost */
 #define COST_GROUPS  1u /* no partial flush between the passes of one of his groups */
 #define COST_FLUSH   2u /* each table flushed as far as its shader's table reaches */
@@ -834,6 +840,10 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
                (hud == 1 ? F_HUD_ALWAYS : 0) | (active ? F_ACTIVE | F_B_PREPPED : F_FIRST) |
                (stale || cut ? F_STALE : 0) | (cut ? F_CUT : 0) | (NG_SW(&cfg, pan_fix) & 32 ? F_PASSING : 0) |
                (hdr_format() == NG_FMT_RGB10A2 ? F_10BIT : 0);
+#ifdef NG_DEBUG_BUILD
+    /* debug_view 19: the added frame tinted by the rule that made each pixel (as MOTION's 19); 20: his own tints */
+    pc.flags |= NG_SW(&cfg, debug_view) == 19 ? F_NG_VIEW : NG_SW(&cfg, debug_view) == 20 ? F_HIS_VIEWS : 0;
+#endif
     plan_count = 0;
     plan_place = frame_no++ % RING;
     const uint64_t frame_b = launch->game_buffer[index];

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "glsl.hpp"
+#include "chase_scene.hpp"
 #include "../../common/ng_switch.h"
 #include "../../core/motion_flags.h"
 
@@ -246,21 +247,7 @@ static int count_rule(const Run &r, int x0, int y0, int x1, int y1, int rule, in
     return n;
 }
 
-/* a smooth noise of the world (value noise on a 16-unit grid), 0..1 */
-static float hash(int x, int y)
-{
-    uint h = (uint)x * 374761393u + (uint)y * 668265263u;
-    h = (h ^ (h >> 13)) * 1274126177u;
-    return (float)((h ^ (h >> 16)) & 0xffffu) / 65535.0f;
-}
-static float noise(float x, float y)
-{
-    const int ix = (int)floor(x / 16.0f), iy = (int)floor(y / 16.0f);
-    const float fx = x / 16.0f - (float)ix, fy = y / 16.0f - (float)iy;
-    const float a = hash(ix, iy), b = hash(ix + 1, iy), c = hash(ix, iy + 1), d = hash(ix + 1, iy + 1);
-    const float sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
-    return mix(mix(a, b, sx), mix(c, d, sx), sy);
-}
+/* hash() and noise(), the smooth noise of the world: tests/host/chase_scene.hpp */
 
 static void set_px(Frame &f, int x, int y, float r, float g, float b)
 {
@@ -663,86 +650,22 @@ static void test_travel(void)
  *   plain road held, 3 t      hold_fix 0: 998007 of 3366000; hold_fix 8: 998027
  * The same texture at sd 12.4 (amplitudes about 0.8 times these): hold_fix 0 141, 468, 149; hold_fix 8 1, 0, 0;
  * plain road held 653236 with both. How the counts scale with the road's contrast on the console is not known. */
-static const int KW = 3840, KH = 2160, KRW = 2560, KRH = 1440;
-static const double K_F = 2316.0, K_CAM = 1.8, K_H0 = 980.0, K_CX = 1920.0, K_CAR_Z = 6.3;
-static const double K_STEP = 55.0 * 0.0317; /* metres a game frame */
-static bool chase_car(double x, double y)
-{
-    return __builtin_fabs(x - K_CX) < 1.0 * K_F / K_CAR_Z && y >= 1140.0 && y < K_H0 + K_F * K_CAM / K_CAR_Z;
-}
-/* the shadow on the ground: 2.2 m across, from 5.2 to 6.4 m, rounded */
-static bool chase_shadow(double x, double y)
-{
-    const double z = K_F * K_CAM / (y - K_H0), X = (x - K_CX) * z / K_F;
-    const double u = (X - 0.25) / 1.1, v = (z - 5.8) / 0.6;
-    return u * u * u * u + v * v * v * v <= 1.0;
-}
-/* value noise of the world, -1..1, features of `cell` metres; seed: one lattice per octave */
-static double world_noise(double X, double Z, double cell, int seed)
-{
-    const double x = X / cell, z = Z / cell;
-    const double fx0 = __builtin_floor(x), fz0 = __builtin_floor(z);
-    const int ix = (int)fx0 + seed * 7919, iz = (int)fz0 - seed * 104729;
-    double fx = x - fx0, fz = z - fz0;
-    fx = fx * fx * (3 - 2 * fx), fz = fz * fz * (3 - 2 * fz);
-    const double a = hash(ix, iz), b = hash(ix + 1, iz), c = hash(ix, iz + 1), d = hash(ix + 1, iz + 1);
-    return 2.0 * ((a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fz) - 1.0;
-}
-/* the road's luma offset at a point of the world */
-static double road_at(double X, double Z)
-{
-    const double n1 = world_noise(X, Z, 0.015, 1), n2 = world_noise(X, Z, 0.04, 2), n3 = world_noise(X, Z, 0.09, 3);
-    const double grain = hash((int)__builtin_floor(X / 0.003) + 5003, (int)__builtin_floor(Z / 0.003)) * 2.0 - 1.0;
-    double l = 12.0 * n1 + 14.0 * n2 + 9.0 * n3 + 6.0 * grain;
-    const double s = world_noise(X, Z, 0.06, 4); /* blotches: stains and oil, 30 darker */
-    if (s > 0.35)
-        l -= 36.0 * (s > 0.6 ? 1.0 : (s - 0.35) / 0.25);
-    return l;
-}
-/* the road at the shown pixel, the camera n game frames on from A: four taps down the pixel's length of road (the
- * texture filter) */
-static float chase_road(int x, int y, double n)
-{
-    double sum = 0.0;
-    for (int k = 0; k < 4; k++) {
-        const double z = K_F * K_CAM / ((double)y + 0.125 + 0.25 * k - K_H0), X = ((double)x + 0.5 - K_CX) * z / K_F;
-        sum += road_at(X, z + n * K_STEP);
-    }
-    return (float)(sum / 4.0);
-}
+static const int KW = 3840, KH = 2160, KRW = 2560, KRH = 1440; /* the scene: tests/host/chase_scene.hpp */
 /* the game frame n game frames on from A, with or without the car and its shadow */
 static void chase_frame(Frame &f, double n, bool car, bool shadow)
 {
     for (int y = 0; y < KH; y++)
         for (int x = 0; x < KW; x++) {
-            float r, g, b;
-            if (car && chase_car(x + 0.5, y + 0.5)) {
-                r = 20 + 30 * noise((float)x * 3, (float)y * 3), g = 30, b = 70;
-            } else if (y <= (int)K_H0) {
-                r = 150, g = 185, b = 225; /* the sky */
-            } else {
-                const float l = chase_road(x, y, n);
-                r = 213 + l, g = 205 + l, b = 187 + l; /* sunlit concrete: luma 200 */
-                if (car && shadow && chase_shadow(x + 0.5, y + 0.5))
-                    r *= 0.3f, g *= 0.3f, b *= 0.3f;
-            }
-            f.rgba[(size_t)y * KW + x] = vec4(q8(r), q8(g), q8(b), 0.0f);
+            float rgb[3];
+            chase_rgb(x, y, n, car, shadow, rgb);
+            f.rgba[(size_t)y * KW + x] = vec4(q8(rgb[0]), q8(rgb[1]), q8(rgb[2]), 0.0f);
         }
     const double s = (double)KW / KRW;
     for (int y = 0; y < KRH; y++)
         for (int x = 0; x < KRW; x++) {
-            const double X0 = (x + 0.5) * s, Y0 = (y + 0.5) * s;
-            vec4 m(0.0f), d(0.0f);
-            if (car && chase_car(X0, Y0)) {
-                d = vec4((float)(0.05 / K_CAR_Z), 0, 0, 0);
-            } else if (Y0 < K_H0 + 1.0) {
-                m = vec4(-10000.0f, -10000.0f, 0, 0); /* the sky: the game's no-motion vector, depth 0 */
-            } else { /* the ground: where this point was a game frame before */
-                const double z = K_F * K_CAM / (Y0 - K_H0), zA = z + K_STEP;
-                m = vec4((float)((K_CX + (X0 - K_CX) * z / zA - X0) / s), (float)((K_H0 + K_F * K_CAM / zA - Y0) / s), 0, 0);
-                d = vec4((float)(0.05 / z), 0, 0, 0);
-            }
-            f.motion[(size_t)y * KRW + x] = m, f.depth[(size_t)y * KRW + x] = d;
+            float m[2], d;
+            chase_vectors((x + 0.5) * s, (y + 0.5) * s, s, car, m, &d);
+            f.motion[(size_t)y * KRW + x] = vec4(m[0], m[1], 0, 0), f.depth[(size_t)y * KRW + x] = vec4(d, 0, 0, 0);
         }
 }
 static float luma_of(float r, float g, float b) { return 0.299f * r + 0.587f * g + 0.114f * b; }

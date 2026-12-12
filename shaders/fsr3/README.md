@@ -20,6 +20,25 @@ variant: NG runs the prep on the game's render thread and the clear at the flip 
 the MV-corruption counters are a ring of 4 at tags 228..231 (`fsr3_mvc.glsl`; ps5-mvfg: a ring of 3 at 224..226):
 the prep of the next frame, a frame ahead, clears no counter the flip before it still reads.
 
+## The resolve's views (debug build)
+
+`fi_resolve.comp` can show which rule made each pixel of an added frame. The setting `debug_view` chooses
+(`core/fsr3.c` sets the bits; a capture with one of them on takes the added frame):
+
+- `19`: NG's own view (bit 15, compiled only in the debug build). The added frame as drawn, each pixel tinted by its
+  rule, the colours as MOTION's view 19 where the meaning is the same: magenta = a UI rule, blue = held by the shadow
+  hold, white = held or picked by the older still-place rules, cyan = the warp re-lit (dark cyan: `lit_still` under a
+  half), yellow = a hole of the exit band with A's sample, orange = such a hole with another sample, red = another
+  hole, lime = the shadow's edge, green = one sample only, dark blue = optical flow, grey = both samples, mostly the
+  nearer frame's, no tint = the plain blend and the paths that end early. Four squares at the top left: `in_car()`
+  (green / red), the added frame's time (grey 1/2, dark 1/3, white 2/3), the output (white 10-bit, grey 8-bit),
+  generated (green) or a real frame as it is (red).
+- `20`: ps5-mvfg's own tints as they are (his switches `fsr3-dbg`, bit 11: each pixel by its branch, the table is in
+  the shader; and `exitdebug`, bit 23: the exit band's holes).
+
+`tests/host/fsr3_shadow_test.cpp` runs the resolve on the PC on issue #7's scene (the chase camera's car and its
+shadow over road with texture) and counts the pixels of each class.
+
 ## Upstream License (MIT)
 
 ```text

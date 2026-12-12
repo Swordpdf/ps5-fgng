@@ -594,7 +594,7 @@ int motion_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int id
                      motion_rule_flags(NG_SW(&cfg, same_place), NG_SW(&cfg, hold_fix), NG_SW(&cfg, pan_fix));
     const uint64_t older = text_older(index);
 #ifdef NG_DEBUG_BUILD
-    if (NG_SW(&cfg, debug_view) == 8 || NG_SW(&cfg, debug_view) >= 11) /* the resolve's own views: see its end */
+    if (NG_SW(&cfg, debug_view) == 8 || (NG_SW(&cfg, debug_view) >= 11 && NG_SW(&cfg, debug_view) <= 19)) /* the resolve's own views: see its end (20 is FSR3's alone) */
         flags |= FLAG_VIEW | (uint32_t)NG_SW(&cfg, debug_view) << 8;
 #endif
     plan_count = 0;

@@ -71,7 +71,7 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
       $(BUILD)/host/qr_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/web_test.ok) \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok \
       $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok \
-      $(BUILD)/host/fsr3_uimo_test.ok $(BUILD)/host/sensors_test.ok
+      $(BUILD)/host/fsr3_uimo_test.ok $(BUILD)/host/fsr3_shadow_test.ok $(BUILD)/host/sensors_test.ok
 
 # the pause image's texels (tools/gen_pause_image.py checks its own output), as C arrays for the loader
 $(PAUSE_BINS) &: tools/gen_pause_image.py tools/gen_sunset.py tools/gen_font.py
@@ -255,7 +255,7 @@ MOTION_HOST := snap:snap.comp prep:clear.comp:-DPREP=1 keys:scatter.comp write:s
                down:down.comp up:up.comp holes:holes.comp resolve:resolve.comp:-DNG_DEBUG_BUILD=1 hud0:uihud.comp:-DHALF=0 \
                uimo0:uimotion.comp:-DHALF=0 uimo1:uimotion.comp:-DHALF=1 resolveh:resolve.comp:-DNG_HDR=1 \
                hud1:uihud.comp:-DHALF=1
-$(BUILD)/host/motion_test.ok: tests/host/motion_test.cpp tests/host/glsl.hpp tools/glsl2cpp.py core/motion_flags.h $(SWITCH_SRC) \
+$(BUILD)/host/motion_test.ok: tests/host/motion_test.cpp tests/host/glsl.hpp tests/host/chase_scene.hpp tools/glsl2cpp.py core/motion_flags.h $(SWITCH_SRC) \
                               $(wildcard shaders/motion/*.comp shaders/motion/*.glsl shaders/common/*.glsl)
 	@mkdir -p $(BUILD)/host/motion
 	@set -e; for p in $(MOTION_HOST); do \
@@ -403,6 +403,21 @@ $(BUILD)/host/fsr3_uimo_test.ok: tests/host/fsr3_uimo_test.cpp tests/host/glsl.h
 	$(HOSTCXX) -std=gnu++20 -O2 -g $(WARN) -Itests/host -o $(@:.ok=) tests/host/fsr3_uimo_test.cpp \
 	    $(BUILD)/host/fsr3/uimo0.o $(BUILD)/host/fsr3/uimo1.o $(BUILD)/host/fsr3/resolve.o
 	$(@:.ok=) shaders/fsr3/uimotion.comp shaders/fsr3/fi_resolve.comp shaders/common/ng_ui.glsl core/ui.c core/fsr3.c
+	@touch $@
+
+# FSR3's resolve on issue #7's scene (tests/host/chase_scene.hpp), as the release build and as the debug build compile
+# it: the debug build's picture is the release build's, and debug view 19 is that picture tinted. The scene's counts
+# are printed by `$(BUILD)/host/fsr3_shadow_test shaders/fsr3/fi_resolve.comp core/fsr3.c scene` (about half a minute)
+$(BUILD)/host/fsr3_shadow_test.ok: tests/host/fsr3_shadow_test.cpp tests/host/glsl.hpp tests/host/chase_scene.hpp tools/glsl2cpp.py \
+                                   shaders/fsr3/fi_resolve.comp shaders/fsr3/fsr3_block.glsl shaders/fsr3/fsr3_mvc.glsl core/fsr3.c
+	@mkdir -p $(BUILD)/host/fsr3
+	$(PY) tools/glsl2cpp.py shaders/fsr3/fi_resolve.comp pass_resolve $(BUILD)/host/fsr3/shadow_resolve.cpp -DHW_HDR=1
+	$(PY) tools/glsl2cpp.py shaders/fsr3/fi_resolve.comp pass_resolve_dbg $(BUILD)/host/fsr3/shadow_resolve_dbg.cpp -DHW_HDR=1 -DNG_DEBUG_BUILD=1
+	$(HOSTCXX) -std=gnu++20 -O2 -w -Itests/host -c -o $(BUILD)/host/fsr3/shadow_resolve.o $(BUILD)/host/fsr3/shadow_resolve.cpp
+	$(HOSTCXX) -std=gnu++20 -O2 -w -Itests/host -c -o $(BUILD)/host/fsr3/shadow_resolve_dbg.o $(BUILD)/host/fsr3/shadow_resolve_dbg.cpp
+	$(HOSTCXX) -std=gnu++20 -O2 -g $(WARN) -Itests/host -o $(@:.ok=) tests/host/fsr3_shadow_test.cpp \
+	    $(BUILD)/host/fsr3/shadow_resolve.o $(BUILD)/host/fsr3/shadow_resolve_dbg.o
+	$(@:.ok=) shaders/fsr3/fi_resolve.comp core/fsr3.c
 	@touch $@
 
 # --- the stub and the core (code that runs inside the game) ---
