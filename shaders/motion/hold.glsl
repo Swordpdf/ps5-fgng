@@ -319,7 +319,8 @@ bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, vec4 pa, vec4 pb
         // at speed hB lies below the screen, its reads clamp to the edge rows, and that "mismatch" held a band of road
         // above the screen's lower edge, its texture from the edge rows: a seam across the band and long dark streaks.
         // His code is not in reach here: rebuilt from the finding's text (whether his bound is 9 inclusive is not
-        // known), measured offline by him only; off by default until a console A/B
+        // known). On by default since a console A/B of dev issue #7: fewer dark specks around the car's shadow at speed
+        // (switches.def)
         const bool inside = (ng.flags & FLAG_HOLD_EDGE) == 0u ||
                             (all(greaterThanEqual(min(hA, hB), vec2(9.0))) && all(lessThanEqual(max(hA, hB), size - 9.0)));
         if (depth_of(ng.cur, r) >= 0.5 * car_depth && dot(m5, m5) > 4.0 && dot(m5, m5) < 1e6 && inside) {

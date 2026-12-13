@@ -427,7 +427,7 @@ static void test_hold_edge(void)
     int all;
     const int held = count_rule(fixed, 300, 490, 900, 524, R_HELD, &all);
     const int band = count_rule(fixed, 300, 490, 900, 524, R_BAND, nullptr);
-    EXPECT(NG_DEF_hold_fix == 8, "hold_fix's default is %d (8: bit 8 alone, bits 1 and 2 off until a console A/B)", NG_DEF_hold_fix);
+    EXPECT(NG_DEF_hold_fix == 9, "hold_fix's default is %d (9: bits 1 and 8; bit 2 off until a console A/B)", NG_DEF_hold_fix);
     EXPECT(held == 0, "hold_fix 1: %d of %d pixels of the exit band held by a read past the screen's edge", held, all);
     EXPECT(band == all, "hold_fix 1: %d of %d pixels of the exit band warped as the band", band, all);
     Run old; /* ps5-mvfg's main, hold_fix 0 */
@@ -613,7 +613,7 @@ static void test_travel(void)
     scene_box(A, B);
     Run none, drive, foot, always;
     none.view = drive.view = foot.view = always.view = 13;
-    drive.drive = drive_word(2u, 45u), foot.drive = drive_word(2u, 0u), always.drive = foot.drive, always.hold_fix = 4;
+    drive.drive = drive_word(2u, 45u), foot.drive = drive_word(2u, 0u), always.drive = foot.drive, always.hold_fix = NG_DEF_hold_fix | 4;
     generate(A, B, none);
     generate(A, B, drive);
     generate(A, B, foot);
@@ -2406,8 +2406,10 @@ static double map_world_err(const Run &r, float n)
  * the 10-bit pictures changed with that (these runs travel), the 8-bit resolve did not (its binary is the same) */
 static uint64_t sum_map_default = 1469598103934665603ull, sum_map_default10 = 1469598103934665603ull;
 /* (the 10-bit sum was 1886f7cd348a3ec7 until the rim's 10-bit rules of 2026-12-13, test 12b: the icons on the rim and the
- * road pixels whose samples read one are the newer game frame's now; the 8-bit sum is the one before) */
-static const uint64_t MAP_DEFAULT_SUM = 0x67df4dc8afc3500bull, MAP_DEFAULT_SUM10 = 0x3f700065e86834c9ull;
+ * road pixels whose samples read one are the newer game frame's now; the 8-bit sum is the one before. Both changed
+ * again with hold_fix's default 9 of 2026-12-13, the half-way round only inside the screen: 67df4dc8afc3500b and
+ * 3f700065e86834c9 before) */
+static const uint64_t MAP_DEFAULT_SUM = 0x25372ab2a486830bull, MAP_DEFAULT_SUM10 = 0x797a6daeb31f748full;
 static const int MAP_OFF_MIN = 300; /* (720 when the scene was written) */
 
 static void test_minimap(void)
