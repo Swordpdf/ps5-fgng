@@ -2059,6 +2059,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     memset(&webqr_sent, 0xff, sizeof webqr_sent);
     struct ng_web_menu webqr_look = { NG_WEBQR_MENU_UNKNOWN, ng_webqr_block.menu_beat, 0, 0 }; /* this game's */
     int webqr_pending = 0;
+    int unreadable = 0; /* the loop ended on reads that failed with the game not listed as ended yet (below) */
     for (int i = 0; i < 7500; i++) { /* 150 s in all */
         if (resident)
             idle_ms(20); /* the core stays: the loader's own time (the settings page) */
@@ -2095,6 +2096,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                     return NG_INJ_GAME_GONE; /* r->shared: the last copy a tick took (s may hold part of a failed read) */
                 }
                 code = NG_INJ_CORE;
+                unreadable = 1;
                 snprintf(r->why, sizeof r->why, "the game's memory could not be read any more");
                 break;
             }
@@ -2253,9 +2255,11 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 if (wr(pid, seq_at, &seq, 4) == 0 || (rd(pid, seq_at, &seq_now, 4) == 0 && seq_now == seq))
                     hz_q.seq = seq;
             }
-            /* the settings page's address for the screen, when it changed: its text and modules first, then the head
-             * with the new seq, only once they went in, so that a core that sees the new seq finds them (core/text.c
-             * qr_step). Its last word is the core's */
+            /* the settings page's address for the screen, when it changed: the seq the game has out first (0: the core
+             * shows no card, and its second read of the seq differs from any first one), then the text and modules,
+             * then the head with the new seq, each only once the one before went in, so that a core that sees the new
+             * seq finds them (core/text.c qr_step). With the old seq left in while they change, a core that read
+             * between the two writes took the new modules with the old side as that seq's. Its last word is the core's */
             {
                 const size_t tail = offsetof(struct ng_webqr, addr), end = offsetof(struct ng_webqr, frames);
                 const uint8_t *const now = (const uint8_t *)&ng_webqr_block;
@@ -2393,7 +2397,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             continue;
         }
     }
-    r->shared = s;
+    if (!unreadable) /* else the last copy a tick took stays: s may hold part of a failed read (as at the return above) */
+        r->shared = s;
     if (r->apply_hooked)
         rd(pid, apply_at, &r->apply, sizeof r->apply);
     if (r->pad_hooked)
@@ -2405,7 +2410,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         snprintf(r->why, sizeof r->why, "the core stopped: reason %u, detail %lld", s.fail, (long long)s.detail);
     } else if (code == NG_INJ_OK && s.state != NG_ST_RUNNING) {
         code = NG_INJ_CORE;
-        snprintf(r->why, sizeof r->why, "the core did not start in 90 s (state %u, flips seen %llu)", s.state,
+        snprintf(r->why, sizeof r->why, "the core did not start in 150 s (state %u, flips seen %llu)", s.state,
                  (unsigned long long)s.flips);
     }
 
@@ -2414,8 +2419,11 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
      * stays taken until the game ends, and the status file says so. */
     if (game_ended(pid)) {
         bb_gone(pid, "before the stop request");
-        if (code != NG_INJ_OK)
-            return code; /* the core's own end stays the reason */
+        /* the core's own end stays the reason. Reads that failed until the wait above gave up are not one: the system
+         * was only slower than that wait to list a game that was closing, and a core taken as failed keeps the skip
+         * marker, so the next start would be left alone after a game that ran well (loader/life.c) */
+        if (code != NG_INJ_OK && !unreadable)
+            return code;
         snprintf(r->why, sizeof r->why, "the game ended");
         return NG_INJ_GAME_GONE;
     }
@@ -2491,6 +2499,11 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             resume(pid);
         } /* else hold() resumed it (stopped but gone, or not stopped), or its number is another process's: nothing
            * written */
+    }
+    if (unreadable && game_ended(pid)) { /* listed as ended only now, some seconds on: as above */
+        bb_gone(pid, "after the stop request");
+        snprintf(r->why, sizeof r->why, "the game ended");
+        return NG_INJ_GAME_GONE;
     }
     return code;
 }
