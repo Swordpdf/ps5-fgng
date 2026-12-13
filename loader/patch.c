@@ -55,7 +55,7 @@ static struct {
     char why[NG_PATCH_MAX][128];
     char with[NG_PATCH_MAX][NG_CFG_PATCH_ID + 8]; /* an optional patch another one needs: "with <id>" */
     char summary[256];
-    struct file file[NG_PATCH_FILES];
+    struct file file[NG_PATCH_FILES + 1]; /* the folder's, and the PS Patch System's one, read last */
     int files;
     struct entry ent[NG_PATCH_ENTRIES];
     int ents;
@@ -235,7 +235,7 @@ static void entry_rules(struct entry *u, const struct ng_patch_set *set, int psp
 
 static void load_file(const char *path, const char *shown, int psp)
 {
-    if (P.files >= NG_PATCH_FILES) {
+    if (P.files >= NG_PATCH_FILES + (psp ? 1 : 0)) { /* the system's file has a place of its own */
         say("xml: more than %d files, %s not read\n", NG_PATCH_FILES, shown);
         return;
     }
@@ -293,19 +293,26 @@ static void load_file(const char *path, const char *shown, int psp)
         for (int k = 0; k < P.ents && seen < 0; k++)
             if (P.ent[k].e.id == u->e.id)
                 seen = k;
-        if (seen >= 0) { /* the same entry in two files: once */
+        if (seen >= 0) { /* the same entry twice (in two files, or in one): once */
             twice++;
-            /* one in the PS Patch System's file is also in patches/: it is the folder's, and xml_patches 1 (every
-             * entry of the folder's files) takes it. Its rules run again from this copy (the version and the file it
-             * patches are not part of the id) */
+            /* one in patches/ is also in the PS Patch System's file, read after the folder: it is the folder's, and
+             * xml_patches 1 (every entry of the folder's files) takes it. But the version and the file an entry patches
+             * are not part of its id: where the copy listed first is not usable (made for another version of the
+             * game, say) and this one is, this one counts. A file that lists one patch for two versions with the same
+             * lines names it twice, and the first copy hid the second */
             struct entry *k = &P.ent[seen];
-            if (!psp && P.file[k->file].psp) {
-                k->e = u->e;
-                k->file = fi;
-                entry_rules(k, set, 0);
-                say("  xml_%08x \"%s\": also in %s, taken as the folder's: %s%s\n", k->e.id, k->e.name, shown,
-                    k->state == X_NA ? "not usable: " : k->state == X_WANT ? "on" : "off",
-                    k->state == X_NA ? k->why : k->chosen >= 0 ? " (its line in settings.txt)" : "");
+            if (k->state == X_NA) {
+                u->file = fi;
+                entry_rules(u, set, psp);
+                if (u->state != X_NA) {
+                    const struct entry now = *u;
+                    *k = now;
+                    say("  xml_%08x \"%s\": the copy listed before is not usable, this one in %s is: %s%s\n", k->e.id,
+                        k->e.name, shown, k->state == X_WANT ? "on" : "off",
+                        k->chosen >= 0 ? " (its line in settings.txt)" : "");
+                }
+            } else if (psp && !P.file[k->file].psp) {
+                say("  xml_%08x \"%s\": also in %s: the folder's copy counts\n", k->e.id, k->e.name, shown);
             }
             continue;
         }
@@ -459,13 +466,10 @@ void ng_patch_prepare(const struct ng_cfg *cfg, const char *xml_dir, const char 
         "skip_intro %d, xml_patches %d, mode %d\n", NG_SW(cfg, upscaler), NG_SW(cfg, graphics), NG_SW(cfg, shadows),
         NG_SW(cfg, weather), NG_SW(cfg, fov), NG_SW(cfg, game_fps), NG_SW(cfg, no_blur), NG_SW(cfg, skip_intro),
         NG_SW(cfg, xml_patches), NG_SW(cfg, mode));
-    if (psp_file) {
-        const char *slash = strrchr(psp_file, '/');
-        char shown[80];
-        snprintf(shown, sizeof shown, "xml_prospero/%s", slash ? slash + 1 : psp_file);
-        load_file(psp_file, shown, 1);
-    }
-    /* the first NG_PATCH_FILES names in name order, whatever order the folder lists them in (readdir's order differs
+    /* the folder's files first, the PS Patch System's file last: the entries share one list of NG_PATCH_ENTRIES, and
+     * the system's file, whose entries are listed even while off, left a full list and "0 entries" for the files the
+     * player put into patches/ when it was read first.
+     * The first NG_PATCH_FILES names in name order, whatever order the folder lists them in (readdir's order differs
      * between file systems: taking the first ones listed, then sorting, read different files on another disk) */
     static char names[NG_PATCH_FILES][NG_PATCH_NAME];
     int n = 0, over = 0;
@@ -491,6 +495,12 @@ void ng_patch_prepare(const struct ng_cfg *cfg, const char *xml_dir, const char 
         snprintf(path, sizeof path, "%s/%s", xml_dir, names[i]);
         snprintf(shown, sizeof shown, "patches/%s", names[i]);
         load_file(path, shown, 0);
+    }
+    if (psp_file) {
+        const char *slash = strrchr(psp_file, '/');
+        char shown[80];
+        snprintf(shown, sizeof shown, "xml_prospero/%s", slash ? slash + 1 : psp_file);
+        load_file(psp_file, shown, 1);
     }
     write_log();
 }

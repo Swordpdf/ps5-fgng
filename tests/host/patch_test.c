@@ -1957,10 +1957,103 @@ static void xml_limits(void)
     while (ng_patch_xml_result(n, NULL, NULL) >= 0)
         n++;
     EXPECT(n == 16);
+    /* and the PS Patch System's file beside 16 of the folder's: read too (it is read last and has its own place) */
+    char sys[700];
+    snprintf(sys, sizeof sys, "%s/PPSA38500.xml", dir);
+    put_file(sys, "<Patch><Metadata Name=\"sys\"><Line Type=\"bytes\" Address=\"0x500100\" Value=\"02\"/></Metadata></Patch>");
+    ng_patch_prepare(&cfg, ngdir, sys, logf, NULL);
+    n = 0;
+    while (ng_patch_xml_result(n, NULL, NULL) >= 0)
+        n++;
+    EXPECT(n == 17);
+    unlink(sys);
     for (int i = 0; i < 17; i++) {
         snprintf(path, sizeof path, "%s/%02d.xml", ngdir, i);
         unlink(path);
     }
+}
+
+/* the same entry twice, and the two sources' order: the copy that can be used counts whichever comes first, the
+ * folder's copy counts over the PS Patch System's, and the system's file does not fill the list before the folder's
+ * files are read. Comments in a file are not read */
+static void xml_twice(void)
+{
+    struct ng_cfg cfg;
+    char path[700];
+    const char *w = "";
+    ng_cfg_defaults(&cfg);
+    cfg.xml_patches = 1;
+    for (int i = 0; i < 40; i++) {
+        snprintf(path, sizeof path, "%s/%02d.xml", ngdir, i);
+        unlink(path);
+    }
+#define DUAL(ver) "<Metadata Name=\"dual\" AppVer=\"" ver "\">" LINE("bytes", "0x00500000", "a1a2") "</Metadata>\n"
+    static char text[1 << 16];
+    /* one patch for two versions, the other version's copy first (as the files in the wild list them) */
+    snprintf(text, sizeof text, "%s" DUAL("01.001.000") DUAL("01.002.001") "<!-- " ENTRY("in a comment", LINE("bytes", "0x00500200", "ee"))
+             " -->" ENTRY("after", LINE("bytes", "0x00500100", "b1") "<!--" LINE("bytes", "0x00500101", "b2") "-->") "</Patch>\n", head);
+    snprintf(path, sizeof path, "%s/01.xml", ngdir);
+    put_file(path, text);
+    stock();
+    ng_patch_prepare(&cfg, ngdir, NULL, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("dual", &w) == 3 && mem[0x100000] == 0xa1 && mem[0x100001] == 0xa2);
+    if (xml_state("dual", &w) != 3)
+        printf("  dual, the other version first: state %d (%s)\n", xml_state("dual", &w), w);
+    EXPECT(xml_state("in a comment", &w) == -1 && mem[0x100200] == 0);
+    EXPECT(xml_state("after", &w) == 3 && mem[0x100100] == 0xb1 && mem[0x100101] == 0);
+    int n = 0;
+    while (ng_patch_xml_result(n, NULL, NULL) >= 0)
+        n++;
+    EXPECT(n == 2);
+    /* the usable copy first: the other one changes nothing */
+    snprintf(text, sizeof text, "%s" DUAL("01.002.001") DUAL("01.001.000") "</Patch>\n", head);
+    put_file(path, text);
+    stock();
+    ng_patch_prepare(&cfg, ngdir, NULL, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("dual", &w) == 3 && mem[0x100000] == 0xa1);
+    /* neither usable: listed once, with the first one's reason */
+    snprintf(text, sizeof text, "%s" DUAL("01.001.000") DUAL("01.000.000") "</Patch>\n", head);
+    put_file(path, text);
+    stock();
+    ng_patch_prepare(&cfg, ngdir, NULL, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("dual", &w) == 0 && strstr(w, "01.001.000") && mem[0x100000] == 0);
+
+    /* the PS Patch System's file with more entries than the list holds, one of them the folder's too: the folder's
+     * file is listed whole (it was "0 entries (the list is full)"), its copy is the folder's (level 1 applies it),
+     * and the system's own entries stay off at level 1 */
+    snprintf(text, sizeof text, "%s" DUAL("01.002.001"), head);
+    for (int i = 0; i < 70; i++) {
+        char e[256];
+        snprintf(e, sizeof e, "<Metadata Name=\"p%d\"><Line Type=\"bytes\" Address=\"%#x\" Value=\"01\"/></Metadata>\n", i, 0x500400 + i);
+        strcat(text, e);
+    }
+    strcat(text, "</Patch>\n");
+    put_file(psp, text);
+    snprintf(text, sizeof text, "%s" DUAL("01.002.001") ENTRY("mine", LINE("bytes", "0x00500300", "c1")) "</Patch>\n", head);
+    put_file(path, text);
+    stock();
+    ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("mine", &w) == 3 && mem[0x100300] == 0xc1);
+    EXPECT(xml_state("dual", &w) == 3 && mem[0x100000] == 0xa1);
+    EXPECT(xml_state("p0", &w) == 1 && mem[0x100400] == 0 && xml_state("p61", &w) == 1 && xml_state("p62", &w) == -1);
+    n = 0;
+    while (ng_patch_xml_result(n, NULL, NULL) >= 0)
+        n++;
+    EXPECT(n == 64);
+    /* level 2: the system's entries too */
+    cfg.xml_patches = 2;
+    stock();
+    ng_patch_prepare(&cfg, ngdir, psp, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("mine", &w) == 3 && xml_state("p0", &w) == 3 && mem[0x100400] == 1);
+#undef DUAL
+    unlink(path);
+    unlink(psp);
+    stock();
 }
 
 /* the players' file names: the first 16 by name, whatever order the folder lists them in (readdir's order is the
@@ -2376,6 +2469,7 @@ int main(int argc, char **argv)
     alone_patch();
     live_patches();
     xml_limits();
+    xml_twice();
     xml_names();
     ng_patch_reset();
     free(mem);
