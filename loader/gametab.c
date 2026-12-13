@@ -114,7 +114,7 @@ static struct {
     int graphics_whole; /* with the whole Graphics page (the pool is large enough), else without its first structure */
     int graphics_all; /* the PRUNE words as last written or read: 0 NG's (the rows of use on a PS5), 1 the game's (every
                        * row, menu_graphics_all = 1), -1 not known */
-    char graphics_why[240];
+    char graphics_why[320]; /* its longest text is 274 characters */
     uint32_t gcalls, gtabs; /* the code's counts at the last look: builds of the Graphics page, second tabs added */
     uint32_t graphics_used; /* the most rows of the pool seen in use right after a build of the Graphics page; ~0 none */
     int grow; /* NG_GROW_*: the larger pool asked for at the launch stop */
@@ -155,7 +155,7 @@ static struct {
     uint64_t img_caller, qm_from;
     uint8_t img_frame[48], qm_wh[8];
     uint32_t qm_miss;
-    char img_why[240], img2_why[440];
+    char img_why[320], img2_why[440]; /* img_why: a line with menu_why (240) in it */
     /* stage 2: a check of the live texture that failed at the last tick (its object's address and why), counted only
      * when the next tick reads the same; NG's object written and waiting for the core's flush (its address, the
      * request's number, 0 = not asked yet); the live texture it was checked against (0 = not checked yet); IMG_OBJ's
@@ -832,7 +832,7 @@ void ng_gametab_launch(const struct ng_game *game, const struct ng_patch_io *io,
     const char *other = ng_gametab_other_mod(game, io);
     if (other)
         NO("%s", other);
-    char why[200];
+    char why[240]; /* as long as the plan's own (code_plan.why) */
     const uint32_t at = code_place(game, t, io, stub_bytes, apply_bytes, why, sizeof why);
     if (!at)
         NO("%s", why);
@@ -2605,7 +2605,7 @@ static int image_status(char *out, size_t cap)
     if (S.img == NG_IM_NOT_IN || !im)
         return snprintf(out, cap, "pause_image=not in: %s\n", S.img_why);
     const struct ng_gametab_chunk *c = image_chunk(t);
-    char head[120], what[560], tail[200], from[320];
+    char head[120], what[560], tail[344], from[320]; /* tail: a line with img_why in it */
     snprintf(head, sizeof head, "pause_image=%d%s: hook at %#x%s", S.img_mode, S.img_mode == 1 ? " (proof)" : "",
              c ? c->at : 0, S.img == NG_IM_EARLIER ? ", put in by an earlier run of the loader" : "");
     if (S.img_mode == 1)
@@ -3329,7 +3329,7 @@ static int gx_status(char *out, size_t cap)
         return snprintf(out, cap, "game_graphics_kept=refused: %s; nothing written into the game's settings\n", G.why);
     if (G.state == NG_GX_WAIT || !G.have_base)
         return snprintf(out, cap, "game_graphics_kept=%s\n", G.why[0] ? G.why : "waiting: not looked at yet");
-    char rows[480] = "", refused[240] = "", over[120] = "", left[240] = "";
+    char rows[480] = "", refused[240] = "", over[144] = "", left[240] = "";
     unsigned kept = 0, unknown = 0, resets = 0, no = 0;
     for (unsigned i = 0; i < t->keeps; i++) {
         unknown += !G.base_known[i];

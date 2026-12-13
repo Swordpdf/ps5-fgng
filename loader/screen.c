@@ -654,7 +654,7 @@ int ng_screen_output(char *out, size_t cap, const struct ng_screen_run *s)
     int why;
     const int run = screen_run(s, &why);
     const int plain = ng_display_120hz(v->measured, v->tsc_hz);
-    char buf[512], sys[128], disp[200], flips[200], added[64];
+    char buf[512], sys[128], disp[288], flips[200], added[64]; /* disp: its longest line is 240 characters */
     const char *c = output_case(buf, sizeof buf, s, why, plain);
     if (s->launch < 0 || !l || l->magic != NG_LAUNCH_MAGIC)
         snprintf(sys, sizeof sys, "no launch block");

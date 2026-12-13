@@ -102,7 +102,7 @@ static struct {
     struct ng_place_piece keep[NG_PLACE_PIECES]; /* NG's planned places: no XML line may change them */
     unsigned keeps;
     char keep_why[96];
-    char pad[1400];  /* status.txt padding= (without the key) */
+    char pad[1700];  /* status.txt padding= (without the key): used[700] + freed[300] + places[400] + the words */
     char room[160];  /* why NG's pieces have no room together, one sentence */
     char probe[720]; /* status.txt padding_at_probe= (without the key): the used runs as the probe found no room */
     struct ng_patch_io io; /* the launch's, for the watch's reads */
@@ -677,7 +677,7 @@ static size_t used_runs(const struct ng_game *game, const struct ng_patch_set *s
                 j = k + 1;
         }
         if (runs++ < most && n < cap) {
-            char name[96];
+            char name[104]; /* run_name's longest: 102 characters */
             run_name(game, set, game->pad_lo + i, j - i, name, sizeof name);
             const int k = snprintf(out + n, cap - n, "%s%#x..%#x (%u bytes, %s)", n ? ", " : "", game->pad_lo + i,
                                    game->pad_lo + j, j - i, name);
@@ -1590,7 +1590,9 @@ static int live_in(const struct ng_patch_io *io, int i, const struct ng_patch_li
         }
     const int x = live_xml_hit(d);
     if (x >= 0) {
-        snprintf(why, cap, "a player's XML patch (\"%.40s\") is on its lines", P.ent[x].e.name);
+        char name[41]; /* its own copy: `why` and the name are both in P, and GCC 15 takes them for overlapping */
+        snprintf(name, sizeof name, "%.40s", P.ent[x].e.name);
+        snprintf(why, cap, "a player's XML patch (\"%s\") is on its lines", name);
         return 0;
     }
     unsigned now = 0;

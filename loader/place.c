@@ -96,7 +96,7 @@ static int plan_in(const struct ng_game *game, const uint8_t *pad, uint8_t *work
 int ng_place_plan(const struct ng_game *game, const uint8_t *pad, const uint8_t *raw, int known_all,
                   struct ng_place_piece *p, unsigned n, int *largest_first)
 {
-    unsigned order[NG_PLACE_PIECES];
+    unsigned order[NG_PLACE_PIECES] = { 0 }; /* all of it set: plan_in reads n of them, and GCC 15 cannot see n */
     if (largest_first)
         *largest_first = 0;
     if (n > NG_PLACE_PIECES || game->pad_hi <= game->pad_lo)

@@ -1151,7 +1151,7 @@ static void xml_apply(void)
     /* the start's notification about the players' patches (ng_patch_xml_note), one text for each case. And the
      * loader's wait reads them again when they change (ng_patch_inputs_changed), as ps5-mvfg reads them at the launch */
     {
-        char note[300], empty[700], sett[700], extra[800], text[4096];
+        char note[300], empty[700], sett[700], extra[840], text[4096]; /* extra: empty + a name of 119 */
         EXPECT(ng_patch_xml_note(note, sizeof note) > 0 && strstr(note, "XML Patches is None: the ") && strstr(note, ngdir) &&
                strstr(note, " patches in ") && strstr(note, " were not applied."));
         cfg.xml_patches = 1;
