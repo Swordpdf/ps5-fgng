@@ -1521,7 +1521,9 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     struct run runs[3];
     uint32_t n = 0;
 #ifdef NG_DEBUG_BUILD
-    n += (uint32_t)capture_run(&runs[n], (uint32_t)index, sent + 1 + mix_base); /* before the text is drawn */
+    /* before the text is drawn. The buffer NG flipped last: the turn before this frame's */
+    n += (uint32_t)capture_run(&runs[n], (uint32_t)index, sent + 1 + mix_base,
+                               ng_launch_shown((turn + (have >= 4 ? 3u : 1u)) % (have >= 4 ? 4u : 2u)));
 #endif
     /* the added frames: the generator's passes after NG's other work of this frame (gen_pick), or the mix. Neither runs
      * when the older frame has NG's text and no copy of it from before the text is there (core/text.c): then the added

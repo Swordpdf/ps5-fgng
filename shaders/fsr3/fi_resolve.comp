@@ -483,12 +483,19 @@ vec3 dbg_col(int b)
 /* bit 19 with bit 11 (the PC replay only, native/tools/replay: never set on the console): the branch itself, exactly -
  * red = branch * 16, green = 255 on a hole - in place of the 50 % tint, which a classifier can only guess back */
 bool dbg_ids() { return (pc.flags & 524288u) != 0u; }
+/* the tint in the frame's own codes: with 10-bit frames the codes are PQ's, where 255 is 10,000 nits; scaled to
+ * code 166 as the file's other tints (view 19's classes, the mask tint) */
+vec3 dbg_tint(int b)
+{
+    return dbg_col(b) * (is_10bit() ? 166.0 / 255.0 : 1.0);
+}
+
 vec4 dbg_px(vec4 raw, int b)
 {
     vec4 p = decode_px(raw);
     if (dbg_ids())
         return encode_px(vec3(float(b) * 16.0, 0.0, 0.0), p.a);
-    return encode_px(mix(p.rgb, dbg_col(b), 0.5), p.a);
+    return encode_px(mix(p.rgb, dbg_tint(b), 0.5), p.a);
 }
 
 /* the setting ui_masks 2 (bit 13): the nearer real frame's UI pixels magenta, also in the two paths that take the
@@ -703,7 +710,7 @@ void main()
         if ((pc.flags & 8192u) != 0u && masks_for(pc.seq) && masks_for(pc.seq - 1u) && uim(nearSeq, o))
             outRgb = mix(outRgb, is_10bit() ? vec3(166.0, 0.0, 166.0) : vec3(255.0, 0.0, 255.0), 0.6);
         if (dbg_on())
-            outRgb = dbg_ids() ? vec3(float(dbg) * 16.0, 0.0, 0.0) : mix(outRgb, dbg_col(dbg), 0.5);
+            outRgb = dbg_ids() ? vec3(float(dbg) * 16.0, 0.0, 0.0) : mix(outRgb, dbg_tint(dbg), 0.5);
         imageStore(outImg, o, encode_px(outRgb, pxB0.a));
         return;
     }
@@ -1625,7 +1632,7 @@ void main()
 #endif
     if (dbg_on())
     {
-        vec3 tint = dbg_col(dbg);
+        vec3 tint = dbg_tint(dbg);
         if (hole && ((o.x + o.y) & 8) != 0)
             tint *= 0.45;
         outRgb = dbg_ids() ? vec3(float(dbg) * 16.0, hole ? 255.0 : 0.0, 0.0) : mix(outRgb, tint, 0.5);

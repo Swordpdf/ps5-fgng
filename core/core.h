@@ -281,7 +281,7 @@ uint32_t hitch_ms(void);                          /* the time the hitch recorder
 
 #ifdef NG_DEBUG_BUILD
 /* capture.c */
-int capture_run(struct run *run, uint32_t index, uint32_t value);
+int capture_run(struct run *run, uint32_t index, uint32_t value, uint32_t last_block);
 void capture_check(uint32_t done);
 int capture_busy(void); /* 1 = a capture's picture in block 2 is not read out yet */
 #else

@@ -15,7 +15,8 @@ static uint32_t capture_seen, capture_value, capture_req_now;
 #define CAPTURE_KEEP 600u
 static uint32_t capture_kept, capture_kept_at;
 
-int capture_run(struct run *run, uint32_t index, uint32_t value)
+/* last_block: NG's block with the frame it flipped last (core/show.c: its scan-out buffers take turns, four of them) */
+int capture_run(struct run *run, uint32_t index, uint32_t value, uint32_t last_block)
 {
     const struct ngs_header *sh = (const struct ngs_header *)ng_probe_view;
     const struct ng_apply *a = (const struct ng_apply *)((const uint8_t *)g + NG_APPLY_OFFSET);
@@ -42,7 +43,7 @@ int capture_run(struct run *run, uint32_t index, uint32_t value)
     struct ng_image shown;
     ng_image_tiled(&shown, NG_FMT_RGBA8, shown_w, shown_h);
     /* debug_view 4: the frame NG added one frame ago, in place of the game's */
-    shown.address = NG_SW(&cfg, debug_view) == 4 || NG_SW(&cfg, debug_view) == 8 || NG_SW(&cfg, debug_view) == 9 || NG_SW(&cfg, debug_view) >= 11 ? launch->block_at[(g->show_flips + 1) & 1] : launch->game_buffer[index];
+    shown.address = NG_SW(&cfg, debug_view) == 4 || NG_SW(&cfg, debug_view) == 8 || NG_SW(&cfg, debug_view) == 9 || NG_SW(&cfg, debug_view) >= 11 ? launch->block_at[last_block] : launch->game_buffer[index];
     ng_desc_sampled_image(entry, &shown, NG_NEAREST);
     copy(table + b[1]->offset, entry, 48);
     shown.address = launch->game_buffer[1 - index]; /* the game's frame before this one */
