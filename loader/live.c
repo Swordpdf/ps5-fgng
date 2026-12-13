@@ -371,12 +371,16 @@ static int ask_reset(const struct ng_game *g, const struct ng_live_io *io, const
 }
 
 /* the wanted mode into struct ng_live, with the game held: a thread inside a reset of the game's own never reads half
- * of it */
-static int put_mode(const struct ng_live_io *io, uint64_t m)
+ * of it. And not while such a reset runs (the game's byte, read in the same hold): the blob takes `want` at each call
+ * of the size function inside a reset (core/sizestub.c), so a mode written between two of them gave one reset two
+ * sizes. 0 then, as for a write that failed: the callers try again at their next look */
+static int put_mode(const struct ng_game *g, const struct ng_live_io *io, uint64_t m)
 {
     if (io->hold() != 0)
         return 0;
-    const int ok = wr_at(io, L.block_at + offsetof(struct ng_live, want), &m, 8) == 0;
+    uint8_t in_reset = 1;
+    const int ok = rd_at(io, io->base + g->live.in_reset, &in_reset, 1) == 0 && !in_reset &&
+                   wr_at(io, L.block_at + offsetof(struct ng_live, want), &m, 8) == 0;
     io->resume();
     return ok;
 }
@@ -604,7 +608,7 @@ void ng_live_tick(const struct ng_game *g, const struct ng_live_io *io, const st
     if (!L.hooked)
         return;
     const uint64_t m = L.removing || L.stuck ? 0 : mode_wanted(cfg);
-    if (m != L.mode && put_mode(io, m)) {
+    if (m != L.mode && put_mode(g, io, m)) {
         note(io, "live: %s -> %s (images made with %s)", mode_name(L.mode), mode_name(m), mode_name(L.seen.applied));
         L.mode = m;
         L.tries = 0;
@@ -696,17 +700,18 @@ int ng_live_end(const struct ng_game *g, const struct ng_live_io *io, uint64_t a
     struct game_now n;
     if (game_now(g, io, &n) != 0 || n.slot != L.stub_at)
         return 1;
-    if (L.mode && put_mode(io, 0))
-        L.mode = 0;
     int asked = 0;
     for (unsigned t = 0; t < END_WAIT_MS; t += 100) {
+        /* the start's size wanted: again at each look until it went in (not written while a reset of the game's runs) */
+        if (L.mode && put_mode(g, io, 0))
+            L.mode = 0;
         if (game_now(g, io, &n) != 0 || read_block(g, io) != 0)
             break;
         if (L.req_open && !n.pending && !n.in_reset)
             L.req_open = 0;
         if (!L.seen.applied && !L.mode)
             break;
-        if (!L.req_open && asked < TRIES_FAST && ask_reset(g, io, "NG leaves"))
+        if (!L.mode && !L.req_open && asked < TRIES_FAST && ask_reset(g, io, "NG leaves"))
             asked++;
         io->wait_ms(100);
     }

@@ -102,9 +102,14 @@ static void t_resume(void)
 
 static void game_frame(void);
 
+static int in_reset_ends_at_wait; /* a reset of the game's own that the test holds open is over at this wait (0: none) */
+static void reset_over(void);
+
 static void t_wait(unsigned ms)
 {
     (void)ms;
+    if (in_reset_ends_at_wait && !--in_reset_ends_at_wait)
+        reset_over();
     game_frame();
 }
 
@@ -188,6 +193,11 @@ static int fx_core_answers;   /* the stand-in core puts the game's memory back, 
 
 /* one frame of the stand-in game: its reset when one is asked for (the listeners call the size entry, re-make the
  * images and free and make the haze's targets anew), then a few size queries */
+static void reset_over(void)
+{
+    U8(g->live.in_reset) = 0;
+}
+
 static void game_frame(void)
 {
     frames++;
@@ -722,6 +732,36 @@ static void test_other_starts(void)
     EXPECT(U64(SLOT10) == A(g->live.size_fn) && U32(OBJ + 0x48) == 1080);
 }
 
+/* a mode chosen while a reset of the game's own runs is not written into it: the blob takes `want` at each call of the
+ * size function inside a reset, and a change between two of them gives one reset two sizes */
+static void test_mode_in_reset(void)
+{
+    struct ng_apply a;
+    struct ng_cfg cfg;
+    ng_cfg_defaults(&cfg);
+    fresh_game(NG_LIVE_TWO_THIRDS);
+    EXPECT(begin(1, &a) == 1);
+    struct ng_live *const b = block();
+    cfg_live(&cfg, 1, 1, 0);
+    ticks(&cfg, 3);
+    EXPECT(b->applied == NG_LIVE_HALF && b->want == NG_LIVE_HALF);
+    cfg_live(&cfg, 1, 2, 0);
+    U8(g->live.in_reset) = 1;
+    ng_live_tick(g, io(), &cfg, A(APPLY), &a);
+    ng_live_tick(g, io(), &cfg, A(APPLY), &a);
+    EXPECT(b->want == NG_LIVE_HALF && !held);
+    U8(g->live.in_reset) = 0;
+    ng_live_tick(g, io(), &cfg, A(APPLY), &a);
+    EXPECT(b->want == NG_LIVE_THIRD && !held);
+    ticks(&cfg, 3);
+    EXPECT(b->applied == NG_LIVE_THIRD);
+    /* NG leaves in such a reset: the start's size goes in once the reset is over, and the game is asked for its reset */
+    U8(g->live.in_reset) = 1;
+    in_reset_ends_at_wait = 2;
+    EXPECT(ng_live_end(g, io(), A(APPLY)) == 1);
+    EXPECT(b->want == 0 && b->applied == 0 && !held);
+}
+
 static uint64_t nonzero_words(uint32_t k, uint32_t bytes)
 {
     uint64_t n = 0;
@@ -1001,6 +1041,7 @@ int main(int argc, char **argv)
     test_fx_lines();
     test_leave_stuck();
     test_other_starts();
+    test_mode_in_reset();
     test_haze();
     test_lod();
     test_start(argv[3]);
