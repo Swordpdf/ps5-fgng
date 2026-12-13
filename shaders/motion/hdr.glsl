@@ -3,14 +3,19 @@
 //
 // A 10-bit pixel has two bits of alpha, and the game leaves 3 everywhere: there is no UI mark (ui.glsl). ps5-mvfg
 // then tells its HUD by place: the minimap's panel and the blips on its rim, with the HUD taken as always up (his
-// AUTO preset sets "HUD ALWAYS" with HDR output, as NG's: loader/preset.c; NG's HUD check reads the 8-bit mark, so it
-// does not run with 10-bit buffers, and his 10-bit one, the rim tests, is not ported: NG holds the panel always).
+// AUTO preset sets "HUD ALWAYS" with HDR output, as NG's: loader/preset.c; NG's HUD check asks "is the minimap up" of
+// the 8-bit mark, which 10-bit buffers do not have, and his 10-bit check, the rim tests, is not ported: NG holds the
+// panel always).
 // His boxes for the money, the bars, the pop-up, the phone and the notifications (mvfg.comp pass 7 half 1, the
 // resolve's in_up_box and its rule 12): with the setting hud_fix 4 (UI_BOXES; his default in HDR, so NG's). Not with
 // the exact UI masks on, nor with the setting hud 2 (resolve.comp: hudRules). The numbers are his (mvfg.comp, the
 // minimap rules with map_up, the boxes), in positions of a 3840 x 2160 picture scaled by k.
-// The minimap's size (NG's own, `large`: ng_hud.glsl hud_large) is never known here: the check tells Default from
-// Large by the mark. The panel's place is the Default one; a Large panel's part beyond it is under no rule by place.
+// The minimap's size (NG's own, `large`: ng_hud.glsl hud_large): the check cannot tell Default from Large by the mark
+// here; it asks the same points of the UI layer's mask of the newer game frame (ng_hud.glsl hud_large_hold), which
+// is there whenever a layer is in use, also in the frames these rules run in because the exact masks do not (the
+// self-check has not agreed, the frame before has no masks). With the Large panel seen every place below is the Large
+// rectangle's. With no layer in use (none found, UI Masks Off) the size is not known: the panel's place is the
+// Default one, and a Large panel's part beyond it is under no rule by place.
 // Needs: older / newer, on_minimap() (hold.glsl), mx3(), ad3(), px(), ui_element_up() (uiexact.glsl).
 
 const float HDR_WHITE = 166.0; // the UI's paper white in 10-bit units of 255 (ps5-mvfg), not 10000 nits

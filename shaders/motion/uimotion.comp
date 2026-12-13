@@ -220,7 +220,7 @@ void main()
             consider(bB, bA, o, k == 6 ? had_d : world_d(o, k), best, best_d, near_m, near_d, tried);
         // the minimap's box is the Large panel's while the HUD check sees that one (NG's own, ng_hud.glsl hud_large:
         // the same margins around the larger panel)
-        const bool mapLarge = hud_large(ui.flags, ui.frame, uist.w[ST_HUD]);
+        const bool mapLarge = hud_large(ui.frame, uist.w[ST_HUD]);
         const bool fixed_hud = (o.x + 32 > 1320 && o.x < 2520 && o.y < 170) ||
                                (mapLarge ? o.x < 950 && o.y + 32 > 1592 : o.x < 720 && o.y + 32 > 1720);
         bool searched = false;

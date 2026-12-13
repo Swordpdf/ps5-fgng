@@ -13,10 +13,13 @@
 //   0  one invocation: the elements' hold counters from the last frame's votes, the votes cleared; then (unless the
 //      setting hud is 1: always) the minimap - 12 of 16 points inside its panel carry the game's UI mark in A and B -
 //      and the compass - its centre marker, a dark ring with a flat grey fill, in A or B -> tags 3: (seq << 5) | bits.
-//      NG's own, with hud 1 too and not with 10-bit frames: the minimap's size - 12 of 16 points in the part only the
-//      Large panel (the game's Settings > UI > Minimap Size) covers carry the mark as well, and at most 2 of 8 points
-//      beside and above it do -> bit 2 (HUD_LARGE; the points and the rule are MOTION's, shaders/common/ng_hud.glsl
-//      hud_large_seen: keep them the same)
+//      NG's own, with hud 1 too: the minimap's size - 12 of 16 points in the part only the Large panel (the game's
+//      Settings > UI > Minimap Size) covers carry the mark as well, and at most 2 of 8 points beside and above it do
+//      -> bit 2 (HUD_LARGE; the points and the rule are MOTION's, shaders/common/ng_hud.glsl hud_large_seen: keep
+//      them the same). With 10-bit frames (no mark) by the same points, and the panel's own 16, of the UI layer's
+//      "any UI" mask of the newer game frame, in a frame that has it (pc.ui's UI_MASK_B); a frame without it casts no
+//      vote and the last one stays, HUD_HOLD game frames at most (tags LARGE_TAG; MOTION's rule too: ng_hud.glsl
+//      hud_large_hold). With no UI layer in use nothing tells the sizes apart there: Default
 //   1  the elements' votes (money, status bars, vehicle popup, phone, notification, the stats panel): their still
 //      edges, FG_HUD_GROUPS work groups, one grid point an invocation. With the Large panel (half 0's answer of this
 //      frame) the vehicle popup's box is 128 higher: the popup sits on top of the panel (NG's own)
@@ -31,6 +34,14 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 1) uniform sampler2D frameA; // the older game frame (as the resolve's)
 layout(set = 0, binding = 2) uniform sampler2D frameB; // the newer
 layout(std430, set = 0, binding = 3) buffer Tags { uint tag[]; } tags; // the resolve's tags (core/fsr3.c tags_at)
+#if HALF == 0
+// core/ui.c's buffer of the game's UI layer's masks (shaders/common/ng_ui.glsl: 1 bit a 4K pixel, plane 0 of a slot
+// "any UI"), read only with pc.ui's UI_MASK_B: then pc.mask_b is where the newer game frame's planes start, in words,
+// and its mask pass ran first in this frame. Without it core/fsr3.c binds its 256 bytes of zeros
+layout(std430, set = 0, binding = 4) readonly buffer Masks { uint w[]; } masks;
+const uint UI_MASK_B = 2048u; // core/ui.c, shaders/common/ng_hud.glsl
+const uint LARGE_TAG = 232u;  // NG's own: the Large panel's hold counter (the tags after the MV-corruption counters)
+#endif
 
 // the resolve's flags (core/fsr3.c F_*)
 const uint F_HUD = 4u, F_HUD_EXTRA = 32u, F_HUD_ALWAYS = 64u, F_10BIT = 128u;
@@ -86,6 +97,15 @@ bool compass_in(sampler2D s)
     }
     return rmax < 12.0 && flo > rmax + 25.0 && fhi - flo < 12.0;
 }
+
+// a point of the size's vote: with 8-bit frames the game's UI mark in A and in B; with 10-bit frames (no mark) the
+// newer game frame's "any UI" mask (a translucent panel is in it), asked only with UI_MASK_B
+bool voted_at(ivec2 q)
+{
+    if ((pc.flags & F_10BIT) != 0u)
+        return ((masks.w[pc.mask_b + uint(q.y) * (3840u / 32u) + uint(q.x >> 5)] >> uint(q.x & 31)) & 1u) != 0u;
+    return fetch(frameA, q).a >= UI_A && fetch(frameB, q).a >= UI_A;
+}
 #endif
 
 void main()
@@ -123,20 +143,38 @@ void main()
         }
     // NG's own: the panel's size. The part only the Large panel covers carries the mark (right of everything a Default
     // panel shows: its rim's blips reach x 703, the vehicle popup x 675), and the points beside and above the Large
-    // panel do not: an overexposed sky or ground carries the full mark over the whole corner. Not with 10-bit frames
-    // (their alpha reads as 255 everywhere)
-    uint insideL = 0u, outside = 0u;
-    for (int j = 0; j < 4; j++)
-        for (int i = 0; i < 4; i++) {
-            const ivec2 q = ivec2(740 + 40 * i, 1680 + 125 * j);
-            insideL += fetch(frameA, q).a >= UI_A && fetch(frameB, q).a >= UI_A ? 1u : 0u;
+    // panel do not: an overexposed sky or ground carries the full mark over the whole corner. With 10-bit frames
+    // (their alpha reads as 255 everywhere) the points by the newer frame's UI mask (voted_at), the panel's own 16
+    // too (insideP: `inside` is full there whatever is on screen), and only in a frame that has the mask (voted)
+    const bool ten = (pc.flags & F_10BIT) != 0u;
+    const bool voted = !ten || (pc.ui & UI_MASK_B) != 0u;
+    uint insideP = ten ? 0u : inside, insideL = 0u, outside = 0u;
+    if (voted) {
+        if (ten)
+            for (int k = 0; k < 16; k++)
+                insideP += voted_at(ivec2(150 + 140 * (k & 3), 1830 + 65 * (k >> 2))) ? 1u : 0u;
+        for (int j = 0; j < 4; j++)
+            for (int i = 0; i < 4; i++) {
+                const ivec2 q = ivec2(740 + 40 * i, 1680 + 125 * j);
+                insideL += voted_at(q) ? 1u : 0u;
+            }
+        for (int j = 0; j < 4; j++) {
+            const ivec2 q0 = ivec2(990, 1700 + 125 * j), q1 = ivec2(740 + 60 * j, 1570);
+            outside += voted_at(q0) ? 1u : 0u;
+            outside += voted_at(q1) ? 1u : 0u;
         }
-    for (int j = 0; j < 4; j++) {
-        const ivec2 q0 = ivec2(990, 1700 + 125 * j), q1 = ivec2(740 + 60 * j, 1570);
-        outside += fetch(frameA, q0).a >= UI_A && fetch(frameB, q0).a >= UI_A ? 1u : 0u;
-        outside += fetch(frameA, q1).a >= UI_A && fetch(frameB, q1).a >= UI_A ? 1u : 0u;
     }
-    const bool large = (pc.flags & F_10BIT) == 0u && inside >= 12u && insideL >= 12u && outside <= 2u;
+    // The vote's answer, kept in LARGE_TAG as a counter (Large while it is not 0). A frame that votes sets or clears
+    // it: with 8-bit frames every frame does, and the answer is the frame's own, as before. With 10-bit frames one
+    // without the masks (the game did not call its upscaler, the layer was dropped) cannot vote, and those are frames
+    // the size is needed in: the last vote stays, HUD_HOLD game frames at most, and only from one game frame to the
+    // next (this half's last answer, tags 3, is the frame before's)
+    const bool next = (tags.tag[3] >> HUD_SHIFT) == ((pc.seq - 1u) & HUD_SEQ);
+    const uint was = tags.tag[LARGE_TAG];
+    const uint left = voted ? (insideP >= 12u && insideL >= 12u && outside <= 2u ? HUD_HOLD + 1u : 0u)
+                            : (next && was > 1u ? was - 1u : 0u);
+    tags.tag[LARGE_TAG] = left;
+    const bool large = left != 0u;
     if ((pc.flags & F_HUD_ALWAYS) != 0u) { // the setting hud 1: the minimap and the compass count as up
         tags.tag[3] = (pc.seq << HUD_SHIFT) | HUD_MAP | HUD_COMPASS | (large ? HUD_LARGE : 0u);
         return;

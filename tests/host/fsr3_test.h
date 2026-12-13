@@ -59,6 +59,11 @@ static uint64_t fsr3_skeys_dm;
  * ran; hud_bad counts dispatches of the wrong size */
 static uint64_t fsr3_hud_a[2], fsr3_hud_b[2], fsr3_hud_tags[2];
 static int fsr3_huds[2], fsr3_hud_bad;
+/* half 0's binding 4, the UI masks for the minimap's size with 10-bit frames: runs with UI_MASK_B in the block (2048,
+ * core/ui.c's buffer bound), the buffer of the last such run, and runs whose block and buffer do not fit (the flag
+ * with FSR3's 256 bytes of zeros, or core/ui.c's buffer without the flag) */
+static int fsr3_hud_masks, fsr3_hud_mask_bad;
+static uint64_t fsr3_hud_mask_at;
 /* UI motion's halves (shaders/fsr3/uimotion.comp) of the flip: the masks' buffer, the tags and (half 0) the vectors
  * each was given, its block's added frames, first time, mask_b, mask_a and ui, and how often they ran; uimo_bad counts
  * dispatches of the wrong size, buffers of the wrong length and blocks with the wrong bits */
@@ -90,13 +95,14 @@ static int f3_start_seen, f3_start_masks_seen;
  * layout. 0: the HUD check's votes and holds (4..8, 15) and the stats panel's votes (227) - 0xff there read as every
  * element held for 63 game frames from the first check on (the P3 report) -, the motion vectors' counts (9..11), UI
  * motion's counters (23..30 but 28: his FG_TAG_UIMO + 1..8 without + 6) and the MV-corruption counters (NG's ring of
- * 4 at 228..231, shaders/fsr3/fsr3_mvc.glsl; his 224..226 are not used and start as every other word).
+ * 4 at 228..231, shaders/fsr3/fsr3_mvc.glsl; his 224..226 are not used and start as every other word) and the Large
+ * minimap panel's hold counter (232, NG's own: shaders/fsr3/hud.comp LARGE_TAG).
  * Every other word ~0: no frame has a tag yet (MOTION's 0..2, FSR3's 12..14, the masks' 16..18, UI motion's 22) and
  * the HUD check's answer (3) is no frame's */
 static uint32_t f3_start_word(uint32_t i)
 {
     const int zero = (i >= 4 && i <= 8) || i == 15 || i == 227 || (i >= 9 && i <= 11) || (i >= 23 && i <= 30 && i != 28) ||
-                     (i >= 228 && i <= 231);
+                     (i >= 228 && i <= 232);
     return zero ? 0u : ~0u;
 }
 
@@ -172,9 +178,16 @@ static int fsr3_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
             fsr3_bad++;
         break;
     }
-    case T_HUD0: /* tables: 0 ubo, 1 A @16, 2 B @64, 3 tags @112. Half 0: one work group; half 1: 128 x 1 of 8 x 8 */
+    case T_HUD0: /* tables: 0 ubo, 1 A @16, 2 B @64, 3 tags @112; half 0 also 4 the UI masks @128. Half 0: one work
+                  * group; half 1: 128 x 1 of 8 x 8 */
     case T_HUD1: {
         const int h = pass == T_HUD1;
+        if (!h && (block[13] & 2048u)) {
+            fsr3_hud_masks++;
+            fsr3_hud_mask_at = f3_buffer_at(t + 32);
+            fsr3_hud_mask_bad += t[34] == 256u || block[11] % (2u * (3840u / 32u * 2160u)) != 0u;
+        } else if (!h)
+            fsr3_hud_mask_bad += t[34] != 256u || block[11] != 0u || block[13] != 0u;
         fsr3_hud_a[h] = f3_image_at(t + 4), fsr3_hud_b[h] = f3_image_at(t + 16), fsr3_hud_tags[h] = f3_buffer_at(t + 28);
         fsr3_huds[h]++;
         fsr3_hud_bad += h ? groups[0] != 128 || groups[1] != 1 || threads[0] != 8 || threads[1] != 8
@@ -363,6 +376,7 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
     fsr3_bad = 0, fsr3_resolves = 0, text_in_inputs = 0, fsr3_lag_n = 0, fsr3_late_bad = 0;
     f3_start_seen = f3_start_masks_seen = 0;
     fsr3_huds[0] = fsr3_huds[1] = fsr3_hud_bad = 0;
+    fsr3_hud_masks = fsr3_hud_mask_bad = 0, fsr3_hud_mask_at = 0;
     int hud_wrong = 0;
     fsr3_uimos[0] = fsr3_uimos[1] = fsr3_uimo_bad = 0;
     int moved = 0, moved_wrong = 0;
@@ -560,10 +574,15 @@ static int fsr3_session(struct session *t, const char *stub_path, const char *co
             EXPECT(ui_masks_run > 800 && ui_checks_run == ui_masks_run && ui_huds_run == 0 && ui_motions_run == 0);
             EXPECT(u->on == 1 && u->used_gen == u->gen && u->checks > 100 && u->agree == u->checks && t->s->uimask_base);
             EXPECT(exact > 800 && exact_wrong == 0 && plain_wrong == 0);
+            /* the HUD check's half 0 gets B's masks in every frame the mask pass ran in (the minimap's size with
+             * 10-bit frames), also before the self-check agreed; its block alone says so */
+            EXPECT((!hud_on || fsr3_hud_masks > 800) && fsr3_hud_mask_bad == 0 &&
+                   (!fsr3_hud_masks || fsr3_hud_mask_at == t->s->uimask_base));
             /* 10-bit: each self-check asked with UI_HDR, the frame read as 10-bit, agreeing with no point marked */
             EXPECT(ui_check_fmt_bad == 0 && ui_checks_hdr == (fsr3_hdr_set ? ui_checks_run : 0));
         } else /* ui_masks 0 (a layer named or not): no UI pass, no masks; the log and the pass count above as without */
-            EXPECT(ui_masks_run == 0 && ui_checks_run == 0 && exact == 0 && plain_wrong == 0 && t->s->uimask_base == 0);
+            EXPECT(ui_masks_run == 0 && ui_checks_run == 0 && exact == 0 && plain_wrong == 0 && t->s->uimask_base == 0 &&
+                   fsr3_hud_masks == 0 && fsr3_hud_mask_bad == 0);
         if (fails)
             printf("  fsr3 ui %d: masks %d checks %d huds %d motions %d on %u used %u checks %u agree %u exact %d wrong %d/%d\n",
                    fsr3_ui_set, ui_masks_run, ui_checks_run, ui_huds_run, ui_motions_run, u->on, u->used_gen, u->checks,

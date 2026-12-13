@@ -50,9 +50,12 @@ other output resolutions than 4K, 60 Hz output, and the base PS5. Each of these 
   status bars, the vehicle popup and the notifications by their boxes while they are up, as ps5-mvfg does (not yet run
   on a console); while one is up, the scene inside its box may step at the game's frame rate. The Large minimap (the
   game's Settings > UI > Minimap Size) is now told from the Default one by the game's UI mark, and MOTION and FSR3
-  then hold its whole panel (not yet run on a console). With HDR output there is no mark: there the rules know the
-  Default minimap's place only, and the part of a Large minimap beyond it can still break up in added frames.
-  Keep UI Masks On.
+  then hold its whole panel (not yet run on a console). With HDR output there is no mark: there the Large minimap is
+  told from the game's UI layer instead (UI Masks On, and only once the layer is found: usually some seconds after
+  the game's start or a menu), also while the UI masks themselves are not in use, and MOTION and FSR3 then hold its
+  whole panel as well (not yet run on a console). With UI Masks Off, or before the layer is found, the rules with HDR
+  output know the Default minimap's place only, and the part of a Large minimap beyond it can still break up in
+  added frames. Keep UI Masks On.
 - **Ghosting while driving** (at the back of the car) **and at the screen's edges** (base PS5): not explained yet;
   ps5-mvfg has the same rules there.
 - **A value on FGNG Graphics that harms the game comes back at every start.** A tester's game kept crashing after

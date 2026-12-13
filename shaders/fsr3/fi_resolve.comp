@@ -610,9 +610,10 @@ void main()
     bool hudFresh = hudOn && ((hudBits >> HUD_SHIFT) == (pc.seq & HUD_SEQ));
     bool map_up     = hudOn && (hudAlways || (hudFresh && (hudBits & 1u) != 0u));
     bool compass_up = hudOn && (hudAlways || (hudFresh && (hudBits & 2u) != 0u));
-    /* NG's own: the HUD check sees the Large minimap panel (hud.comp, bit 2; never with 10-bit frames): the panel's
-     * rectangle and the vehicle popup's box above it are the Large panel's */
-    const bool map_large = hudFresh && !is_10bit() && (hudBits & 4u) != 0u;
+    /* NG's own: the HUD check sees the Large minimap panel (hud.comp, bit 2; with 10-bit frames by the UI layer's
+     * mask, so only with a layer in use): the panel's rectangle and the vehicle popup's box above it are the Large
+     * panel's */
+    const bool map_large = hudFresh && (hudBits & 4u) != 0u;
     bool money_up   = hudExtra && element_up(0u, hudFresh);
     bool bars_up    = hudExtra && element_up(1u, hudFresh);
     bool popup_up   = hudExtra && element_up(2u, hudFresh);

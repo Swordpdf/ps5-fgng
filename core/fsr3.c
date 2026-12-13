@@ -186,6 +186,8 @@ static uint32_t last_format;               /* the frames' format of the flip bef
 static uint32_t block_no, frame_no, barrier_no;
 static uint64_t seen_calls;                /* the game's upscaler calls the flip before saw (core/ui.c's mask pass) */
 static struct ui_masks masks;              /* this frame's, from core/ui.c; flags 0 = none */
+static struct ui_masks mask_b;             /* the newer game frame's alone (core/ui.c ui_mask_b_now), for the HUD check's
+                                            * half 0; flags 0 = none */
 
 /* this frame's plan, from fsr3_ready to fsr3_emit */
 static struct pass {
@@ -299,7 +301,7 @@ static int shaders_fit(void)
         {S_RESOLVE, 0, 16}, {S_RESOLVE, 1, 48}, {S_RESOLVE, 2, 48}, {S_RESOLVE, 3, 48}, {S_RESOLVE, 4, 48},
         {S_RESOLVE, 5, 48}, {S_RESOLVE, 6, 48}, {S_RESOLVE, 7, 16}, {S_RESOLVE, 8, 32},
         {S_CLEAR, 4, 32}, {S_CLEAR, 6, 16}, {S_UP, 1, 32}, {S_UP, 2, 32},
-        {S_HUD0, 0, 16}, {S_HUD0, 1, 48}, {S_HUD0, 2, 48}, {S_HUD0, 3, 16},
+        {S_HUD0, 0, 16}, {S_HUD0, 1, 48}, {S_HUD0, 2, 48}, {S_HUD0, 3, 16}, {S_HUD0, 4, 16},
         {S_HUD1, 0, 16}, {S_HUD1, 1, 48}, {S_HUD1, 2, 48}, {S_HUD1, 3, 16},
         {S_UIMO0, 0, 16}, {S_UIMO0, 1, 16}, {S_UIMO0, 2, 48}, {S_UIMO0, 3, 16},
         {S_UIMO1, 0, 16}, {S_UIMO1, 1, 16}, {S_UIMO1, 3, 16}, /* half 1 reads no vectors */
@@ -400,10 +402,10 @@ static int work_take(uint32_t gens)
     /* his start values (mvfg.inc): no frame has a tag yet (0xff), the counters 0; the scene change state 0. The HUD
      * check's votes (4..8, 227) and holds (15) 0 as well: 0xff there reads as every element held for 62 game frames
      * from the first check on. The MV-corruption counters are NG's ring of 4 at 228..231 (shaders/fsr3/fsr3_mvc.glsl;
-     * his 224..226 are not used) */
+     * his 224..226 are not used); the Large minimap panel's hold counter (232, NG's own: hud.comp LARGE_TAG) 0: not Large */
     uint32_t *const tags = (uint32_t *)(work + tags_at);
     for (uint32_t i = 0; i < TAGS_BYTES / 4; i++)
-        tags[i] = (i >= 4 && i <= 11) || i == 15 || (i >= 23 && i <= 30 && i != 28) || (i >= 227 && i <= 231) ? 0 : ~0u;
+        tags[i] = (i >= 4 && i <= 11) || i == 15 || (i >= 23 && i <= 30 && i != 28) || (i >= 227 && i <= 232) ? 0 : ~0u;
     /* the scene change state (0x100 bytes before the tags) and the masks' zeros (after them): two runs, so that
      * neither runs over the tags (one run of 0x100 + MASKS_BYTES from scd_at once wrote 0 over tags 0..63, the frame
      * tags among them, and left the zeros the resolve binds without masks as the memory came) */
@@ -583,14 +585,25 @@ static void add_resolve(struct fsr3_block *pc, uint32_t g, uint32_t slot, uint32
 
 /* the HUD check's half (his mvfg.comp PASS 7 with ARC_HUD: shaders/fsr3/hud.comp), on the same frames A and B as the
  * resolve, the last pass of its group. Half 0 runs one invocation (his dispatch of 1 x 1); half 1 HUD_GROUPS work
- * groups, one grid point an invocation */
+ * groups, one grid point an invocation. Half 0 also gets the newer game frame's UI masks while core/ui.c has them
+ * (NG's own: the minimap's size with 10-bit frames; its own block says so, UI_MASK_B, the resolves' blocks stay as
+ * they are), else the 256 bytes of zeros, never read */
 static void add_hud(struct fsr3_block *pc, uint32_t half, uint32_t index)
 {
     const uint32_t shader = half ? S_HUD1 : S_HUD0;
-    uint8_t *t = add(shader, pc, half ? HUD_GROUPS : 1, 1, 1);
+    struct fsr3_block b = *pc;
+    if (!half && mask_b.flags)
+        b.mask_b = mask_b.mask_b, b.ui |= mask_b.flags;
+    uint8_t *t = add(shader, &b, half ? HUD_GROUPS : 1, 1, 1);
     bind_frame(t, shader, 1, text_older(index), 0);
     bind_frame(t, shader, 2, launch->game_buffer[index], 0);
     bind_buffer(t, shader, 3, tags_at, TAGS_BYTES);
+    if (!half && mask_b.flags) {
+        uint32_t entry[4];
+        ng_desc_storage_buffer(entry, mask_b.at, (uint32_t)mask_b.bytes);
+        put_entry(t, shader, 4, entry, 16);
+    } else if (!half)
+        bind_buffer(t, shader, 4, masks_at, MASKS_BYTES);
 }
 
 /* UI motion's half (his mvfg.comp PASS 13: shaders/fsr3/uimotion.comp; his mvfg_uimo_tiles), behind a barrier of its
@@ -855,9 +868,11 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
     /* the game's UI layer (core/ui.c): only with the setting ui_masks and a layer the loader looks for; else nothing
      * of this frame differs from FSR3 without it */
     masks.flags = 0, masks.motion = 0;
+    mask_b.flags = 0;
     if (ui_fsr3_start()) {
         ui_frame(!active, 0, called, gens, 0, snap_w, snap_h, text_older(index), frame_b, 0, 0);
         add_ui();
+        ui_mask_b_now(&mask_b);
         if (ui_masks_now(&masks)) {
             pc.mask_b = masks.mask_b, pc.mask_a = masks.mask_a, pc.ui = masks.flags;
             pc.flags |= (masks.exact ? F_UI_EXACT : 0) | (masks.tint ? F_UI_TINT : 0);
@@ -991,7 +1006,8 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
  * Inside a group the passes are independent: none reads or writes what another of the group writes, none writes what
  * another reads. By their bindings (R read, W written; g = each added frame, c = this block's luma set):
  *   1  clear W lvl[g][1], keys | luma R frame B, W luma[c][0] | of_clear R of_raw[0], W of_keys, of_ab[g] |
- *      hud0 R frames A and B, RW tags 3..8, 15, 227
+ *      hud0 R frames A and B, the UI masks (written before this group, core/ui.c's mask pass), RW tags 3..8, 15,
+ *      227, 232
  *   2  skeys R dm[slot], W keys (atomics) | down R luma[c][0], W luma[c][1] | hud1 R frames A and B, W tags 4..8,
  *      227 (atomics)
  *   3  swrite R dm[slot], keys, W lvl[g][1] | down R luma[c][1], W luma[c][2]

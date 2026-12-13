@@ -62,6 +62,11 @@ static int ui_check_few;           /* 1: it answers "too little UI to judge" (no
  * their buffers; MOTION's 10-bit resolves with the exact masks on (their UI block), and where their buffer was */
 static int ui_checks_hdr, ui_check_fmt_bad, resolve_hdr_exact;
 static uint64_t resolve_hdr_ui_at;
+/* the HUD check's half 0 and the masks' buffer (its binding 3): runs with UI_MASK_B in the block (2048: B's masks are
+ * this frame's), where that buffer was then, and runs whose block and buffer do not fit (the flag with the 256 bytes of
+ * zeros bound, or with no mask pass in that frame before it) */
+static int ui_hud0_masks, ui_hud0_mask_bad, ui_mask_since_hud0;
+static uint64_t ui_hud0_mask_at;
 /* 10-bit buffers (core/hdr.c): the variants' runs, and POST's */
 static int blends_hdr, warps_hdr, overlays_hdr, sharpens, sharpens_hdr, post_copies;
 static uint32_t motion_words[8];
@@ -646,16 +651,31 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                     res[0] = block[1];
                     ui_checks_run++;
                 } else if (t[30] == 0x1080) {
+                    /* half 1: block, A, B, the state (it reads no masks); HUD_GROUPS x 1 groups of 8 x 8 */
                     ui_huds_run++;
                     ui_hud_flags_or |= block[0];
-                    if (groups[0] * threads[0] >= 1024 && groups[1] * threads[1] >= 8) /* half 1: HUD_GROUPS x 1 groups of 8 x 8 */
-                        ui_hud1_run++;
-                    else if (groups[0] != 1 || groups[1] != 1) /* half 0: one group (one invocation works) */
+                    if (groups[0] * threads[0] < 1024 || groups[1] * threads[1] < 8)
                         return -46;
+                    ui_hud1_run++;
+                } else if (t[34] == 0x1080) {
+                    /* half 0: block, A, B, the masks' buffer (the minimap's size with 10-bit buffers), the state, the
+                     * snapshot; one group (one invocation works). With UI_MASK_B it reads B's masks: core/ui.c's
+                     * buffer, written by a mask pass earlier in this frame */
+                    ui_huds_run++;
+                    ui_hud_flags_or |= block[0];
+                    if (groups[0] != 1 || groups[1] != 1)
+                        return -46;
+                    if (block[0] & 2048u) {
+                        ui_hud0_masks++;
+                        ui_hud0_mask_at = t[28] | (uint64_t)(t[29] & 0xffff) << 32;
+                        ui_hud0_mask_bad += t[30] == 0x100 || !ui_mask_since_hud0;
+                    }
+                    ui_mask_since_hud0 = 0;
                 } else {
                     if (memcmp(&t[4], ui_layer_words, 32) || groups[0] * threads[0] < 120 || groups[1] * threads[1] < 2160)
                         return -45;
                     ui_masks_run++;
+                    ui_mask_since_hud0 = 1;
                 }
                 w = body + count;
                 continue;
@@ -2618,12 +2638,15 @@ int main(int argc, char **argv)
              * The change turns the masks off at once; the self-check, asked with UI_HDR and reading the frame as
              * 10-bit, agrees by the brightness alone (the stand-in counts no point marked, as there is no mark), and the
              * 10-bit resolve holds the UI by the masks of the masks' buffer. The HUD check's half 0 for the travel cue
-             * alone (the check reads the 8-bit mark); UI motion as with 8-bit buffers. Back to 8-bit: off at once again,
-             * and on after this mode's checks agree */
+             * and the minimap's size, which it reads from B's masks in every frame the mask pass ran in (UI_MASK_B in
+             * its block, core/ui.c's buffer bound, the mask pass before it in the frame), also in the frames after the
+             * change while the self-check has not agreed again; UI motion as with 8-bit buffers. Back to 8-bit: off at
+             * once again, and on after this mode's checks agree */
             {
                 const int masks0 = ui_masks_run, huds0 = ui_huds_run, motions0 = ui_motions_run;
                 const uint32_t agree0 = u->agree, used0 = u->used_gen;
                 ui_checks_hdr = ui_check_fmt_bad = resolve_hdr_exact = 0, resolve_hdr_ui_at = 0;
+                ui_hud0_masks = ui_hud0_mask_bad = 0, ui_hud0_mask_at = 0;
                 EXPECT(u->on == 1);
                 t.s->cfg.hdr = 1;
                 ui_game_frame(&ug, 0, 1, 0);
@@ -2638,6 +2661,7 @@ int main(int argc, char **argv)
                 EXPECT(ui_masks_run > masks0 + 150 && ui_checks_hdr > 150 && ui_check_fmt_bad == 0 && u->agree > agree0 + 150);
                 EXPECT(ui_huds_run > huds0 + 150 && ui_motions_run > motions0 + 150);
                 EXPECT(resolve_hdr_exact > 150 && resolve_hdr_ui_at == t.s->uimask_base);
+                EXPECT(ui_hud0_masks > 150 && ui_hud0_mask_bad == 0 && ui_hud0_mask_at == t.s->uimask_base);
                 if (fails)
                     printf("  ui, 10-bit: on %u (at the change %u, again after %d) masks %d checks %d (format wrong %d) agree %u "
                            "huds %d motions %d exact resolves %d\n", u->on, on_at_ten, on_after, ui_masks_run - masks0,
@@ -2813,7 +2837,7 @@ int main(int argc, char **argv)
             hdr_print("registered 8-bit", &r);
         /* hud_fix (shaders/common/ng_hud.glsl), MOTION's HUD rules. At its default 4 with 8-bit buffers (above): no
          * hud_fix flag in any block, no half 1. 0 with 10-bit buffers: no element boxes, the HUD check's half 0 each
-         * frame for the travel cue alone, as before 4 was the default */
+         * frame (the travel cue; no layer is named here, so no size of the minimap), as before 4 was the default */
         EXPECT(!((r.hud_flags | r.res_flags | r.hud_flags_after | r.res_flags_after) & (64u | 512u | 1024u)) && r.hud1 == 0);
         hud_fix_now = 0;
         hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 1, 0, &r, 4);

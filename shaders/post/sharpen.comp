@@ -64,8 +64,9 @@ vec3 colour(vec3 c, float contrast, float vibrance)
 }
 
 // the HUD that is always up with 10-bit buffers: the minimap's box and the compass's (3840 x 2160 places, scaled).
-// The minimap's box is the Default panel's: the Large one (the game's Minimap Size) is not known with 10-bit buffers
-// (no mark to tell it by, ng_hud.glsl hud_large), so its part beyond this box is sharpened, the same in every frame
+// The minimap's box is the Default panel's: the Large one (the game's Minimap Size) is not known to this pass with
+// 10-bit buffers (no mark to tell it by; MOTION's HUD check reads it from the UI layer's masks, ng_hud.glsl
+// hud_large_hold, which this pass does not bind), so its part beyond this box is sharpened, the same in every frame
 bool hud_box(ivec2 p)
 {
     const vec2 q = vec2(p) * (2160.0 / float(ng.display_size.y));

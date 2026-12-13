@@ -373,6 +373,7 @@ struct ui_masks {
 };
 int ui_fsr3_start(void);
 int ui_masks_now(struct ui_masks *m);
+int ui_mask_b_now(struct ui_masks *m);
 
 #pragma GCC visibility pop
 

@@ -253,9 +253,9 @@ void main()
         // the compass and the minimap are screen-fixed whatever their contents do (the compass's letters slide in a
         // turn and could fit the world's motion by chance): held, never MOVING
         // NG's own: the minimap's box is the Large panel's while the HUD check sees that one (hud.comp, tags 3 bit 2,
-        // this frame's or the one before's; never with 10-bit frames): the same margins around the larger panel
-        const bool mapLarge = (pc.flags & 128u) == 0u && ((pc.seq - (tags.tag[3] >> 5)) & 0x07ffffffu) <= 1u &&
-                              (tags.tag[3] & 4u) != 0u;
+        // this frame's or the one before's; with 10-bit frames by the UI layer's mask): the same margins around the
+        // larger panel
+        const bool mapLarge = ((pc.seq - (tags.tag[3] >> 5)) & 0x07ffffffu) <= 1u && (tags.tag[3] & 4u) != 0u;
         const bool fixed_hud = (o.x + 32 > 1320 && o.x < 2520 && o.y < 170) ||
                                (mapLarge ? o.x < 950 && o.y + 32 > 1592 : o.x < 720 && o.y + 32 > 1720);
         bool searched = false;

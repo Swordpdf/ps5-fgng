@@ -619,7 +619,7 @@ void main()
         // squares at the top left say what the frame ran by: 1 the masks (green = exact, in use; yellow = both there,
         // the self-check not agreeing; red = not both there), 2 the minimap (green = up by the check or hud 1, yellow =
         // only its rings by place (no layer in use), red = not up, white = 10-bit: by its place, black = no HUD rule;
-        // cyan in place of green = up and the Large panel, NG's own),
+        // cyan in place of green or white = up and the Large panel, NG's own),
         // 3 the output (white = 10-bit, grey = 8-bit), 4 the trials (cyan = the same-place rules run in this frame
         // (same_place), blue = the minimap's hold (hud_fix 2), magenta = the element boxes (hud_fix 4), black = none),
         // 5 an element up (white, 10-bit with hud_fix 4)
@@ -636,7 +636,7 @@ void main()
                 const vec4 GREEN = vec4(0.0, 1.0, 0.0, 1.0), YELLOW = vec4(1.0, 1.0, 0.0, 1.0), RED = vec4(1.0, 0.0, 0.0, 1.0),
                            WHITE = vec4(1.0), BLACK = vec4(0.0, 0.0, 0.0, 1.0);
 #if NG_HDR
-                const vec4 mapSq = hudRules ? WHITE : BLACK;
+                const vec4 mapSq = hudRules ? (mapLarge ? vec4(0.0, 1.0, 1.0, 1.0) : WHITE) : BLACK;
                 const vec4 upSq = boxesUp != 0u ? WHITE : BLACK;
 #else
                 const vec4 mapSq = map_up ? (mapLarge ? vec4(0.0, 1.0, 1.0, 1.0) : GREEN) : map_on ? YELLOW : hudRules ? RED : BLACK;

@@ -23,6 +23,7 @@ const uint UI_MARKS_ONLY = 128u; // hud 0 with no layer in use: the minimap's pl
 const uint UI_HDR = 256u;       // 10-bit display buffers: the self-check by brightness alone, the layer's on PQ's curve
 const uint UI_MAP_HOLD = 512u;  // hud_fix 2: the HUD check's "minimap up" held HUD_HOLD game frames (NG's own)
 const uint UI_NEARHUD_SKIP = 1024u; // hud_fix 8: the exit band's and the vehicle rules' HUD corners skipped with the exact masks too
+const uint UI_MASK_B = 2048u;   // B's masks are this game frame's (the mask pass ran), whatever A's are and the self-check says
 
 // the HUD check's answer in the state word ST_HUD: (frame << HUD_SHIFT) | HUD_* bits
 const uint HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_SHIFT = 5u, HUD_SEQ = 0x07ffffffu;
@@ -50,7 +51,8 @@ bool hud_fresh(uint frame, uint word)
 // NG's own (dev issue 6): the game's minimap has two sizes, Default and Large. ps5-mvfg's rules know the Default
 // panel's place alone, so the part of a Large panel beyond it was under no minimap rule. The HUD check tells the two
 // apart by the mark (hud_large_seen) and says so with HUD_LARGE; every user of the panel's place then takes the Large
-// rectangle. The panel's core rectangle in positions of a 3840 x 2160 picture, side 0..3 = x0 y0 x1 y1; its corners
+// rectangle. With 10-bit buffers there is no mark: there the check asks the same points of the UI layer's mask of the
+// newer game frame (hud_large_hold). The panel's core rectangle in positions of a 3840 x 2160 picture, side 0..3 = x0 y0 x1 y1; its corners
 // are rounded by 30.5 in both sizes. Large keeps the bottom left corner and is 1.38 times as large (measured on the
 // console: the outer edge x 63.5..898.5, y 1638.5..2105.5; Default 63.5..668.5 x 1766.5..2105.5, ps5-mvfg's)
 float hud_map_side(uint side, bool large)
@@ -66,7 +68,8 @@ int hud_large_x(int k) { return 740 + 40 * (k & 3); }
 int hud_large_y(int k) { return 1680 + 125 * (k >> 2); }
 // ... and eight points beside and above the Large panel, k = 0..7, more than its rim's 34 px away from it: they must
 // not carry the mark. An overexposed sky or ground carries the full mark over the whole corner, and so does a 10-bit
-// frame everywhere: the Large points alone would read both as a Large panel
+// frame everywhere: the Large points alone would read both as a Large panel. By the UI layer's mask (10-bit buffers)
+// they keep a full-screen UI, or a mask that is not the game's UI at all, from reading as one
 int hud_guard_x(int k) { return k < 4 ? 990 : 740 + 60 * (k - 4); }
 int hud_guard_y(int k) { return k < 4 ? 1700 + 125 * k : 1570; }
 
@@ -75,13 +78,6 @@ int hud_guard_y(int k) { return k < 4 ? 1700 + 125 * k : 1570; }
 bool hud_large_seen(uint inside, uint insideL, uint outside)
 {
     return inside >= 12u && insideL >= 12u && outside <= 2u;
-}
-
-// is the panel the Large one for this frame: the check's answer of this frame or the one before says so. Never with
-// 10-bit buffers: they carry no mark, the check cannot tell the sizes apart there and the Default place stays
-bool hud_large(uint flags, uint frame, uint word)
-{
-    return (flags & UI_HDR) == 0u && hud_fresh(frame, word) && (word & HUD_LARGE) != 0u;
 }
 
 // The minimap's rules in the 8-bit resolve, from the flags and the answer:
@@ -152,6 +148,31 @@ uint hud_map_hold(uint flags, bool seen, uint left, uint carry)
     if (carry == CARRY_SAME)
         return left;
     return left > 1u ? left - 1u : 0u;
+}
+
+// The Large panel's hold counter for this game frame (as hud_map_hold; the panel counts as Large while it is not 0).
+// voted: the check could ask its points in this frame; seen: hud_large_seen there.
+// With 8-bit buffers every frame carries the mark: voted always, and the counter is hud_map_hold's (held only with
+// hud_fix 2). With 10-bit buffers (no mark) the points are asked of the UI layer's "any UI" mask of the newer game frame
+// (every pixel the layer draws on, a translucent panel too; the opaque mask starts at alpha 250: uimask.comp), in a
+// frame whose mask pass ran (UI_MASK_B):
+// the masks are built from the game's RGBA8 layer in every such frame, also while the self-check has not agreed. A
+// frame without them (the game did not call its upscaler, the layer was dropped) cannot vote, and those are the frames
+// the size is needed in: the last vote then stays, HUD_HOLD game frames at most, with or without hud_fix 2 (the size is
+// a setting of the game's, changed only in its pause menu). With no layer in use at all (none found, UI Masks Off)
+// nothing tells the sizes apart with 10-bit buffers, and the Default place stays
+uint hud_large_hold(uint flags, bool voted, bool seen, uint left, uint carry)
+{
+    if (voted)
+        return hud_map_hold(flags, seen, left, carry);
+    return hud_map_hold(flags | UI_MAP_HOLD, false, left, carry);
+}
+
+// is the panel the Large one for this frame: the check's answer of this frame or the one before says so (with 8-bit
+// buffers by the mark, with 10-bit ones by the UI layer's mask: hud_large_hold)
+bool hud_large(uint frame, uint word)
+{
+    return hud_fresh(frame, word) && (word & HUD_LARGE) != 0u;
 }
 
 // The elements (ps5-mvfg's pass 7 half 1 and the resolve's in_up_box): each a box of a 3840 x 2160 picture, x0 y0 x1 y1

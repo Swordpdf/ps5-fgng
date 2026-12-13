@@ -30,10 +30,14 @@
  * are the same; the game's frames are read with the 2_10_10_10 descriptors. The self-check then has no UI mark to
  * count (a 2-bit alpha): it agrees by the brightness alone, the layer's raised to 0.45 for the frame's PQ curve
  * (UI_HDR, shaders/motion/uihud.comp). A change between 8 and 10 bits turns the masks off until the check agrees in
- * the new one. The HUD check does not run with 10-bit buffers: it reads the game's 8-bit mark (his 10-bit HUD check,
- * the rim tests, is not ported; the 10-bit resolve keeps the minimap by its place, shaders/motion/hdr.glsl). Its half
- * 0 runs there all the same, for the travel cue alone (ps5-mvfg's TEST 5V: the shadow hold only while the player
- * travels over the ground, shaders/common/ng_hud.glsl drive_next).
+ * the new one. The HUD check's tests by the game's 8-bit mark do not decide with 10-bit buffers (his 10-bit HUD
+ * check, the rim tests, is not ported; the 10-bit resolve keeps the minimap by its place, shaders/motion/hdr.glsl).
+ * Its half 0 runs there all the same: for the travel cue (ps5-mvfg's TEST 5V: the shadow hold only while the player
+ * travels over the ground, shaders/common/ng_hud.glsl drive_next), for the element boxes' holds, and for the
+ * minimap's size (NG's own), which it reads there from the newer game frame's mask in place of the mark: in every
+ * frame the mask pass ran in (UI_MASK_B), also while the self-check has not agreed or the frame before has no masks.
+ * With no layer in use (none found, ui_masks 0) nothing tells a Large minimap from a Default one with 10-bit buffers:
+ * the Default panel's place stays (shaders/common/ng_hud.glsl hud_large_hold).
  *
  * The passes run where ps5-mvfg runs them: the mask pass and its check first in the frame (its early timing), the
  * HUD check and UI motion after the field and before the resolves, the Guard after them.
@@ -83,6 +87,7 @@ _Static_assert(OFF_UI_END <= GPU_BYTES_WANT, "the UI region is outside NG's GPU 
 #define UI_HDR    256u /* 10-bit buffers: the self-check by brightness alone (uihud.comp) */
 #define UI_MAP_HOLD 512u   /* hud_fix 2: the HUD check's "minimap up" held (shaders/common/ng_hud.glsl) */
 #define UI_NEARHUD_SKIP 1024u /* hud_fix 8: the resolve's HUD corners skipped with the exact masks too (as before 5Y) */
+#define UI_MASK_B 2048u     /* B's masks are this game frame's: the HUD check's size vote with 10-bit buffers (uihud.comp) */
 /* the flags the setting hud_fix sets are core/motion_flags.h's: the same bits as these */
 _Static_assert(MOTION_UI_HUD == UI_HUD && MOTION_UI_EXACT == UI_EXACT && MOTION_UI_BOXES == UI_BOXES &&
                MOTION_UI_MAP_HOLD == UI_MAP_HOLD && MOTION_UI_NEARHUD_SKIP == UI_NEARHUD_SKIP, "hud_fix's flags");
@@ -526,6 +531,10 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
         check_slot = now % 4;
         check_of[check_slot] = now;
         u->mask_frames++;
+        /* B's masks alone: the mask pass of this frame writes them (ui_passes plans it under these very conditions,
+         * first in the frame, behind a barrier), whatever A's slot holds and the self-check says. The HUD check's
+         * half 0 reads the minimap's size from them with 10-bit buffers */
+        flags |= UI_MASK_B;
         if (mask_of[slot_a] == now - 1) {
             flags |= UI_MASKS;
             if (u->on)
@@ -639,8 +648,8 @@ uint32_t ui_passes(uint32_t stage, uint32_t place, uint32_t j, struct ui_pass ou
     }
     if (stage == UI_BEFORE_RESOLVE && !real) {
         /* the setting hud 0 and 1 (1: it only writes "up"); by the 8-bit mark. With 10-bit buffers the travel cue
-         * alone (ps5-mvfg runs his pass 7 there too), and the HUD check only for the element boxes' holds (UI_BOXES):
-         * it reads no mark there */
+         * (ps5-mvfg runs his pass 7 there too), the element boxes' holds (UI_BOXES) and the minimap's size by B's
+         * mask (UI_MASK_B): it reads no mark there */
         if (flags & UI_HUD)
             out[n++] = (struct ui_pass){ UI_HUD0, 1, 1 };
         /* half 1, the element boxes' votes: only where the game's mark cannot do their job (ps5-mvfg: HDR; hud_fix 4,
@@ -675,9 +684,11 @@ void ui_bind(uint8_t *table, const struct ngs_header *s, uint32_t first, uint32_
  * FSR3 has none: in a frame this file marks for it, ui_masks_now's `motion`, core/fsr3.c runs ps5-mvfg's PASS 13 on
  * its own vectors, shaders/fsr3/uimotion.comp, which writes the tiles and lists into this file's buffer and keeps its
  * frame numbers and counters in FSR3's tags, not in this file's state) and the HUD check (without the masks FSR3's
- * resolve keeps the game's UI by its alpha rule, as before).
+ * resolve keeps the game's UI by its alpha rule, as before; FSR3's own HUD check, shaders/fsr3/hud.comp, reads the
+ * newer game frame's masks for the minimap's size with 10-bit frames: ui_mask_b_now).
  * 1: the setting ui_masks asks for the layer, the loader looks for one, and the UI passes are in place (the first call
- * puts them there). With ui_masks 0 nothing of FSR3's changes: no pass, no binding, no block word */
+ * puts them there). With ui_masks 0 nothing of FSR3's changes: no pass, no block word, and the bindings for the masks
+ * (the resolve's, the HUD check's half 0's) get FSR3's own zeros, never read */
 int ui_fsr3_start(void)
 {
     if (!NG_SW(&cfg, ui_masks) || block_ui()->magic != NG_UI_MAGIC)
@@ -685,6 +696,21 @@ int ui_fsr3_start(void)
     if (!set_up && !ui_start(0, 0))
         return 0;
     return fit;
+}
+
+/* The newer game frame's masks alone, for a HUD check that is not MOTION's (FSR3's half 0, after ui_frame and the
+ * passes of UI_FIRST; with 10-bit frames it reads the minimap's size from them, shaders/fsr3/hud.comp): there in every
+ * frame the mask pass runs in, whatever the frame before's are and the self-check says. 0 = none this frame (nothing
+ * is filled in); else mask_b, the buffer, and flags = UI_MASK_B */
+int ui_mask_b_now(struct ui_masks *m)
+{
+    if (!(flags & UI_MASK_B) || !buf)
+        return 0;
+    *m = (struct ui_masks){ 0 };
+    m->mask_b = slot_b * 2 * MN;
+    m->flags = UI_MASK_B;
+    m->at = (uint64_t)(uintptr_t)buf, m->bytes = (uint64_t)BUF_WORDS * 4;
+    return 1;
 }
 
 /* this frame's masks for a resolve that is not MOTION's (FSR3, after ui_frame): 0 = none in use (nothing is filled in) */

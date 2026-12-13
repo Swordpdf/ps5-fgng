@@ -78,7 +78,7 @@ enum : uint { FLAG_PREV = 1u, FLAG_LEVEL0 = 4u, FLAG_VIEW = 16u };
 /* ng_hud.glsl's UI flags: the masks of A and B there, the exact masks in use, the HUD rules, hud 1 (always up), the
  * element boxes, hud 0 with no UI layer in use, 10-bit buffers, hud_fix 8 (ps5-mvfg's nearhudskip) */
 enum : uint { UI_MASKS = 1u, UI_EXACT = 2u, UI_HUD = 16u, UI_ALWAYS = 32u, UI_BOXES = 64u, UI_MARKS_ONLY = 128u,
-              UI_HDR = 256u, UI_NEARHUD_SKIP = 1024u };
+              UI_HDR = 256u, UI_NEARHUD_SKIP = 1024u, UI_MASK_B = 2048u };
 static const uint UI_WORDS = 6u * 120u * 2160u + 3u * 4096u + 2u * 8160u + 3u * 8160u * 8u, ST_WORDS = 32u + 256u;
 static const uint ST_DRIVE = 18u; /* ng_ui.glsl: the travel cue's state word (ng_hud.glsl drive_next) */
 /* ng_ui.glsl: the HUD check's answer, the elements' votes (1..5); ng_hud.glsl: its bits */
@@ -114,8 +114,13 @@ struct Run {
     uint drive = 0;                         /* the travel cue's word (ST_DRIVE) as the HUD check left it; 0: none for
                                              * this frame (the hold runs, as before the cue) */
     bool compass = false;                   /* the HUD check saw the compass up (ST_HUD's HUD_COMPASS for this frame) */
-    bool check = false;                     /* 8-bit: the HUD check's half 0 runs on the frames before the resolve, its
-                                             * answer in place of `compass` (the travel cue stays `drive`) */
+    bool check = false;                     /* the HUD check's half 0 runs on the frames before the resolve, its
+                                             * answer in place of `compass` (the travel cue stays `drive`). With ten:
+                                             * as core/ui.c plans it there, before half 1 */
+    int map_mask = 0;                       /* ten and check: B's "any UI" mask, as the mask pass leaves it with a layer
+                                             * in use (UI_MASK_B is set with it). 0 no layer in use: no masks; 1 the
+                                             * Default minimap panel; 2 the Large one; 3 the Large one under UI over the
+                                             * whole lower left quarter of the layer (the guard points too) */
     uint hud_on = 0, hud_off = 0;           /* bits put into / taken out of the check's answer before the resolve (with
                                              * hud_on the answer is this frame's) */
     uint hud_word = 0;                      /* ST_HUD as the resolve read it */
@@ -136,6 +141,8 @@ static void sum_add(uint64_t *sum, const void *p, size_t n)
     for (size_t i = 0; i < n; i++)
         *sum = (*sum ^ ((const uint8_t *)p)[i]) * 1099511628211ull;
 }
+
+static bool map_in4(float x, float y, bool large, float grow); /* the minimap's panel (test 12) */
 
 /* core/motion.c motion_ready + motion_emit for one added frame at t = 1/2 from A (older) and B (newer), at their size */
 static void generate(const Frame &A, const Frame &B, Run &run)
@@ -190,10 +197,23 @@ static void generate(const Frame &A, const Frame &B, Run &run)
     env.older = sampler2D{ A.rgba.data(), W, H };
     env.newer = sampler2D{ B.rgba.data(), W, H };
     env.dst = image2D{ run.out.data(), W, H };
-    if (run.ten) {
+    if (run.ten && run.check) {
+        /* the mask pass's work for B (slot 0, plane 0: one bit a pixel of the 3840 x 2160 layer), then half 0 */
+        if (run.map_mask) {
+            ui.flags |= UI_MASK_B, ui.maskB = 0u;
+            for (int y = 1080; y < 2160; y++)
+                for (int x = 0; x < 1920; x++)
+                    if (run.map_mask == 3 || map_in4((float)x + 0.5f, (float)y + 0.5f, run.map_mask >= 2, 0.0f))
+                        uibuf[(uint)y * 120u + (uint)(x >> 5)] |= 1u << (x & 31);
+        }
+        pass_hud0::run(env, 1, 1);
+        uist[ST_DRIVE] = run.drive;
+    } else if (run.ten) {
         /* what the HUD check's half 0 leaves with 10-bit buffers in a first frame: no holds, no votes, the minimap up
          * (the 10-bit resolve holds it by its place); then half 1's votes when the boxes are on, as core/ui.c plans it */
         uist[ST_HUD] = (ui.frame << HUD_SHIFT) | HUD_MAP | ((ui.flags & UI_ALWAYS) ? HUD_COMPASS : 0u);
+    }
+    if (run.ten) {
         if (ui.flags & UI_BOXES)
             pass_hud1::run(env, (int)(HUD_GROUPS * 8u), 8);
         for (uint e = 0; e < HUD_ELEMENTS; e++)
@@ -1814,14 +1834,53 @@ static void test_minimap(void)
     const MapCount ca = map_count(always, B, large);
     EXPECT(always.hud_word == (up_map | HUD_COMPASS | HUD_LARGE) && ca.panel_off == 0,
            "the Large panel with hud 1: answer %08x, %d of %d pixels not the newer game frame's", always.hud_word, ca.panel_off, ca.panel);
-    /* 10-bit frames carry no mark: the size is never known there, whatever the word says (the picture as before) */
-    Run ten, ten_large;
-    ten.ten = ten_large.ten = true, ten.sums = ten_large.sums = false, ten.drive = ten_large.drive = driving;
-    ten.ui_flags = ten_large.ui_flags = UI_HUD | UI_MARKS_ONLY | UI_HDR;
-    ten_large.hud_on = HUD_LARGE;
+    /* 10-bit frames carry no mark. With no UI layer in use (none found, UI Masks Off) nothing tells the sizes apart:
+     * the check's answer is the Default panel, the picture the one from before the check ran with 10-bit buffers
+     * (`ten`: the answer written by hand, as the test did then), and the part beyond the Default panel is off */
+    Run ten, ten_none;
+    ten.ten = ten_none.ten = true, ten.sums = ten_none.sums = false, ten.drive = ten_none.drive = driving;
+    ten.ui_flags = ten_none.ui_flags = UI_HUD | UI_MARKS_ONLY | UI_HDR;
+    ten_none.check = true;
     generate(A, B, ten);
-    generate(A, B, ten_large);
-    EXPECT((ten_large.hud_word & HUD_LARGE) != 0u && ten.out == ten_large.out, "10-bit: the Large bit changed the picture");
+    generate(A, B, ten_none);
+    const MapCount ctn = map_count(ten_none, B, large);
+    EXPECT(ten_none.hud_word == up_map && ten.out == ten_none.out, "10-bit, no layer in use: answer %08x, the picture %s",
+           ten_none.hud_word, ten.out == ten_none.out ? "as before" : "changed");
+    EXPECT(ctn.beyond_off > MAP_OFF_MIN, "10-bit, the Large panel by the Default rectangle: only %d of %d pixels beyond it "
+           "off: the scene no longer shows the console's finding", ctn.beyond_off, ctn.beyond);
+    /* With a layer in use the mask pass builds B's masks in every frame, also while the exact masks are not in use
+     * (the self-check has not agreed, or the frame before has none): the check reads the size from B's mask at its
+     * points, and the 10-bit rules by place take the Large rectangle. hud 0 and 1, with the masks of both frames
+     * there or B's alone, with the element boxes (hud_fix 4, the default) and without */
+    int ten_runs = 0;
+    for (int v = 0; v < 4; v++) {
+        Run tl;
+        tl.ten = tl.check = true, tl.sums = false, tl.drive = driving, tl.map_mask = 2;
+        tl.ui_flags = UI_HUD | UI_HDR | (v == 1 ? UI_ALWAYS : 0u) | (v == 2 ? UI_MASKS : 0u);
+        tl.hud_fix = v == 3 ? 0 : NG_DEF_hud_fix;
+        generate(A, B, tl);
+        const MapCount c = map_count(tl, B, large);
+        EXPECT(tl.hud_word == (up_map | HUD_LARGE | (v == 1 ? HUD_COMPASS : 0u)) && c.panel_off == 0 && c.beyond > 2500,
+               "10-bit, the Large panel in B's mask (run %d): answer %08x, %d of %d panel pixels not the newer game frame's", v,
+               tl.hud_word, c.panel_off, c.panel);
+        int far = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 320; x < W; x++)
+                far += memcmp(&tl.out[4 * (y * W + x)], &ten_none.out[4 * (y * W + x)], 4) != 0;
+        EXPECT(far == 0 && map_world_err(tl, 0.5f) * 2.0 < map_world_err(tl, 1.0f), "10-bit, the Large panel (run %d): %d "
+               "pixels far from it changed, the road beside it %.2f off the truth", v, far, map_world_err(tl, 0.5f));
+        ten_runs++;
+    }
+    /* a Large panel on screen, but B's mask has UI over the whole corner (a full-screen UI, a layer that is not the
+     * game's UI): the guard points say no, the Default place stays and the picture is the one without a layer */
+    Run ten_guard;
+    ten_guard.ten = ten_guard.check = true, ten_guard.sums = false, ten_guard.drive = driving, ten_guard.map_mask = 3;
+    ten_guard.ui_flags = UI_HUD | UI_HDR;
+    generate(A, B, ten_guard);
+    EXPECT(ten_guard.hud_word == up_map && ten_guard.out == ten_none.out, "10-bit, UI over the whole corner in B's mask: "
+           "answer %08x, the picture %s", ten_guard.hud_word, ten_guard.out == ten_none.out ? "as without a layer" : "changed");
+    printf("  minimap, Large, 10-bit: by the Default rectangle (no layer in use) %d of %d pixels beyond it off; by B's mask "
+           "the whole panel the newer frame's in %d runs\n", ctn.beyond_off, ctn.beyond, ten_runs);
     /* with its blips and the popup on top of it (128 higher than with the Default panel): Large, the blips whole */
     const MapScene dressed = { true, true, true, false };
     scene_map(A, B, dressed);
@@ -1869,6 +1928,20 @@ static void test_minimap(void)
                    "game frame's", v, mode, c.panel_off, c.panel);
         }
     }
+    /* 10-bit with a layer in use: the Default panel in B's mask is the Default panel, and its picture the one of the
+     * 10-bit run above (v 0, mode 2, the answer written by hand; the frames are still the last scene's, v 4) */
+    for (int v = 0; v < 5; v += 4) {
+        const MapScene sc = { false, v == 4, v == 4, v == 4 };
+        scene_map(A, B, sc);
+        Run by_hand, by_mask;
+        by_hand.ten = by_mask.ten = true, by_hand.sums = by_mask.sums = false, by_hand.drive = by_mask.drive = driving;
+        by_hand.ui_flags = by_mask.ui_flags = UI_HUD | UI_HDR;
+        by_mask.check = true, by_mask.map_mask = 1;
+        generate(A, B, by_hand);
+        generate(A, B, by_mask);
+        EXPECT(by_mask.hud_word == up_map && by_mask.out == by_hand.out, "10-bit, the Default panel in B's mask (scene %d): "
+               "answer %08x, the picture %s", v, by_mask.hud_word, by_mask.out == by_hand.out ? "as before" : "changed");
+    }
     printf("  minimap, Default: %d runs, none Large; sum %016llx\n", scenes, (unsigned long long)sum_map_default);
     EXPECT(sum_map_default == MAP_DEFAULT_SUM, "minimap, Default: sum %016llx, not the one before the Large rule",
            (unsigned long long)sum_map_default);
@@ -1901,13 +1974,15 @@ static void test_ui_motion_large(void)
 {
     const uint maskB = 0u, maskA = 2u * UMN;
     const UiScene sc = { vec2(32.0f, 0.0f), false };
-    uint state[2][2];
-    for (int large = 0; large < 2; large++) {
+    uint state[3][2]; /* 2: the Large panel with 10-bit buffers (the answer is the same check's there) */
+    for (int v = 0; v < 3; v++) {
+        const int large = v != 0;
         std::vector<uint32_t> buf(UTL_OFF + 3u * UTN * UTL_K), uist(ST_WORDS), snap((uint)(URW * URH) * 2u);
         Env env = {};
         env.NgSnap = snap.data(), env.NgUiBuf = buf.data(), env.NgUiState = uist.data();
         NgUi ui = {};
-        ui.flags = UI_MASKS, ui.maskB = maskB, ui.maskA = maskA, ui.ntimes = 2, ui.t0 = 1.0f / 3.0f, ui.t1 = 2.0f / 3.0f;
+        ui.flags = UI_MASKS | (v == 2 ? UI_HDR : 0u), ui.maskB = maskB, ui.maskA = maskA;
+        ui.ntimes = 2, ui.t0 = 1.0f / 3.0f, ui.t1 = 2.0f / 3.0f;
         ui.render_size = ivec2(URW, URH), ui.display_size = ivec2(UW, UH), ui.to_render = (float)URW / (float)UW;
         ui.frame = 10u;
         env.NgUi = &ui, env.NgUi_size = sizeof ui;
@@ -1920,12 +1995,14 @@ static void test_ui_motion_large(void)
         uist[ST_HUD] = (ui.frame << HUD_SHIFT) | HUD_MAP | (large ? HUD_LARGE : 0u);
         pass_uimo0::run(env, (int)UTX, (int)UTY);
         pass_uimo1::run(env, (int)UTX, (int)UTY);
-        state[large][0] = ustate(buf, 848, 1656), state[large][1] = ustate(buf, 1148, 1656);
+        state[v][0] = ustate(buf, 848, 1656), state[v][1] = ustate(buf, 1148, 1656);
     }
     EXPECT(state[0][0] == US_MOVING && state[0][1] == US_MOVING, "the Default panel: tiles %u %u, both moving wanted", state[0][0],
            state[0][1]);
     EXPECT(state[1][0] == US_STILL && state[1][1] == US_MOVING, "the Large panel: tiles %u %u, the first held wanted", state[1][0],
            state[1][1]);
+    EXPECT(state[2][0] == US_STILL && state[2][1] == US_MOVING, "the Large panel, 10-bit: tiles %u %u, the first held wanted",
+           state[2][0], state[2][1]);
     printf("  ui motion beside the minimap: Default %u / %u, Large %u / %u (1 held, 2 moving)\n", state[0][0], state[0][1],
            state[1][0], state[1][1]);
 }

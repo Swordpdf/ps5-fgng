@@ -80,6 +80,21 @@ static void hud(const Box &b, float lo, float hi, float alpha, float tint = 0.0f
 }
 static void mark_at(std::vector<vec4> &f, int x, int y) { f[(size_t)y * OW + x].w = 1.0f; }
 
+/* core/ui.c's buffer of the UI layer's masks as half 0 gets it in a frame whose mask pass ran (core/fsr3.c add_hud:
+ * the block's mask_b and ui with UI_MASK_B, binding 4): the newer game frame's "any UI" plane at MASK_B words, one
+ * bit a 4K pixel. have_masks 0: the block says none and nothing is bound (a read would crash the test) */
+static const uint UI_MASK_B = 2048u, MASK_B = 4u * (uint)(OW / 32 * OH), LARGE_TAG = 232u;
+static std::vector<uint32_t> ui_masks(6u * (size_t)(OW / 32 * OH));
+static bool have_masks;
+static void mask_clear() { std::fill(ui_masks.begin(), ui_masks.end(), 0u); }
+static void mask_at(int x, int y) { ui_masks[MASK_B + (size_t)y * (OW / 32) + (size_t)(x >> 5)] |= 1u << (x & 31); }
+static void mask_box(const Box &b)
+{
+    for (int y = b.y0; y < b.y1; y++)
+        for (int x = b.x0; x < b.x1; x++)
+            mask_at(x, y);
+}
+
 /* one game frame of the check: half 0, then half 1 (core/fsr3.c add_hud) */
 static void check(uint flags)
 {
@@ -87,6 +102,8 @@ static void check(uint flags)
     Fsr3Block blk = {};
     blk.flags = flags, blk.seq = seq;
     Env env = {};
+    if (have_masks)
+        blk.mask_b = MASK_B, blk.ui = UI_MASK_B, env.Masks = ui_masks.data();
     env.Tags = tags;
     env.frameA = sampler2D{ fa.data(), OW, OH };
     env.frameB = sampler2D{ fb.data(), OW, OH };
@@ -252,10 +269,101 @@ static void test_large()
     mark_box(PANEL_DEFAULT);
     check(F | F_HUD_ALWAYS);
     EXPECT(tags[3] == ((seq << 5) | 3u), "always, the Default panel: %08x", tags[3]);
-    /* 10-bit frames (alpha 3 everywhere, read as 255): the minimap up as before, never Large */
+    /* 10-bit frames (alpha 3 everywhere, read as 255) without the UI layer's masks (no layer in use): the minimap up
+     * as before, never Large */
     world(0, pq_of(200), 255);
     check(F | F_10BIT);
     EXPECT((tags[3] & 7u) == 1u, "10-bit: %08x", tags[3]);
+    /* 8-bit frames never read the masks: the answers above with a mask that says the opposite */
+    have_masks = true;
+    mask_clear(), mask_box(PANEL_LARGE);
+    world(0, 200);
+    mark_box(PANEL_DEFAULT);
+    check(F);
+    EXPECT(tags[3] == ((seq << 5) | 1u), "8-bit, the Default panel marked, a Large one in the mask: %08x", tags[3]);
+    mask_clear();
+    world(0, 200);
+    mark_box(PANEL_LARGE);
+    check(F);
+    EXPECT(tags[3] == ((seq << 5) | 5u), "8-bit, the Large panel marked, an empty mask: %08x", tags[3]);
+
+    /* --- 10-bit frames with the newer game frame's mask: the size by the mask at the same points --- */
+    const uint T = F | F_10BIT;
+    reset_tags();
+    world(0, pq_of(200), 255);
+    mask_clear(), mask_box(PANEL_LARGE);
+    check(T);
+    EXPECT(tags[3] == ((seq << 5) | 5u), "10-bit, the Large panel in the mask: %08x", tags[3]);
+    check(T | F_HUD_ALWAYS);
+    EXPECT(tags[3] == ((seq << 5) | 7u), "10-bit, always, the Large panel in the mask: %08x", tags[3]);
+    /* the Default panel, plain and with blips and the popup: Default */
+    mask_clear(), mask_box(PANEL_DEFAULT);
+    check(T);
+    EXPECT(tags[3] == ((seq << 5) | 1u), "10-bit, the Default panel in the mask: %08x", tags[3]);
+    mask_box(Box{ 639, 1870, 704, 1935 }), mask_box(Box{ 270, 1737, 335, 1800 }), mask_box(Box{ 64, 1526, 668, 1752 });
+    check(T);
+    EXPECT(tags[3] == ((seq << 5) | 1u), "10-bit, the Default panel with blips and the popup in the mask: %08x", tags[3]);
+    /* a mask with UI everywhere (a full-screen UI, or a layer that is not the game's UI), and an empty one: Default */
+    mask_box(Box{ 0, 0, OW, OH });
+    check(T);
+    EXPECT(tags[3] == ((seq << 5) | 1u), "10-bit, a full mask: %08x", tags[3]);
+    mask_clear();
+    check(T);
+    EXPECT(tags[3] == ((seq << 5) | 1u), "10-bit, an empty mask: %08x", tags[3]);
+    /* the Large part without the panel's own points, 11 of the Large points, 3 of the guards: Default */
+    mask_clear(), mask_box(Box{ 700, 1639, 899, 2106 });
+    check(T);
+    EXPECT((tags[3] & 7u) == 1u, "10-bit, only the part beyond the Default panel in the mask: %08x", tags[3]);
+    for (int n = 11; n <= 12; n++) {
+        mask_clear(), mask_box(PANEL_DEFAULT);
+        for (int k = 0; k < n; k++) {
+            int x, y;
+            large_point(k, &x, &y);
+            mask_at(x, y);
+        }
+        check(T);
+        EXPECT((tags[3] & 7u) == (n >= 12 ? 5u : 1u), "10-bit, %d Large points in the mask: %08x", n, tags[3]);
+    }
+    for (int n = 2; n <= 3; n++) {
+        mask_clear(), mask_box(PANEL_LARGE);
+        for (int k = 0; k < n; k++) {
+            int x, y;
+            guard_point(k * 3, &x, &y);
+            mask_at(x, y);
+        }
+        check(T);
+        EXPECT((tags[3] & 7u) == (n <= 2 ? 5u : 1u), "10-bit, %d guard points in the mask: %08x", n, tags[3]);
+    }
+    /* a frame without the masks after one that saw the Large panel (the game did not call its upscaler): it stays,
+     * 60 game frames at most; a frame with them votes anew */
+    mask_clear(), mask_box(PANEL_LARGE);
+    check(T);
+    have_masks = false;
+    check(T);
+    EXPECT(tags[3] == ((seq << 5) | 5u) && tags[LARGE_TAG] == 60u, "10-bit, a frame without masks: %08x, %u left", tags[3],
+           tags[LARGE_TAG]);
+    int kept = 1;
+    for (int n = 0; n < 100; n++) {
+        check(T);
+        kept += (tags[3] & 4u) != 0u;
+    }
+    EXPECT(kept == 60 && tags[3] == ((seq << 5) | 1u), "10-bit, no masks any more: Large for %d frames, then %08x", kept, tags[3]);
+    /* not over a gap in the check's runs (FSR3 did not add frames for a while) */
+    have_masks = true;
+    check(T);
+    EXPECT((tags[3] & 7u) == 5u, "10-bit, the masks back: %08x", tags[3]);
+    have_masks = false;
+    seq += 5;
+    check(T);
+    EXPECT((tags[3] & 7u) == 1u && tags[LARGE_TAG] == 0u, "10-bit, no masks after a gap: %08x", tags[3]);
+    /* the popup's votes above the Large panel seen by the mask */
+    have_masks = true;
+    reset_tags();
+    world(0, pq_of(200), 255);
+    hud(Box{ 60, 1387, 675, 1627 }, pq_of(30), pq_of(220), 255);
+    check(T);
+    EXPECT(votes(2) == (grid(BOXES[2]) | grid(BOXES[2]) << 16), "10-bit, the popup above the Large panel: %08x", votes(2));
+    have_masks = false;
 
     /* the vehicle popup's votes: with the Large panel its box is 128 higher (on top of that panel) */
     const Box up = { 60, 1387, 675, 1627 };
@@ -405,10 +513,10 @@ static void test_shared(const char *resolve_path, const char *fsr3_path)
            strstr(r, "uint v = tags.tag[4u + e];") && strstr(r, "(tags.tag[15] >> (6u * e)) & 63u") &&
            strstr(r, "uint hudBits = tags.tag[3];") && strstr(r, "const uint STATS_TAG = 227u;") &&
            strstr(r, "const uint HUD_SHIFT = 5u;") &&
-           strstr(r, "const bool map_large = hudFresh && !is_10bit() && (hudBits & 4u) != 0u;"),
+           strstr(r, "const bool map_large = hudFresh && (hudBits & 4u) != 0u;"),
            "fi_resolve.comp reads the check's answers differently");
     /* core/fsr3.c's dispatch of half 1: the stride the shader takes */
-    EXPECT(strstr(c, "#define HUD_GROUPS 128u") && strstr(c, "add(shader, pc, half ? HUD_GROUPS : 1, 1, 1)"),
+    EXPECT(strstr(c, "#define HUD_GROUPS 128u") && strstr(c, "add(shader, &b, half ? HUD_GROUPS : 1, 1, 1)"),
            "core/fsr3.c dispatches the check differently");
     free(r), free(c);
 }
@@ -463,7 +571,7 @@ static void test_mvc(const char *resolve_path, const char *fsr3_path, const char
         EXPECT(strstr(r, "bool mvCorruptCur = (tags.tag[mvc_tag(pc.seq)] >= 64u);") &&
                strstr(r, "bool mvCorruptPrv = (tags.tag[mvc_tag(pc.seq - 1u)] >= 64u);") && !strstr(r, "tags.tag[224u"),
                "fi_resolve.comp reads the counters differently");
-        EXPECT(strstr(c, "(i >= 227 && i <= 231) ? 0 : ~0u;") && strstr(c, "#define TAG_BASE 3u") &&
+        EXPECT(strstr(c, "(i >= 227 && i <= 232) ? 0 : ~0u;") && strstr(c, "#define TAG_BASE 3u") &&
                strstr(c, "block.seq = (uint32_t)(number + TAG_BASE - 1);") &&
                strstr(c, "const uint32_t seq = (uint32_t)(snap_used - 1 + TAG_BASE)"),
                "core/fsr3.c starts the counters or numbers the frames differently");

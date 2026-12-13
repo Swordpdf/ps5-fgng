@@ -58,27 +58,32 @@ static const char *must_call(const char *text, const char *file, const char *cal
 }
 
 /* the HUD check's half 0 in C, the helpers called in uihud.comp's order (the carry read before ST_HUD is written; the
- * text check below holds uihud.comp to that order). w = its state words; seen = the minimap's panel in both frames;
- * large_seen = the Large panel (hud_large_seen) */
+ * text check below holds uihud.comp to that order). w = its state words; seen = the minimap's panel at its points;
+ * large_seen = the Large panel (hud_large_seen). The points are the mark's in both frames with 8-bit buffers, B's
+ * mask's with 10-bit ones, where a frame without UI_MASK_B asks none (seen and large_seen are not read then) */
 static void half0_size(uint *w, uint frame, uint flags, bool seen, bool large_seen)
 {
+    const bool ten = (flags & UI_HDR) != 0u;
     const uint carry = hud_carry(frame, w[0]);
     uint hold = 0u;
-    for (uint e = 0u; e < HUD_ELEMENTS; e++)
-        hold |= hud_hold_bits(carry, e, w[1 + e], w[6]);
+    if (!ten || (flags & UI_BOXES) != 0u)
+        for (uint e = 0u; e < HUD_ELEMENTS; e++)
+            hold |= hud_hold_bits(carry, e, w[1 + e], w[6]);
     w[6] = hold;
     for (uint e = 0u; e < HUD_ELEMENTS; e++)
         w[1 + e] = 0u;
-    const uint leftL = hud_map_hold(flags, large_seen, w[19], carry);
+    const bool voted = !ten || (flags & UI_MASK_B) != 0u;
+    seen = voted && seen, large_seen = voted && large_seen;
+    const uint leftL = hud_large_hold(flags, voted, large_seen, w[19], carry);
     w[19] = leftL;
-    const bool large = (flags & UI_HDR) == 0u && leftL != 0u;
+    const bool large = leftL != 0u;
     if ((flags & UI_ALWAYS) != 0u) {
         w[0] = (frame << HUD_SHIFT) | HUD_MAP | HUD_COMPASS | (large ? HUD_LARGE : 0u);
         return;
     }
     const uint left = hud_map_hold(flags, seen, w[17], carry);
     w[17] = left;
-    const bool map = (flags & UI_HDR) != 0u || left != 0u;
+    const bool map = ten || left != 0u;
     w[0] = (frame << HUD_SHIFT) | (map ? HUD_MAP : 0u) | (map && large ? HUD_LARGE : 0u);
 }
 static void half0(uint *w, uint frame, uint flags, bool seen) { half0_size(w, frame, flags, seen, false); }
@@ -116,7 +121,7 @@ int main(int argc, char **argv)
             { "UI_MASKS", UI_MASKS }, { "UI_EXACT", UI_EXACT }, { "UI_MOTION", UI_MOTION }, { "UI_TINT", UI_TINT },
             { "UI_HUD", UI_HUD }, { "UI_ALWAYS", UI_ALWAYS }, { "UI_BOXES", UI_BOXES }, { "UI_MARKS_ONLY", UI_MARKS_ONLY },
             { "UI_HDR", UI_HDR }, { "UI_MAP_HOLD", UI_MAP_HOLD }, { "UI_NEARHUD_SKIP", UI_NEARHUD_SKIP },
-            { "HUD_GROUPS", HUD_GROUPS },
+            { "UI_MASK_B", UI_MASK_B }, { "HUD_GROUPS", HUD_GROUPS },
         };
         for (unsigned i = 0; i < sizeof flag / sizeof flag[0]; i++) {
             const long v = define_of(text, flag[i].name);
@@ -129,7 +134,7 @@ int main(int argc, char **argv)
     /* all flags distinct bits */
     {
         const uint all[] = { UI_MASKS, UI_EXACT, UI_MOTION, UI_TINT, UI_HUD, UI_ALWAYS, UI_BOXES, UI_MARKS_ONLY, UI_HDR,
-                             UI_MAP_HOLD, UI_NEARHUD_SKIP };
+                             UI_MAP_HOLD, UI_NEARHUD_SKIP, UI_MASK_B };
         uint seen = 0;
         for (unsigned i = 0; i < sizeof all / sizeof all[0]; i++) {
             EXPECT(all[i] && (all[i] & (all[i] - 1u)) == 0u && !(seen & all[i]));
@@ -192,13 +197,29 @@ int main(int argc, char **argv)
          * it through hud_large, and the panel's rectangle is hud_map_side's wherever MOTION asks for the panel */
         const char *pts = must_call(hud, argv[4], "ivec2(hud_large_x(k), hud_large_y(k))");
         const char *gds = must_call(hud, argv[4], "ivec2(hud_guard_x(k), hud_guard_y(k))");
-        const char *lh = must_call(hud, argv[4], "hud_map_hold(ui.flags, hud_large_seen(inside, insideL, outside), uist.w[ST_MAP_LARGE], carry)");
+        const char *lh = must_call(hud, argv[4], "hud_large_hold(ui.flags, voted, hud_large_seen(inside, insideL, outside), uist.w[ST_MAP_LARGE], carry)");
         const char *alw = must_call(hud, argv[4], "if ((ui.flags & UI_ALWAYS) != 0u) {");
         EXPECT(carry && pts && gds && lh && alw && carry < pts && pts < lh && gds < lh && lh < alw);
         must_call(hud, argv[4], "HUD_MAP | HUD_COMPASS | (large ? HUD_LARGE : 0u);");
         must_call(hud, argv[4], "(map && large ? HUD_LARGE : 0u);");
-        must_call(hud, argv[4], "const bool large = (ui.flags & UI_HDR) == 0u && leftL != 0u;");
-        must_call(exa, argv[5], "bool ui_map_large() { return hud_large(ui.flags, ui.frame, uist.w[ST_HUD]); }");
+        must_call(hud, argv[4], "const bool large = leftL != 0u;");
+        /* 10-bit buffers: the points by B's "any UI" mask, and only in a frame that has it (UI_MASK_B); the mask's
+         * buffer is read nowhere else in half 0 (without the flag core/ui.c may bind 256 bytes of zeros there) */
+        const char *vt = must_call(hud, argv[4], "const bool voted = !ten || (ui.flags & UI_MASK_B) != 0u;");
+        const char *vi = must_call(hud, argv[4], "if (voted) {");
+        const char *va = must_call(hud, argv[4], "bool voted_at(ivec2 q)\n{\n    if ((ui.flags & UI_HDR) != 0u)\n        return uim(ui.maskB, q);\n"
+                                                 "    return fetch(older, q).a >= UI_A && fetch(newer, q).a >= UI_A;\n}");
+        EXPECT(vt && vi && pts && gds && lh && vt < vi && vi < pts && vi < gds && va && va < vt);
+        {
+            const char *h0 = strstr(hud, "#if HALF == 0"), *h1 = strstr(hud, "#elif HALF == 1");
+            int reads = 0;
+            for (const char *at = h0; at && h1 && (at = strstr(at, "uim(")) && at < h1; at++)
+                reads++;
+            h0 = h0 ? strstr(h0 + 1, "#if HALF == 0") : NULL; /* the second: main()'s half 0 */
+            EXPECT(reads == 1 && h0 && h1 && va && va < h0 && !strstr(hud, "uibuf.w[ui.maskB") );
+        }
+        must_call(read_text(argv[1]), argv[1], "        flags |= UI_MASK_B;\n        if (mask_of[slot_a] == now - 1) {");
+        must_call(exa, argv[5], "bool ui_map_large() { return hud_large(ui.frame, uist.w[ST_HUD]); }");
         const char *ml = must_call(res, argv[2], "const bool mapLarge = ui_map_large();");
         EXPECT(ml && nh && ml < nh);
         must_call(res, argv[2], "hdr_panel(qA, qB, inA, inB, K, mapLarge, uiA, uiB)");
@@ -210,17 +231,20 @@ int main(int argc, char **argv)
         must_call(hold, argv[6], "vec2(hud_map_side(0u, large), hud_map_side(1u, large))");
         must_call(hold, argv[6], "vec2(hud_map_side(2u, large), hud_map_side(3u, large))");
         EXPECT(!strstr(hold, "1797.0") && !strstr(res, "1797.0") && !strstr(hdr, "1797.0")); /* the rectangle in one place */
-        must_call(umo, argv[7], "const bool mapLarge = hud_large(ui.flags, ui.frame, uist.w[ST_HUD]);");
+        must_call(umo, argv[7], "const bool mapLarge = hud_large(ui.frame, uist.w[ST_HUD]);");
         must_call(umo, argv[7], "(mapLarge ? o.x < 950 && o.y + 32 > 1592 : o.x < 720 && o.y + 32 > 1720)");
         /* FSR3 keeps its own copies (its shaders do not include ng_hud.glsl): the same points, rule and rectangles */
         const char *fh = read_text(argv[8]), *fr = read_text(argv[9]), *fu = read_text(argv[10]);
         must_call(fh, argv[8], "const ivec2 q = ivec2(740 + 40 * i, 1680 + 125 * j);");
         must_call(fh, argv[8], "const ivec2 q0 = ivec2(990, 1700 + 125 * j), q1 = ivec2(740 + 60 * j, 1570);");
-        must_call(fh, argv[8], "(pc.flags & F_10BIT) == 0u && inside >= 12u && insideL >= 12u && outside <= 2u;");
+        must_call(fh, argv[8], "(insideP >= 12u && insideL >= 12u && outside <= 2u ? HUD_HOLD + 1u : 0u)");
+        must_call(fh, argv[8], "const bool voted = !ten || (pc.ui & UI_MASK_B) != 0u;");
+        must_call(fh, argv[8], "const uint UI_MASK_B = 2048u;");
+        EXPECT(UI_MASK_B == 2048u);
         must_call(fh, argv[8], "const uint HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_LARGE = 4u, HUD_SHIFT = 5u, HUD_SEQ = 0x07ffffffu;");
         must_call(fh, argv[8], "e == 2 && large ? ivec4(60, 1387, 675, 1627) : BOXES[e]");
         must_call(fr, argv[9], "large ? vec2(94.0, 1669.0) : vec2(94.0, 1797.0), hi = large ? vec2(868.0, 2075.0) : vec2(638.0, 2075.0);");
-        must_call(fr, argv[9], "const bool map_large = hudFresh && !is_10bit() && (hudBits & 4u) != 0u;");
+        must_call(fr, argv[9], "const bool map_large = hudFresh && (hudBits & 4u) != 0u;");
         must_call(fr, argv[9], "(large ? q.y >= 1387 && q.y < 1627 : q.y >= 1515 && q.y < 1755)");
         must_call(fu, argv[10], "(mapLarge ? o.x < 950 && o.y + 32 > 1592 : o.x < 720 && o.y + 32 > 1720)");
         must_call(fu, argv[10], "(tags.tag[3] & 4u) != 0u;");
@@ -272,15 +296,12 @@ int main(int argc, char **argv)
         /* the answer: this frame's or the one before's, as the minimap's; hud_answer's bits are not touched by it */
         const uint word = (100u << HUD_SHIFT) | HUD_MAP | HUD_LARGE;
         EXPECT(hud_answer(UI_HUD, 100u, word) == HUD_MAP && hud_answer(UI_HUD, 101u, word | HUD_COMPASS) == (HUD_MAP | HUD_COMPASS));
-        EXPECT(hud_large(UI_HUD, 100u, word) && hud_large(UI_HUD, 101u, word) && !hud_large(UI_HUD, 102u, word) &&
-               !hud_large(UI_HUD, 99u, word));
-        EXPECT(!hud_large(UI_HUD, 100u, word & ~HUD_LARGE));
-        /* with hud 1, with the exact masks, without a layer in use; never with 10-bit buffers (no mark) */
-        EXPECT(hud_large(UI_HUD | UI_ALWAYS, 100u, word) && hud_large(UI_HUD | UI_MASKS | UI_EXACT, 100u, word) &&
-               hud_large(UI_HUD | UI_MARKS_ONLY, 101u, word));
-        EXPECT(!hud_large(UI_HUD | UI_HDR, 100u, word) && !hud_large(UI_HUD | UI_HDR | UI_BOXES | UI_ALWAYS, 100u, word));
-        /* hud 1 with no check's word of this frame: the Default panel, as before */
-        EXPECT(!hud_large(UI_HUD | UI_ALWAYS, 5000u, 0u));
+        /* (whatever the flags: hud 1, the exact masks, no layer in use, 10-bit buffers. The word alone says it; with
+         * 10-bit buffers the check sets the bit only by the UI layer's mask, below) */
+        EXPECT(hud_large(100u, word) && hud_large(101u, word) && !hud_large(102u, word) && !hud_large(99u, word));
+        EXPECT(!hud_large(100u, word & ~HUD_LARGE));
+        /* no check's word of this frame: the Default panel, as before */
+        EXPECT(!hud_large(5000u, 0u));
 
         /* half 0 over game frames. Without hud_fix 2 the size is the check's own, frame by frame, and never without
          * the minimap */
@@ -296,9 +317,14 @@ int main(int argc, char **argv)
         EXPECT((st[0] & 7u) == (HUD_MAP | HUD_COMPASS | HUD_LARGE));
         half0_size(st, 104u, UI_HUD | UI_ALWAYS, true, false);
         EXPECT((st[0] & 7u) == (HUD_MAP | HUD_COMPASS));
-        /* 10-bit buffers (the check runs there for the boxes' holds): the minimap up, never Large */
+        /* 10-bit buffers without B's masks (no layer in use: none found, UI Masks Off): no vote, the minimap up,
+         * never Large, with the element boxes and without, with hud 1 too */
         half0_size(st, 105u, UI_HUD | UI_HDR | UI_BOXES, true, true);
         EXPECT((st[0] & 7u) == HUD_MAP);
+        half0_size(st, 106u, UI_HUD | UI_HDR, true, true);
+        EXPECT((st[0] & 7u) == HUD_MAP && st[19] == 0u);
+        half0_size(st, 107u, UI_HUD | UI_HDR | UI_ALWAYS, true, true);
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_COMPASS) && st[19] == 0u);
         /* hud_fix 2: the size held with the minimap, HUD_HOLD game frames after the last frame it was seen in */
         memset(st, 0, sizeof st);
         const uint f = UI_HUD | UI_MAP_HOLD;
@@ -324,6 +350,65 @@ int main(int argc, char **argv)
         memset(st, 0, sizeof st);
         half0_size(st, 100u, f, true, true), half0_size(st, 103u, f, true, false);
         EXPECT((st[0] & 7u) == HUD_MAP && st[19] == 0u);
+
+        /* --- 10-bit buffers: the size by B's mask (UI_MASK_B), whatever else the frame has: the masks of both frames
+         * or not, the self-check agreeing (UI_EXACT, no boxes then) or not, hud 1 --- */
+        const uint t = UI_HUD | UI_HDR, tm = t | UI_MASK_B;
+        EXPECT(hud_large_hold(tm, true, true, 0u, CARRY_NONE) == HUD_HOLD + 1u && hud_large_hold(tm, true, false, 61u, CARRY_NEXT) == 0u);
+        /* a frame that cannot vote: the last vote counted down, with or without hud_fix 2; nothing over a gap */
+        EXPECT(hud_large_hold(t, false, false, 61u, CARRY_NEXT) == 60u && hud_large_hold(t | UI_MAP_HOLD, false, false, 61u, CARRY_NEXT) == 60u &&
+               hud_large_hold(t, false, true, 61u, CARRY_NEXT) == 60u && hud_large_hold(t, false, false, 61u, CARRY_SAME) == 61u &&
+               hud_large_hold(t, false, false, 1u, CARRY_NEXT) == 0u && hud_large_hold(t, false, false, 0u, CARRY_NEXT) == 0u &&
+               hud_large_hold(t, false, false, 61u, CARRY_NONE) == 0u);
+        /* with 8-bit buffers (voted always) it is hud_map_hold */
+        for (uint left = 0u; left < 63u; left += 31u)
+            for (uint carry = CARRY_NONE; carry <= CARRY_SAME; carry++)
+                for (uint fl = 0u; fl < 2u; fl++)
+                    for (uint sn = 0u; sn < 2u; sn++)
+                        EXPECT(hud_large_hold(fl ? UI_MAP_HOLD : 0u, true, sn != 0u, left, carry) ==
+                               hud_map_hold(fl ? UI_MAP_HOLD : 0u, sn != 0u, left, carry));
+        static const uint with[] = { 0u, UI_BOXES, UI_MASKS, UI_MASKS | UI_EXACT, UI_ALWAYS, UI_MASKS | UI_BOXES };
+        for (unsigned i = 0; i < sizeof with / sizeof with[0]; i++) {
+            const uint also = (with[i] & UI_ALWAYS) ? HUD_COMPASS : 0u;
+            memset(st, 0, sizeof st);
+            half0_size(st, 100u, tm | with[i], true, true);
+            EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE | also) && hud_large(100u, st[0]) && hud_large(101u, st[0]));
+            /* the Default panel in the mask: Default at once (no hud_fix 2) */
+            half0_size(st, 101u, tm | with[i], true, false);
+            EXPECT((st[0] & 7u) == (HUD_MAP | also) && !hud_large(101u, st[0]));
+            /* nothing of the minimap in the mask (the HUD hidden): the minimap's answer stays up (by its place), not Large */
+            half0_size(st, 102u, tm | with[i], false, false);
+            EXPECT((st[0] & 7u) == (HUD_MAP | also));
+        }
+        /* a frame without B's masks between frames with (the game did not call its upscaler): the Large panel stays */
+        memset(st, 0, sizeof st);
+        half0_size(st, 100u, tm, true, true);
+        half0_size(st, 101u, t, true, true);
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_HOLD);
+        half0_size(st, 102u, tm, true, true);
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_HOLD + 1u);
+        /* the layer dropped (no masks from here on): Large for HUD_HOLD game frames more, then the Default place */
+        large = 0;
+        for (uint frame = 103u; frame < 300u; frame++) {
+            half0_size(st, frame, t | (frame & 1u ? UI_BOXES : 0u), true, true);
+            EXPECT(st[0] & HUD_MAP);
+            large += (st[0] & HUD_LARGE) != 0u;
+        }
+        EXPECT(large == (int)HUD_HOLD);
+        /* the check did not run for a while (MOTION rested, real frames): what it held is old, a frame without masks
+         * after it is Default, one with them votes anew */
+        memset(st, 0, sizeof st);
+        half0_size(st, 100u, tm, true, true), half0_size(st, 103u, t, true, true);
+        EXPECT((st[0] & 7u) == HUD_MAP && st[19] == 0u);
+        half0_size(st, 104u, tm, true, true);
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE));
+        /* the elements' holds with 10-bit buffers: none without the boxes, and none left over when they come on */
+        memset(st, 0, sizeof st);
+        st[0] = (99u << HUD_SHIFT), st[6] = 63u, st[1] = 100u | (100u << 16);
+        half0_size(st, 100u, tm, true, true);
+        EXPECT(st[6] == 0u && st[1] == 0u);
+        half0_size(st, 101u, tm | UI_BOXES, true, true);
+        EXPECT(st[6] == 0u);
     }
 
     /* --- the check's answer: this frame's or the one before's, hud 1 always (ps5-mvfg r14) --- */
