@@ -204,7 +204,8 @@ void main()
     }
     // the size is held as the minimap's answer is (hud_fix 2); with 10-bit buffers the last vote also stays over the
     // frames that cast none (ng_hud.glsl hud_large_hold)
-    const uint leftL = hud_large_hold(ui.flags, voted, hud_large_seen(inside, insideL, outside), uist.w[ST_MAP_LARGE], carry);
+    const uint leftL = hud_large_hold(ui.flags, hud_size_voted(ten, voted, inside, insideL, outside),
+                                      hud_large_seen(inside, insideL, outside), uist.w[ST_MAP_LARGE], carry);
     uist.w[ST_MAP_LARGE] = leftL;
     const bool large = leftL != 0u;
     if ((ui.flags & UI_ALWAYS) != 0u) {

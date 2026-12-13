@@ -214,7 +214,7 @@ int main(int argc, char **argv)
          * it through hud_large, and the panel's rectangle is hud_map_side's wherever MOTION asks for the panel */
         const char *pts = must_call(hud, argv[4], "ivec2(hud_large_x(k), hud_large_y(k))");
         const char *gds = must_call(hud, argv[4], "ivec2(hud_guard_x(k), hud_guard_y(k))");
-        const char *lh = must_call(hud, argv[4], "hud_large_hold(ui.flags, voted, hud_large_seen(inside, insideL, outside), uist.w[ST_MAP_LARGE], carry)");
+        const char *lh = must_call(hud, argv[4], "hud_large_hold(ui.flags, hud_size_voted(ten, voted, inside, insideL, outside),");
         const char *alw = must_call(hud, argv[4], "if ((ui.flags & UI_ALWAYS) != 0u) {");
         EXPECT(carry && pts && gds && lh && alw && carry < pts && pts < lh && gds < lh && lh < alw);
         must_call(hud, argv[4], "HUD_MAP | HUD_COMPASS | (large ? HUD_LARGE : 0u);");
@@ -254,7 +254,8 @@ int main(int argc, char **argv)
         const char *fh = read_text(argv[8]), *fr = read_text(argv[9]), *fu = read_text(argv[10]);
         must_call(fh, argv[8], "const ivec2 q = ivec2(740 + 40 * i, 1680 + 125 * j);");
         must_call(fh, argv[8], "const ivec2 q0 = ivec2(990, 1700 + 125 * j), q1 = ivec2(740 + 60 * j, 1570);");
-        must_call(fh, argv[8], "(insideP >= 12u && insideL >= 12u && outside <= 2u ? HUD_HOLD + 1u : 0u)");
+        must_call(fh, argv[8], "const bool isLarge = insideP >= 12u && insideL >= 12u && outside <= 2u;");
+        must_call(fh, argv[8], "const uint left = clear ? (isLarge ? HUD_HOLD + 1u : 0u)");
         must_call(fh, argv[8], "const bool voted = !ten || (pc.ui & UI_MASK_B) != 0u;");
         must_call(fh, argv[8], "const uint UI_MASK_B = 2048u;");
         EXPECT(UI_MASK_B == 2048u);
@@ -269,6 +270,18 @@ int main(int argc, char **argv)
          * game frame the check runs in, after a gap too; none for the same game frame again) */
         must_call(fh, argv[8], "const bool same = (tags.tag[3] >> HUD_SHIFT) == (pc.seq & HUD_SEQ);");
         must_call(fh, argv[8], ": (same ? was : was > 1u ? was - 1u : 0u);");
+        /* with 10-bit frames only a clear answer is a vote (ng_hud.glsl hud_size_voted), FSR3's copy the same numbers */
+        must_call(fh, argv[8], "const bool clear = voted && (!ten || isLarge || (insideP >= 12u && insideL <= 4u));");
+        EXPECT(hud_size_voted(true, true, 16u, 16u, 0u) && hud_size_voted(true, true, 16u, 0u, 8u) && hud_size_voted(true, true, 12u, 4u, 0u));
+        EXPECT(!hud_size_voted(true, true, 16u, 16u, 3u) && !hud_size_voted(true, true, 0u, 0u, 0u) &&
+               !hud_size_voted(true, true, 16u, 5u, 0u) && !hud_size_voted(true, true, 11u, 0u, 0u) &&
+               !hud_size_voted(true, false, 16u, 16u, 0u));
+        EXPECT(hud_size_voted(false, true, 0u, 0u, 8u) && hud_size_voted(false, true, 16u, 16u, 3u));
+        /* a popup on the guard points over a Large panel: the hold is counted down, not ended */
+        EXPECT(hud_large_hold(UI_HDR | UI_MASK_B, hud_size_voted(true, true, 16u, 16u, 3u), hud_large_seen(16u, 16u, 3u), 61u,
+                              CARRY_NEXT) == 60u &&
+               hud_large_hold(UI_HDR | UI_MASK_B, hud_size_voted(true, true, 16u, 0u, 0u), hud_large_seen(16u, 0u, 0u), 61u,
+                              CARRY_NEXT) == 0u);
         /* the rim with 10-bit buffers: the strip and the ring out to 110 px by ng_hud.glsl's rules; FSR3's resolve has
          * ps5-mvfg's own (its number for 10-bit frames is HUD_RIM10) */
         must_call(hdr, argv[3], "hud_rim10_own(mx3(ad3(nr, other)), dwr)");

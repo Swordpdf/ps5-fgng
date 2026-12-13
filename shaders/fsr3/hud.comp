@@ -175,7 +175,11 @@ void main()
     // ng_hud.glsl hud_large_hold; before, the Default panel's place in those frames)
     const bool same = (tags.tag[3] >> HUD_SHIFT) == (pc.seq & HUD_SEQ);
     const uint was = tags.tag[LARGE_TAG];
-    const uint left = voted ? (insideP >= 12u && insideL >= 12u && outside <= 2u ? HUD_HOLD + 1u : 0u)
+    // (with 10-bit frames only a clear answer is a vote, MOTION's hud_size_voted: the Large panel, or the Default one
+    // with at most 4 of the 16 Large points; anything else leaves the last answer as a frame without masks does)
+    const bool isLarge = insideP >= 12u && insideL >= 12u && outside <= 2u;
+    const bool clear = voted && (!ten || isLarge || (insideP >= 12u && insideL <= 4u));
+    const uint left = clear ? (isLarge ? HUD_HOLD + 1u : 0u)
                             : (same ? was : was > 1u ? was - 1u : 0u);
     tags.tag[LARGE_TAG] = left;
     const bool large = left != 0u;

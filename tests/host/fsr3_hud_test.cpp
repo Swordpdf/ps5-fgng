@@ -315,6 +315,11 @@ static void test_large()
     check(T);
     EXPECT(tags[3] == ((seq << 5) | 1u), "10-bit, an empty mask: %08x", tags[3]);
     /* the Large part without the panel's own points, 11 of the Large points, 3 of the guards: Default */
+    /* only a clear answer is a vote with 10-bit frames (the Large panel, or the Default one with at most 4 of the
+     * Large points): anything else leaves the last clear answer, here the Default panel's, then the Large one's */
+    mask_clear(), mask_box(PANEL_DEFAULT);
+    check(T);
+    EXPECT((tags[3] & 7u) == 1u, "10-bit, the Default panel in the mask: %08x", tags[3]);
     mask_clear(), mask_box(Box{ 700, 1639, 899, 2106 });
     check(T);
     EXPECT((tags[3] & 7u) == 1u, "10-bit, only the part beyond the Default panel in the mask: %08x", tags[3]);
@@ -336,8 +341,21 @@ static void test_large()
             mask_at(x, y);
         }
         check(T);
-        EXPECT((tags[3] & 7u) == (n <= 2 ? 5u : 1u), "10-bit, %d guard points in the mask: %08x", n, tags[3]);
+        /* 3 guard points (a popup, an icon): no vote, the Large answer of the frame before stays */
+        EXPECT((tags[3] & 7u) == 5u, "10-bit, %d guard points in the mask: %08x", n, tags[3]);
     }
+    mask_clear(), mask_box(PANEL_DEFAULT);
+    check(T);
+    EXPECT((tags[3] & 7u) == 1u, "10-bit, the Default panel after the Large one: %08x (a clear answer ends the hold at once)", tags[3]);
+    mask_clear();
+    for (int k = 0; k < 3; k++) {
+        int x, y;
+        guard_point(k * 3, &x, &y);
+        mask_at(x, y);
+    }
+    mask_box(PANEL_LARGE);
+    check(T);
+    EXPECT((tags[3] & 7u) == 1u, "10-bit, 3 guard points over a Large panel after the Default one: %08x", tags[3]);
     /* a frame without the masks after one that saw the Large panel (the game did not call its upscaler): it stays,
      * 60 game frames at most; a frame with them votes anew */
     mask_clear(), mask_box(PANEL_LARGE);

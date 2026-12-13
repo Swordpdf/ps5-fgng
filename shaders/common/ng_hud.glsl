@@ -81,6 +81,18 @@ bool hud_large_seen(uint inside, uint insideL, uint outside)
     return inside >= 12u && insideL >= 12u && outside <= 2u;
 }
 
+// Does this frame's look at the points say which size the panel is (hud_large_hold's `voted`)? With 8-bit buffers
+// every frame does, as before. With 10-bit buffers the points are the UI layer's mask's, and only a clear answer
+// counts: the Large panel (hud_large_seen), or the Default one (its own points, and at most 4 of the 16 Large points).
+// Anything else says nothing about the size - an empty or half-drawn mask, a popup or an icon on the guard points -
+// and the last clear answer stays as in a frame without masks. Before, such a frame ended the Large hold at once:
+// console captures of 2026-12-13 (HDR, MOTION, the Large panel, 50 km/h, the vehicle's name popup up) had the Default
+// rectangle in 2 of 5 frames without the exact masks
+bool hud_size_voted(bool ten, bool voted, uint inside, uint insideL, uint outside)
+{
+    return voted && (!ten || hud_large_seen(inside, insideL, outside) || (inside >= 12u && insideL <= 4u));
+}
+
 // The minimap's rules in the 8-bit resolve, from the flags and the answer:
 //   MAP_UP  ps5-mvfg's map_up: the panel as a source, the panel from the nearer game frame (his rule 10), the rim
 //           strip (his 13), and the hold and reject rings by the mark (mapHold 40 px, mapRej 110 px)
