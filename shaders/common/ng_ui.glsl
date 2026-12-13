@@ -64,6 +64,8 @@ const uint RES_STAMP = 0u, RES_COUNT = 1u, RES_SUMS = 33u;
 const uint ST_MAP_HOLD = 17u; // hud_fix 2: the minimap's hold counter (the HUD check, ng_hud.glsl hud_map_hold)
 const uint ST_DRIVE = 18u;   // the travel cue for the shadow hold (the HUD check's half 0, ng_hud.glsl drive_next)
 const uint ST_MAP_LARGE = 19u; // the Large minimap's hold counter, as ST_MAP_HOLD (ng_hud.glsl hud_large_seen)
+const uint ST_SIZE = 20u;    // the size's last look, for status.txt: bit 15 it could ask (UI_MASK_B), 16..20 the panel's points,
+                             // 21..25 the Large points, 26..29 the guard points (core/ui.c packs it into ng_ui's hud)
 const uint TL_NONE = 0xffffffffu, TS_NONE = 0u, TS_STILL = 1u, TS_MOVING = 2u, TS_UNSURE = 3u;
 
 // a pixel of the UI layer's masks, base = a slot's plane; outside the layer: none

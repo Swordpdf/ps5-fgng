@@ -207,6 +207,7 @@ void main()
     const uint leftL = hud_large_hold(ui.flags, hud_size_voted(ten, voted, inside, insideL, outside),
                                       hud_large_seen(inside, insideL, outside), uist.w[ST_MAP_LARGE], carry);
     uist.w[ST_MAP_LARGE] = leftL;
+    uist.w[ST_SIZE] = (voted ? 1u << 15 : 0u) | (inside << 16) | (insideL << 21) | (outside << 26);
     const bool large = leftL != 0u;
     if ((ui.flags & UI_ALWAYS) != 0u) {
         uist.w[ST_HUD] = (ui.frame << HUD_SHIFT) | HUD_MAP | HUD_COMPASS | (large ? HUD_LARGE : 0u);

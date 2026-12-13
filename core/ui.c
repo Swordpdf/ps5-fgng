@@ -524,7 +524,9 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
     {
         const uint32_t *st = state_words();
         flush(st, ST_WORDS * 4);
-        u->hud = st[ST_HUD] >> 5 ? st[ST_HUD] & 7u : 8u; /* bit 2: the Large minimap panel (ng_hud.glsl HUD_LARGE) */
+        /* bit 2: the Large minimap panel (ng_hud.glsl HUD_LARGE); 8..14 its hold counter, 15.. the size's last look
+         * (ng_ui.glsl ST_SIZE), for status.txt */
+        u->hud = (st[ST_HUD] >> 5 ? st[ST_HUD] & 7u : 8u) | (st[19] > 127u ? 127u : st[19]) << 8 | (st[20] & 0xffff8000u);
         /* MOTION's answer for POST's 10-bit pass (the minimap's size, core/post.c). MOTION's frames alone (they pass
          * a snapshot): FSR3's check writes its own tags, and core/fsr3.c tells POST those */
         if (snap_at)
