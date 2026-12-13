@@ -35,6 +35,16 @@ def sections(elf):
     return out
 
 
+def direct_call(line):
+    """True for a disassembly line (llvm-objdump -d --no-show-raw-insn: address, tab, mnemonic, tab, operands) that
+    calls a fixed place, not through a register or memory. The mnemonic is the field before the operands: the test
+    used to look at the last field, the operands, and so never saw a call that has any."""
+    parts = line.split("\t")
+    if len(parts) < 2:
+        return False
+    return parts[1].strip().startswith("call") and "*" not in "\t".join(parts[2:])
+
+
 def stub(elf, binary, limit, placeholder=PLACEHOLDER):
     sec = sections(elf)
     if sec.get(".data", 0):
@@ -45,8 +55,7 @@ def stub(elf, binary, limit, placeholder=PLACEHOLDER):
     for line in asm.splitlines():
         if "(%rip)" in line:
             sys.exit(f"{elf}: the stub addresses something through the instruction pointer:\n  {line.strip()}")
-        text = line.split("\t")[-1] if "\t" in line else ""
-        if text.startswith("call") and "*" not in text:
+        if direct_call(line):
             sys.exit(f"{elf}: the stub calls a function directly (compiler helper?):\n  {line.strip()}")
     data = open(binary, "rb").read()
     if len(data) > int(limit, 0):

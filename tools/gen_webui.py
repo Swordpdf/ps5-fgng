@@ -99,6 +99,17 @@ def main():
     # inside a <script>: no "</" (it could end the script), and plain ASCII
     data = json.dumps(t, ensure_ascii=True, separators=(",", ":")).replace("</", "<\\/")
     page = MARK.sub(lambda _: data, page)
+    if not debug:
+        # the release page is inside the loader as gzip, where `make check-release` (a grep of the ELF for debug text)
+        # cannot see it: the same proof here, before the gzip. No DEBUG setting is a name in the settings table (a
+        # name there is a whole JSON string), and the page holds none of the texts check-release looks for
+        for line in open(def_path, encoding="utf-8"):
+            m = SWITCH.match(line.rstrip("\n"))
+            if m and m.group(2) == "DEBUG" and f'"{m.group(1)}"' in data:
+                sys.exit(f"{out}: the release page's table names the debug setting {m.group(1)} (a DEBUG line of {def_path})")
+        found = re.search(r"NGDBG|log_level|debug_view", page)
+        if found:
+            sys.exit(f"{out}: the release page holds debug text ({found.group(0)})")
     raw = page.encode("utf-8")
     packed = gzip.compress(raw, 9, mtime=0)  # no time in it: the same input gives the same build
     if html_out:

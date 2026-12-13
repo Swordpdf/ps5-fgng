@@ -309,7 +309,7 @@ $(foreach f,$(FLAVOURS),$(eval $(call PATCH_TEST,$(f))))
 
 # FGNG's rows in the game's Settings menu: the loader side against a stand-in game
 define GAMETAB_TEST
-$(BUILD)/$(1)/host/gametab_test.ok: tests/host/gametab_test.c $(GAMETAB_C) $(PATCH_C) loader/place.c games/gta6/game.c $(SWITCH_SRC) \
+$(BUILD)/$(1)/host/gametab_test.ok: tests/host/gametab_test.c $(GAMETAB_C) loader/preset.c $(PATCH_C) loader/place.c games/gta6/game.c $(SWITCH_SRC) \
                                     $(wildcard loader/*.h common/*.h) $(PAUSE_IMAGE_C)
 	@mkdir -p $$(@D)
 	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/gametab_test.c $(GAMETAB_C) loader/preset.c $(PATCH_C) loader/place.c \
@@ -496,7 +496,7 @@ $(BUILD)/$(1)/host/apply_test.ok: tests/host/apply_test.c $(BUILD)/$(1)/core/app
 
 # the live render and output (loader/live.c) against a stand-in game in memory, with the size blob (core/sizestub.c)
 # run from a page that can be executed but not read
-$(BUILD)/$(1)/host/live_test.ok: tests/host/live_test.c loader/live.c loader/live.h loader/preset.c $(BUILD)/$(1)/core/sizestub.bin \
+$(BUILD)/$(1)/host/live_test.ok: tests/host/live_test.c loader/live.c loader/live.h loader/reset.c loader/preset.c $(BUILD)/$(1)/core/sizestub.bin \
                                  $(BUILD)/$(1)/core/applystub.bin games/gta6/game.c $(wildcard common/*.h) $(SWITCH_SRC)
 	@mkdir -p $$(@D)/live
 	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/live_test.c loader/live.c loader/reset.c loader/preset.c games/gta6/game.c \
@@ -539,7 +539,8 @@ $(BUILD)/$(1)/core/core.img: $(CORE_C) core/blobs.S core/blobs_fsr3.S core/core.
 	$(PY) tools/check_blob.py room core/core.h OFF_FSR3_CODE OFF_FSR3 0x100 FSR3_TABLE_STEP \
 	    $(foreach p,$(FSR3_BLOBS),$(BUILD)/$(1)/shaders/fsr3/$(p).ngs)
 
-$(BUILD)/$(1)/host/inject_test.ok: tests/host/inject_test.c $(wildcard tests/host/*.h) $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/core.img loader/uiscan.c
+$(BUILD)/$(1)/host/inject_test.ok: tests/host/inject_test.c $(wildcard tests/host/*.h) $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/core.img loader/uiscan.c \
+                                   gpu/ng_gpu_words.c games/games.c games/gta6/game.c $(wildcard loader/*.h common/*.h gpu/*.h games/*.h)
 	@mkdir -p $$(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $$(@:.ok=) tests/host/inject_test.c gpu/ng_gpu_words.c loader/uiscan.c games/games.c games/gta6/game.c
 	$$(@:.ok=) $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/core.img
