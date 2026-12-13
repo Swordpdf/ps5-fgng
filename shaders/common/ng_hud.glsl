@@ -31,6 +31,8 @@ const uint HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_SHIFT = 5u, HUD_SEQ = 0x07ffffffu
 const uint HUD_LARGE = 4u;      // NG's own: the minimap's panel is the Large one (the game's Settings > UI > Minimap Size)
 const uint HUD_ELEMENTS = 5u;   // money, status bars, vehicle popup, phone, notification
 const uint HUD_HOLD = 60u;      // game frames an element stays up after its last vote (a damage flash changes every pixel)
+const uint HUD_SIZE_HOLD = 600u; // the Large panel's size with 10-bit buffers: the check's game frames it stays without a vote
+                                 // (about 20 s of play; hud_large_hold)
 const uint HUD_GROUPS = 128u;   // the HUD check's half 1: core/ui.c dispatches HUD_GROUPS * 8 x 8 threads, one grid point each
 
 // the HUD check's answer for this frame: written for this game frame or the one before (the resolves of an added frame
@@ -209,8 +211,15 @@ uint hud_map_hold(uint flags, bool seen, uint left, uint carry)
 // the first one after a gap too (the game frames the check did not run in are not counted: nothing reads the size in
 // them). So the hold ends after HUD_HOLD of the check's game frames however they are spread, and a size changed in the
 // pause menu is the old one for that many at most, or until the first frame that votes
+// With 10-bit buffers the hold is HUD_SIZE_HOLD frames, not HUD_HOLD: the size is asked of the masks, and the layer
+// can be away for more than 60 game frames (console 2026-12-13, HDR, status.txt's hud_check: after a debug capture
+// the check ran more than 30 frames without masks and the counter was down to 20 to 29; in the runs before it ran
+// out, and 3 of 10 captured frames had the Default rectangle on a Large panel). A clear answer of the masks ends it
+// at once (hud_size_voted), so the long hold costs only where the layer never comes back after the size changed
 uint hud_large_hold(uint flags, bool voted, bool seen, uint left, uint carry)
 {
+    if (voted && seen && (flags & UI_HDR) != 0u)
+        return HUD_SIZE_HOLD + 1u;
     if (voted)
         return hud_map_hold(flags, seen, left, carry);
     return hud_map_hold(flags | UI_MAP_HOLD, false, left, carry == CARRY_SAME ? CARRY_SAME : CARRY_NEXT);

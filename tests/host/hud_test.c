@@ -255,7 +255,9 @@ int main(int argc, char **argv)
         must_call(fh, argv[8], "const ivec2 q = ivec2(740 + 40 * i, 1680 + 125 * j);");
         must_call(fh, argv[8], "const ivec2 q0 = ivec2(990, 1700 + 125 * j), q1 = ivec2(740 + 60 * j, 1570);");
         must_call(fh, argv[8], "const bool isLarge = insideP >= 12u && insideL >= 12u && outside <= 2u;");
-        must_call(fh, argv[8], "const uint left = clear ? (isLarge ? HUD_HOLD + 1u : 0u)");
+        must_call(fh, argv[8], "const uint left = clear ? (isLarge ? (ten ? HUD_SIZE_HOLD : HUD_HOLD) + 1u : 0u)");
+        must_call(fh, argv[8], "const uint HUD_SIZE_HOLD = 600u;");
+        EXPECT(HUD_SIZE_HOLD == 600u);
         must_call(fh, argv[8], "const bool voted = !ten || (pc.ui & UI_MASK_B) != 0u;");
         must_call(fh, argv[8], "const uint UI_MASK_B = 2048u;");
         EXPECT(UI_MASK_B == 2048u);
@@ -419,7 +421,7 @@ int main(int argc, char **argv)
         /* --- 10-bit buffers: the size by B's mask (UI_MASK_B), whatever else the frame has: the masks of both frames
          * or not, the self-check agreeing (UI_EXACT, no boxes then) or not, hud 1 --- */
         const uint t = UI_HUD | UI_HDR, tm = t | UI_MASK_B;
-        EXPECT(hud_large_hold(tm, true, true, 0u, CARRY_NONE) == HUD_HOLD + 1u && hud_large_hold(tm, true, false, 61u, CARRY_NEXT) == 0u);
+        EXPECT(hud_large_hold(tm, true, true, 0u, CARRY_NONE) == HUD_SIZE_HOLD + 1u && hud_large_hold(tm, true, false, 61u, CARRY_NEXT) == 0u);
         /* a frame that cannot vote: the last vote counted down, with or without hud_fix 2; over a gap in the check's
          * runs it is kept, less the one of this frame (the frames after a gap are the ones without masks), and a vote
          * after one decides */
@@ -453,46 +455,46 @@ int main(int argc, char **argv)
         memset(st, 0, sizeof st);
         half0_size(st, 100u, tm, true, true);
         half0_size(st, 101u, t, true, true);
-        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_HOLD);
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_SIZE_HOLD);
         half0_size(st, 102u, tm, true, true);
-        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_HOLD + 1u);
-        /* the layer dropped (no masks from here on): Large for HUD_HOLD game frames more, then the Default place */
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_SIZE_HOLD + 1u);
+        /* the layer dropped (no masks from here on): Large for HUD_SIZE_HOLD game frames more, then the Default place */
         large = 0;
-        for (uint frame = 103u; frame < 300u; frame++) {
+        for (uint frame = 103u; frame < 1000u; frame++) {
             half0_size(st, frame, t | (frame & 1u ? UI_BOXES : 0u), true, true);
             EXPECT(st[0] & HUD_MAP);
             large += (st[0] & HUD_LARGE) != 0u;
         }
-        EXPECT(large == (int)HUD_HOLD);
+        EXPECT(large == (int)HUD_SIZE_HOLD);
         /* the check did not run for a while (MOTION rested, a pause, a debug capture's read-out) and the layer was
          * dropped over it: the frames after it have no masks, and the Large panel stays in them (console captures
          * 2026-12-13: the Default rectangle there, the icons on the Large panel's rim double), counted down from where
-         * it was, HUD_HOLD of the check's game frames in all at most; a frame with masks votes anew, either way */
+         * it was, HUD_SIZE_HOLD of the check's game frames in all at most; a frame with masks votes anew, either way */
         memset(st, 0, sizeof st);
         half0_size(st, 100u, tm, true, true), half0_size(st, 103u, t, true, true);
-        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_HOLD && hud_large(103u, st[0]));
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_SIZE_HOLD && hud_large(103u, st[0]));
         half0_size(st, 104u, t, true, true);
-        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_HOLD - 1u);
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_SIZE_HOLD - 1u);
         half0_size(st, 104u, t, true, true); /* the same game frame again (a second added frame): not counted twice */
-        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_HOLD - 1u);
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_SIZE_HOLD - 1u);
         half0_size(st, 105u, tm, true, false); /* the Default panel in the mask: the size was changed in the pause menu */
         EXPECT((st[0] & 7u) == HUD_MAP && st[19] == 0u);
         memset(st, 0, sizeof st);
         half0_size(st, 100u, tm, true, true);
         /* the check never in two game frames in a row and never a mask (the size changed to Default and the layer
          * not found again, added frames only now and then): each of its game frames is counted, the hold runs out
-         * after HUD_HOLD of them and the Default place is back. One step and gaps of mixed lengths, two added frames
+         * after HUD_SIZE_HOLD of them and the Default place is back. One step and gaps of mixed lengths, two added frames
          * a game frame */
         for (uint step = 2u; step <= 9u; step += 7u) {
             memset(st, 0, sizeof st);
             half0_size(st, 100u, tm, true, true);
             large = 0;
             int runs = 0;
-            for (uint frame = 200u; frame < 2000u; frame += step + (step == 9u ? frame % 5u : 0u), runs++) {
+            for (uint frame = 200u; frame < 9000u; frame += step + (step == 9u ? frame % 5u : 0u), runs++) {
                 half0_size(st, frame, t, true, true), half0_size(st, frame, t, true, true);
                 large += (st[0] & HUD_LARGE) != 0u;
             }
-            EXPECT(runs > 2 * (int)HUD_HOLD && large == (int)HUD_HOLD && st[19] == 0u && (st[0] & 7u) == HUD_MAP);
+            EXPECT(runs > (int)HUD_SIZE_HOLD + 100 && large == (int)HUD_SIZE_HOLD && st[19] == 0u && (st[0] & 7u) == HUD_MAP);
         }
         /* a Default panel stays Default over a gap */
         memset(st, 0, sizeof st);

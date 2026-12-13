@@ -357,23 +357,23 @@ static void test_large()
     check(T);
     EXPECT((tags[3] & 7u) == 1u, "10-bit, 3 guard points over a Large panel after the Default one: %08x", tags[3]);
     /* a frame without the masks after one that saw the Large panel (the game did not call its upscaler): it stays,
-     * 60 game frames at most; a frame with them votes anew */
+     * 600 game frames at most; a frame with them votes anew */
     mask_clear(), mask_box(PANEL_LARGE);
     check(T);
     have_masks = false;
     check(T);
-    EXPECT(tags[3] == ((seq << 5) | 5u) && tags[LARGE_TAG] == 60u, "10-bit, a frame without masks: %08x, %u left", tags[3],
+    EXPECT(tags[3] == ((seq << 5) | 5u) && tags[LARGE_TAG] == 600u, "10-bit, a frame without masks: %08x, %u left", tags[3],
            tags[LARGE_TAG]);
     int kept = 1;
-    for (int n = 0; n < 100; n++) {
+    for (int n = 0; n < 800; n++) {
         check(T);
         kept += (tags[3] & 4u) != 0u;
     }
-    EXPECT(kept == 60 && tags[3] == ((seq << 5) | 1u), "10-bit, no masks any more: Large for %d frames, then %08x", kept, tags[3]);
+    EXPECT(kept == 600 && tags[3] == ((seq << 5) | 1u), "10-bit, no masks any more: Large for %d frames, then %08x", kept, tags[3]);
     /* over a gap in the check's runs (FSR3 did not add frames for a while: a pause, a debug capture's read-out) the
      * last vote stays as it was: the layer is dropped over such a time, the frames after it have no masks, and they
      * are the ones FSR3's HUD rules by place run in. Counted down from there, one for each game frame the check runs
-     * in, the first after the gap too: 60 of them in all at most (MOTION's rule: ng_hud.glsl hud_large_hold, with the
+     * in, the first after the gap too: 600 of them in all at most (MOTION's rule: ng_hud.glsl hud_large_hold, with the
      * console captures of 2026-12-13); a frame with masks votes anew */
     have_masks = true;
     check(T);
@@ -381,27 +381,27 @@ static void test_large()
     have_masks = false;
     seq += 5;
     check(T);
-    EXPECT((tags[3] & 7u) == 5u && tags[LARGE_TAG] == 60u, "10-bit, no masks after a gap: %08x, %u left", tags[3], tags[LARGE_TAG]);
+    EXPECT((tags[3] & 7u) == 5u && tags[LARGE_TAG] == 600u, "10-bit, no masks after a gap: %08x, %u left", tags[3], tags[LARGE_TAG]);
     seq--;
     check(T); /* the same game frame again: not counted twice */
-    EXPECT((tags[3] & 7u) == 5u && tags[LARGE_TAG] == 60u, "10-bit, the same frame again: %08x, %u left", tags[3], tags[LARGE_TAG]);
+    EXPECT((tags[3] & 7u) == 5u && tags[LARGE_TAG] == 600u, "10-bit, the same frame again: %08x, %u left", tags[3], tags[LARGE_TAG]);
     kept = 1;
-    for (int n = 0; n < 100; n++) {
+    for (int n = 0; n < 800; n++) {
         check(T);
         kept += (tags[3] & 4u) != 0u;
     }
-    EXPECT(kept == 60 && tags[3] == ((seq << 5) | 1u), "10-bit, no masks after a gap: Large for %d frames, then %08x", kept, tags[3]);
-    /* the check never in two game frames in a row, never with masks: the hold still runs out after 60 of its frames */
+    EXPECT(kept == 600 && tags[3] == ((seq << 5) | 1u), "10-bit, no masks after a gap: Large for %d frames, then %08x", kept, tags[3]);
+    /* the check never in two game frames in a row, never with masks: the hold still runs out after 600 of its frames */
     have_masks = true;
     check(T);
     have_masks = false;
     kept = 0;
-    for (int n = 0; n < 100; n++) {
+    for (int n = 0; n < 800; n++) {
         seq += 2;
         check(T);
         kept += (tags[3] & 4u) != 0u;
     }
-    EXPECT(kept == 60 && tags[LARGE_TAG] == 0u && tags[3] == ((seq << 5) | 1u), "10-bit, no masks, a run every third game frame: "
+    EXPECT(kept == 600 && tags[LARGE_TAG] == 0u && tags[3] == ((seq << 5) | 1u), "10-bit, no masks, a run every third game frame: "
            "Large for %d runs, then %08x", kept, tags[3]);
     /* the Default panel in the mask right after a gap (the size changed in the pause menu): Default at once */
     have_masks = true;

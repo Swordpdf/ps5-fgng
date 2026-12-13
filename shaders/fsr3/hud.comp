@@ -51,6 +51,7 @@ const uint HUD_ELEMENTS = 5u;
 const uint FG_HUD_GROUPS = 128u; // half 1's work groups (core/fsr3.c HUD_GROUPS: keep the two equal)
 const uint HUD_HOLD = 60u;       // game frames an element stays up after its last votes
 const uint HUD_HOLD_PHONE = 12u;
+const uint HUD_SIZE_HOLD = 600u; // the Large panel's size with 10-bit frames, without a vote (MOTION's: ng_hud.glsl)
 const float UI_A = 215.0; // the alpha from which a pixel carries the game's UI mark
 
 float mx3(vec3 v) { return max(v.r, max(v.g, v.b)); }
@@ -179,7 +180,7 @@ void main()
     // with at most 4 of the 16 Large points; anything else leaves the last answer as a frame without masks does)
     const bool isLarge = insideP >= 12u && insideL >= 12u && outside <= 2u;
     const bool clear = voted && (!ten || isLarge || (insideP >= 12u && insideL <= 4u));
-    const uint left = clear ? (isLarge ? HUD_HOLD + 1u : 0u)
+    const uint left = clear ? (isLarge ? (ten ? HUD_SIZE_HOLD : HUD_HOLD) + 1u : 0u)
                             : (same ? was : was > 1u ? was - 1u : 0u);
     tags.tag[LARGE_TAG] = left;
     const bool large = left != 0u;
