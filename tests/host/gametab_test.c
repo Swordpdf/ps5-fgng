@@ -3205,6 +3205,17 @@ static void restore_rows(void)
     EXPECT(defaults_are(&cfg, NG_MODEL_PRO));
     cfg.preset = 2;
     EXPECT(ng_gametab_tick(&cfg) == 0 && defaults_are(&cfg, NG_MODEL_PRO) && !defaults_are(&cfg, NG_MODEL_BASE));
+    /* a later run of the loader takes the tab over with those defaults in the game (they are not this build's
+     * generated ones), and leaves them as they are */
+    ng_gametab_attach(G, &io);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(ng_gametab_added() && !strstr(status, "already running when the loader came") &&
+           !strstr(status, "does not hold what this build writes"));
+    if (strstr(status, "already running when the loader came") || strstr(status, "does not hold what this build writes"))
+        printf("  a later run after row defaults: %.600s\n", status);
+    ng_gametab_model(NG_MODEL_PRO);
+    writes = 0;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && writes == 0 && defaults_are(&cfg, NG_MODEL_PRO));
     ng_gametab_model(NG_MODEL_BASE);
     EXPECT(ng_gametab_tick(&cfg) == 0 && defaults_are(&cfg, NG_MODEL_BASE));
     cfg.preset = NG_DEF_preset;

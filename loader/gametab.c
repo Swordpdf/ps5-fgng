@@ -927,6 +927,11 @@ static void menu_attach(const struct ng_game *game, const struct ng_gametab *t, 
             const struct ng_gametab_row *row = &t->row[r];
             if (row->space && row->word >= c->at && row->word + 4 <= c->at + c->bytes)
                 memcpy(mbuf + (row->word - c->at), have + (row->word - c->at), 4);
+            /* and the rows' defaults the earlier run's: row_defaults writes the preset's on this console over the
+             * generated ones (a Pro with AUTO, any other preset, HDR output), and a block that differed there was not
+             * taken over */
+            if (row->space && row->dflt && row->dflt >= c->at && row->dflt + 8 <= c->at + c->bytes)
+                memcpy(mbuf + (row->dflt - c->at), have + (row->dflt - c->at), 8);
         }
         wait_attach(t, mbuf, c->at, c->bytes, 1, S.menu_at, S.menu_at, shown);
         if (memcmp(mbuf, have, c->bytes))
@@ -1004,6 +1009,15 @@ void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io)
         for (uint32_t k = 0; k < t->rows; k++) /* RESETS: the code's counts */
             if (t->resets_at + k >= l->at && t->resets_at + k < l->at + l->bytes)
                 mbuf[t->resets_at + k - l->at] = have[t->resets_at + k - l->at];
+        /* the rows' defaults: the earlier run's (row_defaults: the preset's on this console, written over the generated
+         * ones). Compared with this build's, a Pro with the preset AUTO, any other preset or HDR output made the later
+         * run refuse the whole tab ("the game was already running when the loader came"): rows and settings.txt out
+         * of step for that game */
+        for (uint32_t k = 0; k < t->rows; k++) {
+            const struct ng_gametab_row *row = &t->row[k];
+            if (!row->space && row->dflt && row->dflt >= l->at && row->dflt + 8 <= l->at + l->bytes)
+                memcpy(mbuf + (row->dflt - l->at), have + (row->dflt - l->at), 8);
+        }
         wait_attach(t, mbuf, l->at, l->bytes, 0, io->base, menu_word, shown);
         if (memcmp(have, mbuf, l->bytes))
             return;
