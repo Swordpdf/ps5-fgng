@@ -29,6 +29,8 @@
  * vehicle popup, phone and notification boxes hold (it counts the vehicle stats panel's votes too, but the resolve
  * holds that panel only with his bit 30, hud_panels: opt-in in his since TEST 5U, not set here). It runs as his,
  * whenever the HUD flag is on (the setting hud 0 or 1), and its half 1 only with his element boxes (F_HUD_EXTRA).
+ * NG's own: with the setting hud 2 its half 0 runs all the same while the game's UI layer is in use, for the minimap's
+ * size alone (UI motion and POST's 10-bit pass read it).
  * UI motion (his mvfg.comp PASS 13: shaders/fsr3/uimotion.comp), as his: in a frame with added frames and the exact
  * masks, its two halves run after the field's last group and before the resolves, each behind a barrier, on frame B's
  * vectors (dm[slot]), core/ui.c's buffer and the tags; the resolves then get his bit 14 and draw UI that moves with
@@ -85,6 +87,11 @@ _Static_assert(sizeof(struct fsr3_block) == UBO_BYTES, "fsr3 block size");
 #define STALE_RUN 2u  /* mvfg.inc FG_STALE_RUN: flips without a new snapshot before the motion counts as stale */
 #define TAG_BASE 3u   /* frame tags start here, so that "the frame before" of the first is no wrapped number */
 #define SLOTS 3u      /* his dm ring; the render thread is a frame ahead of the flip (core/motion.c SLOTS) */
+/* The MV-corruption counters in the tags (shaders/fsr3/fsr3_mvc.glsl: a ring of 4 by the frame's tag, counted by the
+ * frame's prep) and the count from which the resolve takes the frame's vectors as overwritten and makes its added
+ * frames from the optical flow alone (fi_resolve.comp mvCorruptCur; both numbers are ps5-mvfg's) */
+#define MVC_TAG 228u
+#define MVC_BAD 64u
 #define RING FRAME_RING /* core.h: core/show.c keeps fewer frames in flight */
 /* The prep's block and table for each frame the render thread records, a ring of PREP_RING a set (a multiple of
  * SLOTS: place k always writes dm[k % SLOTS]). after_apply writes the block with the CPU when the frame is recorded,
@@ -183,6 +190,8 @@ static uint64_t snap_used;
 static uint32_t zero_run;                  /* flips in a row without a new snapshot */
 static uint32_t last_seq;                  /* the frame the flip before made B's luma for; 0 = none */
 static uint32_t last_format;               /* the frames' format of the flip before (core/hdr.c hdr_format) */
+static uint32_t flow_seq;                  /* the last frame with added frames whose MV-corruption counter is not read yet;
+                                            * 0 = none */
 static uint32_t block_no, frame_no, barrier_no;
 static uint64_t seen_calls;                /* the game's upscaler calls the flip before saw (core/ui.c's mask pass) */
 static struct ui_masks masks;              /* this frame's, from core/ui.c; flags 0 = none */
@@ -870,13 +879,29 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
         flush(answer, 4);
         post_hud_answer(*answer, seq);
     }
+    /* status.txt's count of the game frames made from the optical flow alone (hitches=, core/hitch.c). The resolve
+     * decides it on the GPU and nothing tells the CPU, so the CPU reads the same counter: that of the last frame with
+     * added frames, one frame later. By then the GPU has run that frame's prep unless it is more than a frame behind
+     * (then the count is short, and the frame may be missed), and the render thread, one frame ahead of this flip, has
+     * cleared no word but the one two frames on (fsr3_mvc.glsl). Only at the very next frame: later the word may be
+     * another frame's */
+    if (flow_seq && seq != flow_seq) {
+        if (seq == flow_seq + 1) {
+            const uint32_t *const bad = (const uint32_t *)(work + tags_at) + MVC_TAG + (flow_seq & 3u);
+            flush(bad, 4);
+            if (*bad >= MVC_BAD)
+                hitch_flow_only();
+        }
+        flow_seq = 0;
+    }
     const uint64_t frame_b = launch->game_buffer[index];
     const uint32_t of_gx = (of_raw[0].width + 7) / 8, of_gy = (of_raw[0].height + 7) / 8;
     /* the game's UI layer (core/ui.c): only with the setting ui_masks and a layer the loader looks for; else nothing
      * of this frame differs from FSR3 without it */
     masks.flags = 0, masks.motion = 0;
     mask_b.flags = 0;
-    if (ui_fsr3_start()) {
+    const int layer = ui_fsr3_start();
+    if (layer) {
         ui_frame(!active, 0, called, gens, 0, snap_w, snap_h, text_older(index), frame_b, 0, 0);
         add_ui();
         ui_mask_b_now(&mask_b);
@@ -907,6 +932,12 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
          * element boxes. With the exact UI masks the resolve does not read its answers; it runs all the same, as his,
          * so its holds and answers are current in a frame without them */
         const int hud = (pc.flags & F_HUD) != 0, hud_votes = hud && (pc.flags & F_HUD_EXTRA);
+        /* NG's own (ps5-mvfg has no Large panel): with the setting hud 2 half 0 still runs while the game's UI layer
+         * is in use. Its answer on the minimap's size (tags 3, bit 2) is read whatever the HUD rules are: by UI
+         * motion for the box it holds still (shaders/fsr3/uimotion.comp) and by POST's 10-bit pass for the box it
+         * does not sharpen (post_hud_answer above). Without the check both took the Default panel's box for the
+         * Large panel. Its other answers stay unread: the resolve's HUD rules are off (bit 2) */
+        const int hud_size = hud || layer;
         /* group 1: the scatter's targets cleared (his pass 11's bit 9), B's luma, the optical flow's keys cleared, the
          * HUD check's half 0 (its holds from the last votes, the votes cleared, the minimap and the compass) */
         pc.dir = gens, pc.w = MW, pc.h = MH;
@@ -916,12 +947,12 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
         bind_buffer(t, S_CLEAR, 6, keys_at, keys_bytes);
         add_luma(&pc, cur, frame_b, 0);
         pc.dir = gens, pc.w = of_raw[0].width, pc.h = of_raw[0].height;
-        t = add(S_OF_CLEAR, &pc, of_gx, of_gy, !hud);
+        t = add(S_OF_CLEAR, &pc, of_gx, of_gy, !hud_size);
         bind_read(t, S_OF_CLEAR, 1, &of_raw[0], NG_NEAREST);
         bind_buffer(t, S_OF_CLEAR, 2, of_keys_at, of_keys_bytes);
         bind_write(t, S_OF_CLEAR, 3, &of_ab[0]);
         bind_write(t, S_OF_CLEAR, 4, &of_ab[1]);
-        if (hud)
+        if (hud_size)
             add_hud(&pc, 0, index);
         /* group 2: B's motion to the added frame's time, the keys; luma 480 -> 240; the HUD check's half 1 (the
          * elements' votes, after half 0 cleared them) */
@@ -995,6 +1026,7 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
             add_resolve(&pc, j, slot, buffers[j], index, j + 1 == gens);
         }
         last_seq = seq;
+        flow_seq = seq;
         g->warp_frames++;
         g->fsr3_generated++;
     }

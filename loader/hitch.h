@@ -28,7 +28,8 @@ void ng_hitch_totals(uint64_t *frames, uint64_t *us, uint32_t *late, uint32_t *w
  * again before they were read, and those not written because the upscaler lines' share of the file was full */
 void ng_hitch_events(uint32_t *lines, uint64_t *missed, uint64_t *over);
 
-/* the summary line for status.txt; returns the length written (< cap) */
+/* the summary line for status.txt (hitches=), and after it the line of FSR3's count the core keeps in the same block
+ * (fsr3_flow_only=, common/ng_hitch.h); returns the length written (< cap) */
 int ng_hitch_status(char *out, size_t cap);
 
 #endif

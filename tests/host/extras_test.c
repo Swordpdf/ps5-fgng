@@ -161,6 +161,12 @@ static void test_hitches(void)
     EXPECT(stat(hp, &st) == 0 && st.st_size <= (off_t)NG_HITCH_FILE_MAX && st.st_size > (off_t)NG_HITCH_FILE_MAX - 200);
     EXPECT(file_text("hitches.txt", text, sizeof text) > 0 && strstr(text, "# the file is full"));
     EXPECT(ng_hitch_status(line, sizeof line) > 0 && strstr(line, "hitches=6004 ") && strstr(line, "(full)"));
+    /* FSR3's count in the same block (core/fsr3.c: frames from the optical flow alone): a line of its own, the
+     * hitches= line as it was */
+    EXPECT(strstr(line, "(full)\nfsr3_flow_only=0 (") && count_lines(line, "") == 2);
+    ring.flow_only = 9;
+    ng_hitch_take(&ring, hp, pp);
+    EXPECT(ng_hitch_status(line, sizeof line) > 0 && strstr(line, "hitches=6004 ") && strstr(line, "\nfsr3_flow_only=9 ("));
 
     /* the core started again (a lower count): a new file, the last one kept */
     memset(&ring, 0, sizeof ring);
@@ -169,7 +175,8 @@ static void test_hitches(void)
     ng_hitch_take(&ring, hp, pp); /* count 2 < the last one: a new start */
     EXPECT(file_text("hitches.txt", text, sizeof text) > 0 && count_lines(text, "  ") == 1 && strstr(text, "FSR3"));
     EXPECT(file_text("hitches-prev.txt", text, sizeof text) > 0 && strstr(text, "# the file is full"));
-    EXPECT(ng_hitch_status(line, sizeof line) > 0 && strstr(line, "hitches=1 ") && strstr(line, "frames 2,"));
+    EXPECT(ng_hitch_status(line, sizeof line) > 0 && strstr(line, "hitches=1 ") && strstr(line, "frames 2,") &&
+           strstr(line, "\nfsr3_flow_only=0 ("));
 
     /* the upscaler's events (core/scene.c): one line each with its time, after a note of what such a line says. A scope
      * (the field of view down by more than half, no cut byte, the trial cut), two calls in a frame, the game's byte on the TAA object.
@@ -227,6 +234,15 @@ static void test_hitches(void)
            count_lines(text, "# the upscaler lines' share of the file is full") == 1 && !strstr(text, "# the file is full") &&
            strstr(text, " ms | aim  25.0 ms | MOTION\n"));
     EXPECT(ng_hitch_status(line, sizeof line) > 0 && strstr(line, "hitches=2 ") && strstr(line, "lines in hitches.txt 2\n"));
+    /* too little room for the second line: the hitches= line alone, whole */
+    {
+        const int whole = ng_hitch_status(line, sizeof line);
+        const char *const second = strstr(line, "\nfsr3_flow_only=");
+        const int first = second ? (int)(second + 1 - line) : 0;
+        char small[1024];
+        EXPECT(first > 0 && whole > first && first + 20 < (int)sizeof small);
+        EXPECT(ng_hitch_status(small, (size_t)first + 20) == first && small[first - 1] == '\n' && small[first] == 0);
+    }
 }
 
 static int set(struct ng_cfg *cfg, const char *text)

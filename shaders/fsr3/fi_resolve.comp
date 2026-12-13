@@ -1086,6 +1086,13 @@ void main()
         if (hA) visA = false;
         if (hB) visB = false;
         hudBoth = (hA && hB) || (hA && !visB) || (hB && !visA);
+        /* NG's own (ps5-mvfg has no rule for it): a pixel of the phone box with one sample in the box and the other
+         * from outside it kept the outside one - the sharp world drawn into the frosted panel, a band as wide as the
+         * motion along the box's edges, where the rule at the end of main() did not hold it (the two differ by
+         * little there, or the panel's own pixels changed). The box is held whole: such a pixel is the nearer real
+         * frame's, as one with both samples in the box */
+        if (in_panel(o, phone_panel) && (hA || hB))
+            hudBoth = true;
     }
     if ((panelA && !visB) || (panelB && !visA))
         hudBoth = true;

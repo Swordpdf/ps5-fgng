@@ -19,6 +19,11 @@ samplers (NG's shader compiler takes no separate texture); the luma pyramid is R
 variant: NG runs the prep on the game's render thread and the clear at the flip (`core/fsr3.c`). For the same reason
 the MV-corruption counters are a ring of 4 at tags 228..231 (`fsr3_mvc.glsl`; ps5-mvfg: a ring of 3 at 224..226):
 the prep of the next frame, a frame ahead, clears no counter the flip before it still reads.
+From 64 bad cells of the prep's 57,600 the resolve makes the frame's added frames from the optical flow alone (his
+limit). `core/fsr3.c` reads the same counter one frame later and counts those frames: `status.txt`, `fsr3_flow_only=`.
+
+NG's own rules in `fi_resolve.comp`, where ps5-mvfg has none: the Large minimap panel's rectangle and popup box (the
+HUD check's bit 2), and the phone box held whole, also where one of a pixel's two samples comes from outside the box.
 
 ## The resolve's views (debug build)
 

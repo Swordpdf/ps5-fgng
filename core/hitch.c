@@ -13,6 +13,14 @@
 
 static uint64_t last_t, last_flips, mem_seen;
 static uint32_t waits_seen, scenes_seen, started;
+static uint32_t flow_frames; /* hitch_flow_only's calls */
+
+/* FSR3 (core/fsr3.c): one more game frame whose added frames came from the optical flow alone. The block's count is
+ * written with the next frame's entry */
+void hitch_flow_only(void)
+{
+    flow_frames++;
+}
 
 /* t: the frame's time stamp (ticks); gen: 0 mix, 1 MOTION, 2 FSR3; lag: NG frames still on the GPU; period:
  * the frame time the stage aims at, in ticks (core/show.c al_period: the time grid's period where it runs, else
@@ -28,6 +36,7 @@ void hitch_note(uint64_t t, uint32_t gen, uint32_t lag, uint64_t period)
         h->count = h->late = h->worst_us = h->aim_us = 0;
         started = 1;
     }
+    h->flow_only = flow_frames;
     if (last_t && hz && flips == last_flips + 1 && t > last_t) {
         const uint64_t us = (t - last_t) * 1000000u / hz, aim = period * 1000000u / hz;
         const int late = aim && us * 2 >= aim * 3;

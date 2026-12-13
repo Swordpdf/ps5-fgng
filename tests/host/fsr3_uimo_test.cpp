@@ -863,6 +863,67 @@ static void test_large_panel()
            "one (%d of the %d beyond its rings)\n", panel, off[1], off[0], beyond_off[0], beyond);
 }
 
+/* NG's own (ps5-mvfg has no rule for it): the phone box without the exact masks. The resolve throws out a sample that
+ * lands in the box (the panel is frosted glass: its pixels follow the blurred world, so no still test finds them) and
+ * holds a pixel whose two samples both do. A pixel of the box with one sample inside and the other outside it, a band
+ * as wide as the motion along the box's edges, kept the outside one: the sharp world drawn into the panel. It is the
+ * nearer game frame's too. The panel here: the world's mean over 128 px, no mark; the phone's votes say it is up */
+static const Box PHONE = { 2990, 1560, 3780, 2112 }; /* fi_resolve.comp in_panel */
+static bool in_phone(int x, int y) { return x >= PHONE.x0 && x < PHONE.x1 && y >= PHONE.y0 && y < PHONE.y1; }
+static vec4 frost_px(int x, int y)
+{
+    float sum = 0.0f;
+    for (int j = 0; j < 8; j++)
+        for (int i = 0; i < 8; i++)
+            sum += world_px(x + 16 * i - 56, y + 16 * j - 56).x;
+    return vec4(sum / 64.0f, sum / 64.0f, sum / 64.0f, 0.0f);
+}
+static void test_phone_box()
+{
+    const int X0 = 2880, Y0 = 1472, X1 = OW, Y1 = OH;
+    scene(PAN);
+    for (int y = PHONE.y0; y < PHONE.y1; y++)
+        for (int x = PHONE.x0; x < PHONE.x1; x++) {
+            fa[(size_t)y * OW + x] = frost_px(x, y);
+            fb[(size_t)y * OW + x] = frost_px(x - PAN.x, y - PAN.y);
+        }
+    tags[3] = seq << 5;              /* hud.comp's answer for this frame: no minimap, no compass */
+    tags[7] = 60u | 30u << 16;       /* the phone's votes (element_up: 40 and 16) */
+    Fsr3Block b = block(F_HUD | F_HUD_EXTRA | F_FILL_FIX | F_ACTIVE | F_B_PREPPED, 0, 0.5f);
+    b.w = (uint)OW, b.h = (uint)OH, b.ui = 0u;
+    Env env = env_of(b);
+    std::vector<uint8_t> pic((size_t)OW * OH * 4, 0);
+    env.outImg = image2D{ pic.data(), OW, OH };
+    env.x0 = X0, env.y0 = Y0;
+    pass_resolve::run(env, X1, Y1);
+    /* t = 1/2: A's sample is half the motion before the pixel, B's half after it, and the nearer frame is B */
+    int band = 0, band_off = 0, band_far = 0, inner = 0, inner_off = 0, beside = 0, beside_moved = 0;
+    for (int y = Y0; y < Y1; y++)
+        for (int x = X0; x < X1; x++) {
+            const uint8_t *o = &pic[4 * ((size_t)y * OW + x)];
+            const vec4 n = fb[(size_t)y * OW + x];
+            const int want = (int)(n.x * 255.0f + 0.5f);
+            const bool is_off = o[0] != want || o[1] != want || o[2] != want;
+            const bool a_in = in_phone(x - PAN.x / 2, y - PAN.y / 2), b_in = in_phone(x + PAN.x / 2, y + PAN.y / 2);
+            if (in_phone(x, y) && a_in != b_in)
+                band++, band_off += is_off, band_far += (int)o[0] - want > 12 || want - (int)o[0] > 12;
+            else if (in_phone(x, y))
+                inner++, inner_off += is_off;
+            else if (!a_in && !b_in && !in_phone(x - 2 * PAN.x, y - 2 * PAN.y) && !in_phone(x + 2 * PAN.x, y + 2 * PAN.y))
+                beside++, beside_moved += is_off;
+        }
+    EXPECT(band > 15000 && band_off == 0, "the phone box, one sample from outside it: %d of %d pixels not the nearer frame's "
+           "(%d of them more than 12 off)", band_off, band, band_far);
+    EXPECT(inner > 400000 && inner_off == 0, "the phone box, both samples inside: %d of %d pixels not the nearer frame's",
+           inner_off, inner);
+    /* beside the box the world is still drawn at its place at the added frame's time, not held */
+    EXPECT(beside > 100000 && beside_moved * 2 > beside, "beside the phone box: %d of %d pixels not the nearer frame's",
+           beside_moved, beside);
+    printf("  fsr3 resolve, the phone box: its band of one outside sample %d px, off the nearer frame %d (%d by more than 12); "
+           "inside %d px, off %d; beside it %d px, %d drawn moved\n", band, band_off, band_far, inner, inner_off, beside,
+           beside_moved);
+}
+
 /* the numbers the pass shares with the resolve, core/ui.c's buffer and core/fsr3.c's plan */
 static char *slurp(const char *path)
 {
@@ -941,6 +1002,7 @@ int main(int argc, char **argv)
     test_zones();
     test_zones_large();
     test_large_panel();
+    test_phone_box();
     test_shared(argv);
     if (fails) {
         printf("fsr3_uimo_test: %d failed\n", fails);

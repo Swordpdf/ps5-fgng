@@ -14,6 +14,10 @@
  * `events`): frames of the game whose flip found more than one call of the game's upscaler, the game's cut byte, a
  * jump of the field of view, or the trial cut (the setting scope_cut). The loader writes each as a line of
  * hitches.txt with its time, so they can be laid over a recording.
+ *
+ * Last, one count of FSR3's (core/fsr3.c): the game frames whose added frames it made from the optical flow alone,
+ * the game's motion vectors of that frame being overwritten. It is here, not in struct ng_shared, because the loader
+ * reads this block with the frames it belongs to; status.txt's hitches= line gives it.
  */
 #ifndef NG_HITCH_H
 #define NG_HITCH_H
@@ -69,6 +73,10 @@ struct ng_hitch {
     volatile struct ng_hitch_entry e[NG_HITCH_RING];
     volatile uint32_t events;    /* C  upscaler events written so far */
     volatile struct ng_hitch_event ev[NG_HITCH_EVENTS];
+    volatile uint32_t flow_only; /* C  FSR3: game frames so far whose added frames came from the optical flow alone
+                                  *    (64 or more of the prep's 57,600 cells had no usable motion vector: the
+                                  *    resolve's mvCorruptCur, shaders/fsr3/fi_resolve.comp), as the CPU read the
+                                  *    count one frame later. A frame the GPU had not done by then is not in it */
 };
 
 _Static_assert(NG_LAUNCH_OFFSET + sizeof(struct ng_launch) <= NG_HITCH_OFFSET, "struct ng_launch runs into struct ng_hitch");

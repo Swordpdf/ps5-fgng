@@ -24,6 +24,7 @@ static struct {
     uint32_t seen;              /* the core's count taken so far */
     uint64_t frames, missed;    /* entries taken; entries written again before they were read */
     uint32_t late, worst_us, aim_us, lines, bytes, full;
+    uint32_t flow_only;         /* the core's count of FSR3's frames from the optical flow alone (common/ng_hitch.h) */
     uint32_t sec, sec_n;        /* the second being counted */
     uint64_t sec_us;
     double lowest_fps;          /* 0 = no whole second yet */
@@ -192,6 +193,7 @@ void ng_hitch_take(const struct ng_hitch *h, const char *path, const char *prev_
         last_ms = at;
     }
     H.late = h->late, H.worst_us = h->worst_us;
+    H.flow_only = h->flow_only;
     /* the upscaler's events, after this read's frames; the same rule for the two oldest places */
     const uint32_t events = h->events;
     if (events < H.ev_seen) /* a core started again */
@@ -251,5 +253,16 @@ int ng_hitch_status(char *out, size_t cap)
                            "%llu, lines in hitches.txt %u%s\n",
                            H.late, H.aim_us * 1.5 / 1000.0, H.aim_us / 1000.0, H.worst_us / 1000.0, low, H.lowest_fps,
                            (unsigned long long)H.frames, (unsigned long long)H.missed, H.lines, H.full ? " (full)" : "");
-    return n > 0 && (size_t)n < cap ? n : 0;
+    if (n <= 0 || (size_t)n >= cap)
+        return 0;
+    /* a line of its own: FSR3's count the core keeps in the same block (common/ng_hitch.h flow_only) */
+    const int m = snprintf(out + n, cap - (size_t)n,
+                           "fsr3_flow_only=%u (game frames whose added frames FSR3 made from the optical flow alone: the "
+                           "game's motion vectors of the frame were overwritten, 64 or more bad cells of 57600; read one "
+                           "frame later, so a frame the GPU had not done by then is not counted)\n",
+                           H.flow_only);
+    if (m > 0 && (size_t)m < cap - (size_t)n)
+        return n + m;
+    out[n] = 0; /* no room for it: the hitches= line alone */
+    return n;
 }

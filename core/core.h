@@ -278,6 +278,7 @@ void counter_restart(void); /* core/show.c: the stage comes back after a pause *
 void hitch_note(uint64_t t, uint32_t gen, uint32_t lag, uint64_t period);
 uint32_t hitch_event(uint32_t fov, uint32_t word); /* an upscaler event (core/scene.c); returns its time in ms */
 uint32_t hitch_ms(void);                          /* the time the hitch recorder writes now, in ms */
+void hitch_flow_only(void);                        /* FSR3: a game frame's added frames came from the optical flow alone */
 
 #ifdef NG_DEBUG_BUILD
 /* capture.c */

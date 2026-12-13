@@ -201,6 +201,10 @@ static void test_large()
     mark_box(PANEL_LARGE);
     check(F);
     EXPECT(tags[3] == ((seq << 5) | 5u), "the Large panel: %08x (seq %u)", tags[3], seq);
+    /* the setting hud 2 (core/fsr3.c: the block without the HUD rules' bit; half 0 then runs for the size alone, which
+     * UI motion and POST's 10-bit pass read): the same answer */
+    check(F_HUD_EXTRA);
+    EXPECT(tags[3] == ((seq << 5) | 5u), "the Large panel, hud 2: %08x (seq %u)", tags[3], seq);
     /* the Default panel: plain; with blips on its rim (to x 703) and the vehicle popup above it; on an overexposed
      * ground (the mark on the whole frame): the minimap up, never Large */
     world(0, 200);
@@ -614,6 +618,10 @@ static void test_mvc(const char *resolve_path, const char *fsr3_path, const char
                strstr(c, "block.seq = (uint32_t)(number + TAG_BASE - 1);") &&
                strstr(c, "const uint32_t seq = (uint32_t)(snap_used - 1 + TAG_BASE)"),
                "core/fsr3.c starts the counters or numbers the frames differently");
+        /* the CPU's read for status.txt (fsr3_flow_only=): the resolve's counter of that frame and its limit */
+        EXPECT(MVC_TAG == 228u && strstr(c, "#define MVC_TAG 228u") && strstr(c, "#define MVC_BAD 64u") &&
+               strstr(c, "(const uint32_t *)(work + tags_at) + MVC_TAG + (flow_seq & 3u);") && strstr(c, "if (*bad >= MVC_BAD)"),
+               "core/fsr3.c reads another counter than the resolve's mvCorruptCur, or by another limit");
     }
     free(r), free(c), free(p);
 }
