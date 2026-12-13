@@ -1320,7 +1320,20 @@ static int change_run(struct session *t, struct scene_run *r, int32_t mode, uint
     const uint32_t seq = t->s->change_done + 1;
     t->s->change_seq = seq;
     int paused = 0, rates = 0;
-    for (int i = 0; i < 200000 && t->s->change_done != seq; i++) {
+    /* until the change is done. A change that asked the output waits 2 s of the core's clock with no vblank waited for
+     * (core/show.c change_step), and with the processor's own counter those pass only as the host runs: 200000 steps
+     * were over before them on a host fast enough (4e "at 120 Hz" failed whenever this test ran alone and passed
+     * beside the other tests of a parallel make). So past the steps the clock decides: 3 s of the core's. Read only
+     * then, so the sessions with a drawn counter read it no more often than before */
+    uint64_t t0 = 0;
+    for (int i = 0; t->s->change_done != seq; i++) {
+        if (i >= 200000) {
+            const uint64_t now = rdtsc_now();
+            if (!t0)
+                t0 = now;
+            if (now - t0 >= 3 * t->s->tsc_hz)
+                break;
+        }
         scene_step(r, 1, 0, 1.0f, -1);
         if (paused && t->s->change_done != seq && (t->s->copy == NG_COPY_SHOWING || rate_calls != rates))
             change_early++;
