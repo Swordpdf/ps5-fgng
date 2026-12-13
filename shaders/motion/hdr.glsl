@@ -16,6 +16,8 @@
 // self-check has not agreed, the frame before has no masks). With the Large panel seen every place below is the Large
 // rectangle's. With no layer in use (none found, UI Masks Off) the size is not known: the panel's place is the
 // Default one, and a Large panel's part beyond it is under no rule by place.
+// The icons on the rim (NG's port of his FSR3 rules for 10-bit frames to MOTION, 2026-12-13: ng_hud.glsl HUD_RIM10):
+// his MOTION strip rule's 40 codes are an 8-bit number, and with 10-bit buffers nothing else held them (hdr_hold).
 // Needs: older / newer, on_minimap() (hold.glsl), mx3(), ad3(), px(), ui_element_up() (uiexact.glsl).
 
 const float HDR_WHITE = 166.0; // the UI's paper white in 10-bit units of 255 (ps5-mvfg), not 10000 nits
@@ -66,10 +68,13 @@ bool hdr_box_hold(ivec2 p, vec2 c, vec2 m, float t, vec2 size, vec4 nr, vec4 cA,
 // The panel from the nearer game frame: its map moves, no rule per pixel tells it from the world. Around it (34 px:
 // the blips on its rim slide along it as the map turns) a pixel the world's motion does not explain - unlike the
 // place the motion gives it in the other frame, or whose two warped samples disagree - is a blip: the nearer game
-// frame too. Returns the rule that replaced o (13 the panel, 14 its rim, as the 8-bit resolve's), else 0.
+// frame too. Out to 110 px a pixel whose two samples disagree: one of them read a blip, which must not be carried
+// into the scene (ng_hud.glsl hud_rim10_own, hud_rim10_far: ps5-mvfg's FSR3 numbers for 10-bit frames; known: a
+// sample was thrown out as the panel's or a box's, resolve.comp). Returns the rule that replaced o (13 the panel, 14
+// its rim, as the 8-bit resolve's), else 0.
 // Between the two (ps5-mvfg's order: the panel, the boxes, the rim): the elements' boxes (up: hdr_elements_up), 15
 uint hdr_hold(ivec2 p, vec2 c, vec2 m, float t, vec2 size, float k, bool large, vec4 nr, vec4 cA, vec4 cB, float du, uint up,
-              inout vec4 o)
+              bool known, inout vec4 o)
 {
     if (on_minimap(c, 0.0, k, large)) {
         o = nr;
@@ -81,13 +86,15 @@ uint hdr_hold(ivec2 p, vec2 c, vec2 m, float t, vec2 size, float k, bool large, 
         o = nr;
         return 15u;
     }
-    if (!on_minimap(c, 34.0, k, large))
+    const float dwr = mx3(ad3(cA, cB));
+    if (on_minimap(c, 34.0, k, large)) {
+        const vec2 qo = t < 0.5 ? c - m : c + m;
+        const vec4 other = (t < 0.5 ? textureLod(newer, qo / size, 0.0) : textureLod(older, qo / size, 0.0)) * 255.0;
+        if (!hud_rim10_own(mx3(ad3(nr, other)), dwr))
+            return 0u;
+    } else if (!on_minimap(c, 110.0, k, large) || !hud_rim10_far(dwr, known)) {
         return 0u;
-    const vec2 qo = t < 0.5 ? c - m : c + m;
-    const vec4 other = (t < 0.5 ? textureLod(newer, qo / size, 0.0) : textureLod(older, qo / size, 0.0)) * 255.0;
-    if (mx3(ad3(nr, other)) > 40.0 || mx3(ad3(cA, cB)) > 40.0) {
-        o = nr;
-        return 14u;
     }
-    return 0u;
+    o = nr;
+    return 14u;
 }

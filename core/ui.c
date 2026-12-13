@@ -37,7 +37,9 @@
  * minimap's size (NG's own), which it reads there from the newer game frame's mask in place of the mark: in every
  * frame the mask pass ran in (UI_MASK_B), also while the self-check has not agreed or the frame before has no masks.
  * With no layer in use (none found, ui_masks 0) nothing tells a Large minimap from a Default one with 10-bit buffers:
- * the Default panel's place stays (shaders/common/ng_hud.glsl hud_large_hold).
+ * the Default panel's place stays (shaders/common/ng_hud.glsl hud_large_hold). The last vote is held over the frames
+ * that cannot vote, HUD_HOLD of the check's game frames at most, also across a time the check did not run in (after
+ * which the layer is dropped: GAP_DROP, IDLE_DROP below), and POST's 10-bit pass takes the same size for the box it does not sharpen (core/post.c post_hud_answer).
  *
  * The passes run where ps5-mvfg runs them: the mask pass and its check first in the frame (its early timing), the
  * HUD check and UI motion after the field and before the resolves, the Guard after them.
@@ -518,6 +520,10 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
         const uint32_t *st = state_words();
         flush(st, ST_WORDS * 4);
         u->hud = st[ST_HUD] >> 5 ? st[ST_HUD] & 7u : 8u; /* bit 2: the Large minimap panel (ng_hud.glsl HUD_LARGE) */
+        /* MOTION's answer for POST's 10-bit pass (the minimap's size, core/post.c). MOTION's frames alone (they pass
+         * a snapshot): FSR3's check writes its own tags, and core/fsr3.c tells POST those */
+        if (snap_at)
+            post_hud_answer(st[ST_HUD], now);
         for (uint32_t i = 0; i < 4; i++)
             u->tiles[i] = st[ST_COUNT + (i == 0 ? 2 : i == 1 ? 1 : i == 2 ? 3 : 0)];
     }

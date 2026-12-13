@@ -7,6 +7,13 @@
  * same pictures, and an added frame needs no pass of its own (ps5-mvfg's "sharpened once").
  *
  * What the GPU reads is written anew each frame into one of RING places, as in motion.c.
+ *
+ * With 10-bit buffers the frame has no UI mark, and the sharpening leaves the minimap's box alone by its place. The
+ * panel has two sizes (the game's Settings > UI > Minimap Size); the pass takes the size the generator's HUD rules
+ * use, the HUD check's held vote: the generator that adds this game frame's frames tells its check's last answer
+ * (post_hud_answer, from core/ui.c for MOTION and core/fsr3.c for FSR3), and the pass's own block says Large or not
+ * (shaders/post/sharpen.comp NgPost). ps5-mvfg's post pass reads the check's tag itself; NG's CPU reads the word, so
+ * the pass binds no memory of a generator that may have stopped.
  */
 #include "core.h"
 
@@ -18,6 +25,26 @@ enum { T_COPY, T_SHARPEN };
 static const struct ngs_header *sharpen;
 static uint32_t state; /* 0 = not looked at, 1 = usable, 2 = not usable */
 static uint32_t frame_no, barrier_no;
+
+/* the HUD check's answer word (shaders/common/ng_hud.glsl: (frame << HUD_SHIFT) | bits; tests/host/hud_test.c holds
+ * these to its values) */
+#define HUD_LARGE 4u
+#define HUD_SHIFT 5u
+#define HUD_SEQ 0x07ffffffu
+/* The word is the GPU's, read by the CPU: the check of the game frame before has run, or the GPU is up to
+ * FRAME_RING - 1 frames behind (core/show.c). An answer older than that is of a check that no longer runs */
+#define HUD_AGE FRAME_RING
+#define POST_BLOCK 0x80u /* NgPost in a ring place, after the frame's block (UBO_BYTES); 16 bytes */
+static uint32_t hud_large, hud_flip;
+
+/* The generator that plans this game frame's added frames: its HUD check's answer word as the CPU reads it now, and
+ * the frame number its check will write for this game frame. Before post_emit in the same flip (core/show.c picks
+ * the generator first) */
+void post_hud_answer(uint32_t word, uint32_t frame)
+{
+    hud_large = ((frame - (word >> HUD_SHIFT)) & HUD_SEQ) <= HUD_AGE && (word & HUD_LARGE) != 0;
+    hud_flip = (uint32_t)g->flips;
+}
 
 static uint32_t ring_at(uint32_t ring)
 {
@@ -90,6 +117,19 @@ int post_emit(struct cb_head *cb, uint32_t index)
     const struct ngs_header *sh = sharpen;
     uint64_t code = base + OFF_POST_CODE;
     hdr_shader(sharpen, &sh, &code); /* its 10-bit variant with 10-bit buffers (core/hdr.c) */
+    /* the 10-bit variant's own block (binding 3, which the 8-bit shader does not have: core/hdr.c checked its place
+     * in the table): the minimap is the Large one by the answer a generator gave in this flip, else the Default one */
+    const struct ngs_binding *const b3 = sh != sharpen ? ng_shader_binding(sh, 3) : 0;
+    if (b3) {
+        const uint32_t block[4] = { hud_flip == (uint32_t)g->flips && hud_large, 0, 0, 0 };
+        uint8_t *const table = (uint8_t *)(uintptr_t)t_sharpen;
+        uint32_t entry[4];
+        copy(gpu + ring_at(ring) + POST_BLOCK, block, sizeof block);
+        flush(gpu + ring_at(ring) + POST_BLOCK, sizeof block);
+        ng_desc_uniform_buffer(entry, base + ring_at(ring) + POST_BLOCK, sizeof block);
+        copy(table + b3->offset, entry, 16);
+        flush(table, TABLE2_STEP);
+    }
     if (pass(cb, copy_shader, base + OFF_CODE2, t_copy) != 0 || pass(cb, sh, code, t_sharpen) != 0)
         return -1;
     g->post_frames++;

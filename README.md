@@ -55,7 +55,12 @@ other output resolutions than 4K, 60 Hz output, and the base PS5. Each of these 
   the game's start or a menu), also while the UI masks themselves are not in use, and MOTION and FSR3 then hold its
   whole panel as well (not yet run on a console). With UI Masks Off, or before the layer is found, the rules with HDR
   output know the Default minimap's place only, and the part of a Large minimap beyond it can still break up in
-  added frames. Keep UI Masks On.
+  added frames. Keep UI Masks On. After a menu or a pause the layer has to be found again: the size seen last now
+  stays for the first 60 frames of the game that get added frames after it (before, those frames took the Default
+  minimap's place, and a Large minimap's edge and the icons on its rim showed double in them: seen on a PS5 Pro with
+  HDR output; the fix is not yet run on a console). With HDR output MOTION now also keeps pale icons on the minimap's rim whole and keeps
+  copies of them out of the road beside the minimap, as FSR3 does, and sharpening (Sharpen) leaves the Large
+  minimap's whole box alone (both not yet run on a console).
 - **Ghosting while driving** (at the back of the car) **and at the screen's edges** (base PS5): not explained yet;
   ps5-mvfg has the same rules there.
 - **A value on FGNG Graphics that harms the game comes back at every start.** A tester's game kept crashing after

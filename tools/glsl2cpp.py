@@ -69,16 +69,19 @@ def braces_for_array_constructors(src):
 
 def main():
     if len(sys.argv) < 4:
-        sys.exit("usage: glsl2cpp.py <shader.comp> <pass name> <out.cpp> [-DNAME[=VALUE] ...]")
+        sys.exit("usage: glsl2cpp.py <shader.comp> <pass name> <out.cpp> [-DNAME[=VALUE] ...] [-I<folder> ...]")
     path, name, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
-    defines = []
+    defines, more = [], []
     for a in sys.argv[4:]:
+        if a.startswith("-I"):  # one more folder for #include (the generated ng_switches.glsl's)
+            more.append(a[2:])
+            continue
         if not a.startswith("-D"):
             sys.exit("glsl2cpp: unknown argument " + a)
         k, _, v = a[2:].partition("=")
         defines.append("#define %s %s\n" % (k, v or "1"))
     here = os.path.dirname(os.path.abspath(path))
-    dirs = [here, os.path.join(here, "..", "common")]
+    dirs = [here, os.path.join(here, "..", "common")] + more
     src = strip_comments(inline(path, dirs, [path]))
 
     blocks, buffers, samplers, images = [], [], [], []

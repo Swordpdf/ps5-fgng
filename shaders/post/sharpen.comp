@@ -10,16 +10,30 @@
 // NG_HDR=1 (passes.txt) is the variant for 10-bit display buffers (core/hdr.c): its images carry the 2_10_10_10
 // format, so it reads and writes colours as here. Their alpha has two bits and no UI mark: as ps5-mvfg (post_rcas.comp
 // with the HUD always up, his AUTO preset with HDR output) it leaves the minimap's box and the compass's box alone, and
-// its colour step is his for PQ pictures (BT.2020 weights, highlights spared).
+// its colour step is his for PQ pictures (BT.2020 weights, highlights spared). The minimap's box is the Default
+// panel's or, while the generator's HUD check holds the Large size, the Large one's (NgPost, core/post.c).
 #extension GL_GOOGLE_include_directive : require
 #include "ng_frame.glsl"
 #ifndef NG_HDR
 #define NG_HDR 0
 #endif
+#if NG_HDR
+#include "ng_hud.glsl"
+#endif
 
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 1, rgba8) uniform readonly image2D src;
 layout(set = 0, binding = 2, rgba8) uniform writeonly image2D dst;
+#if NG_HDR
+// POST's own block, the 10-bit pass alone (core/post.c writes it each frame; the 8-bit pass has the game's mark and
+// no such binding). large: 1 = the minimap's panel is the Large one by the HUD check of the generator that adds this
+// game frame's frames (MOTION's uihud.comp, FSR3's hud.comp: the vote on the UI layer's masks and its hold,
+// ng_hud.glsl hud_large_hold), as the CPU last read its answer; 0 = the Default one, or no answer (no generator, the
+// HUD rules off, no UI layer in use)
+layout(set = 0, binding = 3, std140) uniform NgPost {
+    uint large;
+} post;
+#endif
 
 const float RCAS_LIMIT = 0.25 - 1.0 / 16.0;
 // sw_color: 1 subtle, 2 vivid, 3 cinema
@@ -64,13 +78,14 @@ vec3 colour(vec3 c, float contrast, float vibrance)
 }
 
 // the HUD that is always up with 10-bit buffers: the minimap's box and the compass's (3840 x 2160 places, scaled).
-// The minimap's box is the Default panel's: the Large one (the game's Minimap Size) is not known to this pass with
-// 10-bit buffers (no mark to tell it by; MOTION's HUD check reads it from the UI layer's masks, ng_hud.glsl
-// hud_large_hold, which this pass does not bind), so its part beyond this box is sharpened, the same in every frame
-bool hud_box(ivec2 p)
+// The minimap's box by the panel's size (the game's Minimap Size): there is no mark to tell it by here, so it is the
+// size the generator's HUD rules use, the HUD check's held vote (post.large; the box: ng_hud.glsl hud_post_map).
+// Without an answer the Default panel's box, as before: a Large panel's part beyond it is then sharpened, the same
+// in every frame
+bool hud_kept(ivec2 p)
 {
     const vec2 q = vec2(p) * (2160.0 / float(ng.display_size.y));
-    return (q.x >= 40.0 && q.x < 720.0 && q.y >= 1720.0 && q.y < 2150.0) || (q.x >= 1320.0 && q.x < 2520.0 && q.y >= 30.0 && q.y < 170.0);
+    return hud_post_map(q.x, q.y, post.large != 0u) || (q.x >= 1320.0 && q.x < 2520.0 && q.y >= 30.0 && q.y < 170.0);
 }
 #else
 vec3 colour(vec3 c, float contrast, float vibrance)
@@ -95,7 +110,7 @@ void main()
     vec3 c = centre.rgb;
     const float sharpness = float(ng.sw_sharpen) * 0.01;
 #if NG_HDR
-    if (sharpness > 0.0 && !hud_box(p))
+    if (sharpness > 0.0 && !hud_kept(p))
 #else
     if (sharpness > 0.0 && centre.a < 220.0 / 255.0)
 #endif

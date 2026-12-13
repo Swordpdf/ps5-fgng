@@ -325,6 +325,10 @@ struct Env {
     uint32_t *Masks;
     sampler2D dm, ofField, gameMvField, dmPrev, dmCurr;
     image2D outImg;
+    /* POST's pass (tests/host/post_test.cpp): the frame's block, its own block, the picture read */
+    const void *NgFrame, *NgPost;
+    size_t NgFrame_size, NgPost_size;
+    image2D src;
     /* a pass on a part of its image: run() starts at (x0, y0), not at 0 (and ends at the w, h it is given) */
     int x0, y0;
 };

@@ -18,7 +18,7 @@
 //      -> bit 2 (HUD_LARGE; the points and the rule are MOTION's, shaders/common/ng_hud.glsl hud_large_seen: keep
 //      them the same). With 10-bit frames (no mark) by the same points, and the panel's own 16, of the UI layer's
 //      "any UI" mask of the newer game frame, in a frame that has it (pc.ui's UI_MASK_B); a frame without it casts no
-//      vote and the last one stays, HUD_HOLD game frames at most (tags LARGE_TAG; MOTION's rule too: ng_hud.glsl
+//      vote and the last one stays, HUD_HOLD of its game frames at most (tags LARGE_TAG; MOTION's rule too: ng_hud.glsl
 //      hud_large_hold). With no UI layer in use nothing tells the sizes apart there: Default
 //   1  the elements' votes (money, status bars, vehicle popup, phone, notification, the stats panel): their still
 //      edges, FG_HUD_GROUPS work groups, one grid point an invocation. With the Large panel (half 0's answer of this
@@ -167,12 +167,16 @@ void main()
     // The vote's answer, kept in LARGE_TAG as a counter (Large while it is not 0). A frame that votes sets or clears
     // it: with 8-bit frames every frame does, and the answer is the frame's own, as before. With 10-bit frames one
     // without the masks (the game did not call its upscaler, the layer was dropped) cannot vote, and those are frames
-    // the size is needed in: the last vote stays, HUD_HOLD game frames at most, and only from one game frame to the
-    // next (this half's last answer, tags 3, is the frame before's)
-    const bool next = (tags.tag[3] >> HUD_SHIFT) == ((pc.seq - 1u) & HUD_SEQ);
+    // the size is needed in: the last vote stays for HUD_HOLD of this half's game frames at most. Each game frame it
+    // runs in without a vote takes one off the counter (a second run in the same game frame, this half's last answer
+    // in tags 3 being that frame's, takes none). The game frames it did not run in are not counted (FSR3 added no
+    // frames: a pause, a debug capture's read-out): the layer is dropped over such a time, so the frames right after
+    // it are the ones without masks, and the size stays for them (MOTION's rule and its console captures:
+    // ng_hud.glsl hud_large_hold; before, the Default panel's place in those frames)
+    const bool same = (tags.tag[3] >> HUD_SHIFT) == (pc.seq & HUD_SEQ);
     const uint was = tags.tag[LARGE_TAG];
     const uint left = voted ? (insideP >= 12u && insideL >= 12u && outside <= 2u ? HUD_HOLD + 1u : 0u)
-                            : (next && was > 1u ? was - 1u : 0u);
+                            : (same ? was : was > 1u ? was - 1u : 0u);
     tags.tag[LARGE_TAG] = left;
     const bool large = left != 0u;
     if ((pc.flags & F_HUD_ALWAYS) != 0u) { // the setting hud 1: the minimap and the compass count as up

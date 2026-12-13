@@ -290,6 +290,9 @@ static inline int capture_busy(void) { return 0; }
 
 /* post.c */
 int post_emit(struct cb_head *cb, uint32_t index);
+/* the HUD check's answer of the generator that plans this game frame's added frames, for the 10-bit pass's minimap
+ * box: its word as the CPU reads it now, and the frame number the check writes for this game frame (core/post.c) */
+void post_hud_answer(uint32_t word, uint32_t frame);
 
 /* text.c: the text layer. text_emit draws it after the generator into NG's blocks of this frame and the game's buffer
  * `index`; text_side into the game's frame while the stage is paused or was refused.

@@ -86,6 +86,7 @@ static const uint UI_WORDS = 6u * 120u * 2160u + 3u * 4096u + 2u * 8160u + 3u * 
 static const uint ST_DRIVE = 18u; /* ng_ui.glsl: the travel cue's state word (ng_hud.glsl drive_next) */
 /* ng_ui.glsl: the HUD check's answer, the elements' votes (1..5); ng_hud.glsl: its bits */
 static const uint ST_HUD = 0u, ST_VOTES = 1u, HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_SHIFT = 5u, HUD_ELEMENTS = 5u;
+static const uint ST_MAP_LARGE = 19u; /* ng_ui.glsl: the Large panel's hold counter (ng_hud.glsl hud_large_hold) */
 static const uint HUD_LARGE = 4u; /* ng_hud.glsl: the minimap's panel is the Large one (NG's own) */
 static const uint HUD_GROUPS = 128u; /* core/ui.c: half 1's work groups of 8 x 8, dispatched HUD_GROUPS * 8 x 8 */
 
@@ -126,6 +127,8 @@ struct Run {
                                              * whole lower left quarter of the layer (the guard points too) */
     uint hud_on = 0, hud_off = 0;           /* bits put into / taken out of the check's answer before the resolve (with
                                              * hud_on the answer is this frame's) */
+    uint hud_before = 0, large_left = 0;    /* check: the state the check finds, ST_HUD (its last answer and the frame it
+                                             * ran in; this run's frame is 2) and ST_MAP_LARGE (the Large panel's hold) */
     uint hud_word = 0;                      /* ST_HUD as the resolve read it */
     ivec2 part = ivec2(0);                  /* not 0: the resolve runs on the pixels x < part.x, y < part.y alone (the
                                              * rest of `out` stays 0); every other pass on the whole frame */
@@ -164,6 +167,7 @@ static void generate(const Frame &A, const Frame &B, Run &run)
     env.NgSnap = snap.data(), env.NgDil = dil.data(), env.NgKeys = keys.data(), env.NgField = field.data();
     env.NgUiBuf = uibuf.data(), env.NgUiState = uist.data();
     uist[ST_DRIVE] = run.drive;
+    uist[ST_HUD] = run.hud_before, uist[ST_MAP_LARGE] = run.large_left;
     NgMotion blk = {};
     blk.render_size = ivec2(RW, RH), blk.display_size = ivec2(W, H);
     env.NgMotion = &blk, env.NgMotion_size = sizeof blk;
@@ -2046,16 +2050,17 @@ static bool map_in4(float x, float y, bool large, float grow)
 static bool map_px(int x, int y, bool large, float grow) { return map_in4(4.0f * (float)x + 2.0f, 4.0f * (float)y + 2.0f, large, grow); }
 /* the blips: discs of 30 px (4K) centred 4 px inside the panel's outer edge, at the top, the right and the left; they
  * slide 16 px along the rim from A to B. 0: none here, else which */
-static int map_blip(int x, int y, bool large, int k)
+static int map_blip_in(int x, int y, bool large, int k, float radius)
 {
     const float top = large ? 1638.5f : 1766.5f, right = large ? 898.5f : 668.5f, s = 16.0f * (float)k;
     const float at[3][2] = { { 300.0f + s, top + 4.0f }, { right - 4.0f, 1900.0f + s }, { 67.5f, 1960.0f - s } };
     const float x4 = 4.0f * (float)x + 2.0f, y4 = 4.0f * (float)y + 2.0f;
     for (int i = 0; i < 3; i++)
-        if ((x4 - at[i][0]) * (x4 - at[i][0]) + (y4 - at[i][1]) * (y4 - at[i][1]) <= 30.0f * 30.0f)
+        if ((x4 - at[i][0]) * (x4 - at[i][0]) + (y4 - at[i][1]) * (y4 - at[i][1]) <= radius * radius)
             return i + 1;
     return 0;
 }
+static int map_blip(int x, int y, bool large, int k) { return map_blip_in(x, y, large, k, 30.0f); }
 /* the vehicle popup (measured with the Large panel: x 64..668, y 1398..1624 of 4K, 14 px above the panel; with the
  * Default one 128 lower) */
 static bool map_popup(int x, int y, bool large)
@@ -2067,18 +2072,28 @@ static float map_world(int x, float v, int c)
 {
     return c == 0 ? 90 + 120 * noise((float)x, v) : c == 1 ? 90 + 120 * noise((float)x + 300, v) : 100;
 }
+/* the road of the console's 10-bit captures (2026-12-13, HDR, daylight, 50 km/h): PQ codes of 255 around 126..146 */
+static float map_world_pale(int x, float v, int c)
+{
+    return c == 0 ? 126 + 20 * noise((float)x, v) : c == 1 ? 122 + 20 * noise((float)x + 300, v) : 118;
+}
 struct MapScene {
     bool large, blips, popup, bright;
+    bool pale = false;  /* the 10-bit captures' codes: the pale road, and blips as the game's icons there (a dark outline,
+                         * a fill within 11 to 36 codes of the road: cream 162 157 131, pink 157 134 144, white 166) */
+    float v = MAP_V;    /* the road's move from A to B, shown pixels */
 };
 static void scene_map(Frame &A, Frame &B, const MapScene &sc)
 {
     for (int k = 0; k < 2; k++) {
         Frame &f = k ? B : A;
-        const float shift = k ? MAP_V : 0.0f;
+        const float shift = k ? sc.v : 0.0f;
         for (int y = 0; y < H; y++)
             for (int x = 0; x < W; x++) {
                 const float v = (float)y - shift;
                 float r = map_world(x, v, 0), g = map_world(x, v, 1), b = map_world(x, v, 2);
+                if (sc.pale)
+                    r = map_world_pale(x, v, 0), g = map_world_pale(x, v, 1), b = map_world_pale(x, v, 2);
                 float a = sc.bright && x < W / 2 && y >= H / 2 ? 255.0f : 0.0f;
                 if (sc.popup && map_popup(x, y, sc.large)) { /* a dark plate with text */
                     r = g = b = (y % 9 < 6 && hash(x / 3, y / 9) > 0.45f && x % 3 != 2) ? 235.0f : 25.0f;
@@ -2091,9 +2106,15 @@ static void scene_map(Frame &A, Frame &B, const MapScene &sc)
                 const int blip = sc.blips ? map_blip(x, y, sc.large, k) : 0;
                 if (blip)
                     r = 250.0f, g = blip == 2 ? 100.0f : 250.0f, b = blip == 2 ? 180.0f : 250.0f, a = 255.0f;
+                if (blip && sc.pale) {
+                    const bool edge = !map_blip_in(x, y, sc.large, k, 22.0f);
+                    r = edge ? 40.0f : blip == 1 ? 162.0f : blip == 2 ? 157.0f : 166.0f;
+                    g = edge ? 40.0f : blip == 1 ? 157.0f : blip == 2 ? 134.0f : 166.0f;
+                    b = edge ? 40.0f : blip == 1 ? 131.0f : blip == 2 ? 144.0f : 166.0f;
+                }
                 f.rgba[y * W + x] = vec4(q8(r), q8(g), q8(b), q8(a));
             }
-        set_field(f, vec2(0.0f, -MAP_V / S), 8.0f);
+        set_field(f, vec2(0.0f, -sc.v / S), 8.0f);
     }
 }
 static bool same_px(const Run &r, const Frame &F, int x, int y)
@@ -2141,7 +2162,9 @@ static double map_world_err(const Run &r, float n)
  * shaders before the Large rule and until 2026-12-13, when the 10-bit resolve got the shadow hold's rounds (hold.glsl):
  * the 10-bit pictures changed with that (these runs travel), the 8-bit resolve did not (its binary is the same) */
 static uint64_t sum_map_default = 1469598103934665603ull, sum_map_default10 = 1469598103934665603ull;
-static const uint64_t MAP_DEFAULT_SUM = 0x67df4dc8afc3500bull, MAP_DEFAULT_SUM10 = 0x1886f7cd348a3ec7ull;
+/* (the 10-bit sum was 1886f7cd348a3ec7 until the rim's 10-bit rules of 2026-12-13, test 12b: the icons on the rim and the
+ * road pixels whose samples read one are the newer game frame's now; the 8-bit sum is the one before) */
+static const uint64_t MAP_DEFAULT_SUM = 0x67df4dc8afc3500bull, MAP_DEFAULT_SUM10 = 0x3f700065e86834c9ull;
 static const int MAP_OFF_MIN = 300; /* (720 when the scene was written) */
 
 static void test_minimap(void)
@@ -2314,6 +2337,128 @@ static void test_minimap(void)
            kept, n, blended);
 }
 
+/* ---- 12b. the icons on the minimap's rim with 10-bit buffers, in frames without the exact masks ----
+ * Console captures of 2026-12-13 (HDR, MOTION, the Large panel, driving 50 km/h; debug views 4 and 19): in the frames
+ * right after a capture's read-out the icons on the panel's rim were double and the panel beyond the Default rectangle
+ * shifted. Those frames have no exact masks (the layer is dropped over the gap and named anew some frames later), so
+ * the 10-bit rules by place run (hdr.glsl), and three things were wrong with them:
+ *   - the Large panel's hold started anew after the gap, and a frame without B's masks cannot vote: the Default
+ *     rectangle, the rest of the Large panel and its rim under the world's rules (ng_hud.glsl hud_large_hold);
+ *   - with the size known, an icon's fill is within 40 codes of a road in daylight on PQ's curve (the captures: road
+ *     135..165, fills 131..166 of 255), so the strip rule's 40 did not hold it and the road was warped through it;
+ *   - a warped sample that read an icon was drawn where it landed outside the 34 px strip: a second icon in the scene.
+ * With 8-bit buffers the game's mark does all of it (resolve.comp mapHold, mapRej): the same scene there has none.
+ * The scene: test 12's at 32 px a game frame (128 of 4K), with the captures' codes (MapScene.pale): the icon at the top
+ * has its copy 64 px of 4K above it (beyond the strip), the ones at the sides theirs along the rim (inside it).
+ * On the shaders before (measured 2026-12-13): the Large panel 66 of 204 icon pixels not the newer game frame's and 80
+ * road pixels with a piece of an icon; the Default panel 48 of 210 and 74; after the gap 129 of 204, 3169 and 10013
+ * panel pixels. */
+struct RimCount {
+    int blips = 0, blips_off = 0; /* the icons' pixels outside the panel in the newer game frame; of them not that frame's */
+    int copies = 0;               /* road pixels around the panel that are neither the added frame's truth nor the newer
+                                   * game frame's pixel: a piece of an icon or of the panel carried there */
+    int panel_off = 0;            /* the panel's pixels that are not the newer game frame's */
+};
+static RimCount rim_count(const Run &r, const Frame &B, const MapScene &sc)
+{
+    RimCount n;
+    for (int y = H / 2 - 40; y < H - 20; y++) /* (not the bottom rows: the exit band, test 4) */
+        for (int x = 0; x < W / 2; x++) {
+            const uint8_t *o = &r.out[4 * (y * W + x)];
+            const bool same = same_px(r, B, x, y);
+            if (map_px(x, y, sc.large, 1.0f)) {
+                n.panel_off += map_px(x, y, sc.large, -1.0f) && !same;
+                continue;
+            }
+            if (sc.blips && map_blip(x, y, sc.large, 1)) {
+                n.blips++, n.blips_off += !same;
+                continue;
+            }
+            /* the road moves whole pixels: its warped samples are the truth to the code */
+            bool truth = true;
+            for (int c = 0; c < 3; c++)
+                truth = truth && dabs(o[c] - q8(map_world_pale(x, (float)y - sc.v * 0.5f, c)) * 255.0) <= 3.0;
+            n.copies += !same && !truth;
+        }
+    return n;
+}
+static void test_rim(void)
+{
+    Frame A, B;
+    const uint driving = drive_word(2u, 45u);
+    RimCount got[2];
+    /* the size known (B's mask has the panel, the self-check has not agreed): the Large panel, then the Default one */
+    for (int v = 0; v < 2; v++) {
+        MapScene sc = { v == 0, true, false, false };
+        sc.pale = true, sc.v = 32.0f;
+        scene_map(A, B, sc);
+        Run r;
+        r.ten = r.check = true, r.sums = false, r.drive = driving, r.map_mask = v == 0 ? 2 : 1, r.ui_flags = UI_HUD | UI_HDR;
+        generate(A, B, r);
+        const RimCount n = got[v] = rim_count(r, B, sc);
+        EXPECT(r.hud_word == ((2u << HUD_SHIFT) | HUD_MAP | (v == 0 ? HUD_LARGE : 0u)) && n.blips > 200 && n.blips_off == 0 &&
+               n.copies == 0 && n.panel_off == 0, "10-bit, the rim of the %s panel: answer %08x, %d of %d icon pixels not the "
+               "newer game frame's, %d road pixels with a piece of an icon, %d panel pixels off", v == 0 ? "Large" : "Default",
+               r.hud_word, n.blips_off, n.blips, n.copies, n.panel_off);
+    }
+    MapScene sc = { true, true, false, false };
+    sc.pale = true, sc.v = 32.0f;
+    scene_map(A, B, sc);
+    /* the road beside the panel is still the added frame's own: of the pixels out to 110 px whose sample lands on the
+     * panel (thrown out as the panel's: the other one is the world) none is the newer game frame's instead */
+    {
+        Run r;
+        r.ten = r.check = true, r.sums = false, r.drive = driving, r.map_mask = 2, r.ui_flags = UI_HUD | UI_HDR;
+        generate(A, B, r);
+        int strip = 0, held = 0;
+        for (int y = H / 2 - 40; y < 409 - 9; y++) /* above the panel (its outer edge: y 409.6), beyond the 34 px strip */
+            for (int x = 80; x < 220; x++) {
+                if (y < 409 - 16 || map_blip(x, y + 16, true, 1) || map_blip(x, y - 16, true, 0) || map_blip(x, y, true, 1))
+                    continue;
+                bool truth = true;
+                for (int c = 0; c < 3; c++)
+                    truth = truth && dabs(r.out[4 * (y * W + x) + c] - q8(map_world_pale(x, (float)y - 16.0f, c)) * 255.0) <= 3.0;
+                strip++, held += !truth;
+            }
+        EXPECT(strip > 500 && held == 0, "10-bit, the road above the Large panel: %d of %d pixels whose sample lands on the "
+               "panel not the added frame's road", held, strip);
+    }
+    /* the same scene with 8-bit buffers: the mark holds the rim (no change there) */
+    Run eight;
+    eight.check = true, eight.sums = false, eight.drive = driving;
+    generate(A, B, eight);
+    const RimCount n8 = rim_count(eight, B, sc);
+    EXPECT(n8.blips_off == 0 && n8.copies == 0 && n8.panel_off == 0, "8-bit, the rim of the Large panel: %d icon pixels off, %d "
+           "copies, %d panel pixels off", n8.blips_off, n8.copies, n8.panel_off);
+    /* after a time the check did not run in (its last answer 20 game frames old: Large, the hold at 40), in a frame
+     * that cannot vote (no layer in use yet): the Large panel still. `lost`: the same frame with the answer as it was
+     * before (the hold started anew: Default), which shows the captures' defect */
+    Run gap, lost, next;
+    gap.ten = lost.ten = next.ten = gap.check = lost.check = next.check = true, gap.sums = lost.sums = next.sums = false;
+    gap.drive = lost.drive = next.drive = driving;
+    gap.ui_flags = lost.ui_flags = next.ui_flags = UI_HUD | UI_MARKS_ONLY | UI_HDR;
+    gap.hud_before = lost.hud_before = (((2u - 20u) & 0x07ffffffu) << HUD_SHIFT) | HUD_MAP | HUD_LARGE;
+    next.hud_before = (1u << HUD_SHIFT) | HUD_MAP | HUD_LARGE; /* the check ran in the game frame before: counted down */
+    gap.large_left = lost.large_left = next.large_left = 40u;
+    lost.hud_off = HUD_LARGE;
+    generate(A, B, gap);
+    generate(A, B, lost);
+    generate(A, B, next);
+    const RimCount ng = rim_count(gap, B, sc), nl = rim_count(lost, B, sc);
+    EXPECT(gap.hud_word == ((2u << HUD_SHIFT) | HUD_MAP | HUD_LARGE) && ng.blips_off == 0 && ng.copies == 0 && ng.panel_off == 0,
+           "10-bit, the Large panel after a gap: answer %08x, %d icon pixels off, %d copies, %d panel pixels off", gap.hud_word,
+           ng.blips_off, ng.copies, ng.panel_off);
+    EXPECT(next.hud_word == gap.hud_word && next.out == gap.out, "10-bit, the Large panel a frame after a vote: answer %08x",
+           next.hud_word);
+    EXPECT(nl.blips_off > 100 && nl.copies > 1000 && nl.panel_off > 5000, "10-bit, the Large panel by the Default rectangle: "
+           "%d icon pixels off, %d copies, %d panel pixels off: the scene no longer shows the captures' defect", nl.blips_off,
+           nl.copies, nl.panel_off);
+    printf("  minimap's rim, 10-bit: icon pixels off / road pixels with a piece of one: Large %d of %d / %d, Default %d of %d / "
+           "%d (before: 66 of 204 / 80, 48 of 210 / 74); 8-bit %d / %d; after a gap %d / %d, %d panel pixels off (by the "
+           "Default rectangle: %d / %d, %d)\n", got[0].blips_off, got[0].blips, got[0].copies, got[1].blips_off, got[1].blips,
+           got[1].copies, n8.blips_off, n8.copies, ng.blips_off, ng.copies, ng.panel_off, nl.blips_off, nl.copies, nl.panel_off);
+}
+
 /* UI motion's box for the minimap (uimotion.comp fixed_hud) with the Large panel: UI that fits the world's motion in
  * the part only the Large box covers (x < 950, y > 1560 of the layer) is held while the check sees the Large panel,
  * and moves as before without; right of it it moves either way */
@@ -2361,7 +2506,7 @@ int main(int argc, char **argv)
         { "pan", test_plain_pan }, { "same_place", test_same_place }, { "hold_edge", test_hold_edge }, { "hold_dark", test_hold_dark },
         { "nearhud", test_nearhud }, { "sky", test_sky }, { "still_ui", test_still_ui }, { "travel", test_travel },
         { "ui_motion", test_ui_motion }, { "ring", test_ring }, { "phone", test_phone }, { "hold10", test_hold10 }, { "contact", test_contact },
-        { "compass", test_compass }, { "minimap", test_minimap }, { "ui_motion_large", test_ui_motion_large },
+        { "compass", test_compass }, { "minimap", test_minimap }, { "rim", test_rim }, { "ui_motion_large", test_ui_motion_large },
     };
     for (auto &t : tests)
         if (!only || !strcmp(only, t.name))
@@ -2389,7 +2534,7 @@ int main(int argc, char **argv)
         printf("FAILED motion_test: %d\n", fails);
     else
         printf("ok motion_test: the MOTION shaders on the PC (a pan, same_place, hold_fix 1 and 2, nearhud, the travel cue, UI motion, "
-               "pan_fix 64's ring, the phone's box with 10-bit frames, hold_fix 16's contact shadow, the compass per pixel, the minimap's two sizes; a sky and a still place "
+               "pan_fix 64's ring, the phone's box with 10-bit frames, hold_fix 16's contact shadow, the compass per pixel, the minimap's two sizes, its rim with 10-bit frames; a sky and a still place "
                "for the sums)\n");
     return fails != 0;
 }

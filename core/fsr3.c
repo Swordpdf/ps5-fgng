@@ -863,6 +863,13 @@ int fsr3_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
 #endif
     plan_count = 0;
     plan_place = frame_no++ % RING;
+    /* the HUD check's last answer (hud.comp half 0: tags 3), for POST's 10-bit pass: the minimap's size (core/post.c).
+     * The GPU wrote the word: the CPU's copy of its line goes first */
+    {
+        const uint32_t *const answer = (const uint32_t *)(work + tags_at) + 3;
+        flush(answer, 4);
+        post_hud_answer(*answer, seq);
+    }
     const uint64_t frame_b = launch->game_buffer[index];
     const uint32_t of_gx = (of_raw[0].width + 7) / 8, of_gy = (of_raw[0].height + 7) / 8;
     /* the game's UI layer (core/ui.c): only with the setting ui_masks and a layer the loader looks for; else nothing

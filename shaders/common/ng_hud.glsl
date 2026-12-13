@@ -126,7 +126,8 @@ bool hud_same_rules(bool everywhere, bool open, uint flags, bool ten)
 // ST_HUD, which it writes each run): CARRY_NEXT the game frame after it (holds counted down, the votes of that frame),
 // CARRY_SAME the same game frame again (more than one added frame per game frame: holds and votes as they are),
 // CARRY_NONE any other (the check did not run for a while, e.g. 10-bit buffers while the exact masks held the UI: what
-// the words hold is old, the holds start anew). ps5-mvfg runs his pass 7 in every frame: his never go stale
+// the words hold is old, the holds start anew; the Large panel's hold apart, hud_large_hold). ps5-mvfg runs his pass 7
+// in every frame: his never go stale
 const uint CARRY_NONE = 0u, CARRY_NEXT = 1u, CARRY_SAME = 2u;
 uint hud_carry(uint frame, uint word)
 {
@@ -158,14 +159,58 @@ uint hud_map_hold(uint flags, bool seen, uint left, uint carry)
 // frame whose mask pass ran (UI_MASK_B):
 // the masks are built from the game's RGBA8 layer in every such frame, also while the self-check has not agreed. A
 // frame without them (the game did not call its upscaler, the layer was dropped) cannot vote, and those are the frames
-// the size is needed in: the last vote then stays, HUD_HOLD game frames at most, with or without hud_fix 2 (the size is
+// the size is needed in: the last vote then stays, HUD_HOLD of the check's game frames at most, with or without hud_fix 2 (the size is
 // a setting of the game's, changed only in its pause menu). With no layer in use at all (none found, UI Masks Off)
-// nothing tells the sizes apart with 10-bit buffers, and the Default place stays
+// nothing tells the sizes apart with 10-bit buffers, and the Default place stays.
+// The last vote also stays over a time the check did not run in (CARRY_NONE: MOTION rested, a pause, a debug capture's
+// read-out), and is counted down from where it was in the frames after it. Such a time ends with the layer dropped
+// (core/ui.c GAP_DROP, IDLE_DROP), so the frames right after it cannot vote, and they are the ones the HUD rules by
+// place run in. Before, the counter started anew there: console captures of 2026-12-13 (HDR, MOTION, the Large panel,
+// 50 km/h) show those frames with the Default rectangle - the panel beyond it shifted, and the icons on its rim double
+// under the shadow hold.
+// The counter is the number of game frames the check may still run in without a vote: each such frame takes one off,
+// the first one after a gap too (the game frames the check did not run in are not counted: nothing reads the size in
+// them). So the hold ends after HUD_HOLD of the check's game frames however they are spread, and a size changed in the
+// pause menu is the old one for that many at most, or until the first frame that votes
 uint hud_large_hold(uint flags, bool voted, bool seen, uint left, uint carry)
 {
     if (voted)
         return hud_map_hold(flags, seen, left, carry);
-    return hud_map_hold(flags | UI_MAP_HOLD, false, left, carry);
+    return hud_map_hold(flags | UI_MAP_HOLD, false, left, carry == CARRY_SAME ? CARRY_SAME : CARRY_NEXT);
+}
+
+// The icons on the minimap's rim with 10-bit buffers (hdr.glsl hdr_hold). With 8-bit buffers the mark holds them: out
+// to 40 px whatever carries it is the nearer game frame's, and out to 110 px a marked sample is thrown out
+// (resolve.comp mapHold, mapRej; ps5-mvfg r11). With 10-bit buffers there is no mark, and ps5-mvfg's MOTION has the
+// strip rule alone (his rule 13: in the 34 px around the panel a pixel the world's motion does not explain by more
+// than 40, or whose two samples differ by more than 40). On PQ's codes the HUD's white is 166 of 255 and a road in
+// daylight 130 to 160: an icon's fill is within 40 of the road and was warped away with it, and nothing kept a
+// sample that read an icon out of the scene beyond the strip (a second icon beside the panel). His FSR3 resolve has
+// both for 10-bit frames (fi_resolve.comp mapFringe 16; the strip, then out to 110 px a pixel whose samples differ):
+// these are its numbers
+const float HUD_RIM10 = 16.0;
+// in the strip: the nearer game frame's pixel is the HUD's (en: unlike the place the motion gives it in the other
+// frame; dwr: the two warped samples apart)
+bool hud_rim10_own(float en, float dwr)
+{
+    return en > HUD_RIM10 || dwr > HUD_RIM10;
+}
+// out to 110 px: one of the two samples read an icon (or the panel's edge). Not where a sample was already thrown
+// out as the panel's or an element's box's (known): the other one alone is the world there, and is drawn (NG's own;
+// his FSR3 keeps the nearer game frame there too, a strip of road beside the panel at the game's rate)
+bool hud_rim10_far(float dwr, bool known)
+{
+    return !known && dwr > HUD_RIM10;
+}
+
+// POST's 10-bit pass (shaders/post/sharpen.comp) leaves the minimap alone by its place: ps5-mvfg's box with the HUD
+// always up (post_rcas.comp: 40..720 x 1720..2150, the Default panel's outer edge and the icons on its rim: 23.5 px
+// left of it, 51.5 right, 46.5 above, 44.5 below). NG's own: the same margins around the Large panel while the HUD
+// check holds that size (hud_large_hold; core/post.c post_hud_answer), 40..950 x 1592..2150. x, y: a position of a
+// 3840 x 2160 picture
+bool hud_post_map(float x, float y, bool large)
+{
+    return x >= 40.0 && x < (large ? 950.0 : 720.0) && y >= (large ? 1592.0 : 1720.0) && y < 2150.0;
 }
 
 // is the panel the Large one for this frame: the check's answer of this frame or the one before says so (with 8-bit

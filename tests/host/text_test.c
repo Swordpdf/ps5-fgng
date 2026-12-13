@@ -247,10 +247,11 @@ static void compose_tests(void)
 }
 
 /* the HUD that is always up, as shaders/post/sharpen.comp leaves it alone (3840 x 2160 places, x1 y1 outside): the
- * minimap's box (bottom left) and the compass's (top middle). main() checks the shader still says so */
+ * minimap's box (bottom left; ng_hud.glsl hud_post_map: the Large panel's box, which holds the Default one's) and the
+ * compass's (top middle). main() checks the shader and hud_post_map still say so */
 static const char *const always_hud_text =
-    "(q.x >= 40.0 && q.x < 720.0 && q.y >= 1720.0 && q.y < 2150.0) || (q.x >= 1320.0 && q.x < 2520.0 && q.y >= 30.0 && q.y < 170.0)";
-static const int32_t always_hud[2][4] = { { 40, 1720, 720, 2150 }, { 1320, 30, 2520, 170 } };
+    "hud_post_map(q.x, q.y, post.large != 0u) || (q.x >= 1320.0 && q.x < 2520.0 && q.y >= 30.0 && q.y < 170.0)";
+static const int32_t always_hud[2][4] = { { 40, 1592, 950, 2150 }, { 1320, 30, 2520, 170 } };
 
 /* do the two boxes x0 y0 x1 y1 (x1 y1 outside) share a texel */
 static int meet(const int32_t a[4], const int32_t b[4])
@@ -1126,6 +1127,13 @@ int main(int argc, char **argv)
         fclose(f);
     text[n] = 0;
     EXPECT(strstr(text, always_hud_text) != NULL);
+    {
+        const float x0 = (float)always_hud[0][0], y0 = (float)always_hud[0][1], x1 = (float)always_hud[0][2], y1 = (float)always_hud[0][3];
+        EXPECT(hud_post_map(x0, y0, true) && hud_post_map(x1 - 0.5f, y1 - 0.5f, true) && !hud_post_map(x0 - 0.5f, y0, true) &&
+               !hud_post_map(x0, y0 - 0.5f, true) && !hud_post_map(x1, y0, true) && !hud_post_map(x0, y1, true));
+        EXPECT(hud_post_map(40.0f, 1720.0f, false) && hud_post_map(719.5f, 2149.5f, false) && !hud_post_map(720.0f, 1720.0f, false) &&
+               !hud_post_map(40.0f, 1719.5f, false) && !hud_post_map(39.5f, 1720.0f, false) && !hud_post_map(40.0f, 2150.0f, false));
+    }
     /* the status bars' bottom the counter is put under: core/textinfo.c's HUD_BARS_Y1 (argv[3]) is hud_box's */
     static char info[65536];
     f = argc > 3 ? fopen(argv[3], "rb") : NULL;

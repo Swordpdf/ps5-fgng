@@ -468,7 +468,7 @@ void main()
     // that piece of world at c -/+ m with no UI over it; its alpha there is the world's.
 #if NG_HDR
     if (hudRules) {
-        const uint held_by = hdr_hold(p, c, m, t, size, K, mapLarge, nr, cA, cB, du, boxesUp, o);
+        const uint held_by = hdr_hold(p, c, m, t, size, K, mapLarge, nr, cA, cB, du, boxesUp, uiA || uiB, o);
         if (held_by != 0u)
             rule = int(held_by);
     }

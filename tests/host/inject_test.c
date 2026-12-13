@@ -72,6 +72,10 @@ static int blends_hdr, warps_hdr, overlays_hdr, sharpens, sharpens_hdr, post_cop
 static uint32_t motion_words[8];
 /* the resolves of the last frame, in order: their time, flags and target (inject_scene.h reads them) */
 static int resolve_n;
+/* POST's 10-bit pass and the minimap's size (core/post.c): hud0_says >= 0: the stand-in of MOTION's HUD check's half 0
+ * writes its answer for the block's frame, minimap up, with the Large bit when 1; the 10-bit sharpening's own block
+ * (binding 3) then counted by what it says, and those without one or with another value */
+static int hud0_says = -1, sharpen_hdr_large, sharpen_hdr_default, sharpen_hdr_bad;
 static int resolve_hdr_n;           /* the 10-bit resolves since the test last set it to 0, and where they wrote */
 static uint64_t resolve_hdr_dst[4];
 static float resolve_t[4];
@@ -594,10 +598,16 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                         return -39;
                     overlays_hdr++;
                 } else {
-                    const struct { uint32_t ubo[4], src[8], dst[8]; } *t = (void *)(uintptr_t)(0x200000000ull | user[2]);
+                    const struct { uint32_t ubo[4], src[8], dst[8], post[4]; } *t = (void *)(uintptr_t)(0x200000000ull | user[2]);
                     if (format_of(t->src) != 50 || format_of(t->dst) != 50 || (t->dst[3] & 0x01f00000) != 0x01b00000)
                         return -40;
                     sharpens_hdr++;
+                    /* its own block: in NG's GPU memory, 0x80 after the frame's block of the same ring place */
+                    const uint64_t frame_at = t->ubo[0] | (uint64_t)(t->ubo[1] & 0xffff) << 32;
+                    const uint64_t post_at = t->post[0] | (uint64_t)(t->post[1] & 0xffff) << 32;
+                    const uint32_t large = post_at ? *(const uint32_t *)(uintptr_t)post_at : 2u;
+                    sharpen_hdr_bad += post_at != frame_at + 0x80 || large > 1u;
+                    sharpen_hdr_large += large == 1u, sharpen_hdr_default += large == 0u;
                 }
                 w = body + count;
                 continue;
@@ -671,6 +681,8 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                         ui_hud0_mask_bad += t[30] == 0x100 || !ui_mask_since_hud0;
                     }
                     ui_mask_since_hud0 = 0;
+                    if (hud0_says >= 0) /* the state's word 0 (ST_HUD): (frame << 5) | minimap up | Large */
+                        *(uint32_t *)(uintptr_t)(t[32] | (uint64_t)(t[33] & 0xffff) << 32) = block[1] << 5 | 1u | (hud0_says ? 4u : 0u);
                 } else {
                     if (memcmp(&t[4], ui_layer_words, 32) || groups[0] * threads[0] < 120 || groups[1] * threads[1] < 2160)
                         return -45;
@@ -2680,6 +2692,35 @@ int main(int argc, char **argv)
                            "huds %d motions %d exact resolves %d\n", u->on, on_at_ten, on_after, ui_masks_run - masks0,
                            ui_checks_hdr, ui_check_fmt_bad, u->agree - agree0, ui_huds_run - huds0, ui_motions_run - motions0,
                            resolve_hdr_exact);
+                /* POST's 10-bit pass takes the minimap's size from MOTION's HUD check (core/post.c post_hud_answer):
+                 * its own block says Large from the frame after a check that answered so, the Default panel after
+                 * one that did not, and again the Default one once no check has answered for a while (hud 2: no HUD
+                 * check runs) */
+                {
+                    const int32_t sharpen_was = t.s->cfg.sharpen, hud_was = t.s->cfg.hud;
+                    int large[3], other[3];
+                    t.s->cfg.sharpen = 40;
+                    for (int step = 0; step < 3; step++) {
+                        hud0_says = step == 0 ? 1 : step == 1 ? 0 : 1;
+                        if (step == 2)
+                            t.s->cfg.hud = 2;
+                        for (int i = 0; i < 50; i++) {
+                            if (i == 10)
+                                sharpen_hdr_large = sharpen_hdr_default = sharpen_hdr_bad = 0;
+                            ui_game_frame(&ug, i, 1, 1);
+                        }
+                        large[step] = sharpen_hdr_large, other[step] = sharpen_hdr_default;
+                        EXPECT(sharpen_hdr_bad == 0 && large[step] + other[step] >= 40);
+                    }
+                    EXPECT(large[0] >= 40 && other[0] == 0 && large[1] == 0 && large[2] == 0);
+                    if (fails)
+                        printf("  post, 10-bit: Large / Default blocks %d / %d, %d / %d, %d / %d, bad %d\n", large[0], other[0],
+                               large[1], other[1], large[2], other[2], sharpen_hdr_bad);
+                    hud0_says = -1;
+                    t.s->cfg.sharpen = sharpen_was, t.s->cfg.hud = hud_was;
+                    for (int i = 0; i < 20; i++)
+                        ui_game_frame(&ug, i, 1, 1);
+                }
                 const int checks_hdr = ui_checks_hdr;
                 t.s->cfg.hdr = 0;
                 ui_game_frame(&ug, 0, 1, 0);

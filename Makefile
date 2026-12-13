@@ -71,7 +71,8 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
       $(BUILD)/host/qr_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/web_test.ok) \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok \
       $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok \
-      $(BUILD)/host/fsr3_uimo_test.ok $(BUILD)/host/fsr3_shadow_test.ok $(BUILD)/host/sensors_test.ok
+      $(BUILD)/host/fsr3_uimo_test.ok $(BUILD)/host/fsr3_shadow_test.ok $(BUILD)/host/sensors_test.ok \
+      $(BUILD)/host/post_test.ok
 
 # the pause image's texels (tools/gen_pause_image.py checks its own output), as C arrays for the loader
 $(PAUSE_BINS) &: tools/gen_pause_image.py tools/gen_sunset.py tools/gen_font.py
@@ -153,7 +154,7 @@ $(BUILD)/host/blackbox_test.ok: tests/host/blackbox_test.c loader/blackbox.c loa
 # core/ui.c's flags must equal its own, and the shaders must call it where they decide
 HUD_TEXTS := core/ui.c shaders/motion/resolve.comp shaders/motion/hdr.glsl shaders/motion/uihud.comp \
              shaders/motion/uiexact.glsl shaders/motion/hold.glsl shaders/motion/uimotion.comp shaders/fsr3/hud.comp \
-             shaders/fsr3/fi_resolve.comp shaders/fsr3/uimotion.comp
+             shaders/fsr3/fi_resolve.comp shaders/fsr3/uimotion.comp shaders/post/sharpen.comp core/post.c core/fsr3.c
 $(BUILD)/host/hud_test.ok: tests/host/hud_test.c shaders/common/ng_hud.glsl $(HUD_TEXTS)
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/hud_test.c
@@ -268,6 +269,21 @@ $(BUILD)/host/motion_test.ok: tests/host/motion_test.cpp tests/host/glsl.hpp tes
 	done
 	$(HOSTCXX) -std=gnu++20 -O2 -g $(WARN) -Itests/host -o $(@:.ok=) tests/host/motion_test.cpp \
 	    $(foreach p,$(MOTION_HOST),$(BUILD)/host/motion/$(firstword $(subst :, ,$(p))).o)
+	$(@:.ok=)
+	@touch $@
+
+# POST's pass (shaders/post/sharpen.comp) on the PC, the 8-bit shader and its 10-bit variant by tools/glsl2cpp.py as
+# MOTION's above (the settings' block fields from the release flavour's generated ng_switches.glsl)
+$(BUILD)/host/post_test.ok: tests/host/post_test.cpp tests/host/glsl.hpp tools/glsl2cpp.py shaders/post/sharpen.comp \
+                            shaders/common/ng_frame.glsl shaders/common/ng_hud.glsl $(BUILD)/release/gen/ng_switches.glsl
+	@mkdir -p $(BUILD)/host/post
+	@set -e; for n in 0 1; do \
+	    $(PY) tools/glsl2cpp.py shaders/post/sharpen.comp pass_sharpen$$n $(BUILD)/host/post/sharpen$$n.cpp -DNG_HDR=$$n \
+	        -I$(BUILD)/release/gen; \
+	    $(HOSTCXX) -std=gnu++20 -O2 -w -Itests/host -c -o $(BUILD)/host/post/sharpen$$n.o $(BUILD)/host/post/sharpen$$n.cpp; \
+	done
+	$(HOSTCXX) -std=gnu++20 -O2 -g $(WARN) -Itests/host -I$(BUILD)/release/gen -o $(@:.ok=) tests/host/post_test.cpp \
+	    $(BUILD)/host/post/sharpen0.o $(BUILD)/host/post/sharpen1.o
 	$(@:.ok=)
 	@touch $@
 

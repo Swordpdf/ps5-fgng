@@ -91,15 +91,28 @@ static const struct ngs_header *variant(uint32_t v)
 }
 
 /* The 10-bit variant of a shader shares its tables: every binding the variant has must sit where the 8-bit
- * shader's does, with the same kind and size */
-static int same_table(const struct ngs_header *sdr, const struct ngs_header *v)
+ * shader's does, with the same kind and size. own: a binding the variant alone has (0: none), which the pass's code
+ * writes for it (the sharpening's block 3, core/post.c: a uniform block as binding 0's, inside the table, after
+ * every binding the two share) */
+static int same_table(const struct ngs_header *sdr, const struct ngs_header *v, unsigned own)
 {
+    const struct ngs_binding *const first = ng_shader_binding(v, 0);
     for (unsigned b = 0; b < 16; b++) {
         const struct ngs_binding *x = ng_shader_binding(v, b), *y = ng_shader_binding(sdr, b);
+        if (x && own && b == own) {
+            if (y || !first || x->type != first->type || x->stride != first->stride || x->offset + x->stride > TABLE2_STEP)
+                return 0;
+            for (unsigned k = 0; k < 16; k++) {
+                const struct ngs_binding *z = k != own ? ng_shader_binding(v, k) : 0;
+                if (z && z->offset + z->stride > x->offset)
+                    return 0;
+            }
+            continue;
+        }
         if (x && (!y || x->type != y->type || x->stride != y->stride || x->offset != y->offset))
             return 0;
     }
-    return 1;
+    return own == 0 || ng_shader_binding(v, own) != 0;
 }
 
 /* once, when the 10-bit path is first wanted: are the variants there, do they fit NG's block, may they use the 8-bit
@@ -119,7 +132,7 @@ static int usable(void)
     for (uint32_t v = 0; v < V_COUNT; v++) {
         const struct ngs_header *sh = variant(v);
         if (ng_shader_check(files[v], (uint32_t)(ends[v] - files[v])) != 0 || sh->table_bytes > TABLE2_STEP ||
-            sh->address32_hi != shader->address32_hi || !same_table((const struct ngs_header *)sdr[v], sh))
+            sh->address32_hi != shader->address32_hi || !same_table((const struct ngs_header *)sdr[v], sh, v == V_SHARPEN ? 3 : 0))
             return 0;
         code_off[v] = at;
         at += (sh->code_bytes + MOTION_CODE_ALIGN - 1) & ~(MOTION_CODE_ALIGN - 1);

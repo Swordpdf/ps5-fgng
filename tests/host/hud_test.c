@@ -109,9 +109,10 @@ static long define_of(const char *text, const char *name)
 
 int main(int argc, char **argv)
 {
-    if (argc < 11) {
+    if (argc < 14) {
         printf("FAIL usage: hud_test <core/ui.c> <resolve.comp> <hdr.glsl> <uihud.comp> <uiexact.glsl> <hold.glsl> "
-               "<motion/uimotion.comp> <fsr3/hud.comp> <fsr3/fi_resolve.comp> <fsr3/uimotion.comp>\n");
+               "<motion/uimotion.comp> <fsr3/hud.comp> <fsr3/fi_resolve.comp> <fsr3/uimotion.comp> <post/sharpen.comp> "
+               "<core/post.c> <core/fsr3.c>\n");
         return 1;
     }
     /* --- the flags and HUD_GROUPS: core/ui.c writes and dispatches, the shaders read them --- */
@@ -153,7 +154,7 @@ int main(int argc, char **argv)
         must_call(res, argv[2], "hdr_elements_up()");
         must_call(res, argv[2], "hdr_in_up_box(qA, size, boxesUp)");
         must_call(res, argv[2], "hdr_in_up_box(qB, size, boxesUp)");
-        must_call(res, argv[2], "hdr_hold(p, c, m, t, size, K, mapLarge, nr, cA, cB, du, boxesUp, o)");
+        must_call(res, argv[2], "hdr_hold(p, c, m, t, size, K, mapLarge, nr, cA, cB, du, boxesUp, uiA || uiB, o)");
         /* PORT (ps5-mvfg's TEST 5Y, 13e23e1): the vehicle rules and the exit band's seam work skip the HUD's places only
          * without the exact masks, or with hud_fix 8 (his nearhudskip). `exact` is read before nearhud, and nearhud is
          * asked at his three places: the motion check on A, the off-screen rule and the seam feather */
@@ -248,6 +249,27 @@ int main(int argc, char **argv)
         must_call(fr, argv[9], "(large ? q.y >= 1387 && q.y < 1627 : q.y >= 1515 && q.y < 1755)");
         must_call(fu, argv[10], "(mapLarge ? o.x < 950 && o.y + 32 > 1592 : o.x < 720 && o.y + 32 > 1720)");
         must_call(fu, argv[10], "(tags.tag[3] & 4u) != 0u;");
+        /* the Large panel's hold in frames that cannot vote: FSR3's copy of hud_large_hold's rule (one off for each
+         * game frame the check runs in, after a gap too; none for the same game frame again) */
+        must_call(fh, argv[8], "const bool same = (tags.tag[3] >> HUD_SHIFT) == (pc.seq & HUD_SEQ);");
+        must_call(fh, argv[8], ": (same ? was : was > 1u ? was - 1u : 0u);");
+        /* the rim with 10-bit buffers: the strip and the ring out to 110 px by ng_hud.glsl's rules; FSR3's resolve has
+         * ps5-mvfg's own (its number for 10-bit frames is HUD_RIM10) */
+        must_call(hdr, argv[3], "hud_rim10_own(mx3(ad3(nr, other)), dwr)");
+        must_call(hdr, argv[3], "!on_minimap(c, 110.0, k, large) || !hud_rim10_far(dwr, known)");
+        must_call(fr, argv[9], "float mapFringe = is_10bit() ? 16.0 : 36.0;");
+        must_call(fr, argv[9], "else if (map_up && on_minimap(c, 110.0, map_large) && dw > mapFringe)");
+        /* POST's 10-bit pass: the minimap's box by hud_post_map and the size core/post.c hands it; core/post.c reads
+         * the answer word by ng_hud.glsl's bits, MOTION and FSR3 each tell it their check's */
+        const char *sharp = read_text(argv[11]), *post = read_text(argv[12]);
+        must_call(sharp, argv[11], "hud_post_map(q.x, q.y, post.large != 0u)");
+        must_call(sharp, argv[11], "layout(set = 0, binding = 3, std140) uniform NgPost {\n    uint large;\n} post;");
+        EXPECT(!strstr(sharp, "q.x < 720.0"));
+        EXPECT(define_of(post, "HUD_LARGE") == (long)HUD_LARGE && define_of(post, "HUD_SHIFT") == (long)HUD_SHIFT &&
+               define_of(post, "HUD_SEQ") == (long)HUD_SEQ);
+        must_call(post, argv[12], "hud_large = ((frame - (word >> HUD_SHIFT)) & HUD_SEQ) <= HUD_AGE && (word & HUD_LARGE) != 0;");
+        must_call(read_text(argv[1]), argv[1], "post_hud_answer(st[ST_HUD], now);");
+        must_call(read_text(argv[13]), argv[13], "post_hud_answer(*answer, seq);");
     }
 
     /* --- NG's own (dev issue 6): the Large minimap panel. Its rectangle, the check's points and rule, the answer --- */
@@ -355,11 +377,15 @@ int main(int argc, char **argv)
          * or not, the self-check agreeing (UI_EXACT, no boxes then) or not, hud 1 --- */
         const uint t = UI_HUD | UI_HDR, tm = t | UI_MASK_B;
         EXPECT(hud_large_hold(tm, true, true, 0u, CARRY_NONE) == HUD_HOLD + 1u && hud_large_hold(tm, true, false, 61u, CARRY_NEXT) == 0u);
-        /* a frame that cannot vote: the last vote counted down, with or without hud_fix 2; nothing over a gap */
+        /* a frame that cannot vote: the last vote counted down, with or without hud_fix 2; over a gap in the check's
+         * runs it is kept, less the one of this frame (the frames after a gap are the ones without masks), and a vote
+         * after one decides */
         EXPECT(hud_large_hold(t, false, false, 61u, CARRY_NEXT) == 60u && hud_large_hold(t | UI_MAP_HOLD, false, false, 61u, CARRY_NEXT) == 60u &&
                hud_large_hold(t, false, true, 61u, CARRY_NEXT) == 60u && hud_large_hold(t, false, false, 61u, CARRY_SAME) == 61u &&
                hud_large_hold(t, false, false, 1u, CARRY_NEXT) == 0u && hud_large_hold(t, false, false, 0u, CARRY_NEXT) == 0u &&
-               hud_large_hold(t, false, false, 61u, CARRY_NONE) == 0u);
+               hud_large_hold(t, false, false, 61u, CARRY_NONE) == 60u && hud_large_hold(t, false, false, 0u, CARRY_NONE) == 0u &&
+               hud_large_hold(t, false, false, 1u, CARRY_NONE) == 0u && hud_large_hold(t, false, false, 1u, CARRY_SAME) == 1u &&
+               hud_large_hold(tm, true, false, 61u, CARRY_NONE) == 0u && hud_large_hold(tm | UI_MAP_HOLD, true, false, 61u, CARRY_NONE) == 0u);
         /* with 8-bit buffers (voted always) it is hud_map_hold */
         for (uint left = 0u; left < 63u; left += 31u)
             for (uint carry = CARRY_NONE; carry <= CARRY_SAME; carry++)
@@ -395,13 +421,58 @@ int main(int argc, char **argv)
             large += (st[0] & HUD_LARGE) != 0u;
         }
         EXPECT(large == (int)HUD_HOLD);
-        /* the check did not run for a while (MOTION rested, real frames): what it held is old, a frame without masks
-         * after it is Default, one with them votes anew */
+        /* the check did not run for a while (MOTION rested, a pause, a debug capture's read-out) and the layer was
+         * dropped over it: the frames after it have no masks, and the Large panel stays in them (console captures
+         * 2026-12-13: the Default rectangle there, the icons on the Large panel's rim double), counted down from where
+         * it was, HUD_HOLD of the check's game frames in all at most; a frame with masks votes anew, either way */
         memset(st, 0, sizeof st);
         half0_size(st, 100u, tm, true, true), half0_size(st, 103u, t, true, true);
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_HOLD && hud_large(103u, st[0]));
+        half0_size(st, 104u, t, true, true);
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_HOLD - 1u);
+        half0_size(st, 104u, t, true, true); /* the same game frame again (a second added frame): not counted twice */
+        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE) && st[19] == HUD_HOLD - 1u);
+        half0_size(st, 105u, tm, true, false); /* the Default panel in the mask: the size was changed in the pause menu */
         EXPECT((st[0] & 7u) == HUD_MAP && st[19] == 0u);
-        half0_size(st, 104u, tm, true, true);
-        EXPECT((st[0] & 7u) == (HUD_MAP | HUD_LARGE));
+        memset(st, 0, sizeof st);
+        half0_size(st, 100u, tm, true, true);
+        /* the check never in two game frames in a row and never a mask (the size changed to Default and the layer
+         * not found again, added frames only now and then): each of its game frames is counted, the hold runs out
+         * after HUD_HOLD of them and the Default place is back. One step and gaps of mixed lengths, two added frames
+         * a game frame */
+        for (uint step = 2u; step <= 9u; step += 7u) {
+            memset(st, 0, sizeof st);
+            half0_size(st, 100u, tm, true, true);
+            large = 0;
+            int runs = 0;
+            for (uint frame = 200u; frame < 2000u; frame += step + (step == 9u ? frame % 5u : 0u), runs++) {
+                half0_size(st, frame, t, true, true), half0_size(st, frame, t, true, true);
+                large += (st[0] & HUD_LARGE) != 0u;
+            }
+            EXPECT(runs > 2 * (int)HUD_HOLD && large == (int)HUD_HOLD && st[19] == 0u && (st[0] & 7u) == HUD_MAP);
+        }
+        /* a Default panel stays Default over a gap */
+        memset(st, 0, sizeof st);
+        half0_size(st, 100u, tm, true, false), half0_size(st, 103u, t, true, true);
+        EXPECT((st[0] & 7u) == HUD_MAP && st[19] == 0u);
+        /* the rim's 10-bit rules (hdr.glsl hdr_hold): ps5-mvfg's FSR3 number, 16 codes; out to 110 px only where no
+         * sample was thrown out as the panel's or a box's */
+        EXPECT(HUD_RIM10 == 16.0f && !hud_rim10_own(16.0f, 16.0f) && hud_rim10_own(16.5f, 0.0f) && hud_rim10_own(0.0f, 16.5f));
+        EXPECT(hud_rim10_far(16.5f, false) && !hud_rim10_far(16.0f, false) && !hud_rim10_far(200.0f, true));
+        /* POST's box for the minimap with 10-bit buffers: ps5-mvfg's around the Default panel, the same margins around
+         * the Large one; each holds its panel (and the rim's 34 px right of x 40), and the Large one all of the Default one */
+        EXPECT(hud_post_map(40.0f, 1720.0f, false) && !hud_post_map(39.5f, 1720.0f, false) && !hud_post_map(40.0f, 1719.5f, false) &&
+               !hud_post_map(720.0f, 2000.0f, false) && hud_post_map(719.5f, 2149.5f, false) && !hud_post_map(700.0f, 2150.0f, false));
+        EXPECT(hud_post_map(40.0f, 1592.0f, true) && !hud_post_map(40.0f, 1591.5f, true) && hud_post_map(949.5f, 2149.5f, true) &&
+               !hud_post_map(950.0f, 2000.0f, true) && !hud_post_map(800.0f, 1700.0f, false) && hud_post_map(800.0f, 1700.0f, true));
+        EXPECT(720.0f - (hud_map_side(2u, false) + 30.5f) == 950.0f - (hud_map_side(2u, true) + 30.5f) &&
+               (hud_map_side(1u, false) - 30.5f) - 1720.0f == (hud_map_side(1u, true) - 30.5f) - 1592.0f);
+        for (int y = 1500; y < 2160; y += 3)
+            for (int x = 0; x < 1100; x += 3) {
+                EXPECT(!in_panel(x, y, x < 40 ? 0.0f : 34.0f, false) || hud_post_map((float)x, (float)y, false));
+                EXPECT(!in_panel(x, y, x < 40 ? 0.0f : 34.0f, true) || hud_post_map((float)x, (float)y, true));
+                EXPECT(!hud_post_map((float)x, (float)y, false) || hud_post_map((float)x, (float)y, true));
+            }
         /* the elements' holds with 10-bit buffers: none without the boxes, and none left over when they come on */
         memset(st, 0, sizeof st);
         st[0] = (99u << HUD_SHIFT), st[6] = 63u, st[1] = 100u | (100u << 16);
