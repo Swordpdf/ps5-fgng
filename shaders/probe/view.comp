@@ -69,9 +69,10 @@ void main()
         o.rgb = pow(c / (1.0 + c), vec3(1.0 / 2.2));
     } else if (VIEW == 9 || VIEW == 10) {
         // texel for texel: the middle of NG's added frame (9) or of the game's frame (10)
-        o.rgb = texelFetch(shown, p + (textureSize(shown, 0) - ng.render_size) / 2, 0).rgb;
+        o = texelFetch(shown, p + (textureSize(shown, 0) - ng.render_size) / 2, 0);
     } else {
-        o.rgb = texelFetch(shown, at(shown, p), 0).rgb;
+        // all four bytes as they are: with 10-bit display buffers the fourth holds the top of the pixel's word
+        o = texelFetch(shown, at(shown, p), 0);
     }
     imageStore(dst, p, o);
 }
