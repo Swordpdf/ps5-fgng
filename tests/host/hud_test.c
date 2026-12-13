@@ -201,6 +201,11 @@ int main(int argc, char **argv)
         const char *cue = must_call(hud, argv[4], "uist.w[ST_DRIVE] = drive_next(ui.frame, uist.w[ST_DRIVE], nv, moved);");
         EXPECT(one && cue && one < cue && strstr(one + strlen(only), "return;") > cue);
         must_call(res, argv[2], "drive_hold((ng.flags & FLAG_HOLD_ALWAYS) != 0u, ui.frame, uist.w[ST_DRIVE])");
+        /* NG's own: with the setting hud 2 half 0 runs while a UI layer is in use, for the minimap's size alone
+         * (core/ui.c plans it so); it writes no cue then, so the resolve's hold stays on as without the check */
+        const char *rules = must_call(hud, argv[4], "if ((ui.flags & UI_HUD) != 0u) {\n        uint moved;");
+        EXPECT(one && rules && cue && one < rules && rules < cue);
+        must_call(read_text(argv[1]), argv[1], "if ((flags & UI_HUD) || have)\n            out[n++] = (struct ui_pass){ UI_HUD0, 1, 1 };");
         must_call(exa, argv[5], "hud_answer(ui.flags, ui.frame, uist.w[ST_HUD])");
         must_call(exa, argv[5], "hud_element_up(hud_fresh(ui.frame, uist.w[ST_HUD]), e, uist.w[ST_VOTES + e], uist.w[ST_HOLD])");
 
@@ -348,7 +353,18 @@ int main(int argc, char **argv)
         EXPECT((st[0] & 7u) == HUD_MAP && st[19] == 0u);
         half0_size(st, 102u, UI_HUD, false, false);
         EXPECT((st[0] & 7u) == 0u);
-        /* hud 1: the size all the same (the check's points are asked before it returns) */
+        /* hud 2 (no UI_HUD: the check runs for the size alone, while a UI layer is in use): the size as with the
+         * rules on, 8-bit and 10-bit, and none of the resolve's HUD rules by its answer */
+        for (uint ten = 0u; ten < 2u; ten++) {
+            const uint off = ten ? UI_HDR | UI_MASK_B | UI_MASKS : UI_MASKS;
+            uint s2[32] = { 0 };
+            half0_size(s2, 100u, off, true, true);
+            EXPECT((s2[0] & 7u) == (HUD_MAP | HUD_LARGE) && hud_large(100u, s2[0]) && hud_large(101u, s2[0]));
+            EXPECT(hud_map_rules(off, hud_answer(off, 100u, s2[0])) == 0u && !hud_compass_px(off, HUD_COMPASS, 1.0f) &&
+                   !hud_compass_box(off, HUD_COMPASS));
+            half0_size(s2, 101u, off, true, false);
+            EXPECT((s2[0] & 7u) == HUD_MAP && !hud_large(101u, s2[0]));
+        }
         half0_size(st, 103u, UI_HUD | UI_ALWAYS, true, true);
         EXPECT((st[0] & 7u) == (HUD_MAP | HUD_COMPASS | HUD_LARGE));
         half0_size(st, 104u, UI_HUD | UI_ALWAYS, true, false);

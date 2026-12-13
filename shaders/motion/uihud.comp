@@ -6,7 +6,7 @@
 // ps5-mvfg's PASS 7 (Sword and contributors; the places and numbers are theirs, measured on the console, 8-bit
 // buffers). Three compiled halves (-DHALF=n), as its half_:
 //   0  one invocation: the travel cue for the shadow hold (ps5-mvfg's TEST 5V: from B's snapshot, ng_hud.glsl
-//      drive_next) -> ST_DRIVE; then the elements' hold counters from the last frame's votes (with 10-bit buffers
+//      drive_next) -> ST_DRIVE, while the HUD rules are on (UI_HUD); then the elements' hold counters from the last frame's votes (with 10-bit buffers
 //      only while the element boxes are on; without them none is held), the votes cleared; then (unless the setting
 //      hud is 1: always) the minimap - 12 of 16 points inside its panel carry the game's UI mark in A and B - and the
 //      compass - its centre marker, a dark ring with a flat grey fill, in A or B -> ST_HUD. NG's own, with hud 1 too:
@@ -158,10 +158,15 @@ void main()
 #if HALF == 0
     if (gl_GlobalInvocationID.x != 0u || gl_GlobalInvocationID.y != 0u)
         return;
-    // the travel cue: this pass runs only in frames with B's snapshot (the added frames are made)
-    uint moved;
-    const uint nv = drive_pairs(moved);
-    uist.w[ST_DRIVE] = drive_next(ui.frame, uist.w[ST_DRIVE], nv, moved);
+    // the travel cue: this pass runs only in frames with B's snapshot (the added frames are made). Not with the HUD
+    // rules off (the setting hud 2: core/ui.c then runs this half for the minimap's size alone, while a UI layer is in
+    // use): no cue is written, and the resolve keeps the shadow hold on, as it does with hud 2 when this half does
+    // not run (ng_hud.glsl drive_hold)
+    if ((ui.flags & UI_HUD) != 0u) {
+        uint moved;
+        const uint nv = drive_pairs(moved);
+        uist.w[ST_DRIVE] = drive_next(ui.frame, uist.w[ST_DRIVE], nv, moved);
+    }
     // what the state words hold, by the game frame this half last ran in (ng_hud.glsl hud_carry)
     const bool ten = (ui.flags & UI_HDR) != 0u;
     const uint carry = hud_carry(ui.frame, uist.w[ST_HUD]);

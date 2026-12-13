@@ -664,6 +664,17 @@ static void test_travel(void)
         }
         EXPECT(uist[ST_DRIVE] >> 8 == 12u, "scene %d: the cue not written for frame 12 (%08x)", sc, uist[ST_DRIVE]);
         latch[sc] = uist[ST_DRIVE] & 63u;
+        /* the setting hud 2 with a UI layer in use (core/ui.c: half 0 for the minimap's size alone): the answer is
+         * written, the cue is not, so the resolve keeps the hold on as it does there without the check */
+        const uint cue = uist[ST_DRIVE];
+        ui.flags = 0u;
+        for (uint fr = 13u; fr < 16u; fr++) {
+            ui.frame = fr;
+            pass_hud0::run(env, 1, 1);
+        }
+        ui.flags = UI_HUD;
+        EXPECT(uist[ST_DRIVE] == cue && uist[ST_HUD] >> HUD_SHIFT == 15u && uist[ST_DRIVE] >> 8 == 12u,
+               "scene %d: hud 2: the cue %08x after %08x, the answer %08x", sc, uist[ST_DRIVE], cue, uist[ST_HUD]);
     }
     EXPECT(latch[0] == 45u, "driving at 0.5 m a game frame: the latch %u, not 45", latch[0]);
     EXPECT(latch[1] == 0u && latch[2] == 0u, "turning on the spot / walking: the latch %u / %u, not 0", latch[1], latch[2]);

@@ -383,8 +383,9 @@ uint drive_next(uint frame, uint was, uint nv, uint moved)
     return ((frame & DRIVE_SEQ) << 8) | (run << 6) | latch;
 }
 
-// the hold wanted in this game frame: hold_fix 4 (always, ps5-mvfg's holdalways), no cue for this frame (the HUD check
-// did not run: hud 2; ps5-mvfg keeps the hold on then, as before the cue), or the cue's latch on
+// the hold wanted in this game frame: hold_fix 4 (always, ps5-mvfg's holdalways), no cue for this frame (hud 2: the HUD
+// check did not run, or ran for the minimap's size alone and wrote none; ps5-mvfg keeps the hold on then, as before the
+// cue), or the cue's latch on
 bool drive_hold(bool always, uint frame, uint word)
 {
     return always || (word >> 8) != (frame & DRIVE_SEQ) || (word & 63u) != 0u;

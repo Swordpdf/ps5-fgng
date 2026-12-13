@@ -17,7 +17,9 @@
  *     turn the masks on, three that disagree turn them off. Always in this session: a layer the loader remembers
  *     from an earlier one is checked like any other (the console cannot be restarted when a guess is wrong).
  * Without a layer, or with the setting ui_masks 0, no pass reads the game's layer; the resolves get a block saying so,
- * and with hud 0 their HUD rules run by the HUD check, with the minimap's rings by its place as well.
+ * and with hud 0 their HUD rules run by the HUD check, with the minimap's rings by its place as well. With hud 2 no
+ * HUD rule runs and the HUD check is not planned, but for its half 0 while a layer is in use: the minimap's size is
+ * read with the HUD rules off too (ui_passes).
  * The setting hud_fix, the HUD rules' bits (shaders/common/ng_hud.glsl, core/motion_flags.h): 4 ps5-mvfg's element
  * boxes with 10-bit buffers (the HUD check's halves 0 and 1 run there then), on by default as his (mvfg.inc
  * g_fg_hud_extra: the boxes in HDR); console trials, off by default: 2 the check's "minimap up" held, 8 ps5-mvfg's
@@ -659,7 +661,14 @@ uint32_t ui_passes(uint32_t stage, uint32_t place, uint32_t j, struct ui_pass ou
         /* the setting hud 0 and 1 (1: it only writes "up"); by the 8-bit mark. With 10-bit buffers the travel cue
          * (ps5-mvfg runs his pass 7 there too), the element boxes' holds (UI_BOXES) and the minimap's size by B's
          * mask (UI_MASK_B): it reads no mark there */
-        if (flags & UI_HUD)
+        /* NG's own (ps5-mvfg has no Large panel): with the setting hud 2 it runs all the same while a UI layer is in
+         * use, for the minimap's size alone. That answer (ST_HUD's HUD_LARGE) is read whatever the HUD rules are: by
+         * UI motion for the box it holds still (shaders/motion/uimotion.comp), by POST's 10-bit pass for the box it
+         * does not sharpen (post_hud_answer in ui_frame), and by the resolve for the corner its vehicle rules and its
+         * shadow hold stay out of. Without the check all three took the Default panel's box for the Large panel. Its
+         * other answers stay unread there (the resolve's HUD rules are off without UI_HUD), and it writes no travel
+         * cue then (uihud.comp): the shadow hold stays on, as with hud 2 and no layer */
+        if ((flags & UI_HUD) || have)
             out[n++] = (struct ui_pass){ UI_HUD0, 1, 1 };
         /* half 1, the element boxes' votes: only where the game's mark cannot do their job (ps5-mvfg: HDR; hud_fix 4,
          * the default). After half 0, which clears the votes (each pass behind a barrier, motion.c) */

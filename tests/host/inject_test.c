@@ -55,6 +55,7 @@ static int ui_masks_run, ui_checks_run, ui_huds_run, ui_motions_run; /* core/ui.
 static int ui_hud1_run;
 static uint32_t ui_hud_flags_or, resolve_ui_flags_or;
 static int hud_fix_now = NG_DEF_hud_fix;
+static int hud_now = NG_DEF_hud; /* the setting hud of those sessions */
 static uint32_t ui_layer_words[8]; /* the UI layer the stand-in game names */
 static int ui_check_bad;           /* 1: the stand-in GPU's self-check answers "the layer and the frame disagree" */
 static int ui_check_few;           /* 1: it answers "too little UI to judge" (no point in B's opaque mask) */
@@ -1130,6 +1131,7 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
     t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.fps_counter = 1, t->s->cfg.sharpen = 40;
     t->s->cfg.hdr = hdr;
     t->s->cfg.hud_fix = hud_fix_now;
+    t->s->cfg.hud = hud_now;
     t->s->cfg.hdr_rehold = hdr_rehold_now;
     t->s->cfg_set = 1;
     struct ng_apply *apply = (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET);
@@ -2672,6 +2674,28 @@ int main(int argc, char **argv)
                            ui_masks_run - masks0, ui_checks_run - checks0, ui_motions_run - motions0, ui_huds_run - huds0,
                            u->want, u->used_gen, u->on, on_at);
             }
+            /* the setting hud 2 (HUD Rules None) with the layer in use: no HUD rule in any block (UI_HUD 16), the HUD
+             * check's half 0 once a frame all the same, for the minimap's size (UI motion's box, POST's 10-bit pass),
+             * no half 1; the mask pass, its check and UI motion as before */
+            {
+                const int masks0 = ui_masks_run, huds0 = ui_huds_run, motions0 = ui_motions_run;
+                const int32_t hud_was = t.s->cfg.hud;
+                EXPECT(u->on == 1);
+                t.s->cfg.hud = 2;
+                ui_hud1_run = 0, ui_hud_flags_or = resolve_ui_flags_or = 0;
+                for (int i = 0; i < 101; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                EXPECT(ui_huds_run == huds0 + 101 && ui_hud1_run == 0 && ui_masks_run == masks0 + 101 &&
+                       ui_motions_run == motions0 + 202 && u->on == 1);
+                EXPECT((ui_hud_flags_or & (2u | 16u)) == 2u && (resolve_ui_flags_or & (2u | 16u)) == 2u);
+                if (fails)
+                    printf("  ui, hud 2: HUD checks %d (half 1 %d) masks %d UI motion passes %d, flags %x, the resolves' %x\n",
+                           ui_huds_run - huds0, ui_hud1_run, ui_masks_run - masks0, ui_motions_run - motions0,
+                           ui_hud_flags_or, resolve_ui_flags_or);
+                t.s->cfg.hud = hud_was;
+                for (int i = 0; i < 20; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+            }
             /* 10-bit buffers (core/hdr.c; here by the setting hdr=1). The layer is RGBA8 either way, so it stays named.
              * The change turns the masks off at once; the self-check, asked with UI_HDR and reading the frame as
              * 10-bit, agrees by the brightness alone (the stand-in counts no point marked, as there is no mark), and the
@@ -2707,16 +2731,21 @@ int main(int argc, char **argv)
                            resolve_hdr_exact);
                 /* POST's 10-bit pass takes the minimap's size from MOTION's HUD check (core/post.c post_hud_answer):
                  * its own block says Large from the frame after a check that answered so, the Default panel after
-                 * one that did not, and again the Default one once no check has answered for a while (hud 2: no HUD
-                 * check runs) */
+                 * one that did not. With the setting hud 2 the check's half 0 runs all the same while the layer is in
+                 * use, for the size alone: once in each of these frames and no half 1, its block and the resolves'
+                 * without the HUD rules (UI_HUD 16), UI motion's two halves as before, and POST's block says Large
+                 * again. And the Default panel once no check has answered for a while (the stand-in leaves the word
+                 * as it is from here on) */
                 {
                     const int32_t sharpen_was = t.s->cfg.sharpen, hud_was = t.s->cfg.hud;
-                    int large[3], other[3];
+                    int large[4], other[4];
                     t.s->cfg.sharpen = 40;
-                    for (int step = 0; step < 3; step++) {
-                        hud0_says = step == 0 ? 1 : step == 1 ? 0 : 1;
+                    for (int step = 0; step < 4; step++) {
+                        hud0_says = step == 0 ? 1 : step == 1 ? 0 : step == 2 ? 1 : -1;
                         if (step == 2)
                             t.s->cfg.hud = 2;
+                        const int huds_at = ui_huds_run, motions_at = ui_motions_run;
+                        ui_hud1_run = 0, ui_hud_flags_or = resolve_ui_flags_or = 0;
                         for (int i = 0; i < 50; i++) {
                             if (i == 10)
                                 sharpen_hdr_large = sharpen_hdr_default = sharpen_hdr_bad = 0;
@@ -2724,11 +2753,18 @@ int main(int argc, char **argv)
                         }
                         large[step] = sharpen_hdr_large, other[step] = sharpen_hdr_default;
                         EXPECT(sharpen_hdr_bad == 0 && large[step] + other[step] >= 40);
+                        EXPECT(ui_huds_run == huds_at + 50 && ui_hud1_run == 0 && ui_motions_run == motions_at + 100);
+                        EXPECT((resolve_ui_flags_or & 2u) && (ui_hud_flags_or & 16u) == (step < 2 ? 16u : 0u) &&
+                               (resolve_ui_flags_or & 16u) == (step < 2 ? 16u : 0u));
+                        if (fails)
+                            printf("  post, 10-bit, step %d: HUD checks %d (half 1 %d) UI motion passes %d, flags %x, the "
+                                   "resolves' %x\n", step, ui_huds_run - huds_at, ui_hud1_run, ui_motions_run - motions_at,
+                                   ui_hud_flags_or, resolve_ui_flags_or);
                     }
-                    EXPECT(large[0] >= 40 && other[0] == 0 && large[1] == 0 && large[2] == 0);
+                    EXPECT(large[0] >= 40 && other[0] == 0 && large[1] == 0 && large[2] >= 40 && other[2] == 0 && large[3] == 0);
                     if (fails)
-                        printf("  post, 10-bit: Large / Default blocks %d / %d, %d / %d, %d / %d, bad %d\n", large[0], other[0],
-                               large[1], other[1], large[2], other[2], sharpen_hdr_bad);
+                        printf("  post, 10-bit: Large / Default blocks %d / %d, %d / %d, %d / %d, %d / %d, bad %d\n", large[0],
+                               other[0], large[1], other[1], large[2], other[2], large[3], other[3], sharpen_hdr_bad);
                     hud0_says = -1;
                     t.s->cfg.sharpen = sharpen_was, t.s->cfg.hud = hud_was;
                     for (int i = 0; i < 20; i++)
@@ -2943,6 +2979,21 @@ int main(int argc, char **argv)
         EXPECT(r.hud_by[4] == (uint32_t)r.warp_frames && !r.hud_by[0] && !r.hud_by[2] && !r.hud_by[5]);
         if (fails)
             hdr_print("8-bit, hud_fix=3", &r);
+        /* the setting hud 2 with no UI layer in use: no HUD rule in the resolves' blocks and no pass of core/ui.c's at
+         * all (the HUD check's half 0 gives the minimap's size only while a layer is in use), with 8-bit and with 10-bit
+         * buffers; status hud_frames= counts each frame as "none" */
+        hud_now = 2;
+        hdr_session(&t, argv[1], argv[2], 0x8000000022000000ull, 0, 0, &r, 4);
+        EXPECT(r.on == 0 && r.warps > 1500 && r.ui == 0 && r.ui_after == 0 && r.passes == r2.passes);
+        EXPECT(!((r.res_flags | r.res_flags_after) & (16u | 64u)) && r.hud_by[1] == (uint32_t)r.warp_frames);
+        if (fails)
+            hdr_print("8-bit, hud=2", &r);
+        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 1, 0, &r, 4);
+        hud_now = NG_DEF_hud;
+        EXPECT(r.on == 1 && r.warp_frames > 1500 && r.ui == 0 && r.ui_after == 0);
+        EXPECT(!((r.res_flags | r.res_flags_after) & (16u | 64u)) && r.hud_by[1] == (uint32_t)r.warp_frames);
+        if (fails)
+            hdr_print("10-bit, hud=2", &r);
         /* 8 (ps5-mvfg's nearhudskip, the undo of his TEST 5Y): its flag in the resolves' blocks, nothing else; the passes
          * as with 2 (the HUD check's half 0 alone) */
         hud_fix_now = 8;
