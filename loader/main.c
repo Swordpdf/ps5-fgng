@@ -453,7 +453,7 @@ static int write_status(const char *state, int code)
                       "copy=%u detail=%d wrong=%u first_bad=%u test_flips=%u\n"
                       "tile_test=%u wrong=%u first_bad=%u,%u stray=%u\n"
                       "show_flips=%u skipped=%u done=%u lag_max=%u ring_full=%u peek=%08x %08x %08x %08x\n"
-                      "extra_flips=%u pace_waits=%u queue_before=%u queue_max=%u pace_full=%u pair_drops=%u\n"
+                      "extra_flips=%u pace_waits=%u queue_before=%u queue_max=%u pace_full=%u pair_drops=%u first_twice=%u (not put in %u)\n"
                       "frame_ms_before=%.3f display_ms=%.3f frame_ms_doubled=%.3f tsc_hz=%llu\n"
                       "flips_shown_in_stage=%llu\n"
                       "game_fps=%.1f shown_fps=%.1f\n"
@@ -485,7 +485,7 @@ static int write_status(const char *state, int code)
                       p->copy, p->copy_detail, p->copy_wrong, p->copy_first_bad, p->copy_test_flips, p->tile_tested, p->tile_wrong,
                       p->tile_first_bad & 0xffff, p->tile_first_bad >> 16, p->tile_stray, p->show_flips,
                       p->show_skipped, p->show_done, p->show_lag_max, p->ring_full, p->show_peek[0], p->show_peek[1], p->show_peek[2],
-                      p->show_peek[3], p->extra_flips, p->pace_waits, p->queue_base, p->queue_max, p->pace_full, p->pair_drops,
+                      p->show_peek[3], p->extra_flips, p->pace_waits, p->queue_base, p->queue_max, p->pace_full, p->pair_drops, p->first_twice, p->first_twice_fails,
                       (double)p->base_ticks * to_ms, (double)p->vblank_ticks * to_ms, (double)p->double_ticks * to_ms,
                       (unsigned long long)tsc_hz, (unsigned long long)(p->shown_end - p->shown_start),
                       game_fps, shown_fps, p->fps[0], p->fps[1], p->fps[2], p->fps[3], p->warp_frames, p->mix_frames, p->real_frames, p->added_per_frame, p->text_carried, p->text_as_is, p->post_frames, (unsigned long long)p->motion_bytes, p->apply_steps[0], p->apply_steps[1], p->apply_steps[2], p->snaps, p->snap_refused,
@@ -1020,9 +1020,9 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
     if (calls++ % 4 == 0) { /* every 2 s */
         if (flips0 && dt > 0.5) {
             game_fps = (double)(p->flips - flips0) / dt;
-            shown_fps = (double)(p->flip_status[0] - shown0) / dt;
+            shown_fps = (double)(p->flip_status[0] - p->first_twice - shown0) / dt; /* without first_twice's copies */
         }
-        flips0 = p->flips, shown0 = p->flip_status[0], t0 = t;
+        flips0 = p->flips, shown0 = p->flip_status[0] - p->first_twice, t0 = t;
         ng_inject_step_count(&lr); /* read only, until it is read once (frame_step_count=) */
         /* Unlocked (mode 3 at the start: screen.mode, the core's run_mode): the core stays with the game's own flips
          * (core/show.c unlocked_flip) */

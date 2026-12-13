@@ -37,6 +37,8 @@ static uint32_t show_mode; /* the mode this start runs (mode_run) when the stage
 static uint32_t unlocked;  /* Unlocked (mode 3) when the core first showed: no stage for the core's life (show_unlocked) */
 static uint32_t show_hold; /* vblanks each flip is held by the flip rate show_rate gave: 1 or 2 (the hitch aim) */
 static uint32_t turn; /* flips of NG's buffers so far: they take turns */
+static uint64_t release_last; /* when the last frame of the game was released (show), for first_twice */
+static uint64_t slow_test_last; /* the game's last flip on its display, for slow_test_us */
 uint64_t show_t0;
 static uint64_t show_t1;
 static uint32_t text_gen = GEN_MIX; /* the generator the text layer named at the last frame shown (GEN_*) */
@@ -827,7 +829,7 @@ static void rate_look_drop(void)
  * the flip rate */
 static void measures_restart(void)
 {
-    grid_last = 0, look_new = 1;
+    grid_last = 0, look_new = 1, release_last = 0;
     queue_drain_drop();
     grid_follow_drop();
     rate_wrong = 0, rate_wait = 0; /* the stage starts or comes back: NG's rate is set then (show_rate) */
@@ -1176,11 +1178,20 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
 {
     struct cb_head *const cb = (struct cb_head *)(uintptr_t)a;
     const uint32_t words = (uint32_t)(launch->block_bytes / 4);
+    if (g->cfg_set)
+        copy(&cfg, (const void *)&g->cfg, sizeof cfg); /* the loader may have written new settings */
+    /* the test slow_test_us (switches.def): the game's flip on its display held until that long after the one before,
+     * before anything of NG's runs, so it is the game's own time to NG, as a game that is that slow */
+    if (NG_SW(&cfg, slow_test_us) && g->tsc_hz && handle == launch->handle && g->copy == NG_COPY_SHOWING && slow_test_last) {
+        const uint64_t due = slow_test_last + (uint64_t)NG_SW(&cfg, slow_test_us) * g->tsc_hz / 1000000u, t = ticks();
+        if (t < due)
+            grid_wait(t, due);
+    }
+    if (handle == launch->handle)
+        slow_test_last = ticks();
     const uint64_t entry_t = ticks(); /* the flip's entry, for Anti-Lag */
     flush(gpu + OFF_DONE2, 4);
     const uint32_t done = *(volatile uint32_t *)(gpu + OFF_DONE2);
-    if (g->cfg_set)
-        copy(&cfg, (const void *)&g->cfg, sizeof cfg); /* the loader may have written new settings */
     antilag_status();
     fx_flip(); /* the L3+R3 effect at a lower render (core/fx.c): at every flip, whatever the stage does */
     /* the game's upscaler calls of this frame, the cut byte, the field of view: counted at every flip while the stage
@@ -1370,6 +1381,11 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         ng_al_look(&al, al_label(0), ticks());
     }
     const uint64_t released = ticks(); /* the game's frame goes on from here: Anti-Lag's last flip without the grid */
+    /* the game's own time for this frame, for first_twice: from the release of the frame before to this flip's entry,
+     * without NG's waits (the grid, the hold on the flip queue), so a frame NG held longer does not read as a slower game
+     * (0 = none: the stage starts or comes back) */
+    const uint64_t own_time = release_last && entry_t > release_last ? entry_t - release_last : 0;
+    release_last = released;
     if (waiting > g->queue_max)
         g->queue_max = waiting;
     rate_look();
@@ -1440,6 +1456,17 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         counter_update(show_t1);
     if (!sent)
         show_t0 = show_t1;
+    /* first_twice (switches.def): the first added frame flipped twice where the game is slower than the mode, so its
+     * flips find the flip queue empty and the system covers the first of them before it is scanned */
+    const int twice = !drop && !refused && (NG_SW(&cfg, first_twice) == 2 ||
+                      (NG_SW(&cfg, first_twice) == 1 &&
+                       own_time * 10u > (uint64_t)((motion ? added : 1) + 1) * show_hold * g->vblank_ticks * 11u));
+    if (twice) {
+        if (((flip_fn)g->fn_flip)(a, handle, (uint64_t)launch->first_index + (motion ? buffer[0] : k), d, e, f))
+            g->first_twice++;
+        else
+            g->first_twice_fails++;
+    }
     /* a dropped frame (pair_drop): its passes ran, its NG buffers are not flipped, so the turn stays and the next frame
      * writes the same ones (none of them on screen) */
     for (uint32_t j = 0; j < (drop ? 0 : motion ? added : 1) && !refused; j++) {

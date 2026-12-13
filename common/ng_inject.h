@@ -211,6 +211,9 @@ struct ng_shared {
      *    than `queue` lets: core/show.c), and of those, frames shown without their added frames (the setting pair_drop,
      *    ps5-mvfg's queued-pair drop) */
     volatile uint32_t pace_full, pair_drops;
+    /* C  first_twice (core/show.c): frames whose first added frame NG flipped twice (copies the counter and shown_fps
+     *    leave out), and such second flips the flip function did not put in */
+    volatile uint32_t first_twice, first_twice_fails;
     /* L  1 = frame generation waits: the core went in early for the intro's logo (loader/main.c), and after its probe
      *    and tests it draws only the text layer on the game's own flips (NG_COPY_HELD): no flip rate, no added frame,
      *    no generator memory. The loader writes 0 once its waits after the launch are over (10 s, and debugger_wait
