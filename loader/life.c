@@ -340,8 +340,13 @@ int ng_life_start(const struct ng_cfg *cfg, int taken_over, char *why, size_t ca
     }
     if (go != NG_LIFE_GO) {
         snprintf(L.start, sizeof L.start, "left as it is: %.230s", why);
-        if (go == NG_LIFE_LEFT_SKIP)
-            L.skip[0] = 0;
+        /* a start left alone for the setting or for ps5-mvfg is the start without NG that the skip marker asks for: the
+         * marker of the start before goes with it. Kept, it left the start after this one alone as well (two starts
+         * without FGNG for Auto-Launch Off, which promises one), with "NG did not run properly last time" said of a
+         * start NG was never in */
+        if (go != NG_LIFE_LEFT_SKIP)
+            unlink(marker);
+        L.skip[0] = 0;
         ng_note(NG_NOTE_ALWAYS, "%s.", why);
         return go;
     }

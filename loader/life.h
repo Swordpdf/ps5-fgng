@@ -78,8 +78,8 @@ void ng_life_drop(void);
 /* --- game starts --- */
 enum ng_life_go {
     NG_LIFE_GO,           /* NG goes in; the skip marker is made */
-    NG_LIFE_LEFT_SETTING, /* auto_launch = 0: for this start only (set back to 1) */
-    NG_LIFE_LEFT_MVFG,    /* ps5-mvfg runs */
+    NG_LIFE_LEFT_SETTING, /* auto_launch = 0: for this start only (set back to 1); a skip marker goes with it */
+    NG_LIFE_LEFT_MVFG,    /* ps5-mvfg runs; a skip marker goes with it */
     NG_LIFE_LEFT_SKIP,    /* the start before went wrong: this one is left alone, the marker removed */
 };
 /* A game is starting and nothing is written yet: what to do. Each "left" is notified; `why` gets the sentence.

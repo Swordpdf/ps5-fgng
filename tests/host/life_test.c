@@ -300,26 +300,27 @@ static void test_starts(void)
     EXPECT(NG_SW(&cfg, auto_launch) == 1 && NG_SW(&cfg, debugger_wait) == 25);
 
     /* auto_launch = 0 (the row Auto-Launch Off, written by the menu): this start left alone, notified, the skip marker
-     * not touched, and auto_launch set back to 1 in settings.txt, every other line as it was: the next start goes in */
+     * of the start before used up by it (it is the start without NG), and auto_launch set back to 1 in settings.txt,
+     * every other line as it was: the next start goes in */
     static const char *const left_said = "PS5 FGNG: Auto-Launch is Off: FGNG is off for this start only, and Auto-Launch "
                                          "is On again for the next start.";
     char settings[400], file[400];
     snprintf(settings, sizeof settings, "%s", at("settings.txt"));
     fresh();
-    put(at(NG_LIFE_UNHEALTHY), "kept for the next start");
+    put(at(NG_LIFE_UNHEALTHY), "the start before went wrong");
     put(settings, "# NG settings file version 2. mine\nsharpen=40\nauto_launch=0\n#color=0\n");
     EXPECT(ng_settings_load(settings, &cfg, 0) == 0 && cfg.auto_launch == 0);
     EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_SETTING &&
            !strcmp(why, "Auto-Launch is Off: FGNG is off for this start only, and Auto-Launch is On again for the next "
                         "start"));
-    EXPECT(exists(at(NG_LIFE_UNHEALTHY)) && nsent == 1 && !strcmp(sent[0], left_said));
+    EXPECT(!exists(at(NG_LIFE_UNHEALTHY)) && nsent == 1 && !strcmp(sent[0], left_said));
+    EXPECT(ng_life_status(st, sizeof st) > 0 && !strstr(st, "left alone: "));
     EXPECT(text_of(settings, file, sizeof file) > 0 &&
            !strcmp(file, "# NG settings file version 2. mine\nsharpen=40\nauto_launch=1\n#color=0\n"));
     EXPECT(ng_life_status(st, sizeof st) > 0 && strstr(st, "\nloader_start=left as it is: Auto-Launch is Off: FGNG is off "
                                                            "for this start only, and Auto-Launch is On again for the next start\n"));
     EXPECT(ng_settings_load(settings, &cfg, 0) == 0 && cfg.auto_launch == 1 && cfg.sharpen == 40);
-    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_SKIP); /* the marker kept above: its one start */
-    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO && why[0] == 0);
+    EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO && why[0] == 0); /* one start without FGNG, not two */
     EXPECT(ng_life_status(st, sizeof st) > 0 && strstr(st, "\nloader_start=NG goes in\n"));
     /* the write lost (the console went down before it reached the disk) or the loader sent again with Off in the file:
      * the next start of that loader is left alone and the file set back then */
@@ -376,7 +377,9 @@ static void test_starts(void)
     put(at("mvfg/state/auto.pid"), "51\n");
     EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_GO);
     put(at("mvfg/state/auto.pid"), "51 301\n");
+    put(at(NG_LIFE_UNHEALTHY), "the start before went wrong"); /* a skip marker: this start is its start without NG */
     EXPECT(ng_life_start(&cfg, 0, why, sizeof why) == NG_LIFE_LEFT_MVFG && strstr(why, "(pid 51)") && strlen(why) < 160);
+    EXPECT(!exists(at(NG_LIFE_UNHEALTHY)));
     unlink(at("mvfg/state/auto.pid"));
 
     /* a start NG goes into makes the marker before anything is written; at NG_HEALTHY_FLIPS it goes, and the first
