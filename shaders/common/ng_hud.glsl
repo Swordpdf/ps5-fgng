@@ -24,6 +24,7 @@ const uint UI_HDR = 256u;       // 10-bit display buffers: the self-check by bri
 const uint UI_MAP_HOLD = 512u;  // hud_fix 2: the HUD check's "minimap up" held HUD_HOLD game frames (NG's own)
 const uint UI_NEARHUD_SKIP = 1024u; // hud_fix 8: the exit band's and the vehicle rules' HUD corners skipped with the exact masks too
 const uint UI_MASK_B = 2048u;   // B's masks are this game frame's (the mask pass ran), whatever A's are and the self-check says
+const uint UI_COMPASS_BOX = 4096u; // hud_fix 16: the compass held by its box, 10-bit only (hud_compass_box; a console trial)
 
 // the HUD check's answer in the state word ST_HUD: (frame << HUD_SHIFT) | HUD_* bits
 const uint HUD_MAP = 1u, HUD_COMPASS = 2u, HUD_SHIFT = 5u, HUD_SEQ = 0x07ffffffu;
@@ -107,6 +108,30 @@ bool hud_compass_px(uint flags, uint answer, float k)
 {
     const bool rules = (flags & UI_HUD) != 0u && (flags & UI_EXACT) == 0u && (flags & UI_HDR) == 0u;
     return rules && k == 1.0 && (answer & HUD_COMPASS) != 0u;
+}
+
+// The compass with 10-bit buffers, the setting hud_fix 16 (UI_COMPASS_BOX; core/motion_flags.h sets it only with
+// 10-bit buffers, the HUD rules on and the exact masks not in use). A 10-bit pixel has no mark, so the rule above
+// cannot run, and ps5-mvfg's MOTION has none in its place: his comment says "as one box with 10-bit ones", his
+// resolve has no such branch any more (mvfg.comp at 13e23e1: compass_up is read for cmp8 alone). The bar's letters
+// and markers then take the world's motion in every frame the exact masks do not hold the UI in. His FSR3 resolve
+// does hold the bar with 10-bit frames (fi_resolve.comp cmpBox, his default there, NG's FSR3 too), and this is that
+// rule in MOTION's resolve (hdr.glsl): while the HUD check sees the compass (or hud 1), a warped sample that lands in
+// the bar's box (ui.glsl in_compass) is thrown out as the element boxes' are, and a pixel in the box the world's
+// motion does not explain is the nearer game frame's. His numbers for 10-bit frames: unlike the place the motion
+// gives it in the other frame by more than HUD_CMP10_PLACE, or its two warped samples apart by more than
+// HUD_CMP10_APART (no "still" asked: the letters slide along the bar).
+// What it costs, as his: a world pixel whose two samples both land in the box is the nearer game frame's, so in a
+// fast pan the sky behind the bar steps at the game's rate (the rectangle he took out of his 8-bit rules, mvfg.comp
+// 2026-12-02). Which of the two is the better picture only the console shows: off by default
+bool hud_compass_box(uint flags, uint answer)
+{
+    return (flags & UI_COMPASS_BOX) != 0u && (answer & HUD_COMPASS) != 0u;
+}
+const float HUD_CMP10_PLACE = 10.0, HUD_CMP10_APART = 16.0;
+bool hud_compass10_own(float en, float dwr)
+{
+    return en > HUD_CMP10_PLACE || dwr > HUD_CMP10_APART;
 }
 
 // ps5-mvfg's two same-place rules (his rule 4, the unwarped mean of a pixel that is the same in both frames while the
@@ -223,8 +248,14 @@ bool hud_large(uint frame, uint word)
 // The elements (ps5-mvfg's pass 7 half 1 and the resolve's in_up_box): each a box of a 3840 x 2160 picture, x0 y0 x1 y1
 // (x1, y1 excluded). votes: the box its votes are counted in, which for the money is smaller than the one it is held in
 // (his half 1: 3495..3785 x 48..205, the money's text and icons; the resolve holds 3330..3840 x 40..345 with the wanted
-// stars and the "$0" line)
-int hud_box(uint e, uint side, bool votes)
+// stars and the "$0" line).
+// NG's own, large: the minimap's panel is the Large one (hud_large). The vehicle-name popup sits on top of the panel,
+// and the Large panel's upper edge is HUD_POPUP_LARGE higher than the Default one's (hud_map_side: 1638.5 against
+// 1766.5), so the popup's box is that much higher, for its votes and for its hold. His box there (he knows the
+// Default panel alone) takes in the lower 112 rows of the popup's place and 117 of the panel's: the popup's upper
+// half was under no rule. shaders/fsr3 has the same box (hud.comp half 1, fi_resolve.comp in_up_box): keep them equal
+const int HUD_POPUP_LARGE = 128;
+int hud_box(uint e, uint side, bool votes, bool large)
 {
     if (e == 0u) {
         if (votes)
@@ -233,36 +264,40 @@ int hud_box(uint e, uint side, bool votes)
     }
     if (e == 1u) // the status bars
         return side == 0u ? 60 : side == 1u ? 45 : side == 2u ? 540 : 215;
-    if (e == 2u) // the vehicle-name popup
-        return side == 0u ? 60 : side == 1u ? 1515 : side == 2u ? 675 : 1755;
+    if (e == 2u) { // the vehicle-name popup
+        const int up = large ? HUD_POPUP_LARGE : 0;
+        return side == 0u ? 60 : side == 1u ? 1515 - up : side == 2u ? 675 : 1755 - up;
+    }
     if (e == 3u) // the phone / text-message notification
         return side == 0u ? 2990 : side == 1u ? 1560 : side == 2u ? 3780 : 2112;
     return side == 0u ? 3150 : side == 1u ? 760 : side == 2u ? 3800 : 1060; // the status notifications
 }
 
-bool hud_in_box(int x, int y, uint e)
+bool hud_in_box(int x, int y, uint e, bool large)
 {
-    return x >= hud_box(e, 0u, false) && y >= hud_box(e, 1u, false) && x < hud_box(e, 2u, false) && y < hud_box(e, 3u, false);
+    return x >= hud_box(e, 0u, false, large) && y >= hud_box(e, 1u, false, large) && x < hud_box(e, 2u, false, large) &&
+           y < hud_box(e, 3u, false, large);
 }
 
 // a position of the shown picture (w x h pixels; x, y >= 0) in element e's box. The boxes are in pixels of a 3840 x 2160
 // picture: NG scales the position to it (ps5-mvfg compares the position as it is, his output is 3840 x 2160)
-bool hud_in_box_at(float x, float y, float w, float h, uint e)
+bool hud_in_box_at(float x, float y, float w, float h, uint e, bool large)
 {
     const float x4 = x * 3840.0 / w, y4 = y * 2160.0 / h;
-    return x4 >= float(hud_box(e, 0u, false)) && y4 >= float(hud_box(e, 1u, false)) &&
-           x4 < float(hud_box(e, 2u, false)) && y4 < float(hud_box(e, 3u, false));
+    return x4 >= float(hud_box(e, 0u, false, large)) && y4 >= float(hud_box(e, 1u, false, large)) &&
+           x4 < float(hud_box(e, 2u, false, large)) && y4 < float(hud_box(e, 3u, false, large));
 }
 
-// the points of element e's vote grid: x from x0 + 4 in steps of 12, y from y0 + 4 in steps of 10
+// the points of element e's vote grid: x from x0 + 4 in steps of 12, y from y0 + 4 in steps of 10 (as many with either
+// panel: a box is the same size in both)
 int hud_grid_x(uint e)
 {
-    const int n = (hud_box(e, 2u, true) - hud_box(e, 0u, true) - 12 + 11) / 12;
+    const int n = (hud_box(e, 2u, true, false) - hud_box(e, 0u, true, false) - 12 + 11) / 12;
     return n > 0 ? n : 0;
 }
 int hud_grid_y(uint e)
 {
-    const int n = (hud_box(e, 3u, true) - hud_box(e, 1u, true) - 12 + 9) / 10;
+    const int n = (hud_box(e, 3u, true, false) - hud_box(e, 1u, true, false) - 12 + 9) / 10;
     return n > 0 ? n : 0;
 }
 
@@ -325,12 +360,23 @@ bool hud_element_up(bool fresh, uint e, uint votes, uint holds)
 const uint DRIVE_HOLD = 45u;        // game frames the hold stays on after the last that saw travel (1.5 s at 30)
 const uint DRIVE_SEQ = 0x00ffffffu; // the frame number's bits the word keeps
 
-// the state word for this frame, from the word before and this frame's pairs: nv counted, `moved` of them travelled
+// the state word for this frame, from the word before and this frame's pairs: nv counted, `moved` of them travelled.
+// NG's own, the game frames the check did not run in: ps5-mvfg runs his pass 7 in every block, so his word is always
+// the block before's. NG's half 0 is not planned in a game frame whose added frames are the game's own (core/scene.c:
+// a camera cut, which a change of the field of view at the wheel is too, the frame after one without the upscaler's
+// call, or no snapshot; core/ui.c ui_passes), and it rests with MOTION. The word is then `gap` game frames old. The
+// latch is a time (DRIVE_HOLD game frames after the last one that saw travel), so it is counted down by the gap: one
+// frame without the check while driving leaves the hold on, and a rest longer than what is left of the latch ends it,
+// as his. The run is "three game frames in a row": it starts anew after a gap, since the frames between were not
+// looked at. (Before, the latch started anew as well: after any one such frame the hold was off for the two game
+// frames the run needs to fill again.) The same game frame once more: the word as it is
 uint drive_next(uint frame, uint was, uint nv, uint moved)
 {
-    const bool cont = (was >> 8) == ((frame - 1u) & DRIVE_SEQ);
-    uint latch = cont ? was & 63u : 0u, run = cont ? (was >> 6) & 3u : 0u;
-    latch = latch > 0u ? latch - 1u : 0u;
+    const uint gap = (frame - (was >> 8)) & DRIVE_SEQ;
+    if (gap == 0u)
+        return was;
+    uint latch = was & 63u, run = gap == 1u ? (was >> 6) & 3u : 0u;
+    latch = latch > gap ? latch - gap : 0u;
     run = nv >= 3u && 2u * moved >= nv ? (run < 3u ? run + 1u : 3u) : 0u;
     if (run >= 3u)
         latch = DRIVE_HOLD;

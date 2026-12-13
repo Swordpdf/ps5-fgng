@@ -2220,6 +2220,37 @@ static void test_compass(void)
     generate(A, B, ten);
     generate(A, B, ten_up);
     EXPECT((ten_up.hud_word & HUD_COMPASS) != 0u && ten.out == ten_up.out, "10-bit: the compass rule changed the picture");
+    /* hud_fix 16 (a console trial, off by default: the runs above are without it): with 10-bit frames the bar held by
+     * its box, ps5-mvfg's FSR3 rule for 10-bit frames in MOTION's resolve (ng_hud.glsl hud_compass_box). The bar's
+     * pixels are the newer game frame's and no piece of it stands beside it; the price, his too, is the world in the
+     * box, the newer frame's wherever both samples land in it. Not while the check does not see the compass, and
+     * nothing more than 30 px from the box changes (the samples are 20 and 5 px from their pixel here) */
+    EXPECT(motion_hud_flags(NG_DEF_hud_fix, 1, UI_HUD) == UI_BOXES && motion_hud_flags(16, 1, UI_HUD) == 4096u &&
+           motion_hud_flags(20, 1, UI_HUD) == (UI_BOXES | 4096u) && motion_hud_flags(31, 0, UI_HUD) == (512u | 1024u) &&
+           motion_hud_flags(16, 1, UI_HUD | UI_EXACT) == 0u && motion_hud_flags(16, 1, 0u) == 0u,
+           "hud_fix 16's flag: 10-bit buffers, the HUD rules on, no exact masks");
+    Run box, box_down;
+    box.ten = box_down.ten = true, box.sums = box_down.sums = false;
+    box.ui_flags = box_down.ui_flags = UI_HUD | UI_MARKS_ONLY | UI_HDR;
+    box.hud_fix = box_down.hud_fix = NG_DEF_hud_fix | 16;
+    box.compass = true;
+    generate(A, B, box);
+    generate(A, B, box_down);
+    const CmpCount ct = cmp_count(ten_up, B, T), cx = cmp_count(box, B, T);
+    EXPECT(ct.letter_off > 50 && ct.line_off > 500 && ct.copies > 50, "10-bit without hud_fix 16 only %d letter and %d line "
+           "pixels off, %d copies: the scene no longer shows the case", ct.letter_off, ct.line_off, ct.copies);
+    EXPECT(cx.bar_off == 0 && cx.copies == 0, "10-bit, hud_fix 16: %d of the bar's pixels are not the newer game frame's "
+           "(letters %d, line %d), %d pixels beside it show a piece of it", cx.bar_off, cx.letter_off, cx.line_off, cx.copies);
+    EXPECT(box_down.out == ten.out, "10-bit, hud_fix 16, the compass not seen: the picture changed");
+    int cmp_far = 0;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            if (x < 300 || x >= 660 || y >= 73)
+                cmp_far += memcmp(&box.out[4 * (y * W + x)], &ten_up.out[4 * (y * W + x)], 4) != 0;
+    EXPECT(cmp_far == 0, "10-bit, hud_fix 16: %d pixels away from the compass's box changed", cmp_far);
+    printf("  compass, 10-bit, 960 x 540: bar pixels off the newer frame %d (letters %d, line %d), copies %d, world in the "
+           "box %.2f; with hud_fix 16 %d (%d, %d), %d, %.2f\n", ct.bar_off, ct.letter_off, ct.line_off, ct.copies, ct.world,
+           cx.bar_off, cx.letter_off, cx.line_off, cx.copies, cx.world);
     printf("  compass at %.0f / %.0f px a game frame, 960 x 540 (below 4K: no rule): bar pixels off the newer frame %d "
            "(letters %d, line %d), copies %d, world in the box %.2f; as without the rule %d (%d, %d), %d, %.2f\n", CMP_VX,
            CMP_VY, cu.bar_off, cu.letter_off, cu.line_off, cu.copies, cu.world, cb.bar_off, cb.letter_off, cb.line_off,
@@ -2462,6 +2493,31 @@ static void test_minimap(void)
     EXPECT(dr.hud_word == (up_map | HUD_LARGE) && cd.panel_off == 0 && cd.blips > 200 && cd.blips_off == 0,
            "the Large panel with blips and popup: answer %08x, panel %d of %d off, blips %d of %d off", dr.hud_word, cd.panel_off,
            cd.panel, cd.blips_off, cd.blips);
+    /* 10-bit, the element boxes (hud_fix 4, the default) with the Large panel in B's mask: the popup's box is the one
+     * on top of that panel (ng_hud.glsl hud_box), for half 1's votes and for the resolve. The popup votes and every
+     * pixel of it is the newer game frame's. By the Default place (the answer's Large bit taken out before the
+     * resolve, which then reads the box as before) the box covers the popup's lower rows alone and the rest takes the
+     * road's motion. The travel cue off, as in the phone's test: the boxes' own work */
+    Run pl, pl_was;
+    pl.ten = pl_was.ten = pl.check = pl_was.check = true, pl.sums = pl_was.sums = false;
+    pl.drive = pl_was.drive = drive_word(2u, 0u), pl.map_mask = pl_was.map_mask = 2;
+    pl.ui_flags = pl_was.ui_flags = UI_HUD | UI_HDR;
+    pl_was.hud_off = HUD_LARGE;
+    generate(A, B, pl);
+    generate(A, B, pl_was);
+    int popup = 0, popup_off = 0, popup_was = 0;
+    for (int y = H / 2; y < H; y++)
+        for (int x = 0; x < W / 2; x++)
+            if (map_popup(x, y, true))
+                popup++, popup_off += !same_px(pl, B, x, y), popup_was += !same_px(pl_was, B, x, y);
+    EXPECT(pl.hud_word == (up_map | HUD_LARGE) && pl.votes[2] != 0u, "10-bit, the popup on the Large panel: answer %08x, "
+           "votes %08x", pl.hud_word, pl.votes[2]);
+    EXPECT(popup > 5000 && popup_off == 0, "10-bit, the popup on the Large panel: %d of %d pixels not the newer game frame's",
+           popup_off, popup);
+    EXPECT(4 * popup_was > popup, "10-bit, the popup by the Default box: only %d of %d pixels off: the scene does not show "
+           "the case", popup_was, popup);
+    printf("  minimap, Large, 10-bit: the popup on top of it, %d px: %d off the newer frame by its box there, %d by the "
+           "Default box\n", popup, popup_off, popup_was);
     /* an overexposed ground around a Large panel carries the mark at the guard points too: the answer is Default, the
      * picture as before the rule (ng_hud.glsl hud_guard_x) */
     const MapScene large_bright = { true, true, true, true };

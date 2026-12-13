@@ -14,7 +14,8 @@
 //      points beside and above it do not (ng_hud.glsl hud_large_seen) -> ST_HUD's HUD_LARGE. With 10-bit buffers
 //      (no mark) the size by the same points of B's "any UI" mask, in a frame that has it (UI_MASK_B; ng_hud.glsl
 //      hud_large_hold); the minimap counts as up there (the 10-bit resolve holds it by its place)
-//   1  the elements (money, status bars, vehicle popup, phone, notification): their still edges, as votes. Only
+//   1  the elements (money, status bars, vehicle popup, phone, notification): their still edges, as votes (the
+//      popup's in its box on top of the Large panel while half 0 says Large: ng_hud.glsl hud_box, NG's own). Only
 //      where the game's mark cannot do their job (UI_BOXES): with 8-bit buffers it can, and the boxes showed as
 //      rectangles in fast pans. ps5-mvfg runs it with 10-bit buffers by default; NG there with the setting hud_fix 4
 //      (the default, as his), and then half 0 runs with 10-bit buffers too, for the holds
@@ -224,8 +225,11 @@ void main()
     const uint stride = HUD_GROUPS * 64u;
     uint i = gl_GlobalInvocationID.y * (HUD_GROUPS * 8u) + gl_GlobalInvocationID.x;
     uint base = 0u;
+    // NG's own: with the Large minimap panel (half 0's answer, written before this half runs) the vehicle popup's
+    // box is the one on top of that panel (ng_hud.glsl hud_box)
+    const bool large = hud_large(ui.frame, uist.w[ST_HUD]);
     for (uint e = 0u; e < HUD_ELEMENTS; e++) {
-        const ivec2 b = ivec2(hud_box(e, 0u, true), hud_box(e, 1u, true));
+        const ivec2 b = ivec2(hud_box(e, 0u, true, large), hud_box(e, 1u, true, large));
         const uint nx = uint(hud_grid_x(e)), ny = uint(hud_grid_y(e));
         for (; i < base + nx * ny; i += stride) {
             const uint j = i - base;

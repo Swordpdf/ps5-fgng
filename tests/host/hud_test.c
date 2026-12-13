@@ -122,7 +122,7 @@ int main(int argc, char **argv)
             { "UI_MASKS", UI_MASKS }, { "UI_EXACT", UI_EXACT }, { "UI_MOTION", UI_MOTION }, { "UI_TINT", UI_TINT },
             { "UI_HUD", UI_HUD }, { "UI_ALWAYS", UI_ALWAYS }, { "UI_BOXES", UI_BOXES }, { "UI_MARKS_ONLY", UI_MARKS_ONLY },
             { "UI_HDR", UI_HDR }, { "UI_MAP_HOLD", UI_MAP_HOLD }, { "UI_NEARHUD_SKIP", UI_NEARHUD_SKIP },
-            { "UI_MASK_B", UI_MASK_B }, { "HUD_GROUPS", HUD_GROUPS },
+            { "UI_MASK_B", UI_MASK_B }, { "UI_COMPASS_BOX", UI_COMPASS_BOX }, { "HUD_GROUPS", HUD_GROUPS },
         };
         for (unsigned i = 0; i < sizeof flag / sizeof flag[0]; i++) {
             const long v = define_of(text, flag[i].name);
@@ -152,9 +152,15 @@ int main(int argc, char **argv)
         must_call(res, argv[2], "hud_same_rules((ng.flags & FLAG_SAME) != 0u, (ng.flags & FLAG_SAME_UNKNOWN) != 0u, ui.flags, NG_HDR != 0)");
         EXPECT(!strstr(res, "bool uiKnown")); /* the same-place rules decided by hud_same_rules alone: no copy in the resolve */
         must_call(res, argv[2], "hdr_elements_up()");
-        must_call(res, argv[2], "hdr_in_up_box(qA, size, boxesUp)");
-        must_call(res, argv[2], "hdr_in_up_box(qB, size, boxesUp)");
-        must_call(res, argv[2], "hdr_hold(p, c, m, t, size, K, mapLarge, nr, cA, cB, du, boxesUp, uiA || uiB, o)");
+        must_call(res, argv[2], "hdr_in_up_box(qA, size, boxesUp, mapLarge)");
+        must_call(res, argv[2], "hdr_in_up_box(qB, size, boxesUp, mapLarge)");
+        must_call(res, argv[2], "hdr_hold(p, c, m, t, size, K, mapLarge, cmpBox, nr, cA, cB, du, boxesUp, uiA || uiB, o)");
+        /* hud_fix 16 (a console trial): the compass held by its box with 10-bit buffers, by ng_hud.glsl's decisions */
+        must_call(res, argv[2], "const bool cmpBox = hudRules && hud_compass_box(ui.flags, ui_hud());");
+        must_call(res, argv[2], "uiA = uiA || (inA && in_compass(qA, K));");
+        must_call(res, argv[2], "uiB = uiB || (inB && in_compass(qB, K));");
+        must_call(hdr, argv[3], "if (compass && in_compass(c, k)) {");
+        must_call(hdr, argv[3], "hud_compass10_own(mx3(ad3(nr, hdr_other(c, m, t, size))), mx3(ad3(cA, cB)))");
         /* PORT (ps5-mvfg's TEST 5Y, 13e23e1): the vehicle rules and the exit band's seam work skip the HUD's places only
          * without the exact masks, or with hud_fix 8 (his nearhudskip). `exact` is read before nearhud, and nearhud is
          * asked at his three places: the motion check on A, the off-screen rule and the seam feather */
@@ -168,7 +174,7 @@ int main(int argc, char **argv)
         const char *r2 = must_call(res, argv[2], "if (du < 3.0 && moving && !passing && same)");
         must_call(r2 ? r2 : res, argv[2], "du < 0.25 * dw && du < 24.0 && dw > 48.0 && same)");
         must_call(hdr, argv[3], "ui_element_up(e)");
-        must_call(hdr, argv[3], "hud_in_box_at(q.x, q.y, size.x, size.y, e)");
+        must_call(hdr, argv[3], "hud_in_box_at(q.x, q.y, size.x, size.y, e, large)");
         must_call(hdr, argv[3], "hud_box_own(du, mx3(ad3(nr, other)), mx3(ad3(cA, cB)))");
         must_call(hdr, argv[3], "ivec2(hud_box_beside_x(k), hud_box_beside_y(k))");
         must_call(hdr, argv[3], "hud_box_still_beside(mx3(ad3(px(older, q), px(newer, q))))");
@@ -176,7 +182,12 @@ int main(int argc, char **argv)
         must_call(hud, argv[4], "hud_hold_bits(carry, e, uist.w[ST_VOTES + e], uist.w[ST_HOLD])");
         must_call(hud, argv[4], "hud_map_hold(ui.flags, inside >= 12u, uist.w[ST_MAP_HOLD], carry)");
         must_call(hud, argv[4], "hud_vote_mark(ten, A0.a, B0.a, A1.a, B1.a)");
-        must_call(hud, argv[4], "hud_box(e, 0u, true), hud_box(e, 1u, true)");
+        must_call(hud, argv[4], "hud_box(e, 0u, true, large), hud_box(e, 1u, true, large)");
+        /* NG's own: the vehicle popup's box on top of the Large panel, in half 1's votes, the resolve's sources and its
+         * hold (before: the Default place in all three) */
+        must_call(hud, argv[4], "const bool large = hud_large(ui.frame, uist.w[ST_HUD]);");
+        must_call(hdr, argv[3], "if (up != 0u && hdr_in_up_box(c, size, up, large)) {");
+        must_call(hdr, argv[3], "bool hdr_in_up_box(vec2 q, vec2 size, uint up, bool large)");
         must_call(hud, argv[4], "uint(hud_grid_x(e)), ny = uint(hud_grid_y(e))");
         must_call(hud, argv[4], "const uint stride = HUD_GROUPS * 64u;");
         /* the carry is read before half 0 writes the frame into ST_HUD; HUD_GROUPS only in ng_hud.glsl */
@@ -258,6 +269,9 @@ int main(int argc, char **argv)
         must_call(hdr, argv[3], "hud_rim10_own(mx3(ad3(nr, other)), dwr)");
         must_call(hdr, argv[3], "!on_minimap(c, 110.0, k, large) || !hud_rim10_far(dwr, known)");
         must_call(fr, argv[9], "float mapFringe = is_10bit() ? 16.0 : 36.0;");
+        /* the compass's box with 10-bit buffers (hud_fix 16): FSR3's numbers are HUD_CMP10_PLACE and HUD_CMP10_APART */
+        must_call(fr, argv[9], "float unexpDiff = is_10bit() ? 10.0 : 24.0;");
+        must_call(fr, argv[9], "float unexpDw = is_10bit() ? 16.0 : 36.0;");
         must_call(fr, argv[9], "else if (map_up && on_minimap(c, 110.0, map_large) && dw > mapFringe)");
         /* POST's 10-bit pass: the minimap's box by hud_post_map and the size core/post.c hands it; core/post.c reads
          * the answer word by ng_hud.glsl's bits, MOTION and FSR3 each tell it their check's */
@@ -293,7 +307,7 @@ int main(int argc, char **argv)
             const int x = hud_large_x(k), y = hud_large_y(k);
             EXPECT((float)x >= hud_map_side(0u, true) && (float)x <= hud_map_side(2u, true) &&
                    (float)y >= hud_map_side(1u, true) && (float)y <= hud_map_side(3u, true));
-            EXPECT(!in_panel(x, y, 40.0f, false) && x >= hud_box(2u, 2u, false) + 55 && x >= 720);
+            EXPECT(!in_panel(x, y, 40.0f, false) && x >= hud_box(2u, 2u, false, false) + 55 && x >= 720);
             for (int n = 0; n < k; n++)
                 EXPECT(hud_large_x(n) != x || hud_large_y(n) != y);
         }
@@ -303,7 +317,7 @@ int main(int argc, char **argv)
         for (int k = 0; k < 8; k++) {
             const int x = hud_guard_x(k), y = hud_guard_y(k);
             EXPECT(!in_panel(x, y, 34.0f, true) && !in_panel(x, y, 40.0f, false) && x < 3840 && y < 2160);
-            EXPECT(x >= hud_box(2u, 2u, false) + 55);
+            EXPECT(x >= hud_box(2u, 2u, false, false) + 55);
             beside += (float)x > hud_map_side(2u, true) + 64.5f && (float)y >= hud_map_side(1u, true);
             above += (float)y < hud_map_side(1u, true) - 64.5f && (float)x <= hud_map_side(2u, true) + 64.5f;
         }
@@ -528,6 +542,17 @@ int main(int argc, char **argv)
          * motion_test's 960 x 540, whatever the check says (as before the port) */
         EXPECT(!hud_compass_px(none, HUD_COMPASS, 0.5f) && !hud_compass_px(layer, HUD_COMPASS, 1440.0f / 2160.0f) &&
                !hud_compass_px(none | UI_ALWAYS, hud_answer(none | UI_ALWAYS, 7u, 0u), 0.25f));
+        /* hud_fix 16 (a console trial; core/motion_flags.h sets its flag with 10-bit buffers, the HUD rules on and no
+         * exact masks): the bar held by its box while the check sees the compass, or with hud 1. Not without the flag
+         * (the default: no compass rule with 10-bit buffers, as before), not while the compass is not seen. His FSR3
+         * numbers for 10-bit frames (fi_resolve.comp unexpDiff 10, unexpDw 16; the text check further up holds FSR3's) */
+        const uint ten = UI_HUD | UI_HDR | UI_BOXES;
+        EXPECT(hud_compass_box(ten | UI_COMPASS_BOX, HUD_COMPASS) && hud_compass_box(ten | UI_COMPASS_BOX, HUD_COMPASS | HUD_MAP));
+        EXPECT(!hud_compass_box(ten, HUD_COMPASS) && !hud_compass_box(ten | UI_COMPASS_BOX, HUD_MAP));
+        EXPECT(hud_compass_box(ten | UI_ALWAYS | UI_COMPASS_BOX, hud_answer(ten | UI_ALWAYS, 7u, 0u)) &&
+               !hud_compass_box(ten | UI_COMPASS_BOX, hud_answer(ten, 9u, (7u << HUD_SHIFT) | HUD_COMPASS)));
+        EXPECT(HUD_CMP10_PLACE == 10.0f && HUD_CMP10_APART == 16.0f);
+        EXPECT(hud_compass10_own(10.5f, 0.0f) && hud_compass10_own(0.0f, 16.5f) && !hud_compass10_own(10.0f, 16.0f));
     }
 
     /* --- ps5-mvfg's same-place rules (his 4 and 6): off at the default as in g-base, same_place 2 his nostillmean --- */
@@ -614,9 +639,22 @@ int main(int argc, char **argv)
                                           { 2990, 1560, 3780, 2112 }, { 3150, 760, 3800, 1060 } };
         for (uint e = 0; e < HUD_ELEMENTS; e++)
             for (uint i = 0; i < 4; i++) {
-                EXPECT(hud_box(e, i, false) == held[e][i]);
-                EXPECT(hud_box(e, i, true) == votes[e][i]);
+                EXPECT(hud_box(e, i, false, false) == held[e][i]);
+                EXPECT(hud_box(e, i, true, false) == votes[e][i]);
+                /* NG's own, the Large minimap panel: the vehicle popup's box alone moves, up by what the Large panel's
+                 * upper edge is higher than the Default one's; the others stay. FSR3's copy of the box (the text
+                 * check above: 60..675 x 1387..1627) is the same. Before: the Default place with either panel */
+                const int up = e == 2u && (i & 1u) != 0u ? 128 : 0;
+                EXPECT(hud_box(e, i, false, true) == held[e][i] - up && hud_box(e, i, true, true) == votes[e][i] - up);
             }
+        EXPECT(HUD_POPUP_LARGE == 128 && (float)HUD_POPUP_LARGE == hud_map_side(1u, false) - hud_map_side(1u, true));
+        EXPECT(hud_box(2u, 1u, false, true) == 1387 && hud_box(2u, 3u, false, true) == 1627);
+        /* the popup's box is above its panel's outer edge (the core rectangle less its corners' 30.5), in both sizes */
+        EXPECT((float)hud_box(2u, 3u, false, false) < hud_map_side(1u, false) - 30.5f &&
+               (float)hud_box(2u, 3u, false, true) < hud_map_side(1u, true) - 30.5f);
+        EXPECT(hud_in_box(300, 1400, 2u, true) && !hud_in_box(300, 1400, 2u, false) && !hud_in_box(300, 1700, 2u, true) &&
+               hud_in_box(300, 1700, 2u, false) && hud_in_box(60, 1626, 2u, true) && !hud_in_box(60, 1627, 2u, true));
+        EXPECT(hud_in_box_at(150.0f, 700.0f, 1920.0f, 1080.0f, 2u, true) && !hud_in_box_at(150.0f, 700.0f, 1920.0f, 1080.0f, 2u, false));
         /* PORT: g-base's half 1 counted the money's votes in the held box (3330..3840 x 40..345): 42 x 30 points. His
          * grid: 24 x 15 */
         EXPECT(hud_grid_x(0u) == 24 && hud_grid_y(0u) == 15);
@@ -626,14 +664,14 @@ int main(int argc, char **argv)
             points += hud_grid_x(e) * hud_grid_y(e);
         /* the dispatch (HUD_GROUPS groups of 8 x 8, core/ui.c): one point each, no stride loop needed */
         EXPECT(HUD_GROUPS == 128u && points == 7233 && points <= (int)(HUD_GROUPS * 64u));
-        EXPECT(hud_in_box(3330, 40, 0u) && !hud_in_box(3329, 40, 0u) && !hud_in_box(3840, 100, 0u) && !hud_in_box(3500, 345, 0u));
-        EXPECT(hud_in_box(60, 1754, 2u) && !hud_in_box(60, 1755, 2u));
+        EXPECT(hud_in_box(3330, 40, 0u, false) && !hud_in_box(3329, 40, 0u, false) && !hud_in_box(3840, 100, 0u, false) && !hud_in_box(3500, 345, 0u, false));
+        EXPECT(hud_in_box(60, 1754, 2u, false) && !hud_in_box(60, 1755, 2u, false));
         /* a shown position scaled to the boxes' 3840 x 2160 (NG's: his output is 4K, he compares it as it is) */
-        EXPECT(hud_in_box_at(3330.0f, 40.0f, 3840.0f, 2160.0f, 0u) && !hud_in_box_at(3329.9f, 40.0f, 3840.0f, 2160.0f, 0u));
-        EXPECT(hud_in_box_at(1665.0f, 20.0f, 1920.0f, 1080.0f, 0u) && !hud_in_box_at(1664.9f, 20.0f, 1920.0f, 1080.0f, 0u));
-        EXPECT(!hud_in_box_at(1665.0f, 19.9f, 1920.0f, 1080.0f, 0u) && hud_in_box_at(1919.9f, 172.4f, 1920.0f, 1080.0f, 0u));
-        EXPECT(!hud_in_box_at(1920.0f, 100.0f, 1920.0f, 1080.0f, 0u) && !hud_in_box_at(1700.0f, 172.5f, 1920.0f, 1080.0f, 0u));
-        EXPECT(hud_in_box_at(2220.0f, 26.7f, 2560.0f, 1440.0f, 0u) && hud_in_box_at(30.0f, 800.0f, 1920.0f, 1080.0f, 2u));
+        EXPECT(hud_in_box_at(3330.0f, 40.0f, 3840.0f, 2160.0f, 0u, false) && !hud_in_box_at(3329.9f, 40.0f, 3840.0f, 2160.0f, 0u, false));
+        EXPECT(hud_in_box_at(1665.0f, 20.0f, 1920.0f, 1080.0f, 0u, false) && !hud_in_box_at(1664.9f, 20.0f, 1920.0f, 1080.0f, 0u, false));
+        EXPECT(!hud_in_box_at(1665.0f, 19.9f, 1920.0f, 1080.0f, 0u, false) && hud_in_box_at(1919.9f, 172.4f, 1920.0f, 1080.0f, 0u, false));
+        EXPECT(!hud_in_box_at(1920.0f, 100.0f, 1920.0f, 1080.0f, 0u, false) && !hud_in_box_at(1700.0f, 172.5f, 1920.0f, 1080.0f, 0u, false));
+        EXPECT(hud_in_box_at(2220.0f, 26.7f, 2560.0f, 1440.0f, 0u, false) && hud_in_box_at(30.0f, 800.0f, 1920.0f, 1080.0f, 2u, false));
         /* the same answer as the integer box test after truncating (g-base's ivec2(q * 4K / size)), for x, y >= 0 */
         {
             static const float sizes[3][2] = { { 1920.0f, 1080.0f }, { 2560.0f, 1440.0f }, { 3840.0f, 2160.0f } };
@@ -642,8 +680,9 @@ int main(int argc, char **argv)
                 for (float y = 0.0f; y < sizes[z][1]; y += 0.5f)
                     for (float x = 0.0f; x < sizes[z][0]; x += 7.25f)
                         for (uint e = 0; e < HUD_ELEMENTS; e++)
-                            differ += hud_in_box_at(x, y, sizes[z][0], sizes[z][1], e) !=
-                                      hud_in_box((int)(x * 3840.0f / sizes[z][0]), (int)(y * 2160.0f / sizes[z][1]), e);
+                            for (int large = 0; large < 2; large++)
+                                differ += hud_in_box_at(x, y, sizes[z][0], sizes[z][1], e, large != 0) !=
+                                          hud_in_box((int)(x * 3840.0f / sizes[z][0]), (int)(y * 2160.0f / sizes[z][1]), e, large != 0);
             EXPECT(differ == 0);
         }
         /* PORT: with 10-bit buffers any still edge votes (no mark there); with 8-bit ones the mark in both frames */
@@ -728,8 +767,40 @@ int main(int argc, char **argv)
         EXPECT((drive_next(201u, (200u << 8) | (2u << 6), 2u, 2u) >> 6 & 3u) == 0u);
         EXPECT((drive_next(201u, (200u << 8) | (2u << 6), 9u, 4u) >> 6 & 3u) == 0u);
         EXPECT((drive_next(201u, (200u << 8) | (2u << 6), 9u, 5u) & 63u) == DRIVE_HOLD);
-        /* a frame without the cue between: the run and the latch start anew */
-        EXPECT(drive_next(202u, (200u << 8) | (2u << 6) | 30u, 10u, 10u) == ((202u << 8) | (1u << 6)));
+        /* NG's own: a game frame without the check between (one shown as the game's own, core/ui.c ui_passes). The
+         * run starts anew, the latch is counted down by the two game frames gone: the hold stays on. Before, the
+         * latch started anew too (0 here), and the hold was off until the run had filled again */
+        w = drive_next(202u, (200u << 8) | (2u << 6) | 30u, 10u, 10u);
+        EXPECT(w == ((202u << 8) | (1u << 6) | 28u) && drive_hold(false, 202u, w));
+        /* driving, one frame in ten without the check: the hold on in every frame the check runs in (before: off in
+         * the two after each gap, 18 of the 90) */
+        w = (300u << 8) | (3u << 6) | DRIVE_HOLD;
+        on = 0;
+        for (uint fr = 301u; fr <= 400u; fr++)
+            if (fr % 10u != 0u) {
+                w = drive_next(fr, w, 10u, 10u);
+                on += drive_hold(false, fr, w);
+            }
+        EXPECT(on == 90);
+        /* a rest as long as what is left of the latch, or longer, ends it; one frame shorter leaves the last one. On
+         * foot after the rest: off, and the run of a word that old does not count */
+        EXPECT((drive_next(530u, (500u << 8) | (3u << 6) | 30u, 10u, 4u) & 63u) == 0u);
+        EXPECT((drive_next(529u, (500u << 8) | (3u << 6) | 30u, 10u, 4u) & 63u) == 1u);
+        EXPECT(drive_next(9000u, (500u << 8) | (3u << 6) | DRIVE_HOLD, 10u, 10u) == ((9000u << 8) | (1u << 6)));
+        /* the latch only ever goes down without travel: on foot through gaps of every length it ends within DRIVE_HOLD
+         * game frames of the last frame that saw travel */
+        for (uint gap = 1u; gap <= 50u; gap++) {
+            w = (1000u << 8) | (3u << 6) | DRIVE_HOLD;
+            uint last = 1000u;
+            for (uint fr = 1000u + gap; fr < 1200u; fr += gap) {
+                w = drive_next(fr, w, 10u, 0u);
+                if (drive_hold(false, fr, w))
+                    last = fr;
+            }
+            EXPECT(last < 1000u + DRIVE_HOLD);
+        }
+        /* the same game frame once more: the word as it is */
+        EXPECT(drive_next(202u, (202u << 8) | (2u << 6) | 28u, 10u, 10u) == ((202u << 8) | (2u << 6) | 28u));
         /* the frame number wraps in the 24 bits the word keeps */
         w = drive_next(DRIVE_SEQ + 1u, (DRIVE_SEQ << 8) | (2u << 6), 10u, 10u);
         EXPECT(w >> 8 == 0u && (w & 63u) == DRIVE_HOLD && drive_hold(false, DRIVE_SEQ + 1u, w) &&

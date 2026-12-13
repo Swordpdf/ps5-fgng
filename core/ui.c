@@ -21,8 +21,9 @@
  * The setting hud_fix, the HUD rules' bits (shaders/common/ng_hud.glsl, core/motion_flags.h): 4 ps5-mvfg's element
  * boxes with 10-bit buffers (the HUD check's halves 0 and 1 run there then), on by default as his (mvfg.inc
  * g_fg_hud_extra: the boxes in HDR); console trials, off by default: 2 the check's "minimap up" held, 8 ps5-mvfg's
- * nearhudskip (the resolve's HUD corners skipped with the exact masks too, as before his TEST 5Y); bit 1 is not used,
- * a value with it still taken.
+ * nearhudskip (the resolve's HUD corners skipped with the exact masks too, as before his TEST 5Y), 16 the compass
+ * held by its box with 10-bit buffers (his FSR3 rule in MOTION's resolve); bit 1 is not used, a value with it still
+ * taken.
  * ps5-mvfg's nostillmean is the setting same_place 2 (core/motion_flags.h). status.txt hud_frames= counts which HUD
  * rules the added frames ran by.
  *
@@ -90,9 +91,11 @@ _Static_assert(OFF_UI_END <= GPU_BYTES_WANT, "the UI region is outside NG's GPU 
 #define UI_MAP_HOLD 512u   /* hud_fix 2: the HUD check's "minimap up" held (shaders/common/ng_hud.glsl) */
 #define UI_NEARHUD_SKIP 1024u /* hud_fix 8: the resolve's HUD corners skipped with the exact masks too (as before 5Y) */
 #define UI_MASK_B 2048u     /* B's masks are this game frame's: the HUD check's size vote with 10-bit buffers (uihud.comp) */
+#define UI_COMPASS_BOX 4096u /* hud_fix 16, 10-bit buffers without the exact masks: the compass held by its box (hdr.glsl) */
 /* the flags the setting hud_fix sets are core/motion_flags.h's: the same bits as these */
 _Static_assert(MOTION_UI_HUD == UI_HUD && MOTION_UI_EXACT == UI_EXACT && MOTION_UI_BOXES == UI_BOXES &&
-               MOTION_UI_MAP_HOLD == UI_MAP_HOLD && MOTION_UI_NEARHUD_SKIP == UI_NEARHUD_SKIP, "hud_fix's flags");
+               MOTION_UI_MAP_HOLD == UI_MAP_HOLD && MOTION_UI_NEARHUD_SKIP == UI_NEARHUD_SKIP &&
+               MOTION_UI_COMPASS_BOX == UI_COMPASS_BOX, "hud_fix's flags");
 #define HUD_GROUPS 128u /* uihud.comp half 1's work groups of 8 x 8 (shaders/common/ng_hud.glsl, tests/host/hud_test.c) */
 #define AGREE_ON  2u  /* checks in a row that agree: the masks on */
 #define GAP_DROP  8u  /* game frames MOTION did not plan (FSR3, a pause, its memory taken anew): the layer is dropped */

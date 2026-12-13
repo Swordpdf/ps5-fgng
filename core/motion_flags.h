@@ -14,7 +14,8 @@
  *   pan_fix     NG's fast-pan fixes, its bits 1 to 16 and 64 (32 is FSR3's: core/fsr3.c)
  *   hud_fix     the HUD rules' bits, for the UI block's `flags` (shaders/common/ng_hud.glsl; core/ui.c):
  *               4 = ps5-mvfg's element boxes (his default with 10-bit frames, so NG's), 2 = the HUD check's
- *               "minimap up" held, 8 = his nearhudskip
+ *               "minimap up" held, 8 = his nearhudskip, 16 = the compass held by its box with 10-bit frames (his
+ *               FSR3 rule in MOTION's resolve)
  */
 #ifndef NG_MOTION_FLAGS_H
 #define NG_MOTION_FLAGS_H
@@ -49,10 +50,12 @@ static inline uint32_t motion_rule_flags(int32_t same_place, int32_t hold_fix, i
 #define MOTION_UI_BOXES        64u
 #define MOTION_UI_MAP_HOLD     512u
 #define MOTION_UI_NEARHUD_SKIP 1024u
+#define MOTION_UI_COMPASS_BOX  4096u
 /* the setting hud_fix's bits (switches/switches.def) */
 #define HUD_FIX_HOLD    2u
 #define HUD_FIX_BOXES   4u
 #define HUD_FIX_NEARHUD 8u
+#define HUD_FIX_COMPASS 16u
 
 /* the flags hud_fix adds to the UI block's `flags` (the others already set): ten = 10-bit display buffers.
  *   4: ps5-mvfg's element boxes only where his run them and NG's rules by the game's UI mark cannot (10-bit buffers
@@ -62,14 +65,18 @@ static inline uint32_t motion_rule_flags(int32_t same_place, int32_t hold_fix, i
  *   2: the HUD check's "minimap up" held (NG's own)
  *   8: with the exact masks, the resolve's HUD corners skipped again (his nearhudskip, the undo of his TEST 5Y). With
  *      them the off-screen rule, the motion check on A and the exit band's seam work run in the top rows and the
- *      corner beside the minimap too; without them they are skipped either way */
+ *      corner beside the minimap too; without them they are skipped either way
+ *  16: the compass held by its box, where the element boxes run and for their reason (10-bit buffers have no mark for
+ *      the 8-bit resolve's rule per pixel; with the exact masks the UI is held by them) */
 static inline uint32_t motion_hud_flags(int32_t hud_fix, int ten, uint32_t flags)
 {
     const uint32_t fix = (uint32_t)hud_fix;
     return ((fix & HUD_FIX_HOLD) ? MOTION_UI_MAP_HOLD : 0u) |
            ((fix & HUD_FIX_BOXES) && ten && (flags & MOTION_UI_HUD) && !(flags & MOTION_UI_EXACT) ? MOTION_UI_BOXES
                                                                                                  : 0u) |
-           ((fix & HUD_FIX_NEARHUD) ? MOTION_UI_NEARHUD_SKIP : 0u);
+           ((fix & HUD_FIX_NEARHUD) ? MOTION_UI_NEARHUD_SKIP : 0u) |
+           ((fix & HUD_FIX_COMPASS) && ten && (flags & MOTION_UI_HUD) && !(flags & MOTION_UI_EXACT) ? MOTION_UI_COMPASS_BOX
+                                                                                                   : 0u);
 }
 
 #endif

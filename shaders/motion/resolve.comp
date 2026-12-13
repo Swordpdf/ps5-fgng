@@ -204,13 +204,20 @@ void main()
     bool uiA = false, uiB = false;
     // the elements that are up (hud_fix 4: ps5-mvfg's boxes with 10-bit buffers; 0 without)
     const uint boxesUp = hudRules ? hdr_elements_up() : 0u;
+    // the compass held by its box (hud_fix 16: ps5-mvfg's FSR3 rule for 10-bit frames, ng_hud.glsl hud_compass_box)
+    const bool cmpBox = hudRules && hud_compass_box(ui.flags, ui_hud());
     if (hudRules) {
         hdr_panel(qA, qB, inA, inB, K, mapLarge, uiA, uiB);
         // the rest of the HUD as a source (ps5-mvfg's in_up_box): a sample that lands in the box of an element that is
         // up would paste a shifted copy of it
         if (boxesUp != 0u && moving) {
-            uiA = uiA || (inA && hdr_in_up_box(qA, size, boxesUp));
-            uiB = uiB || (inB && hdr_in_up_box(qB, size, boxesUp));
+            uiA = uiA || (inA && hdr_in_up_box(qA, size, boxesUp, mapLarge));
+            uiB = uiB || (inB && hdr_in_up_box(qB, size, boxesUp, mapLarge));
+        }
+        // ... and so would one that lands in the compass's box (his FSR3 resolve's cmpBox)
+        if (cmpBox && moving) {
+            uiA = uiA || (inA && in_compass(qA, K));
+            uiB = uiB || (inB && in_compass(qB, K));
         }
         visA = visA && !uiA;
         visB = visB && !uiB;
@@ -474,7 +481,7 @@ void main()
     // that piece of world at c -/+ m with no UI over it; its alpha there is the world's.
 #if NG_HDR
     if (hudRules) {
-        const uint held_by = hdr_hold(p, c, m, t, size, K, mapLarge, nr, cA, cB, du, boxesUp, uiA || uiB, o);
+        const uint held_by = hdr_hold(p, c, m, t, size, K, mapLarge, cmpBox, nr, cA, cB, du, boxesUp, uiA || uiB, o);
         if (held_by != 0u)
             rule = int(held_by);
     }

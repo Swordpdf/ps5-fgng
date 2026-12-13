@@ -267,11 +267,13 @@ static int counter_on_hud(uint32_t w, uint32_t h, int32_t at[4])
     at[0] = (int32_t)(((uint64_t)(d.x0 >> s) * 3840u) / w), at[1] = (int32_t)(((uint64_t)(d.y0 >> s) * 2160u) / h);
     at[2] = (int32_t)(((uint64_t)((d.x1 + (1u << s) - 1) >> s) * 3840u + w - 1) / w);
     at[3] = (int32_t)(((uint64_t)((d.y1 + (1u << s) - 1) >> s) * 2160u + h - 1) / h);
-    for (uint e = 0; e < HUD_ELEMENTS; e++) {
-        const int32_t box[4] = { hud_box(e, 0u, false), hud_box(e, 1u, false), hud_box(e, 2u, false), hud_box(e, 3u, false) };
-        if (meet(at, box))
-            return (int)e;
-    }
+    for (uint e = 0; e < HUD_ELEMENTS; e++)
+        for (int large = 0; large < 2; large++) { /* the vehicle popup's box with either minimap panel */
+            const int32_t box[4] = { hud_box(e, 0u, false, large != 0), hud_box(e, 1u, false, large != 0),
+                                     hud_box(e, 2u, false, large != 0), hud_box(e, 3u, false, large != 0) };
+            if (meet(at, box))
+                return (int)e;
+        }
     for (int i = 0; i < 2; i++)
         if (meet(at, always_hud[i]))
             return 5 + i;
@@ -283,8 +285,8 @@ static void hud_tests(void)
 {
     /* the boxes mean what they say: the counter's place before (its backing 64..436 x 56..106 at 4K) lay on the status
      * bars, and the status bars are where the counter's row is put under */
-    const int32_t before[4] = { 64, 56, 436, 106 }, bars[4] = { hud_box(1u, 0u, false), hud_box(1u, 1u, false),
-                                                                   hud_box(1u, 2u, false), hud_box(1u, 3u, false) };
+    const int32_t before[4] = { 64, 56, 436, 106 }, bars[4] = { hud_box(1u, 0u, false, false), hud_box(1u, 1u, false, false),
+                                                                   hud_box(1u, 2u, false, false), hud_box(1u, 3u, false, false) };
     EXPECT(meet(before, bars) && bars[3] == 215);
     static const uint32_t out[3][2] = { { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
     struct text_view v;
@@ -1142,7 +1144,7 @@ int main(int argc, char **argv)
         fclose(f);
     info[m] = 0;
     const char *bars_y1 = strstr(info, "#define HUD_BARS_Y1 ");
-    EXPECT(bars_y1 && strtoul(bars_y1 + 20, NULL, 10) == (unsigned long)hud_box(1u, 3u, false));
+    EXPECT(bars_y1 && strtoul(bars_y1 + 20, NULL, 10) == (unsigned long)hud_box(1u, 3u, false, false));
     if (argc > 4)
         card_tests(argv[4]);
     else

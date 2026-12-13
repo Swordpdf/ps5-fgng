@@ -2861,6 +2861,7 @@ int main(int argc, char **argv)
          * half 1 and no UI_BOXES (the mark does their job there). Never paused (core/hdr.c) */
         EXPECT(r.hud1 == r.warp_frames && r.ui == 2 * r.warp_frames && r.ui_after == r.warp_frames_after);
         EXPECT((r.hud_flags & (64u | 256u)) == (64u | 256u) && (r.res_flags & 64u) && !(r.res_flags & 2u));
+        EXPECT(!((r.hud_flags | r.res_flags) & 4096u)); /* hud_fix 16, the compass's box: off at the default */
         EXPECT(r.hud1_after == 0 && !((r.hud_flags_after | r.res_flags_after) & 64u));
         /* status hud_frames=: each game frame with added frames counted once, here all "10-bit by the minimap's place" */
         EXPECT(r.hud_by[2] == (uint32_t)r.warp_frames && !r.hud_by[0] && !r.hud_by[1] && !r.hud_by[3] && !r.hud_by[4] && !r.hud_by[5]);
@@ -2892,7 +2893,7 @@ int main(int argc, char **argv)
         /* hud_fix (shaders/common/ng_hud.glsl), MOTION's HUD rules. At its default 4 with 8-bit buffers (above): no
          * hud_fix flag in any block, no half 1. 0 with 10-bit buffers: no element boxes, the HUD check's half 0 each
          * frame (the travel cue; no layer is named here, so no size of the minimap), as before 4 was the default */
-        EXPECT(!((r.hud_flags | r.res_flags | r.hud_flags_after | r.res_flags_after) & (64u | 512u | 1024u)) && r.hud1 == 0);
+        EXPECT(!((r.hud_flags | r.res_flags | r.hud_flags_after | r.res_flags_after) & (64u | 512u | 1024u | 4096u)) && r.hud1 == 0);
         hud_fix_now = 0;
         hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 1, 0, &r, 4);
         hud_fix_now = NG_DEF_hud_fix;
@@ -2903,6 +2904,16 @@ int main(int argc, char **argv)
         EXPECT(r.hud_by[2] == (uint32_t)r.warp_frames && !r.hud_by[0] && !r.hud_by[1] && !r.hud_by[3] && !r.hud_by[4] && !r.hud_by[5]);
         if (fails)
             hdr_print("10-bit, hud_fix=0", &r);
+        /* 20 with 10-bit buffers: the compass's box beside the element boxes, its flag in the resolves' blocks while the
+         * frames are 10-bit and not after (hdr=2 from 2200: 8-bit, where the rule per pixel by the mark runs); the passes
+         * as with 4 (the rule is in the 10-bit resolve, no pass of its own) */
+        hud_fix_now = 20;
+        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 1, 0, &r, 4);
+        hud_fix_now = NG_DEF_hud_fix;
+        EXPECT(r.on == 1 && r.warp_frames > 1500 && r.hud1 == r.warp_frames && r.ui == 2 * r.warp_frames);
+        EXPECT((r.res_flags & (64u | 4096u)) == (64u | 4096u) && !((r.hud_flags_after | r.res_flags_after) & (64u | 4096u)));
+        if (fails)
+            hdr_print("10-bit, hud_fix=20", &r);
         /* 3 with 8-bit buffers: the flag of bit 2 in the HUD check's and the resolves' blocks, no half 1; bit 1 is not
          * used (ps5-mvfg's nostillmean is same_place 2): every flag and pass as with 2 */
         static struct hdr_result r2;
