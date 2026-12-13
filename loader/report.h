@@ -40,9 +40,9 @@ struct ng_report_in {
 
 /* report.zip in in->dir: report.txt, sensors.txt and NG's own files. The one before becomes report-prev.zip, except
  * that a bundle of a start that went well (NG_REPORT_ENDED) never pushes a bundle of a problem, or one asked for, out
- * of report-prev.zip: with such a one there it replaces a report.zip of a start that went well in place. So the last
- * report of a start that went wrong stays through any number of good starts after it, and with none there the two last
- * games are kept. Returns 0, or -1 with the last bundle left as it was. `said`: one line for status.txt about the
+ * of report-prev.zip: with such a one there, a report.zip of a start that went well is replaced in place, whatever the
+ * new bundle is. So the last report of a start that went wrong stays through any number of good starts after it, and
+ * through a report asked for after them; with none there the two last games are kept. Returns 0, or -1 with the last bundle left as it was. `said`: one line for status.txt about the
  * result */
 int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap);
 

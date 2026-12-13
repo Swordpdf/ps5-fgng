@@ -268,7 +268,9 @@ static unsigned settings_lines_only(uint8_t *d, uint32_t *len)
             p++;
         BLANKS();
         const uint32_t name = p;
-        while (p < e && ((d[p] >= 'a' && d[p] <= 'z') || (d[p] >= '0' && d[p] <= '9') || d[p] == '_'))
+        /* '-' too: a built-in patch's line is patch_<id>, and its id has one (patch_fov-110, common/ng_switch.c
+         * ng_cfg_patch_entry). The value is still a number, so no free text comes in with it */
+        while (p < e && ((d[p] >= 'a' && d[p] <= 'z') || (d[p] >= '0' && d[p] <= '9') || d[p] == '_' || d[p] == '-'))
             p++;
         int ok = p > name;
         BLANKS();
@@ -656,11 +658,12 @@ int ng_report_write(const struct ng_report_in *in, char *said, size_t said_cap)
         snprintf(said, said_cap, "report=could not be written: the last report.zip stays as it was\n");
         return -1;
     }
-    /* the last one is kept once; none yet: nothing to keep. A good start's bundle replaces a good start's report.zip in
-     * place while report-prev.zip holds a problem's or an asked-for one, so that one stays */
+    /* the last one is kept once; none yet: nothing to keep. A good start's report.zip is replaced in place while
+     * report-prev.zip holds a problem's or an asked-for one, so that one stays: by the next good start's bundle, and by
+     * a problem's or an asked-for one too (moved there, the good start's bundle would push the problem's out at the
+     * very moment the player asks for a report to send with it) */
     const int kept = kind_of(prev);
-    const int in_place = in->kind == NG_REPORT_ENDED && kind_of(zip) == NG_REPORT_ENDED && kept != NG_REPORT_NONE &&
-                         kept != NG_REPORT_ENDED;
+    const int in_place = kind_of(zip) == NG_REPORT_ENDED && kept != NG_REPORT_NONE && kept != NG_REPORT_ENDED;
     if (!in_place)
         rename(zip, prev);
     if (rename(tmp, zip) != 0) {

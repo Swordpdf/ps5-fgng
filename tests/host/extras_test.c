@@ -884,7 +884,7 @@ static void test_report(void)
     put_file("status.txt", "version=ng-test\nbuild=release\nfirmware=11.60\ngame=Grand Theft Auto VI\nstate=running\ncode=0\n"
                            "live=on: this game\nfx_fix=on; this game\nfx_memory=none of NG's; this game\n"
                            "game_graphics_kept=1 row off this start's game value: Hair 2\ngpu_budget=this game\n");
-    put_file("settings.txt", "# my own note: Jane Doe, jane@example.com\npreset=3\n  #sharpen = 40\nsharpen=x\n");
+    put_file("settings.txt", "# my own note: Jane Doe, jane@example.com\npreset=3\npatch_fov-110=1\n  #sharpen = 40\nsharpen=x\n");
     put_file("hitches.txt", "# hitches\n");
     put_file("status-prev.txt", "version=ng-test\nstate=stopped\ncode=8\nwhy=the core stopped: reason 3, detail 0\n"
                                 "lived=1\nlive=on: images made with 1080p\nlive_start=x\nfx_fix=on; the effect on (3 starts seen)\n"
@@ -945,10 +945,12 @@ static void test_report(void)
         EXPECT(strstr(rt, "state=running\ngame_graphics_kept=1 row off this start's game value: Hair 2\ngpu_budget=this game\n"
                           "the game before (status-prev.txt):\n"));
         EXPECT(!strstr(rt, "this game\nfx_") && !strstr(rt, "live=on: this game"));
-        EXPECT(strstr(rt, "  settings.txt, 25, ") && strstr(rt, "(its setting lines only: 2 comment lines left out"));
+        EXPECT(strstr(rt, "  settings.txt, 41, ") && strstr(rt, "(its setting lines only: 2 comment lines left out"));
     }
-    /* settings.txt in the bundle: its setting lines only, the player's own text left out */
-    EXPECT(has(zip, zn, "settings.txtpreset=3\n  #sharpen = 40\nhitches.txt") || has(zip, zn, "preset=3\n  #sharpen = 40\nPK"));
+    /* settings.txt in the bundle: its setting lines only, the player's own text left out; a built-in patch's line
+     * (patch_<id>, an id with a '-') is a setting line */
+    EXPECT(has(zip, zn, "settings.txtpreset=3\npatch_fov-110=1\n  #sharpen = 40\nhitches.txt") ||
+           has(zip, zn, "preset=3\npatch_fov-110=1\n  #sharpen = 40\nPK"));
     EXPECT(!has(zip, zn, "Jane") && !has(zip, zn, "example.com") && !has(zip, zn, "sharpen=x"));
     EXPECT(!has(zip, zn, "other.txt") && !has(zip, zn, "not NG's") && !has(zip, zn, "<xml/>"));
     EXPECT(has(zip, zn, "sensors.txt") && has(zip, zn, " | 70 | 80 | 40 | 50 | 2230 | 180\n"));
@@ -1016,12 +1018,26 @@ static void test_report(void)
         for (int i = 0; i < 3; i++)
             EXPECT(ng_report_write(&ended, said, sizeof said) == 0 && ino("report-prev.zip") == problem);
         EXPECT(file_text("report-prev.zip", prev, sizeof prev) > 64 && has(prev, 512, "\nasked: by itself: frame generation"));
-        /* the same with an asked-for one there: asked for (it moves the good one), a good start's (it moves the asked-for
-         * one), then good starts in place */
-        z = ino("report.zip");
-        EXPECT(ng_report_write(&many, said, sizeof said) == 0 && ino("report-prev.zip") == z && !strstr(said, "by itself"));
+        /* one asked for after those good starts: it replaces the good one in place too, so the problem's bundle is still
+         * report-prev.zip when the player sends both; and a second problem's after a good start the same */
+        EXPECT(ng_report_write(&many, said, sizeof said) == 0 && ino("report-prev.zip") == problem && !strstr(said, "by itself"));
         EXPECT(file_text("report.zip", one, sizeof one) > 64 &&
                has(one, 512, "\nasked: by the player: Write Report or the report file\n"));
+        EXPECT(file_text("report-prev.zip", prev, sizeof prev) > 64 && has(prev, 512, "\nasked: by itself: frame generation"));
+        {
+            /* report-prev.zip a problem's, report.zip a good start's, then a problem's: the good one goes, not the
+             * first problem's */
+            unlink(path("report.zip"));
+            EXPECT(rename(path("report-prev.zip"), path("report.zip")) == 0); /* the problem's alone, as report.zip */
+            EXPECT(ng_report_write(&ended, said, sizeof said) == 0);          /* a good start's: the problem's moves */
+            const ino_t first = ino("report-prev.zip");
+            EXPECT(ng_report_write(&by, said, sizeof said) == 0 && ino("report-prev.zip") == first);
+            EXPECT(file_text("report.zip", one, sizeof one) > 64 && has(one, 512, "\nasked: by itself: frame generation") &&
+                   file_text("report-prev.zip", prev, sizeof prev) > 64 && has(prev, 512, "\nasked: by itself: frame generation"));
+            /* and back to what the lines below start from: an asked-for one as report.zip */
+            EXPECT(ng_report_write(&many, said, sizeof said) == 0);
+        }
+        /* the same with an asked-for one there: a good start's (it moves the asked-for one), then good starts in place */
         z = ino("report.zip");
         EXPECT(ng_report_write(&ended, said, sizeof said) == 0 && ino("report-prev.zip") == z);
         EXPECT(ng_report_write(&ended, said, sizeof said) == 0 && ino("report-prev.zip") == z);
