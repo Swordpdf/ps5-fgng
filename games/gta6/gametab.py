@@ -147,7 +147,7 @@ POOL_GROW_TIMES = 3
 # refresh 0x52E7CC0). A value written into a member from outside shows after a tab switch; NG writes none into the open
 # page's rows (console fact 19: such a write was drawn by nothing)
 
-# --- named options: a row shows the game's own Stepper widget, "MOTION 1 / 3", instead of a number (work/reports/
+# --- named options: a row shows the game's own Stepper widget, "MOTION 1 / 2", instead of a number (work/reports/
 # lists-design.md, route C4). Off until BORROWED_LISTS holds a list: rows without one stay numbers with the names in
 # their description ---
 # The kind attribute (word 0xE799350, record +0x18) is {u8 kind, 3 bytes, u32 id}: the game stores the id at row +0x58

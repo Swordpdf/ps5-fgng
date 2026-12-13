@@ -87,7 +87,7 @@ patch_vi-no-camera-shake=1
 patch_vi-no-bloom=1
 ```
 
-`patch_<id>=0` or no line is off, unless the patch's setting is on (the three above by default). While `settings.txt` has no line for the patch's setting and the setting is 0, the
+`patch_<id>=0` or no line is off, unless the patch's setting is on (the five above by default). While `settings.txt` has no line for the patch's setting and the setting is 0, the
 line `patch_<id>=1` decides, and the loader shows it in the setting's row (the first such patch of the setting, in
 the order of the table above). Once the file has a line for the setting, or the setting is not 0, the setting
 decides and `patches.txt` says the older line changes nothing. A line for a patch of NG's table changes nothing

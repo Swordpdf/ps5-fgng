@@ -729,7 +729,8 @@ on 10-bit frames the intro shows the outline.
 
 ### The pause mark
 
-With `pause_mark=1` (the default; a USER switch with no menu row) the front page of the game's pause menu shows NG's
+With `pause_mark=1` (off by default: the pause menu's logo, `pause_image`, replaces the game's image instead; a USER
+switch with no menu row) the front page of the game's pause menu shows NG's
 mark FGNG at the top left in place of the game's VI, in the VI's style: the same pink outline of the same stroke, the
 letters' left and top edges where the VI's are and as high, the G over the VI's I. Measured on a console capture (4K
 output, looked at as 1920 x 1080): the VI's stroke 2.85 texels, its box x 32.6 to 157.8 and y 45.7 to 138.0, on a flat
@@ -908,8 +909,9 @@ laid out for the grown quad: the same one-line mark FGNG (the pink one the old m
 below 250) and 11 for 3x (the debug build's 250 and above). On screen its top stays where the VI's is, its letters come
 out about 68 or 102 px high (2 or 3 times the old mark's 34; the sunset's, as wide, about 73 texels high) and it ends at
 y 113 or 148 (the sunset's 118 or 155), above the Map row and inside the dark panel; `tools/gen_pause_image.py` and
-`tests/host/pause_image_test.py` check that for each. The two 2x pictures are in every build; the two 3x pictures and
-the test card are named only by the debug build, so a release loader leaves them out. A request NG does not answer keeps
+`tests/host/pause_image_test.py` check that for each. A release build links the two pink pictures only (the 2x one and the one at the VI's own size); the sunset ones, the
+3x pictures and the test card are named only by the debug build, so a release loader leaves them out (`make
+check-release` proves it). A request NG does not answer keeps
 the game's VI at its size: IMG_FILL is 0 then, so nothing scales its quad. The loader picks the picture at the start,
 before anything is drawn: when the scale is refused there, the 1x picture goes with the 1x quad. When the hook is in but
 NG's texture is drawn on a quad `qm_hook` does not scale (a request from a path other than D, which leaves IMG_FILL 0),

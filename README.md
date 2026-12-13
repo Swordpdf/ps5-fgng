@@ -11,8 +11,8 @@ frames: it is about less memory, a smaller file, both consoles (PS5 and PS5 Pro)
 One payload file (`ps5-fg-ng.elf`) is sent to the console before the game starts. It stays resident: each start of
 the game gets NG, until the stop file is made. At the game's launch it takes NG's memory and scan-out buffers, applies
 the game patches the settings ask for and adds FGNG's tab to the game's own Settings menu. Once the game draws, it
-puts the core into the game. The core shows one or two added frames for each frame of the game, made by one of three
-generators.
+puts the core into the game. The core shows one or two added frames for each frame of the game, made by one of two
+generators (MOTION, FSR3).
 
 ## What is tested on a console
 
@@ -185,7 +185,9 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
   the GPU memory cut. Each one is applied only where the game's bytes are as it ships them; `patches.txt` says what
   was applied or refused and why. Players' XML patches (`xml_patches`): every entry in `/data/ps5-fg-ng/patches/*.xml`,
   and with 2 also every entry of the PS Patch System's `PPSA38500.xml` (not only the ones picked there); an entry
-  that would touch a place NG sets itself is refused. The files and settings are read again while the loader waits
+  that would touch a place NG sets itself is refused, and so is one whose `AppVer` is not `01.002.001`, the version
+  this build is made for (an entry with no `AppVer` is taken; where a file lists one patch for several versions, the
+  copy for this one counts). Text inside an XML comment is not read. The files and settings are read again while the loader waits
   for the game, so a file put there before the game starts counts. The start's notification says how many entries
   went in and why the first that did not (or that XML Patches is None with patches in the folder, or on with none).
   Each entry can be turned on or off on its own (ps5-mvfg's per-entry choice): `xml_<id>=1` or `xml_<id>=0` in
@@ -362,7 +364,7 @@ later run of the loader takes the block's rows over only when they are as this b
 settable in the release build only until the console has proven each of their bits. Rows for ps5-mvfg overlay settings
 NG does not have yet (the Pro sharpener, scaling filter, HUD saver, frame-pacing overlay, image-quality options) wait
 for those features. A row that names its choices is a number with the names in its description. The build can instead
-give such a row the game's own Stepper, which shows the names ("MOTION 1 / 3"): it borrows an option list of the game's
+give such a row the game's own Stepper, which shows the names ("MOTION 1 / 2"): it borrows an option list of the game's
 that no screen shows, and NG's text hook answers that list's texts with FGNG's names (`games/gta6/gametab.py`
 `BORROWED_LISTS`, filled from the console probe `listprobe.py`; `BORROW_ROWS` gives 18 rows a list, Preset, Generator,
 Upscaler and Field of View among them; `status.txt` `game_menu_lists=` says which rows have one). Four rows stay
