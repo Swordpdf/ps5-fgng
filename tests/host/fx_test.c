@@ -559,6 +559,34 @@ static void test_memory(void)
     flips(2);
     EXPECT(rep.mem_state == NG_FX_MEM_NONE && rep.backs == 1 && rep.backs_now == 1 && offset_at(IMG) == ORIG);
     EXPECT(w.waits >= 4 && w.waits <= 5); /* a wait at most every quarter of a second */
+    /* ... the same when the wait begins at an even tick (the start is stored as now | 1: the first flip's own test
+     * must not take the second as over) */
+    fresh();
+    flip();
+    w.t += 25;
+    EXPECT(!(w.t & 1));
+    w.caught = 0;
+    in.want = NG_LIVE_HALF;
+    flip();
+    EXPECT(rep.mem_state == NG_FX_MEM_HELD && rep.backs == 0);
+    flips(38);
+    EXPECT(rep.mem_state == NG_FX_MEM_HELD);
+    flips(3);
+    EXPECT(rep.mem_state == NG_FX_MEM_NONE && rep.backs == 1 && rep.backs_now == 1 && offset_at(IMG) == ORIG);
+    /* ... asked for, taken back before the second was over, and asked for again much later: its own second */
+    fresh();
+    flip();
+    w.caught = 0;
+    in.want = NG_LIVE_HALF;
+    flips(10);
+    in.want = in.applied;
+    flips(80);
+    EXPECT(rep.mem_state == NG_FX_MEM_HELD && rep.backs == 0);
+    in.want = NG_LIVE_HALF;
+    flips(30);
+    EXPECT(rep.mem_state == NG_FX_MEM_HELD && rep.backs == 0);
+    flips(12);
+    EXPECT(rep.mem_state == NG_FX_MEM_NONE && rep.backs == 1 && rep.backs_now == 1 && offset_at(IMG) == ORIG);
 
     /* ... with the effect off: at once */
     fresh();

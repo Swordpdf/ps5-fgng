@@ -304,7 +304,9 @@ static void restore_safe(struct ng_fx *st, const struct ng_fx_env *env, const st
         if (!st->back_since)
             st->back_since = now | 1;
         const int done = gpu_done(st, env, rep, now) == 1;
-        if (!done && now - st->back_since < env->hz)
+        /* now | 1 as the start was stored: with an even `now` the start is one tick after it, and now - start wrapped
+         * to 2^64 - 1 at the very flip the wait began, so the second was over before it started */
+        if (!done && (now | 1) - st->back_since < env->hz)
             return;
         after_back(st, env, rep, map_back(st, env, in, rep), !done);
         if (st->state != NG_FX_MEM_HELD) {
@@ -436,6 +438,7 @@ static void memory(struct ng_fx *st, const struct ng_fx_env *env, const struct n
         return;
     }
     if (st->state == NG_FX_MEM_HELD) {
+        st->back_since = 0; /* no give-back asked for (any more): one asked for later waits its own second */
         if (off_at(env, st->base) != st->phys) {
             rep->lost++;
             mem_free(st, env);
