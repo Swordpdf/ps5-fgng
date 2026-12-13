@@ -44,6 +44,10 @@ struct ng_xml_line {
 enum { NG_XML_NONE, NG_XML_OK, NG_XML_UNSUPPORTED, NG_XML_BAD };
 
 /* 1: the file's <TitleID> list names tid; 0: it names only others; -1: it has none */
+/* every XML comment in buf, its marks included, made spaces, so that nothing inside one is read: a <Line> or a whole
+ * <Metadata> entry its author switched off with a comment is not a line of the file. One that is not closed runs to
+ * the end. Called once on the loader's own copy of a file, before anything of it is read */
+void ng_xml_blank_comments(char *buf, size_t len);
 int ng_xml_title(const char *buf, size_t len, const char *tid);
 
 /* the next <Metadata> entry from *pos: 1 (e filled, *pos past it) or 0 (none left). Its lines are checked and hashed */

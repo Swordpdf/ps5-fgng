@@ -264,6 +264,7 @@ static void load_file(const char *path, const char *shown, int psp)
         return;
     }
     b[got] = 0;
+    ng_xml_blank_comments(b, got); /* what its author put in a comment is not read */
     const struct ng_patch_set *set = NULL;
     int lists = 0;
     for (unsigned i = 0; i < ng_patch_set_count && !set; i++) {

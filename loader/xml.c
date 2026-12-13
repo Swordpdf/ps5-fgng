@@ -20,6 +20,18 @@ static int space(char c)
     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
+void ng_xml_blank_comments(char *buf, size_t len)
+{
+    char *const end = buf + len;
+    for (char *s = buf; (s = (char *)find(s, end, "<!--")) != NULL;) {
+        const char *const close = find(s + 4, end, "-->");
+        char *const to = close ? (char *)close + 3 : end;
+        for (; s < to; s++)
+            if (*s != '\n') /* the lines stay lines */
+                *s = ' ';
+    }
+}
+
 /* the '>' that ends a tag; quotes respected, an attribute may hold '>' */
 static const char *tag_end(const char *s, const char *end)
 {
@@ -200,9 +212,13 @@ static int number(const char *s, const char *e, uint64_t *v)
         return 0;
     memcpy(tmp, s, (size_t)(e - s));
     tmp[e - s] = 0;
+    /* the base by the 0x alone, not strtoull's base 0: that one reads a leading 0 as octal ("010" as 8, and "08" as
+     * no number at all) */
+    const char *const digits = tmp + (tmp[0] == '-' || tmp[0] == '+');
+    const int base = digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X') ? 16 : 10;
     char *ep = NULL;
-    *v = tmp[0] == '-' ? (uint64_t)strtoll(tmp, &ep, 0) : (uint64_t)strtoull(tmp, &ep, 0);
-    return ep && *ep == 0;
+    *v = tmp[0] == '-' ? (uint64_t)strtoll(tmp, &ep, base) : (uint64_t)strtoull(tmp, &ep, base);
+    return ep && ep != tmp && *ep == 0;
 }
 
 /* the next <Line> in [*pos, end) */
@@ -274,6 +290,12 @@ static int next_line(const char *buf, size_t end, size_t *pos, struct ng_xml_lin
         }
         if (!number(vs, vse, &v)) {
             snprintf(why, cap, "a %s line's value is not a number", l->type);
+            return NG_XML_BAD;
+        }
+        /* a value wider than the line was cut to its low bytes without a word: the bytes written were not the
+         * number in the file. All the bits above the line's must be 0, or the sign's (a negative value) */
+        if (bits < 64 && v >> bits != 0 && (int64_t)v >> (bits - 1) != -1) {
+            snprintf(why, cap, "a %s line's value does not fit %d bits", l->type, bits);
             return NG_XML_BAD;
         }
         l->len = (uint32_t)bits / 8u;
@@ -377,7 +399,9 @@ int ng_xml_next_entry(const char *buf, size_t len, size_t *pos, struct ng_xml_en
             snprintf(e->why, sizeof e->why, "no </Metadata> for this entry");
             e->bad = 1;
             e->body_end = (size_t)((next ? next : end) - buf);
-            *pos = e->body_end;
+            /* no </Metadata> in the rest of the file: no entry after this one can be whole, and each of them would
+             * search the rest again (a 1 MiB file of unclosed entries held the loader for seconds) */
+            *pos = close ? e->body_end : len;
         } else {
             e->body_end = (size_t)(close - buf);
             *pos = (size_t)(close + 11 - buf);

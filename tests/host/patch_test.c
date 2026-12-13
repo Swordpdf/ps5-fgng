@@ -929,6 +929,71 @@ static void xml_reader(void)
     pos = 0;
     ng_xml_next_entry(text, sizeof text - 1, &pos, &e);
     EXPECT(e.id == id_a);
+
+    /* comments: nothing inside one is read (a line or a whole entry its author switched off), the lines stay lines,
+     * and one that is not closed runs to the end */
+    static char com[] = "<Patch><!-- <TitleID><ID>PPSA00001</ID></TitleID> -->\n<TitleID><ID>PPSA38500</ID></TitleID>"
+        "<!--\n<Metadata Name=\"off\">" LINE("bytes", "0x500000", "11") "</Metadata>\n-->"
+        "<Metadata Name=\"on\">" LINE("bytes", "0x500000", "22") "<!--" LINE("bytes", "0x500010", "33") "-->"
+        LINE("bytes", "0x500020", "44") "</Metadata><!-- <Metadata Name=\"tail\">" LINE("bytes", "0x500000", "55") "</Metadata>";
+    const size_t com_len = sizeof com - 1;
+    unsigned lines_before = 0, lines_after = 0;
+    for (size_t i = 0; i < com_len; i++)
+        lines_before += com[i] == '\n';
+    ng_xml_blank_comments(com, com_len);
+    for (size_t i = 0; i < com_len; i++)
+        lines_after += com[i] == '\n';
+    EXPECT(strlen(com) == com_len && lines_before == lines_after && !strstr(com, "<!--") && !strstr(com, "-->"));
+    EXPECT(ng_xml_title(com, com_len, "PPSA38500") == 1 && ng_xml_title(com, com_len, "PPSA00001") == 0);
+    pos = 0;
+    EXPECT(ng_xml_next_entry(com, com_len, &pos, &e) && !strcmp(e.name, "on") && e.lines == 2 && !e.bad);
+    lp = e.body;
+    EXPECT(ng_xml_entry_line(&e, com, &lp, &l, w, sizeof w) == NG_XML_OK && l.addr == 0x500000 && l.bytes[0] == 0x22);
+    EXPECT(ng_xml_entry_line(&e, com, &lp, &l, w, sizeof w) == NG_XML_OK && l.addr == 0x500020 && l.bytes[0] == 0x44);
+    EXPECT(ng_xml_entry_line(&e, com, &lp, &l, w, sizeof w) == NG_XML_NONE);
+    EXPECT(!ng_xml_next_entry(com, com_len, &pos, &e));
+
+    /* numbers: hex after 0x, else decimal. A leading 0 is not octal; a value wider than its line is refused, a
+     * negative one that fits is not */
+    static const char num[] = "<Patch><Metadata Name=\"n\">" LINE("bytes8", "0x500000", "010") LINE("bytes8", "0x500001", "08")
+        LINE("bytes16", "0x500002", "0x0100") LINE("bytes8", "0x500004", "-1") LINE("bytes8", "0x500005", "255")
+        LINE("bytes32", "0500010", "1") "</Metadata>"
+        "<Metadata Name=\"wide\">" LINE("bytes8", "0x500000", "256") "</Metadata>"
+        "<Metadata Name=\"wide16\">" LINE("bytes16", "0x500000", "0x12345") "</Metadata>"
+        "<Metadata Name=\"low\">" LINE("bytes8", "0x500000", "-129") "</Metadata>"
+        "<Metadata Name=\"empty\">" LINE("bytes8", "0x500000", "0x") "</Metadata></Patch>";
+    pos = 0;
+    EXPECT(ng_xml_next_entry(num, sizeof num - 1, &pos, &e) && e.lines == 6 && !e.bad);
+    lp = e.body;
+    EXPECT(ng_xml_entry_line(&e, num, &lp, &l, w, sizeof w) == NG_XML_OK && l.len == 1 && l.bytes[0] == 10);
+    EXPECT(ng_xml_entry_line(&e, num, &lp, &l, w, sizeof w) == NG_XML_OK && l.len == 1 && l.bytes[0] == 8);
+    EXPECT(ng_xml_entry_line(&e, num, &lp, &l, w, sizeof w) == NG_XML_OK && l.len == 2 && l.bytes[0] == 0 && l.bytes[1] == 1);
+    EXPECT(ng_xml_entry_line(&e, num, &lp, &l, w, sizeof w) == NG_XML_OK && l.len == 1 && l.bytes[0] == 0xff);
+    EXPECT(ng_xml_entry_line(&e, num, &lp, &l, w, sizeof w) == NG_XML_OK && l.len == 1 && l.bytes[0] == 0xff);
+    EXPECT(ng_xml_entry_line(&e, num, &lp, &l, w, sizeof w) == NG_XML_OK && l.addr == 500010); /* decimal */
+    for (int k = 0; k < 4; k++) {
+        EXPECT(ng_xml_next_entry(num, sizeof num - 1, &pos, &e) && e.bad == 1);
+        if (!e.bad)
+            printf("  number case %d (\"%s\") was taken\n", k, e.name);
+    }
+    EXPECT(strstr(e.why, "not a number")); /* "0x" alone */
+    EXPECT(!ng_xml_next_entry(num, sizeof num - 1, &pos, &e));
+
+    /* entries with no </Metadata> in the rest of the file: the first is named, the rest is not searched again and
+     * again (a file of them held the loader for seconds) */
+    static char open_text[1 << 16];
+    size_t on = 0;
+    while (on + 32 < sizeof open_text)
+        on += (size_t)snprintf(open_text + on, sizeof open_text - on, "<Metadata Name=\"a\">\n");
+    pos = 0;
+    EXPECT(ng_xml_next_entry(open_text, on, &pos, &e) && e.bad && strstr(e.why, "no </Metadata>") && pos == on);
+    EXPECT(!ng_xml_next_entry(open_text, on, &pos, &e));
+    /* one that is closed later still ends the one before it only */
+    static const char mixed[] = "<Metadata Name=\"a\">" LINE("bytes", "0x500000", "11") "<Metadata Name=\"b\">"
+        LINE("bytes", "0x500000", "22") "</Metadata>";
+    pos = 0;
+    EXPECT(ng_xml_next_entry(mixed, sizeof mixed - 1, &pos, &e) && e.bad && !strcmp(e.name, "a"));
+    EXPECT(ng_xml_next_entry(mixed, sizeof mixed - 1, &pos, &e) && !e.bad && !strcmp(e.name, "b") && e.lines == 1);
 }
 
 static void xml_apply(void)
