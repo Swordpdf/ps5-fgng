@@ -15,8 +15,10 @@
  * size as the resolve scales them. The compass's per-pixel rule runs at a 4K output alone: its scene also runs at
  * 3840 x 2160, the resolve there on the part of the frame around the bar (Run.part). The Guard (guard.comp) is not run: the scenes have no "player" it would take.
  * What a test proves: the shaders' own logic on these frames. Not the console's compiler, precision or timing.
- * Usage: motion_test [rule]  (no argument: every test but `specks`, `specks10`, `asphalt`, `asphalt10`, `coarse` and
- * `coarse10`: issue #7's scene on three roads, in 8-bit frames and in 10-bit ones too, which run by their names alone)
+ * Usage: motion_test [rule [bits]]  (no argument: every test but `specks`, `specks10`, `asphalt`, `asphalt10`, `coarse`
+ * and `coarse10`: issue #7's scene on three roads, in 8-bit frames and in 10-bit ones too, which run by their names
+ * alone, with `bits` of hold_fix added if given; and `bumper`, `bumper10`, `night`, `night10`: the contact shadow's scenes over their three
+ * added frames)
  */
 #include <cstdio>
 #include <cstring>
@@ -737,6 +739,9 @@ static float luma_of(float r, float g, float b) { return 0.299f * r + 0.587f * g
 struct Specks {
     int specks[3], band[3], below[3], held_road[2];
 };
+/* bits of hold_fix added to both of a run's settings (the cue on): `motion_test <road> 16` counts a road with the
+ * contact shadow's rule on */
+static int specks_more;
 
 /* ten: 10-bit frames and the 10-bit resolve. No HUD rule runs there (the scene has no HUD; with 10-bit frames they go by
  * place). asphalt, coarse: the darker road, the coarse one (chase_scene.hpp). quick: the specks at t = 1/2 with
@@ -756,7 +761,7 @@ static Specks test_specks(bool ten, bool asphalt, bool coarse = false, bool quic
     for (int v = 0; v < 256; v++)
         level[v] = ten ? (float)chase_sdr(v) : (float)v;
     auto setup = [&](Run &r, float t, int hold) { /* hold: -1 the travel cue off, else hold_fix with the cue on */
-        r.t = t, r.sums = false, r.drive = drive_word(2u, hold < 0 ? 0u : 45u), r.hold_fix = hold < 0 ? 0 : hold;
+        r.t = t, r.sums = false, r.drive = drive_word(2u, hold < 0 ? 0u : 45u), r.hold_fix = hold < 0 ? 0 : hold | specks_more;
         r.from = ivec2(PX0, PY0), r.part = ivec2(PX1, KH);
         if (ten)
             r.ten = true, r.ui_flags = UI_HDR;
@@ -900,6 +905,196 @@ static void test_hold10(void)
     chase_coarse = false;
 }
 
+/* ---- 9b. dev issue #7's dark blocks under the bumper: the contact shadow (hold_fix 16) ----
+ * Scene 9's camera and road (the concrete), with the car's rear of chase_scene.hpp's chase_diffuser: its lower edge
+ * 0.25 m above the road, a near-black diffuser (10 of 255) with four fins, the shadow at 12 % of the light from 5.2 m
+ * to 10.8 m (24 of 255), and under the car's lower edge the contact shadow: half of that (12) for 70 px, then rising
+ * evenly to all of it 210 px below the edge, the profile of the owner's 8-bit capture of 2026-12-13 (chase_scene.hpp
+ * K_CONTACT; a version of this scene with a step of 45 % within 72 px had dark blocks the capture's profile does not
+ * give). The shadow and the contact shadow stay with the car on the screen; the road's motion and depth are the plane's,
+ * exact, the car's its own. The travel cue is on. Counted in the added frames on the road under the car, 840 x 360 px
+ * around its lower edge, against the true frame at that time (the road moved on, the car and both shadows where they
+ * are):
+ *   light   a pixel of the shadow lighter than the truth by more than 30 % (5 at least): the contact shadow drawn as
+ *           the shadow further down;
+ *   dark    the same, darker: the contact shadow drawn once more further down;
+ *   error   the mean difference from the truth on the road the contact shadow darkens.
+ * And by the resolve's debug view 13 the pixels held, in the band where hold_fix 16 can hold (bumper_band) and outside
+ * it, here on the road around the counted part too.
+ * What it shows (2026-12-13; t 1/3, 1/2, 2/3; of 191014 road pixels a frame, 135389 of them the contact shadow's):
+ *                    light, hold_fix 8 / 24                 error, hold_fix 8 / 24
+ *   8-bit       34612, 40483, 23016 / 3009, 2039, 1238      3.45, 3.63, 2.84 / 1.35, 1.32, 1.30
+ *   10-bit      33352, 39253, 22236 / 2983, 1955, 1262      3.31, 3.48, 2.67 / 1.34, 1.34, 1.31
+ * dark: 59 over the three frames with 8, 16 with 24 (8-bit); 41 and 13 (10-bit). With hold_fix 2 too (10 against 26) the
+ * 10-bit counts are these to within 4 pixels (hold.glsl: the rule runs after hold_fix 2's, which would undo it there).
+ * With twice the texture in the shadow (tried, not in the scene: sd 3.5 at level 24, where the capture has 2.0 at 22 in
+ * a 1920 x 1080 copy) light is 116631 / 53686 over the three frames and the error 4.11 / 2.84 (8-bit): light counts
+ * the texture too then, and the test's rule does not pass.
+ * "night", "night10": the same camera and car over the coarse road at 15 % of its light (codes 17 to 36) with no
+ * shadow: a dim road with texture, which the rule is not to take for a contact shadow. Without the car hold_fix 16
+ * holds no pixel more; with it 179108 of the band's 1649442 over the three frames against 61115 (10-bit: 202435
+ * against 112854), none outside the band, and the mean error on the road under the car is 5.47 against 5.56 (10-bit:
+ * 5.50 against 5.58): the dim road held there is no further from the truth than the road warped.
+ * `contact` (every run of make, about 25 s): the first added frame of two, 8-bit and 10-bit, and the road at night
+ * without the car. `bumper`, `bumper10`, `night`, `night10`: the three added frames, by name. No pixel of the car takes
+ * the road's colour in any of them (0 of 111386). */
+struct Bumper {
+    int dark, light, on_car, band, reach, held, held_out;
+    double err;
+};
+static const int BUMPER_ROAD = 191014, BUMPER_CAR = 111386; /* the counted pixels: road, car */
+/* the band under the car where hold_fix 16 can hold (hold.glsl under_car): from the car's lower edge 200 px (DIM_REACH)
+ * and what the road moves there in the added frame's time down (220 at most), in the car's columns and 260 more each
+ * side (the road's motion fans out from the horizon) */
+static bool bumper_band(int x, int y)
+{
+    return __builtin_fabs(x + 0.5 - K_CX) < chase_car_half * K_F / K_CAR_Z + 260.0 && y + 0.5 < chase_row(K_LIP) + 420.0;
+}
+/* the road the contact shadow darkens */
+static bool bumper_contact(int x, int y) { return chase_contact(x + 0.5, y + 0.5) < 1.0f && chase_shadow(x + 0.5, y + 0.5); }
+
+/* one added frame of the scene from A and B (ten: 10-bit frames), counted against the true frame T (sRGB codes); view 13
+ * for the pixels held (white: rule 10), in the band and outside it. car_in: the frames have the car. what: 1 the
+ * picture's counts alone, 2 the pixels held alone, 3 both */
+static Bumper bumper_count(const Frame &A, const Frame &B, const Frame &T, bool ten, float t, int hold, bool car_in = true, int what = 3)
+{
+    const int PX0 = 1300, PY0 = 1380, PX1 = 2540, PY1 = 2060; /* the part the resolve runs on */
+    const int X0 = 1500, X1 = 2340, Y0 = 1400, Y1 = 1760;     /* counted: the car's lower part and the road under it */
+    const int HX0 = 1340, HX1 = 2500, HY1 = 2020;             /* ... and for the pixels held, the road around that too */
+    const int white = ten ? 114 : 176; /* a debug view's colours in a 10-bit frame: test_specks */
+    float level[256]; /* a byte of the added frame as sRGB's code: a 10-bit frame's is a PQ code */
+    for (int v = 0; v < 256; v++)
+        level[v] = ten ? (float)chase_sdr(v) : (float)v;
+    Run pic, rule;
+    for (int k = 0; k < 2; k++) {
+        Run &r = k ? rule : pic;
+        r.t = t, r.sums = false, r.drive = drive_word(2u, 45u), r.hold_fix = hold, r.view = k ? 13 : 0;
+        r.from = ivec2(PX0, PY0), r.part = ivec2(PX1, PY1);
+        if (ten)
+            r.ten = true, r.ui_flags = UI_HDR;
+        if (what & (k ? 2 : 1))
+            generate(A, B, r);
+        else
+            r.out.assign((size_t)KW * KH * 4u, 0); /* not run: its counts are not read */
+    }
+    Bumper c = {};
+    int road = 0, car = 0;
+    for (int y = Y0; y < HY1; y++)
+        for (int x = HX0; x < HX1; x++) {
+            const size_t i = (size_t)y * KW + x;
+            const uint8_t *o = &pic.out[4 * i], *v = &rule.out[4 * i];
+            const float l = luma_of(level[o[0]], level[o[1]], level[o[2]]);
+            const float lt = 255.0f * luma_of(T.rgba[i].x, T.rgba[i].y, T.rgba[i].z);
+            const bool counted = x >= X0 && x < X1 && y < Y1, on_car = car_in && chase_car(x + 0.5, y + 0.5);
+            if (on_car) {
+                car += counted;
+                c.on_car += counted && l - lt > 9.0f;
+                continue;
+            }
+            const bool held = v[0] >= white && v[1] >= white && v[2] >= white;
+            if (bumper_band(x, y))
+                c.reach++, c.held += held;
+            else
+                c.held_out += held;
+            if (!counted)
+                continue;
+            road++;
+            c.light += lt < 40.0f && l - lt > __builtin_fmaxf(5.0f, 0.3f * lt);
+            c.dark += lt < 40.0f && lt - l > __builtin_fmaxf(5.0f, 0.3f * lt);
+            if (bumper_contact(x, y))
+                c.band++, c.err += __builtin_fabsf(l - lt);
+        }
+    EXPECT(!car_in || (road == BUMPER_ROAD && car == BUMPER_CAR), "the bumper scene: %d road and %d car pixels counted", road, car);
+    return c;
+}
+
+static void bumper_add(Bumper &sum, const Bumper &c)
+{
+    sum.dark += c.dark, sum.light += c.light, sum.on_car += c.on_car, sum.band += c.band, sum.reach += c.reach, sum.held += c.held;
+    sum.held_out += c.held_out, sum.err += c.err;
+}
+
+/* quick: the first added frame of two alone, in 8-bit and in 10-bit frames; else the three added frames, 8-bit or (ten)
+ * 10-bit. Without hold_fix 16 the scene shows the defect; with it a quarter at most of the light pixels are left and half
+ * at most of the contact shadow's mean error; the car's own pixels are the car's either way. `specks_more` (bits of
+ * hold_fix by the command line) goes to both settings: `motion_test bumper10 2` is hold_fix 10 against 26 */
+static void test_bumper(bool ten, bool quick)
+{
+    chase_asphalt = chase_coarse = false, chase_diffuser = true;
+    const float times[3] = { 1.0f / 3.0f, 0.5f, 2.0f / 3.0f };
+    const int base = (NG_DEF_hold_fix | specks_more) & ~16, fix = base | 16;
+    Frame A(KW, KH, KRW, KRH), B(KW, KH, KRW, KRH), T(KW, KH, KRW, KRH);
+    for (int k = quick ? 0 : (int)ten; k < (quick ? 2 : (int)ten + 1); k++) {
+        const char *const bits = k ? "10-bit" : "8-bit";
+        chase_frame(A, 0.0, true, true, k != 0);
+        chase_frame(B, 1.0, true, true, k != 0);
+        Bumper off = {}, on = {};
+        for (int ti = 0; ti < (quick ? 1 : 3); ti++) {
+            if (!quick || k == 0)
+                chase_frame(T, times[ti], true, true); /* the truth: sRGB codes for both */
+            const int what = quick ? 1 : 3;
+            const Bumper a = bumper_count(A, B, T, k != 0, times[ti], base, true, what);
+            const Bumper b = bumper_count(A, B, T, k != 0, times[ti], fix, true, what);
+            bumper_add(off, a), bumper_add(on, b);
+            printf("  the contact shadow, %s, t %.2f, hold_fix %d / %d: light %d / %d, dark %d / %d of %d road pixels; mean error "
+                   "on the %d of the contact shadow %.2f / %.2f", bits, times[ti], base, fix, a.light, b.light, a.dark, b.dark,
+                   BUMPER_ROAD, a.band, a.err / a.band, b.err / b.band);
+            if (!quick)
+                printf("; held of the band's %d %d / %d, outside it %d / %d", a.reach, a.held, b.held, a.held_out, b.held_out);
+            printf("\n");
+        }
+        EXPECT(off.light >= 8000 * (quick ? 1 : 3), "%s, hold_fix %d: %d light pixels: the scene no longer shows the defect", bits,
+               base, off.light);
+        EXPECT(4 * on.light <= off.light && 2.0 * on.err <= off.err, "%s: light %d with hold_fix %d, %d with %d: not a quarter or "
+               "less; or the contact shadow's mean error %.2f, %.2f: not half or less", bits, on.light, fix, off.light, base,
+               on.err / on.band, off.err / off.band);
+        EXPECT(off.on_car == 0 && on.on_car == 0, "%s: %d and %d of the car's pixels with the road's colour", bits, off.on_car,
+               on.on_car);
+    }
+    chase_diffuser = false;
+}
+
+/* The same camera and car over the coarse road at night (15 % of the light: codes 17 to 36), no shadow: a dim road with
+ * texture, which hold_fix 16 is not to hold. Without the car the rule holds nothing (the same pixels held with and
+ * without it); with the car, nothing outside the band under it (bumper_band). quick: the first added frame of two in
+ * 8-bit and in 10-bit frames, without the car and the pixels held alone; else the three added frames, 8-bit or (ten) 10-bit, both */
+static void test_night(bool ten, bool quick)
+{
+    chase_asphalt = false, chase_coarse = chase_diffuser = true, chase_night = 0.15f;
+    const float times[3] = { 1.0f / 3.0f, 0.5f, 2.0f / 3.0f };
+    const int base = NG_DEF_hold_fix & ~16, fix = base | 16;
+    Frame A(KW, KH, KRW, KRH), B(KW, KH, KRW, KRH), T(KW, KH, KRW, KRH);
+    for (int k = quick ? 0 : (int)ten; k < (quick ? 2 : (int)ten + 1); k++)
+        for (int car = 0; car < (quick ? 1 : 2); car++) {
+            const char *const bits = k ? "10-bit" : "8-bit";
+            chase_frame(A, 0.0, car != 0, false, k != 0);
+            chase_frame(B, 1.0, car != 0, false, k != 0);
+            Bumper off = {}, on = {};
+            for (int ti = 0; ti < (quick ? 1 : 3); ti++) {
+                if (!quick)
+                    chase_frame(T, times[ti], car != 0, false);
+                bumper_add(off, bumper_count(A, B, T, k != 0, times[ti], base, car != 0, quick ? 2 : 3));
+                bumper_add(on, bumper_count(A, B, T, k != 0, times[ti], fix, car != 0, quick ? 2 : 3));
+            }
+            printf("  the road at night, %s, %s, hold_fix %d / %d: held of the %d in the band under the car %d / %d, outside it %d / %d",
+                   bits, car ? "with the car" : "no car", base, fix, off.reach, off.held, on.held, off.held_out, on.held_out);
+            if (!quick)
+                printf("; mean error on the road under the car %.2f / %.2f", off.err / off.band, on.err / on.band);
+            printf("\n");
+            EXPECT(on.held_out == off.held_out, "the road at night, %s: hold_fix %d holds %d pixels outside the band under the "
+                   "car, %d holds %d", bits, fix, on.held_out, base, off.held_out);
+            if (!car)
+                EXPECT(on.held == off.held, "the road at night, %s, no car: hold_fix %d holds %d pixels, %d holds %d", bits, fix,
+                       on.held, base, off.held);
+        }
+    chase_coarse = chase_diffuser = false, chase_night = 1.0f;
+}
+static void test_contact(void)
+{
+    EXPECT((NG_DEF_hold_fix & 16) == 0, "hold_fix's default is %d: bit 16 is off until a console A/B", NG_DEF_hold_fix);
+    test_bumper(false, true);
+    test_night(false, true);
+}
 /* ---- 0. the harness itself: a plain pan comes out as the frame at t = 1/2, exactly ---- */
 static void test_plain_pan(void)
 {
@@ -2165,7 +2360,7 @@ int main(int argc, char **argv)
     struct { const char *name; void (*fn)(void); } tests[] = {
         { "pan", test_plain_pan }, { "same_place", test_same_place }, { "hold_edge", test_hold_edge }, { "hold_dark", test_hold_dark },
         { "nearhud", test_nearhud }, { "sky", test_sky }, { "still_ui", test_still_ui }, { "travel", test_travel },
-        { "ui_motion", test_ui_motion }, { "ring", test_ring }, { "phone", test_phone }, { "hold10", test_hold10 },
+        { "ui_motion", test_ui_motion }, { "ring", test_ring }, { "phone", test_phone }, { "hold10", test_hold10 }, { "contact", test_contact },
         { "compass", test_compass }, { "minimap", test_minimap }, { "ui_motion_large", test_ui_motion_large },
     };
     for (auto &t : tests)
@@ -2173,6 +2368,8 @@ int main(int argc, char **argv)
             t.fn();
     /* issue #7's scene, by name only: the concrete road, the asphalt and the coarse one, in 8-bit frames or in both */
     const char *const roads[6] = { "specks", "specks10", "asphalt", "asphalt10", "coarse", "coarse10" };
+    if (argc > 2 && sscanf(argv[2], "%d", &specks_more) == 1 && specks_more)
+        printf("  hold_fix: %d added to 0 and to 8\n", specks_more);
     for (int k = 0; k < 6; k++)
         if (only && !strcmp(only, roads[k])) {
             if (k & 1)
@@ -2180,13 +2377,19 @@ int main(int argc, char **argv)
             else
                 test_specks(false, k / 2 == 1, k / 2 == 2);
         }
+    /* the contact shadow's scene over its three added frames, by name only */
+    if (only && (!strcmp(only, "bumper") || !strcmp(only, "bumper10")))
+        test_bumper(only[6] != 0, false);
+    /* ... and the road at night with hold_fix 16, by name only */
+    if (only && (!strcmp(only, "night") || !strcmp(only, "night10")))
+        test_night(only[5] != 0, false);
     printf("  sums of %d runs: field %016llx, picture %016llx; the %d with 8-bit frames: picture %016llx\n", sum_runs,
            (unsigned long long)sum_field, (unsigned long long)sum_picture, sum_runs8, (unsigned long long)sum_picture8);
     if (fails)
         printf("FAILED motion_test: %d\n", fails);
     else
         printf("ok motion_test: the MOTION shaders on the PC (a pan, same_place, hold_fix 1 and 2, nearhud, the travel cue, UI motion, "
-               "pan_fix 64's ring, the phone's box with 10-bit frames, the compass per pixel, the minimap's two sizes; a sky and a still place "
+               "pan_fix 64's ring, the phone's box with 10-bit frames, hold_fix 16's contact shadow, the compass per pixel, the minimap's two sizes; a sky and a still place "
                "for the sums)\n");
     return fails != 0;
 }

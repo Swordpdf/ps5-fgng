@@ -14,6 +14,8 @@
 // nearer game frame, not held.
 // With 10-bit display buffers (NG_HDR=1) every round runs as with 8-bit ones, with the same numbers on the PQ codes
 // as they are ("The numbers with 10-bit buffers" below).
+// And NG's own, the setting hold_fix 16: the contact shadow under the car, where the tests on means go by a share of
+// the light ("The setting hold_fix, 16" below).
 // Needs: older / newer, snap, motion_of(), depth_of(), mx3(), ad3().
 #include "ng_hud.glsl"
 
@@ -86,6 +88,72 @@ bool darker(vec4 a, vec4 b)
     return min(la, lb) <= 0.8 * max(la, lb);
 }
 
+// The setting hold_fix, 16 (NG's own; ps5-mvfg has no rule for it. Dev issue #7, the owner's captures of 2026-12-13 at
+// 170 km/h, 8-bit and 10-bit output): the contact shadow. Under the car's lower edge the road is darker again than at
+// the far end of the car's shadow, and that darkening stays with the car on the screen as the shadow does. In an 8-bit
+// capture the road is at 13 to 16 of 255 for some 40 rows of 1080 under the bumper and rises to 30 at the shadow's end,
+// 100 rows below it: 10 apart one step of the road's motion on, under every number of the tests below (25 a pixel, 16
+// on means), which are amounts found on a lit road beside its shadow. So there the warp stood. In the strip the road
+// crosses in the added frame's time only B's sample is there (A's is the car), and it is the lighter road from further
+// down: the contact shadow was gone, except where a round held a patch of it (dark blocks and specks in a lighter strip
+// under the bumper). Below the strip A's sample comes out of the contact shadow and drew it once more: a dark copy of
+// the car's lower outline, fins and all.
+// In the dark a contrast is a share of the light, not an amount. One mean is the darker of two where the other is under
+// DIM_LEVEL and it is darker by more than DIM_UNLIKE of that one, and the place is still where its means in A and in B
+// are within half of that. Under a level of DIM_FLOOR / DIM_UNLIKE the share is taken of that level (DIM_FLOOR apart:
+// the frame's own steps and its grain). DIM_LEVEL is where the share is the 16 of the tests on means: above it those are
+// the tighter ones.
+// With 10-bit buffers a level is its PQ code taken back to sRGB's code (the fit of "The numbers with 10-bit buffers"
+// above), so that a share of it is a share of the same light in both. (In the dark one step of the PQ code is about one
+// of sRGB's: the amounts hold as little there, 12 apart in that capture's levels.)
+// The rule is the contact shadow's alone, by two things it has and a dim road with texture has not (a road at 15 % of
+// the light, no car: without them the rule held 7.8 % of the coarse road of tests/host/chase_scene.hpp near the
+// player). The side nearer the car is the darker one: A's sample against B's, a lone A sample against the place, the
+// place against a lone B sample. And the car is there: at the place of A's sample, or DIM_REACH further up the road's
+// motion (under_car). DIM_REACH is how far below the car that capture's darkening goes, in pixels of a 3840 x 2160
+// picture. So the rule runs in a band of that height under the car and its strip, with the car ahead of the road's
+// motion (driving forwards). With both, that road without a car: no pixel more held. A dim road with texture can still
+// be held inside the band (that road under the car: 11 % of the band against 4 %, no further from the true frame).
+// What it reads more: B's depth at this texel for every pixel that reaches the hold, and for a pixel that passes the
+// tests on the means two snapshot texels (under_car); no filtered read.
+const float DIM_LEVEL = 64.0, DIM_UNLIKE = 0.25, DIM_FLOOR = 4.0, DIM_REACH = 200.0;
+
+// two means of mean4 (the sums of its four reads): x = how much darker a is than b as a share of b (under 0: lighter),
+// y = b's level in sRGB's codes, 0..255
+vec2 dim_gap(vec4 a, vec4 b)
+{
+    const vec3 Y = vec3(0.299, 0.587, 0.114);
+    float la = 63.75 * dot(a.rgb, Y), lb = 63.75 * dot(b.rgb, Y);
+#if NG_HDR
+    la = max(31.08 * exp2(la / 50.81) - 44.23, 0.0), lb = max(31.08 * exp2(lb / 50.81) - 44.23, 0.0);
+#endif
+    return vec2((lb - la) / max(lb, DIM_FLOOR / DIM_UNLIKE), lb);
+}
+bool dim_darker(vec4 a, vec4 b)
+{
+    const vec2 g = dim_gap(a, b);
+    return g.x > DIM_UNLIKE && g.y < DIM_LEVEL;
+}
+// (either may be the lighter one: the share is of that one)
+bool dim_still(vec4 a, vec4 b) { return max(dim_gap(a, b).x, dim_gap(b, a).x) <= 0.5 * DIM_UNLIKE; }
+
+// the player's car at the shown place q, seen from the road at r, whose motion is m (shown pixels): a texel of B's
+// snapshot that moves under a quarter as fast as that road. Road further up moves slower too, by the square of its
+// distance: that slow it is twice as far as r. So the texel also has to be at most 1.5 times as far as r, and as near
+// as the car (the hold's own limit). With no car on the screen no texel is all three
+bool car_at(vec2 q, vec2 m, ivec2 r, float s, float car_depth)
+{
+    const ivec2 x = ivec2(q / s);
+    const vec2 mq = motion_of(ng.cur, x) * s;
+    const float d = depth_of(ng.cur, x);
+    return 16.0 * dot(mq, mq) < dot(m, m) && d >= 0.5 * car_depth && 1.5 * d >= depth_of(ng.cur, r);
+}
+// q, the place of a round's A sample, is on the car or at most DIM_REACH below it along the road's motion m
+bool under_car(vec2 q, vec2 m, ivec2 r, float s, vec2 size, float car_depth)
+{
+    return car_at(q, m, r, s, car_depth) || car_at(q + normalize(m) * (DIM_REACH * size.y / 2160.0), m, r, s, car_depth);
+}
+
 // Is the pixel p held (or, without travel, rejected by r17)? cA, cB: the warped samples (0..255) at qA, qB; pa, pb: p
 // itself in A and in B (px(), read by the caller); m: the motion used; r: p's texel; travel: r18 and its rounds run
 // (ng_hud.glsl drive_hold); car_depth: the player's car's depth (car_texel), read only with travel.
@@ -101,6 +169,8 @@ bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, vec4 pa, vec4 pb
     // here, at the first round that needs them (where both rounds run: 24 filtered reads, not 32)
     vec4 bA = vec4(0.0), bB = vec4(0.0);
     bool means = false;
+    // hold_fix 16 (the contact shadow, above): near the player only, as the half-way round below
+    const bool contact = (ng.flags & FLAG_HOLD_DIM) != 0u && travel && depth_of(ng.cur, r) >= 0.5 * car_depth;
     if (dot(m, m) > 4.0 && ((visA && visB) || (travel && (visA || visB)))) {
         const vec4 lone = visA ? cA : cB;
         // both visible: the two samples against each other; one: against this pixel in A and in B, the closer
@@ -136,6 +206,13 @@ bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, vec4 pa, vec4 pb
                 // hold_fix 2: the same pairs, by a factor
                 if (hold && (ng.flags & FLAG_HOLD_DARK) != 0u)
                     hold = visA && visB ? darker(bqA, bqB) : darker(bL, bA) && darker(bL, bB);
+                // hold_fix 16: the same pairs in the dark, by a share of the light, the side nearer the car the darker
+                // one. After hold_fix 2, which it is not put to: its share is the larger one in sRGB's codes, and on PQ
+                // codes hold_fix 2's factor would undo it (in the dark a quarter of the light is a tenth of the code)
+                if (!hold && contact && dim_still(bA, bB) &&
+                    (visA && visB ? dim_darker(bqA, bqB) : visA ? dim_darker(bL, bA) && dim_darker(bL, bB)
+                                                                : dim_darker(bA, bL) && dim_darker(bB, bL)))
+                    hold = under_car(qA, m, r, s, size, car_depth);
             }
         }
     }
@@ -163,6 +240,10 @@ bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, vec4 pa, vec4 pb
                 hold = e6 > min(71.0, max(16.0, 0.75 * s6));
                 if (hold && (ng.flags & FLAG_HOLD_DARK) != 0u) // hold_fix 2, as above
                     hold = darker(bqA, bqB) || (darker(bqA, bA) && darker(bqB, bB));
+                // hold_fix 16, as above: A's half-way place is the one nearer the car
+                if (!hold && contact && dim_still(bA, bB) &&
+                    (dim_darker(bqA, bqB) || (dim_darker(bqA, bA) && dim_darker(bB, bqB))))
+                    hold = under_car(hA, m5, r, s, size, car_depth);
             }
         }
     }
