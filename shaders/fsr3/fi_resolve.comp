@@ -603,6 +603,10 @@ void main()
     ivec2 hiM  = ivec2(int(MW) - 1, int(MH) - 1);
     vec2 fsz = vec2(osz);
     vec2 invFsz = 1.0 / fsz;
+    /* the flow field's own span in shown pixels: whole blocks of 8 x 8 luma pixels, 64 x 64 shown ones, so its 34 rows
+     * are 2176 shown rows, not 2160 (270 / 8 rounds up). Read with invFsz, the flow came from y / 135 px further down:
+     * 16 px, a quarter of a block, at the lower edge */
+    vec2 invOf = 1.0 / vec2(((osz + 63) / 64) * 64);
     vec2 c = vec2(o) + 0.5;
     float t = pc.t;
 
@@ -662,7 +666,7 @@ void main()
                                in_up_box(o, money_up, bars_up, popup_up, phone_up, notif_up, map_large)));
         if (!onUi)
         {
-            vec2 mOF = textureLod(ofField, clamp(c * invFsz, vec2(0.002), vec2(0.998)), 0.0).xy * 8.0;
+            vec2 mOF = textureLod(ofField, clamp(c * invOf, vec2(0.002), vec2(0.998)), 0.0).xy * 8.0;
             float of2 = dot(mOF, mOF);
             if (!any(isnan(mOF)) && !any(isinf(mOF)) && of2 > 0.25 && of2 < 360000.0)
             {
@@ -1290,7 +1294,7 @@ void main()
             bool silhouette0 = (zP < 400.0) && (zSpread0 > zP * 1.30 + 1.5);
             if ((pc.flags & 256u) == 0u && !silhouette0 && dw > blendThr + 6.0 && zP > 10.0)
             {
-                vec2 mOF = textureLod(ofField, clamp(c * invFsz, vec2(0.002), vec2(0.998)), 0.0).xy * 8.0;
+                vec2 mOF = textureLod(ofField, clamp(c * invOf, vec2(0.002), vec2(0.998)), 0.0).xy * 8.0;
                 if (dot(mOF, mOF) > 1.0 && length(mOF - mGame) > 3.0)
                 {
                     vec2 qAof = c + t * mOF;
