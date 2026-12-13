@@ -5,7 +5,8 @@
 // place of push constants (fsr3_block.glsl), every other binding one higher, combined samplers in place of
 // separate textures, the luma pyramid R8 UNORM.
 // Pass 3: Fast Coarse-to-Fine 8x8 Block SAD Optical Flow Search (1 block per 64-thread WG, +-4 radius = 64 candidates).
-// Across 5 pyramid levels (960x540 -> 60x34), cumulative range is +-124 px at 540p = +-496 px at 4K.
+// ps5-mvfg ran 5 pyramid levels (960x540 -> 60x34): +-124 px at 540p = +-496 px at 4K. NG runs 3 (core/fsr3.c
+// OF_LEVELS, 480x270 -> 120x68): 4 px a level, +-28 px at 270p = about +-224 px at 4K.
 // Zero bit-packing/shift emulation, pure LDS reductions (1,792 B LDS <= 16,384 B, 64 threads <= 128, 1 UAV <= 4).
 // Adapted from AMD FidelityFX SDK Optical Flow v5 (MIT) for ps5vk RDNA 2 without msad4 intrinsic.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;

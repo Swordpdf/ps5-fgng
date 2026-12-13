@@ -746,7 +746,7 @@ int motion_emit(struct cb_head *cb)
         const struct ngs_header *sh = ui ? ui_shader(plan[i].shader - SH_COUNT) : sh_of[plan[i].shader];
         uint64_t code = ui ? ui_code_at(plan[i].shader - SH_COUNT) : code_at(plan[i].shader);
         const uint64_t table = ui ? ui_table(plan[i].place, plan[i].table) : (uint64_t)(uintptr_t)ring_table(plan[i].place, plan[i].table);
-        if (!ui) /* the UI passes have no 10-bit variant: ui.c plans none with 10-bit buffers */
+        if (!ui) /* the UI passes have no 10-bit variant: they tell 10-bit buffers by UI_HDR at run time (core/ui.c) */
             hdr_shader(sh_of[plan[i].shader], &sh, &code); /* the resolve's 10-bit variant with 10-bit buffers */
         const int next = pairs && !joined && i + 1 < plan_count && beside(&plan[i], &plan[i + 1]);
         if (!joined)
