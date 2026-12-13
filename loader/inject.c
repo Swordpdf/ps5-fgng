@@ -1592,8 +1592,10 @@ static void hooks_in(struct ng_inject_result *r, struct hooks *h)
                                    h->apply_stub_at + size_off, &a);
         ng_bb_nosync("probe: about to hook the upscaler's entry at %#llx (live render %s)", (unsigned long long)h->apply_slot,
                      r->live ? "usable" : "not used");
+        int block_in = 0;
         if (marks == 1 && size_marks == 1 && rd(pid, h->apply_slot, &now, 8) == 0 && now == h->apply_original &&
             wr(pid, h->apply_at, &a, sizeof a) == 0) {
+            block_in = 1;
             if (h->taken.piece < apply_piece_len())
                 h->taken.piece = apply_piece_len();
             h->taken.piece_in = 1; /* cleared at the end, whatever the write below did */
@@ -1606,6 +1608,16 @@ static void hooks_in(struct ng_inject_result *r, struct hooks *h)
                                  "taken as hooked, its blob stays");
                 r->apply_hooked = in != NG_SLOT_GAME;
             }
+        }
+        /* the block went in and the hook did not (the blob's write failed, or the entry is the game's again): the block
+         * out again. Its magic alone tells the core that the upscaler is hooked (core/text.c, motion.c, scene.c), and
+         * a hooked game whose calls never count is one that draws no world: the settings card over the game and no
+         * counter, for the game's life. The entry is the game's here, so no blob reads the block */
+        if (block_in && !r->apply_hooked) {
+            static const struct ng_apply none;
+            if (wr(pid, h->apply_at, &none, sizeof none) != 0)
+                ng_bb_nosync("probe: the upscaler's hook did not go in and its block could not be cleared: the core "
+                             "takes the game as hooked");
         }
         /* the game's UI layer: the core notes where the render thread's words go on, this loader looks there */
         if (r->apply_hooked)
