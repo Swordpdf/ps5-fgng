@@ -1364,6 +1364,25 @@ void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, l
         for (unsigned i = 0; i < n; i++)
             if (P.plan.want[i] && first[i] == !pass)
                 apply_one(io, (int)i);
+    /* a patch that came only with others (ng_patch_decide: "with <id>") and that none of them uses after all, each of
+     * them refused: out again, its lines the game's. Left in, it was a part of a patch the settings do not have (the
+     * line No Bloom and No lens flare share, with No Bloom refused beside the game's FPS counter and No lens flare
+     * off). Only what this start wrote: one found in place is an earlier run's */
+    for (unsigned j = 0; j < n; j++) {
+        if (!first[j] || P.result[j] != R_APPLIED || P.plan.note[j] != P.with[j] || strncmp(P.with[j], "with ", 5))
+            continue;
+        int used = 0;
+        for (unsigned i = 0; i < n; i++)
+            used |= P.plan.want[i] && P.plan.needs[i] == (int)j && in((int)i);
+        if (used)
+            continue;
+        const struct ng_patch_def *d = def_at(j);
+        int back_ok = 1;
+        for (unsigned a = d->lines; a-- > 0;) /* newest first */
+            back_ok &= put(io, d->line[a].at, d->line[a].was, d->line[a].bytes) == 0;
+        refuse((int)j, back_ok ? "no patch that needs it is in: its lines put back"
+                               : "no patch that needs it is in, and putting its lines back FAILED: close the game");
+    }
     for (unsigned i = 0; i < n; i++) {
         const struct ng_patch_def *d = def_at(i);
         if (!P.plan.want[i] && P.plan.note[i])

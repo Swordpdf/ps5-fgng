@@ -620,6 +620,32 @@ static void optional_patches(void)
     launch_lines(&cfg, PRO, "patch_vi-no-bloom=1\npatch_vi-no-lens-flare=1\n");
     EXPECT(result("vi-shared-a727e9") == 3 && result("vi-no-bloom") == 3 && strstr(why("vi-no-bloom"), "needs vi-shared-a727e9"));
     EXPECT(result("vi-no-lens-flare") == 3 && holds("vi-no-bloom", 0) && holds("vi-no-lens-flare", 0));
+    /* the shared line goes in, and the one patch that asked for it is then refused (No Bloom's line holds bytes nobody
+     * knows): the shared line is out again, the game's bytes back. It stayed in as a part of a patch that is not in */
+    stock();
+    {
+        const struct ng_patch_def *bloom = def_of(idx("vi-no-bloom"));
+        mem[bloom->line[0].at] ^= 0x55;
+        launch_lines(&cfg, PRO, "patch_vi-no-bloom=1\n");
+        EXPECT(result("vi-no-bloom") == 3 && result("vi-shared-a727e9") == 3 && holds("vi-shared-a727e9", 0));
+        EXPECT(strstr(why("vi-shared-a727e9"), "no patch that needs it is in: its lines put back"));
+        if (!holds("vi-shared-a727e9", 0))
+            printf("  the shared line stayed in: bloom %d (%s), shared %d (%s)\n", result("vi-no-bloom"), why("vi-no-bloom"),
+                   result("vi-shared-a727e9"), why("vi-shared-a727e9"));
+        /* with the other patch that needs it in, it stays */
+        stock();
+        mem[bloom->line[0].at] ^= 0x55;
+        launch_lines(&cfg, PRO, "patch_vi-no-bloom=1\npatch_vi-no-lens-flare=1\n");
+        EXPECT(result("vi-no-bloom") == 3 && result("vi-no-lens-flare") == 1 && result("vi-shared-a727e9") == 1 &&
+               holds("vi-shared-a727e9", 1));
+        /* and one found in place (an earlier run's) is left as it is */
+        stock();
+        launch_lines(&cfg, PRO, "patch_vi-no-bloom=1\n");
+        EXPECT(result("vi-no-bloom") == 1 && result("vi-shared-a727e9") == 1);
+        mem[bloom->line[0].at] ^= 0x55;
+        launch_lines(&cfg, PRO, "patch_vi-no-bloom=1\n");
+        EXPECT(result("vi-no-bloom") == 3 && result("vi-shared-a727e9") == 2 && holds("vi-shared-a727e9", 1));
+    }
     /* the last line of an id wins; 0 is off; a line for the shared part, for a patch NG's settings decide or for no
      * patch changes nothing */
     stock();
