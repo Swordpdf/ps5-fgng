@@ -1434,9 +1434,13 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
             snprintf(why, sizeof why, "%s", r.why);
         else if (stop_asked)
             snprintf(why, sizeof why, "the stop file was made and the core did not answer it");
-        else
+        else if (ended)
             snprintf(why, sizeof why, "the game ended after %llu frames shown by NG, fewer than %u",
                      (unsigned long long)r.shared.show_flips, NG_HEALTHY_FLIPS);
+        else /* the probe took the core out and the game runs on (its stage did not fit or was refused, or never came) */
+            snprintf(why, sizeof why, "NG's core went out of the running game after %llu frames shown by NG, fewer than "
+                                      "%u (stage %u, detail %d)", (unsigned long long)r.shared.show_flips,
+                     NG_HEALTHY_FLIPS, (unsigned)r.shared.copy, (int)r.shared.copy_detail);
         ng_bb("start over: skip marker %s (%s)", bad ? "kept" : "removed", bad ? why : "the start went well");
         ng_life_end(bad, why);
     }

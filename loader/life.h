@@ -126,7 +126,8 @@ void ng_life_shown(unsigned long long show_flips, unsigned long long game_flips,
 /* 1 = ng_life_shown with these counts sends the notification now: the loader makes its `also` only then */
 int ng_life_note_due(unsigned long long show_flips, unsigned long long game_flips, const struct ng_cfg *cfg);
 /* 1 = a start that went wrong (the next one is left alone): the core went in and failed (core_failed), or was stopped
- * not cleanly, or the game ended before NG_HEALTHY_FLIPS shown frames (and before ng_life_shown found it good); or,
+ * not cleanly, or its run ended before NG_HEALTHY_FLIPS shown frames (and before ng_life_shown found it good): the
+ * game closed, or the core went out while the game ran on (a stage that did not fit or was refused); or,
  * without the core, the game ended (game_ended) in a start where NG's launch writes went in (launch_wrote) */
 int ng_life_unhealthy(int core_in, int core_failed, unsigned long long show_flips, int stop_asked, int stopped_clean,
                       int launch_wrote, int game_ended);
