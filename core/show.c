@@ -800,7 +800,11 @@ static uint32_t rate_wrong; /* the last measure found another rate than NG's (ra
 static uint32_t rate_wait;  /* measures in a row that must still find another rate before rate_repair calls again */
 static void rate_look(int32_t want)
 {
-    const uint64_t count = g->flip_status[0], at = g->flip_status[2], v = g->vblank_ticks;
+    /* without first_twice's copies, as the counter and shown_fps count (core/counter.c): the system counts a copy it
+     * covered as a flip, though it took no display frame, so with it three flips read in the time the rate gives two,
+     * and 30 to 60 on a 120 Hz output found "another rate" (0 for NG's 1) at a game under about 27 FPS, with
+     * rate_repair calling again for a rate nobody had changed. A copy that was shown reads slower, never faster */
+    const uint64_t count = g->flip_status[0] - g->first_twice, at = g->flip_status[2], v = g->vblank_ticks;
     if (look_new)
         g->rate_found = -1, look_new = 0;
     if (look_count && v && count > look_count && at > look_at) {
