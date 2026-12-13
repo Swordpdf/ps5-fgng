@@ -3750,7 +3750,9 @@ static void keep_graphics(void)
     EXPECT(keep_row("pomquality", &i)->off == 0x130 && T->keep[i].bytes == 4 && !T->keep[i].deferred && T->keep[i].reset);
     EXPECT(keep_row("directionalshadowquality", &i)->off == 0x4C && T->keep[i].deferred && !T->keep[i].reset &&
            T->keep[i].lo == 0 && T->keep[i].hi == 3);
-    EXPECT(keep_row("grasslod", &i)->type == 7 && T->keep[i].lo == 0x3F000000u && T->keep[i].hi == 0x3FB33333u);
+    /* a float row's range ends at the highest word float arithmetic gives its top step (tools/gen_gametab.py
+     * float_top_word): 0.5 + 9 * 0.1 is 0x3FB33334 or 0x3FB33335, 1.4 itself 0x3FB33333 */
+    EXPECT(keep_row("grasslod", &i)->type == 7 && T->keep[i].lo == 0x3F000000u && T->keep[i].hi == 0x3FB33335u);
     EXPECT(keep_row("shadowlongshadows", &i)->bytes == 1 && T->keep[i].record == 0xAB76AE5);
     unsigned deferred = 0, reset = 0;
     for (unsigned k = 0; k < T->keeps; k++)
@@ -4028,6 +4030,20 @@ static void keep_graphics(void)
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "lines refused (out of the row's range): gfx_grasslod, gfx_pomquality") ||
            strstr(status, "lines refused (out of the row's range): gfx_pomquality, gfx_grasslod"));
+    /* Grass Level of Detail at its top step as the slider's own arithmetic may leave it, 0x3FB33334 (a word above 1.4's
+     * own): in the row's range, applied as any kept line. Before, the range ended at 0x3FB33333: such a top step was
+     * not taken as the player's, and a line of it was refused. Two words more are out of the range still */
+    keep_start(&cfg, MARK "gfx_grasslod=1068708660\n");
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(*mgr(E->apply) == 1 && !strstr(status, "lines refused"));
+    said_lines();
+    keep_start(&cfg, MARK "gfx_grasslod=1068708662\n");
+    m_keep();
+    for (int k = 0; k < 3; k++)
+        ng_gametab_tick(&cfg);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(m_same() && strstr(status, "lines refused (out of the row's range): gfx_grasslod"));
 
     /* a settings.txt of 8 KiB or more: read up to its last whole line, as the settings are, and said */
     {

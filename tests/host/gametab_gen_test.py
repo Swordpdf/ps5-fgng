@@ -882,6 +882,10 @@ def check_keep(tool, gt, game, vi, sw_names):
     expect((pom["off"], pom["bytes"], pom["type"], pom["lo"], pom["hi"], pom["deferred"], pom["reset"]) ==
            (0x130, 4, 14, 0, 3, 0, 1), "graphics_keep: POMQuality at root + 0x130, an enum 0..3, applied at once, reset")
     expect(all(k["off"] < 0x1D0 and (k["bytes"] == 1 or k["off"] % 4 == 0) for k in keep), "graphics_keep: places")
+    grass = [k for k in keep if k["name"] == "grasslod"][0]
+    expect((grass["lo"], grass["hi"]) == (0x3F000000, 0x3FB33335) and tool["float_top_word"](0.5, 1.4, 0.1) == 0x3FB33335 and
+           tool["float_top_word"](0.75, 1.0, 0.05) == 0x3F800000 and tool["float_top_word"](0.0, 4.0, 0.05) == 0x40800000,
+           "graphics_keep: a float row's range ends at the highest word its top step may be")
     expect(all(not (s in gt["GRAPHICS_NO_RESET"]) == bool(k["reset"]) for (s, _, _, _), k in zip(plan["shown"], keep)),
            "graphics_keep: the rows the game never resets")
 

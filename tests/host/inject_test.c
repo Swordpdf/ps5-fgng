@@ -1047,11 +1047,14 @@ static void chain_to(uint32_t *w, const uint32_t *to, uint32_t words)
  * The game switching its HDR without registering again: `ten` HDR_TEN_DIP, 10-bit frames but 8-bit ones in frames
  * 1200..1699; HDR_TEN_OFF, 8-bit ones from 1200 on, and from 1500 on registered 8-bit; HDR_TEN_LATE, registered
  * 8-bit with 8-bit frames, then from 1200 on registered anew 10-bit with 10-bit frames (HDR switched on while the game
- * runs); HDR_TEN_UNSURE, 10-bit words in
+ * runs); HDR_TEN_BLACK, every word zero (nothing drawn yet) for the first 100 frames from the one core/hdr.c
+ * hdr_hold first held, 10-bit frames after them; HDR_TEN_ONE8, 8-bit frames until the buffer test's first answer,
+ * 10-bit ones after it;
+ * HDR_TEN_UNSURE, 10-bit words in
  * 7 pixels of 10 and zero in the rest, which the buffer test cannot tell (each answer "cannot tell"); HDR_TEN_GAP,
  * 10-bit frames, but such a picture for the test's second answer (the frames core/hdr.c hdr_hold held 16 to 31: a dark
  * or partly empty picture early in the hold) */
-enum { HDR_TEN_DIP = 2, HDR_TEN_OFF = 3, HDR_TEN_UNSURE = 4, HDR_TEN_GAP = 5, HDR_TEN_LATE = 6 };
+enum { HDR_TEN_DIP = 2, HDR_TEN_OFF = 3, HDR_TEN_UNSURE = 4, HDR_TEN_GAP = 5, HDR_TEN_LATE = 6, HDR_TEN_BLACK = 7, HDR_TEN_ONE8 = 8 };
 static int hdr_unforce_at; /* > 0: the setting hdr becomes 0 at this frame */
 static int hdr_force_at;   /* > 0: the setting hdr becomes 1 at this frame */
 static int hdr_rehold_now; /* the trial hdr_rehold (core/hdr.c poll) for the next session */
@@ -1081,6 +1084,7 @@ struct hdr_result {
                                        * came on, from frame 0, on a 10-bit registration with the frames 10-bit */
     int early_shown;                  /* frames before 600 with an added frame of NG's shown */
     uint32_t held, held_out;          /* hdr_held, hdr_held_out at frame 2199 (core/hdr.c hdr_hold) */
+    int warped_wrong;                 /* frames 600..2199 MOTION warped while the path was not the frames' encoding */
     uint64_t gpu_bytes;               /* the core's GPU block */
 };
 
@@ -1141,12 +1145,15 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
     uint32_t warp0 = 0, real0 = 0;
     out->first_paused = -1;
     int warps_dip0 = 0, gap_at = -1;
+    int polled = 0, answered = 0; /* frames since core/hdr.c first looked at one; its buffer test has given an answer */
     for (int i = 0; i < 3000; i++) {
         const uint64_t index = (uint64_t)(i & 1);
         uint32_t *px = (uint32_t *)game[index];
         const int ten_now = ten == HDR_TEN_DIP ? i < 1200 || i >= 1700 : ten == HDR_TEN_OFF ? i < 1200
                             : ten == HDR_TEN_LATE ? i >= 1200
-                            : ten == HDR_TEN_UNSURE || ten == HDR_TEN_GAP ? 1 : ten;
+                            : ten == HDR_TEN_UNSURE || ten == HDR_TEN_GAP ? 1
+                            : ten == HDR_TEN_BLACK ? polled >= 100 : ten == HDR_TEN_ONE8 ? answered : ten;
+        const int black = ten == HDR_TEN_BLACK && !ten_now; /* nothing drawn yet: every word zero */
         if (ten == HDR_TEN_GAP && gap_at < 0 && t->s->hdr_held == 16)
             gap_at = i; /* the next 16 frames make the second answer */
         const int unsure = ten == HDR_TEN_UNSURE || (ten == HDR_TEN_GAP && gap_at >= 0 && i < gap_at + 16);
@@ -1163,7 +1170,7 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
         if (i == 1700)
             out->warps_dip = warps + warps_hdr - warps_dip0;
         for (uint32_t j = 0; j < BLOCK / 4; j++) /* opaque 10-bit words, or 8-bit pixels with alpha 0xff */
-            px[j] = unsure && j % 10 >= 7 ? 0u
+            px[j] = black || (unsure && j % 10 >= 7) ? 0u
                     : ten_now ? 3u << 30 | ((j * 7 + (uint32_t)i) & 1023) << 20 | ((j * 3) & 1023) << 10 | (((uint32_t)i * 5) & 1023)
                               : 0xff000000u | (j * 2654435761u + (uint32_t)i) >> 8;
         if (i == 600) {
@@ -1213,6 +1220,7 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
         flip_n = 0;
         const int mixed_hdr = blends_hdr;
         const int eight0 = blends + warps + sharpens + overlays;
+        const uint32_t warped0 = t->s->warp_frames;
         t->dcb = (struct cb_head){ t->dcb_words, t->dcb_words + 4096, t->dcb_words, t->dcb_words + 4096 };
         t->stub((uint64_t)(uintptr_t)&t->dcb, 2, index, 4, 5, 6);
         if (t->s->state == NG_ST_LOADED && !t->s->go) {
@@ -1226,6 +1234,10 @@ static void hdr_session(struct session *t, const char *stub_path, const char *co
         if (out->first_on < 0 && ten_now == 1 && (uint32_t)(l.attribute[4] >> 56) == 0x81u)
             out->early_8bit += blends + warps + sharpens + overlays - eight0;
         out->early_shown += i < 600 && flip_n == 2;
+        polled += t->s->hdr_held != 0;
+        answered |= t->s->hdr_held != 0 && t->s->hdr_test != NG_HDR_TEST_NONE;
+        if (i >= 600 && i < 2200 && (uint32_t)ten_now != t->s->hdr_on)
+            out->warped_wrong += (int)(t->s->warp_frames - warped0);
         if (i >= 600 && i < 2200) {
             out->doubles += flip_n == 2;
             out->paused_frames += t->s->copy == NG_COPY_PAUSED;
@@ -1259,10 +1271,11 @@ static void hdr_print(const char *what, const struct hdr_result *r)
     printf("  %s: first on %d, on %u why %u test %u frames %u; resolves %d / 10-bit %d, mix %d / %d, counter %d / %d, "
            "sharpen %d / %d of %d copies, passes %d for %d (+%d real), doubles %d, wrong mix %d of %d; after hdr=2: resolves %d / %d, "
            "passes %d for %d; ui passes %d, after %d; copy %u pauses %u paused %d from %d, resolves in the dip %d; held %u out %u, "
-           "8-bit passes before on %d, frames with added ones before 600 %d\n", what, r->first_on, r->on, r->why, r->test, r->frames, r->warps, r->warps_hdr, r->blends,
+           "8-bit passes before on %d, frames with added ones before 600 %d, warped in the wrong encoding %d\n", what, r->first_on, r->on, r->why, r->test, r->frames, r->warps, r->warps_hdr, r->blends,
            r->blends_hdr, r->overlays, r->overlays_hdr, r->sharpens, r->sharpens_hdr, r->post_copies, r->passes, r->warp_frames,
            r->real_frames, r->doubles, r->wrong_mix, r->mixes_checked, r->warps_after, r->warps_hdr_after, r->passes_after, r->warp_frames_after, r->ui, r->ui_after,
-           r->copy, r->pauses, r->paused_frames, r->first_paused, r->warps_dip, r->held, r->held_out, r->early_8bit, r->early_shown);
+           r->copy, r->pauses, r->paused_frames, r->first_paused, r->warps_dip, r->held, r->held_out, r->early_8bit, r->early_shown,
+           r->warped_wrong);
 }
 
 #include "fsr3_test.h"
@@ -2956,6 +2969,11 @@ int main(int argc, char **argv)
         EXPECT(r.on == 1 && r.why == NG_HDR_TESTED && r.pauses == 1 && r.copy == NG_COPY_SHOWING);
         EXPECT(r.first_paused > 1200 && r.first_paused < 1300 && r.paused_frames > 450 && r.paused_frames < 600);
         EXPECT(r.warps_dip < 100 && r.warps == 0 && r.warps_hdr > 900 && r.wrong_mix == 0);
+        /* MOTION while the change is pending (core/hdr.c hdr_pending, as FSR3 and POST): from the test's first 8-bit
+         * answer on the nearer game frame as it is, so only the frames before that answer (the test's 16, and one more:
+         * it reads the game's buffer 0, which the game fills every other frame) were warped as 10-bit over the 8-bit
+         * frames. Before, all until the path changed, three answers */
+        EXPECT(r.warped_wrong <= 17);
         if (fails)
             hdr_print("10-bit, then 8-bit frames unregistered, then 10-bit", &r);
         /* the same, and the game registers 8-bit buffers at 1500: the pause ends with the new registration, 8-bit */
@@ -2968,7 +2986,8 @@ int main(int argc, char **argv)
         /* registered 10-bit but the frames carry 8-bit alpha: the test says 8-bit, the path stays 8-bit */
         hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, 0, 0, &r, 4);
         EXPECT(r.on == 0 && r.why == NG_HDR_UNDECIDED && r.test == 0 && r.first_on < 0 && r.warps_hdr == 0 && r.warps > 1500);
-        EXPECT(r.held >= 15 && r.held <= 17 && r.held_out == 0); /* held for the first answer only: it settles the path */
+        /* held until three answers in a row said 8-bit (48 frames), as for 10-bit: one answer does not settle the path */
+        EXPECT(r.held >= 47 && r.held <= 49 && r.held_out == 0 && r.early_8bit == 0 && r.pauses == 0);
         if (fails)
             hdr_print("10-bit registered, 8-bit frames", &r);
         /* hdr=1 over 8-bit frames registered 10-bit, then hdr=0 at 1200 (the user's setting, not the game): the test
@@ -3006,6 +3025,26 @@ int main(int argc, char **argv)
         EXPECT(r.why == NG_HDR_TESTED && r.pauses == 0 && r.first_paused < 0 && r.copy == NG_COPY_SHOWING && r.warps_hdr > 1500);
         if (fails)
             hdr_print("10-bit, the second answer unsure", &r);
+        /* registered 10-bit, nothing drawn for the first 100 frames the stage looks at (every word zero), then 10-bit
+         * frames. A zero word is the same in both formats: the test cannot tell, the hold goes on, and the path turns
+         * 10-bit three answers after the picture came (160 frames held at most), with no 8-bit pass over it and no
+         * pause. Before, the first answer over the zero buffer said 8-bit and settled the path and the registration:
+         * 8-bit passes over the 10-bit picture until the path changed, then the stage paused (NG_HDR_CHANGED) to the
+         * end */
+        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, HDR_TEN_BLACK, 0, &r, 4);
+        EXPECT(r.on == 1 && r.why == NG_HDR_TESTED && r.first_on > 0 && r.first_on < 600 && r.early_8bit == 0);
+        EXPECT(r.held >= 144 && r.held <= 161 && r.held_out == 0 && r.pauses == 0 && r.first_paused < 0);
+        EXPECT(r.copy == NG_COPY_SHOWING && r.warps == 0 && r.warps_hdr > 1500 && r.warped_wrong == 0);
+        if (fails)
+            hdr_print("10-bit registered, nothing drawn at first, then 10-bit", &r);
+        /* registered 10-bit, one answer of the test over 8-bit frames, then 10-bit frames: one 8-bit answer settles
+         * nothing, held until the path is 10-bit (four answers, 64 frames). Before, that answer ended the hold and was
+         * learnt as the registration's: 8-bit passes over the 10-bit frames, then paused (NG_HDR_CHANGED) to the end */
+        hdr_session(&t, argv[1], argv[2], 0x8100000022000000ull, HDR_TEN_ONE8, 0, &r, 4);
+        EXPECT(r.on == 1 && r.why == NG_HDR_TESTED && r.early_8bit == 0 && r.held >= 63 && r.held <= 65 && r.held_out == 0);
+        EXPECT(r.pauses == 0 && r.first_paused < 0 && r.copy == NG_COPY_SHOWING && r.warps_hdr > 1500 && r.warped_wrong == 0);
+        if (fails)
+            hdr_print("10-bit registered, one 8-bit answer, then 10-bit", &r);
         /* registered 8-bit, then anew 10-bit at 1200 with 10-bit frames (HDR switched on while the game runs). By
          * default as ps5-mvfg: no hold, NG's 8-bit passes run over the 10-bit frames until the path is 10-bit. With the
          * trial hdr_rehold=1 held as at the start until then: no 8-bit pass over them.

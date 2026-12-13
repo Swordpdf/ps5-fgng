@@ -438,10 +438,29 @@ def graphics_plan(gt, game, vi, ng_page):
 KEEP_TYPES = {0: 1, 6: 4, 7: 4, 14: 4}  # record type -> bytes of the member: bool, u32, float, an enum of 4 bytes
 
 
+def float_top_word(lo, hi, step):
+    """the highest raw word a float slider may hold at its top step. How the game's slider makes a step's value was not
+    traced, and float arithmetic does not land on the bound's own word every way: Grass Level of Detail's 0.5 + 9 * 0.1
+    is 0x3FB33334 with the product rounded first and 0x3FB33335 by nine additions, against 1.4's own 0x3FB33333. The
+    top step is the player's whichever it is, so the kept range ends at the highest of the three. Refused: a top more
+    than a hundredth of a step above the bound (then the range and the step do not fit each other)"""
+    f32 = lambda x: struct.unpack("<f", struct.pack("<f", x))[0]
+    word = lambda x: struct.unpack("<I", struct.pack("<f", x))[0]
+    steps = round((hi - lo) / step)
+    walked = f32(lo)
+    for _ in range(steps):
+        walked = f32(walked + f32(step))
+    tops = (f32(hi), f32(f32(lo) + f32(steps * f32(step))), walked)
+    if max(tops) - hi > step / 100:
+        sys.exit(f"graphics_keep: a float row's steps of {step} from {lo} do not end at {hi}")
+    return max(word(x) for x in tops)
+
+
 def graphics_keep_of(gt, plan, switch_names):
     """the rows of FGNG Graphics NG keeps over a restart (graphics_titles.py GRAPHICS_KEEP, ENGINE): one per shown row,
     dict(name (gfx_<name> in settings.txt), title, off (in the settings root), bytes, type, lo, hi (the raw words the
-    row may hold), deferred, record, was (the record's 8 default bytes), reset (the game resets the row)). Refused: a
+    row may hold; a float row's hi by float_top_word), deferred, record, was (the record's 8 default bytes), reset (the
+    game resets the row)). Refused: a
     shown row without a PROVEN member name or GRAPHICS_KEEP entry, a name that clashes in lower case, that is a switch
     or has other characters than a-z, 0-9 and _, members that overlap, a 4-byte member not 4-aligned, a float bound
     below 0, a member at or past the "video" structure (root + 0x1D0)"""
@@ -451,7 +470,7 @@ def graphics_keep_of(gt, plan, switch_names):
     G = {r[1]: r for r in gt["GRAPHICS_TITLES"]}
     deferred = set(gt["ENGINE_DEFERRED"])
     out, names, spans = [], set(), []
-    for s, _, title, (widget, lo, hi, _, _) in plan["shown"]:
+    for s, _, title, (widget, lo, hi, step, _) in plan["shown"]:
         member, proven = G[s][5], G[s][4]
         if not member or not proven or s not in keep:
             sys.exit(f"graphics_keep: slot {s}: a shown row needs a PROVEN member name and a GRAPHICS_KEEP entry")
@@ -470,7 +489,7 @@ def graphics_keep_of(gt, plan, switch_names):
         if typ == 7:
             if lo < 0 or hi < 0:
                 sys.exit(f"graphics_keep: slot {s}: a float bound below 0 (its bits would not keep the order)")
-            wlo, whi = (struct.unpack("<I", struct.pack("<f", x))[0] for x in (lo, hi))
+            wlo, whi = struct.unpack("<I", struct.pack("<f", lo))[0], float_top_word(lo, hi, step)
         else:
             wlo, whi = lo, hi
         spans.append((off, off + n, s))

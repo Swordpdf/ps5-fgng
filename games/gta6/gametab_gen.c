@@ -3272,7 +3272,7 @@ static const struct ng_gametab_keep keep[] = {
     { "decalquality", "Decal Quality", 0xac, 4, 14, 0x0, 0x3, 0, 1, 0xab762d1, keep_was19 },
     { "deepsurfacequality", "Deep Surface Quality", 0xb4, 4, 14, 0x0, 0x3, 1, 1, 0xab76334, keep_was20 },
     { "furdisplayquality", "Fur Quality", 0xc0, 4, 14, 0x1, 0x2, 0, 1, 0xab763c3, keep_was21 },
-    { "grasslod", "Grass Level of Detail", 0xc4, 4, 7, 0x3f000000, 0x3fb33333, 0, 1, 0xab763fa, keep_was22 },
+    { "grasslod", "Grass Level of Detail", 0xc4, 4, 7, 0x3f000000, 0x3fb33335, 0, 1, 0xab763fa, keep_was22 },
     { "hairsimulationquality", "Hair Physics Quality", 0xcc, 4, 14, 0x0, 0x3, 0, 1, 0xab7645d, keep_was23 },
     { "lodscale", "Geometry Level of Detail", 0xd0, 4, 7, 0x3f400000, 0x3f800000, 0, 1, 0xab76494, keep_was24 },
     { "motionblur", "Motion Blur", 0x118, 1, 0, 0x0, 0x1, 1, 1, 0xab767b7, keep_was25 },
@@ -3293,7 +3293,7 @@ static const struct ng_gametab_keep keep[] = {
     { "terrainshadowquality", "Terrain Shadow Quality", 0x16c, 4, 14, 0x0, 0x3, 1, 1, 0xab76c2f, keep_was40 },
     { "treequality", "Tree Quality", 0x174, 4, 14, 0x0, 0x3, 0, 1, 0xab76c92, keep_was41 },
     { "treetessellationenabled", "Tree Tessellation", 0x178, 1, 0, 0x0, 0x1, 0, 1, 0xab76cc9, keep_was42 },
-    { "vehiclelodbias", "Vehicle LOD Bias", 0x180, 4, 7, 0x0, 0x3f800000, 0, 1, 0xab76d2c, keep_was43 },
+    { "vehiclelodbias", "Vehicle LOD Bias", 0x180, 4, 7, 0x0, 0x3f800001, 0, 1, 0xab76d2c, keep_was43 },
     { "volumetricslightingquality", "Volumetric Lighting Quality", 0x18c, 4, 14, 0x0, 0x3, 1, 1, 0xab76dbb, keep_was44 },
     { "volumetricsraymarchquality", "Volumetric Raymarch Quality", 0x190, 4, 14, 0x0, 0x3, 1, 1, 0xab76df2, keep_was45 },
     { "waterlightingquality", "Water Lighting Quality", 0x198, 4, 14, 0x0, 0x3, 1, 1, 0xab76e55, keep_was46 },
@@ -3303,7 +3303,7 @@ static const struct ng_gametab_keep keep[] = {
     { "watersimulationquality", "Water Physics Quality", 0x1b0, 4, 14, 0x0, 0x3, 1, 1, 0xab76f7e, keep_was50 },
     { "watersurfacewavesimquality", "Water Surface Simulation", 0x1b4, 4, 14, 0x1, 0x2, 0, 1, 0xab76fb5, keep_was51 },
     { "watertessellationquality", "Water Tessellation Quality", 0x1b8, 4, 14, 0x0, 0x2, 0, 1, 0xab76fec, keep_was52 },
-    { "worldheightshadowquality", "World Height Shadow Quality", 0x1c0, 4, 7, 0x0, 0x3f800000, 0, 1, 0xab7705a, keep_was53 },
+    { "worldheightshadowquality", "World Height Shadow Quality", 0x1c0, 4, 7, 0x0, 0x3f800001, 0, 1, 0xab7705a, keep_was53 },
     { "mapmsaa", "Map MSAA", 0x1c4, 1, 0, 0x0, 0x1, 0, 1, 0xab77086, keep_was54 },
 };
 static const uint8_t engine_was0[7] = {

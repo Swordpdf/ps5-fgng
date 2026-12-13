@@ -121,7 +121,10 @@ default; plan in `work/reports/engine/02.md` section 3):
   page, until the menu was seen closed on two looks and nothing is being applied; on two equal reads; only a value in
   the row's range) becomes a line `gfx_<member in lower case>=<the value's raw word in decimal>` in `settings.txt`;
   back at this start's value, the line is forgotten. A change the game makes without the page (a sign-out sets its
-  defaults back) is not taken.
+  defaults back) is not taken. A slider's range ends at the highest word float arithmetic gives its top step
+  (`tools/gen_gametab.py` float_top_word): Grass Level of Detail's 0.5 + 9 x 0.1 is 0x3FB33334 or 0x3FB33335 by the
+  order of the sums, 1.4 itself 0x3FB33333, and how the game's slider makes the value was not traced. With the range
+  ending at 1.4's own word such a top step would not be kept.
 - At each start the kept values go into the pending container (C2 at M+0xEA8) and the request byte M+0x22F0 is set:
   the game's own update 0x17519B0 copies C2 into C1 and applies it. Only while the manager is idle on two looks in a
   row: M+0x22F0 and M+0x22F3 both 0, the Settings menu known closed (a row pool NG cannot read counts as open), and
@@ -226,7 +229,9 @@ whose effect NG does not know from the game says only "The game's own setting, a
    game again and see that the value stayed.
 5. Volumetrics Quality and Water Quality step 0 to 4 and stop, and come back to 4. Water Quality level 3 is a level the
    PS5 does not use (the game's own bound is 2 and the PS5 holds 4): step Water Quality to 3 in the world and look for
-   a crash or broken water. If it fails, the row goes back to the game's bound or is hidden.
+   a crash or broken water. If it fails, the row goes back to the game's bound or is hidden. The row cannot offer 0 to 2 and 4
+   without 3: a level row steps through every value from its lowest to max(its bound, its value), so with the game's own
+   bound 2 and the PS5's value 4 it shows 3 as well, on the game's own data too.
 6. Option names that may show blank (known blanks): the names of options 0 to 4 of list 0xA24F3F28 (Anisotropic
    Filtering) are not known. Option 4 of the level list 0xFF1C2A78 is the game's key joaat("mo_cs_cust"), which the
    game shares with its other menus, so NG gives it no name: Volumetrics Quality and Water Quality hold option 4 on

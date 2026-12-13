@@ -1032,13 +1032,13 @@ static void text_no120_session(struct session *t, const char *stub, const char *
 }
 
 /* review: registered 10-bit over 8-bit frames (the Pro at 13.00, core/hdr.c), hdr 0. The text waits for the buffer
- * test's 8-bit answer, 20 frames of the stage, as it did before core/hdr.c hdr_hold: the frames that hold held count
- * (text_held), so the text is not later by them */
+ * test's 8-bit answer and 20 frames of the stage; the frames core/hdr.c hdr_hold held count for those (text_held). The
+ * hold lasts until three answers in a row said 8-bit (48 frames), and the text comes with the first frame after it */
 static void text_wide_session(struct session *t, const char *stub, const char *core)
 {
     struct scene_run r;
     text_launch(0x8100000022000000ull);
-    scene_fill = 0; /* top bytes 0: 8-bit to the buffer test */
+    scene_fill = 0x40; /* top bytes below 0xc0 in words that are not zero: 8-bit to the buffer test */
     text_start(t, stub, core, &r, 1, 1, 0);
     int shown = 0, first = -1;
     for (int i = 0; i < 3000 && first < 0; i++) {
@@ -1048,7 +1048,7 @@ static void text_wide_session(struct session *t, const char *stub, const char *c
         if (showing && text_passes != passes)
             first = shown;
     }
-    EXPECT(first >= 20 && first <= 23 && t->s->hdr_held >= 15 && t->s->hdr_held <= 17 && t->s->hdr_test == 0);
+    EXPECT(first >= 48 && first <= 50 && t->s->hdr_held >= 47 && t->s->hdr_held <= 49 && t->s->hdr_test == 0);
     if (fails)
         printf("  10-bit registered, 8-bit frames: the text from frame %d of the stage, held %u, test %u\n", first,
                t->s->hdr_held, t->s->hdr_test);

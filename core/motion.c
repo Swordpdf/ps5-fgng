@@ -587,7 +587,13 @@ int motion_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int id
     const uint32_t texel_words = (uint32_t)work_texels * 2;
     const uint32_t cur = (uint32_t)((snap_used + SLOTS - 1) % SLOTS) * texel_words;
     const uint32_t before = (uint32_t)((snap_used + SLOTS - 2) % SLOTS) * texel_words;
-    const uint32_t scene = scene_plan(fresh); /* a cut, a menu, or no snapshot: nothing is warped (scene.c) */
+    uint32_t scene = scene_plan(fresh); /* a cut, a menu, or no snapshot: nothing is warped (scene.c) */
+    /* as NG's FSR3 and POST: while the buffer test may change the path (core/hdr.c hdr_pending), the nearer game frame
+     * as it is. An answer has said the frames are the other encoding: warped or mixed in this one, their words would
+     * be taken apart wrongly for the two answers the change still takes; the copy moves each word whole in
+     * either. ps5-mvfg's MOTION has no such rule (his FSR3 and his POST have) */
+    if (hdr_pending())
+        scene = SCENE_REAL;
     /* FLAG_COUNTER is not set: no counter is in the game's frames any more. The text layer draws after the resolve,
      * and the older frame read here is its copy taken before the text went in (core/text.c, text_older) */
     uint32_t flags = (scene != SCENE_WARP ? FLAG_REAL : 0) | (scene == SCENE_MIX ? FLAG_MIX : 0) | (fresh && had_snapshot ? FLAG_PREV : 0) |
