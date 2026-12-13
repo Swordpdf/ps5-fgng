@@ -81,6 +81,7 @@ static struct {
     unsigned fails;    /* wrong codes in a row */
     unsigned pages, opens, requests, sets, refused;
     int changed;       /* a setting was set by the page since ng_web_changed was last asked */
+    int report_off, report_asked; /* Write Report set Off, and then On, since ng_web_report_asked was last asked */
     struct client c[NG_WEB_CLIENTS];
 } W;
 
@@ -490,6 +491,10 @@ static void route(struct client *c, const struct ng_web_req *q)
         else {
             W.sets++;
             W.changed = 1;
+            if (!strcmp(q->name, "report")) { /* Off and On between two looks of the loader: ng_web_report_asked */
+                W.report_asked |= v == 1 && W.report_off;
+                W.report_off = v == 0;
+            }
             state(c, 1);
         }
     } else {
@@ -729,6 +734,13 @@ int ng_web_changed(void)
 {
     const int was = W.changed;
     W.changed = 0;
+    return was;
+}
+
+int ng_web_report_asked(void)
+{
+    const int was = W.report_asked;
+    W.report_asked = W.report_off = 0;
     return was;
 }
 

@@ -48,6 +48,11 @@ void ng_web_wait(unsigned ms);
 void ng_web_poll(void);    /* what is there now, no wait */
 unsigned ng_web_opens(void); /* pages given to a browser that came with the right code (the QR code's address) */
 int ng_web_changed(void);    /* 1 = the page set a setting since this was last asked: the loader reads its settings anew */
+/* 1 = the page set Write Report Off and then On since this was last asked (the page: "turn it Off and On for one now").
+ * The loader reads the setting once a tick, so both taps inside one tick leave it On at every read and the turn is not
+ * seen there (loader/report.h ng_report_turned_on); as the menu's rows, loader/gametab.h ng_gametab_turned_on. An Off
+ * the loader's read saw is not kept here: the On after it is seen by that read */
+int ng_web_report_asked(void);
 /* The page's address for the screen (common/ng_webqr.h): the block as the core gets it; magic 0 while nothing listens
  * or the console's address is not known. seq changes when the address or the code does. frames is left alone */
 void ng_web_qr(struct ng_webqr *out);

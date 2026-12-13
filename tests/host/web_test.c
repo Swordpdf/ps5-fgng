@@ -268,6 +268,23 @@ static void server_tests(void)
     EXPECT(ng_web_changed() == 0); /* nothing was set so far */
     EXPECT(ask(req, 4000, &body, &n) == 200 && strstr(body, "\"auth\":1,") && strstr(body, "\"sharpen\":[40,0]"));
     EXPECT(ng_web_changed() == 1 && ng_web_changed() == 0); /* told once: the loader reads its settings anew */
+    /* Write Report Off and On on the page between two looks of the loader: asked for, once. On alone, or an Off the
+     * loader's look came after (its own read of the setting sees that turn), asks for nothing here */
+    {
+        char on[160], off[160];
+        snprintf(on, sizeof on, "POST /api/set?k=%s&name=report&value=1 HTTP/1.1\r\nContent-Length: 0\r\n\r\n", key);
+        snprintf(off, sizeof off, "POST /api/set?k=%s&name=report&value=0 HTTP/1.1\r\nContent-Length: 0\r\n\r\n", key);
+        EXPECT(ng_web_report_asked() == 0);
+        EXPECT(ask(on, 4000, &body, &n) == 200 && ng_web_report_asked() == 0);
+        EXPECT(ask(off, 4000, &body, &n) == 200 && ask(on, 4000, &body, &n) == 200);
+        EXPECT(ng_web_report_asked() == 1 && ng_web_report_asked() == 0);
+        EXPECT(ask(off, 4000, &body, &n) == 200 && ng_web_report_asked() == 0);
+        EXPECT(ask(on, 4000, &body, &n) == 200 && ng_web_report_asked() == 0);
+        EXPECT(ask(off, 4000, &body, &n) == 200 && ask(off, 4000, &body, &n) == 200 && ask(on, 4000, &body, &n) == 200 &&
+               ask(on, 4000, &body, &n) == 200 && ng_web_report_asked() == 1);
+        EXPECT(ng_web_changed() == 1);
+        put("settings.txt", "preset=0\nsharpen=40\n", 20); /* as the lines below expect it */
+    }
     get("settings.txt", file, sizeof file);
     EXPECT(!strcmp(file, "preset=0\nsharpen=40\n"));
     snprintf(req, sizeof req, "POST /api/set?k=%s&name=color&value=2 HTTP/1.1\r\n\r\n", key);

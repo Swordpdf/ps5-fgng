@@ -21,6 +21,7 @@
 #include "report.h"
 #include "screen.h"
 #include "timeline.h"
+#include "web.h"
 
 int64_t sceKernelGetDirectMemorySize(void);
 
@@ -157,7 +158,9 @@ void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s
     const int by_file = unlink(NG_REPORT_REQUEST) == 0 || rmdir(NG_REPORT_REQUEST) == 0;
     /* Write Report turned Off and On in the menu counts also when the row was On again before the setting followed the
      * Off (loader/gametab.h ng_gametab_turned_on: a menu change reaches the settings at its second equal read) */
-    const int menu_on = ng_gametab_turned_on("report");
+    /* ... and Off and On on the settings page inside one tick (loader/web.h): asked every tick, so an Off this tick's
+     * read sees is not counted twice */
+    const int menu_on = ng_gametab_turned_on("report") | ng_web_report_asked();
     if (!ng_report_turned_on(&report_seen, read ? NG_SW(cfg, report) : -1, menu_on) && !by_file)
         return;
     const char *const asked = by_file ? "the file /data/ps5-fg-ng/report"
