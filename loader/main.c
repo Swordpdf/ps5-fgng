@@ -1398,7 +1398,10 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
             ng_bb("probe try %d ended: code %d, core in %d, hook left %d, %s", tries, code, r.core_in, r.hooked,
                   r.why[0] ? r.why : "ok");
             NG_LOG(1, &boot.cfg, "probe try %d: code %d, %s", tries, code, r.why);
-            if (code == NG_INJ_OK || code == NG_INJ_GAME_GONE || code == NG_INJ_WRITE || r.hooked || stop_asked)
+            /* a hook of NG's left in the game (the flip's, the upscaler's or the controller read's: its slot could not
+             * be put back): no further try in this game, which would find that entry not the game's */
+            if (code == NG_INJ_OK || code == NG_INJ_GAME_GONE || code == NG_INJ_WRITE || r.hooked || r.apply_hooked ||
+                r.pad_hooked || stop_asked)
                 break;
             if (code == NG_INJ_INTERNAL && ng_inject_stale(lr.pid)) /* only a new loader helps: no 10 s waits more */
                 break;

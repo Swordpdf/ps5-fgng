@@ -2487,8 +2487,14 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             if (live_free != (NG_LIVE_FREE_PIECE | NG_LIVE_FREE_BLOCK))
                 ng_bb_nosync("probe: the game's size entry points at a blob of NG's (the live render): its piece %s, its "
                              "block stays", live_free & NG_LIVE_FREE_PIECE ? "is an earlier run's" : "stays");
-            wr(pid, apply_at, zero, sizeof(struct ng_apply));
-            wr(pid, pad_at, zero, sizeof(struct ng_pad));
+            /* the two blocks the blobs read: only when this run wrote them, as their blobs. A blob an earlier try in
+             * this game could not take out (its hook counted as left, nothing cleared then) still reads its block: this
+             * try found the entry not the game's and hooked nothing, so all three flags are 0 here, and a block
+             * cleared under that blob sends the game's next call to address 0 */
+            if (hk.taken.piece_in)
+                wr(pid, apply_at, zero, sizeof(struct ng_apply));
+            if (hk.taken.pad_in)
+                wr(pid, pad_at, zero, sizeof(struct ng_pad));
             wr(pid, shared_at + NG_UI_OFFSET, zero, sizeof(struct ng_ui));
             wr(pid, shared_at + NG_HITCH_OFFSET, zero, sizeof(struct ng_hitch));
             wr(pid, shared_at + NG_FX_OFFSET, zero, sizeof(struct ng_fx_block));
