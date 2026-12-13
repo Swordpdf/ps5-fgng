@@ -2260,8 +2260,17 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 const size_t tail = offsetof(struct ng_webqr, addr), end = offsetof(struct ng_webqr, frames);
                 const uint8_t *const now = (const uint8_t *)&ng_webqr_block;
                 uint8_t *const sent = (uint8_t *)&webqr_sent;
-                if (!memcmp(now + tail, sent + tail, end - tail) ||
-                    ng_send_changed(wr, pid, shared_at + NG_WEBQR_OFFSET + tail, now + tail, sent + tail, end - tail))
+                int tail_in = !memcmp(now + tail, sent + tail, end - tail);
+                if (!tail_in) {
+                    const uint32_t none = 0;
+                    if (!webqr_sent.seq ||
+                        wr(pid, shared_at + NG_WEBQR_OFFSET + offsetof(struct ng_webqr, seq), &none, 4) == 0) {
+                        webqr_sent.seq = 0;
+                        tail_in = ng_send_changed(wr, pid, shared_at + NG_WEBQR_OFFSET + tail, now + tail, sent + tail,
+                                                  end - tail);
+                    }
+                }
+                if (tail_in)
                     ng_send_changed(wr, pid, shared_at + NG_WEBQR_OFFSET, now, sent, tail);
             }
             if (text) {
