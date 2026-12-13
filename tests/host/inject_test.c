@@ -174,7 +174,7 @@ static int32_t fake_set_flip_rate(int32_t handle, int32_t rate)
  * the GPU is done with its frame (sim_g after the call) and the flip before has been up (flip rate + 1) vblanks. The
  * game's own flips (index 0 and 1) are timed: from the call (the frame's release) to the vblank it went up */
 static uint64_t sim_v, sim_g, sim_vblank, sim_since, sim_shown, sim_shown_at;
-static struct { uint64_t ready, called; int real; } sim_q[64];
+static struct { uint64_t ready, called; int real; uint64_t index; } sim_q[64];
 static unsigned sim_head, sim_tail;
 static int sim_timing; /* 1 = the delays below are summed, and the vblanks the display had no flip for counted */
 static uint64_t sim_delay_sum, sim_delay_n, sim_delay_min, sim_delay_max, sim_starved;
@@ -211,6 +211,13 @@ static uint64_t sim_vrr_next(void) /* when the next flip goes up on the screen w
     const uint64_t ready = sim_q[sim_head % 64].ready, free = sim_shown_at ? sim_shown_at + sim_vrr : 0;
     return ready > free ? ready : free;
 }
+/* The console's flip queue when it has run empty (register probe on a PS5 Pro, 2026-12-13): a flip that finds no flip
+ * waiting and the one on screen past its vblanks is put up at once, between two vblanks, and the next flip in the
+ * queue covers it at the very next vblank, before it was scanned. sim_idle_now 1 = the display does that (0 = every
+ * flip waits for a vblank, as the tests before it expect); sim_lost counts the flips covered unscanned whose picture
+ * was another one than the flip's that covered them (a copy of the same buffer loses nothing) */
+static int sim_idle_now;
+static uint64_t sim_lost, sim_now_index, sim_now_at;
 static void sim_run(uint64_t now)
 {
     while (sim_vrr) {
@@ -222,14 +229,29 @@ static void sim_run(uint64_t now)
         if (sim_q[h].real)
             sim_shown_real(at, sim_q[h].called);
     }
-    while (sim_vblank + sim_v <= now) {
+    for (;;) {
+        /* the queue ran empty and the screen's flip is past its vblanks: a flip that gets ready before the next vblank
+         * goes up at once (sim_idle_now) */
+        const uint64_t ready = sim_head != sim_tail ? sim_q[sim_head % 64].ready : 0;
+        if (sim_idle_now && ready > sim_vblank && ready < sim_vblank + sim_v && ready <= now &&
+            sim_since >= (uint64_t)flip_rate + 1 && !sim_now_at) {
+            const unsigned h = sim_head++ % 64;
+            sim_shown++, sim_shown_at = ready, sim_since = 0;
+            sim_now_at = ready, sim_now_index = sim_q[h].index;
+            if (sim_q[h].real)
+                sim_shown_real(ready, sim_q[h].called);
+            continue;
+        }
+        if (sim_vblank + sim_v > now)
+            break;
         sim_vblank += sim_v;
-        sim_since++;
+        sim_since += sim_now_at ? (uint64_t)flip_rate + 1 : 1; /* a flip put up between two vblanks is covered at the next */
         const int due = sim_since >= (uint64_t)flip_rate + 1;
         if (due && sim_timing && (sim_head == sim_tail || sim_q[sim_head % 64].ready > sim_vblank))
             sim_starved++; /* the flip on screen stays a vblank longer than its rate: the frame is seen twice */
         if (sim_head != sim_tail && sim_q[sim_head % 64].ready <= sim_vblank && due) {
             const unsigned h = sim_head++ % 64;
+            sim_lost += sim_now_at && sim_q[h].index != sim_now_index;
             sim_shown++, sim_shown_at = sim_vblank, sim_since = 0;
             if (sim_q[h].real && sim_timing) {
                 const uint64_t d = sim_vblank - sim_q[h].called;
@@ -238,6 +260,7 @@ static void sim_run(uint64_t now)
                 sim_delay_max = d > sim_delay_max ? d : sim_delay_max;
             }
         }
+        sim_now_at = 0; /* covered, or scanned from this vblank */
     }
 }
 static void sim_flip(uint64_t c)
@@ -245,7 +268,7 @@ static void sim_flip(uint64_t c)
     sim_run(drawn_tsc);
     if (sim_tail - sim_head < 64) {
         const unsigned t = sim_tail++ % 64;
-        sim_q[t].ready = drawn_tsc + sim_g, sim_q[t].called = drawn_tsc, sim_q[t].real = c < 2;
+        sim_q[t].ready = drawn_tsc + sim_g, sim_q[t].called = drawn_tsc, sim_q[t].real = c < 2, sim_q[t].index = c;
     }
 }
 

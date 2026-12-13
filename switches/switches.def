@@ -203,12 +203,18 @@ NG_SWITCH(pace_grid,   TUNE,  1, 0,   1, 0, "1 = each frame of the game goes on 
 /* The first added frame of a frame of the game that the screen did not show (a PS5 Pro, 2026-12-13, a probe of the
  * display's registers, 40 to 120, VRR and a fixed 120 Hz alike): when the game is slower than the mode, the frame's
  * flips reach the system after its flip queue has run empty, and the system puts the first of them up at once, between
- * two refreshes, and the second over it at the next refresh, so the first is never scanned (86 % of them at 30 FPS on a
- * fixed 120 Hz, about 88 to 95 % with VRR, 27 % at 40 FPS; the second added frame and the game's own showed). With
- * first_twice 1: 0 to 3 % at 30 FPS, VRR and fixed, the game's FPS the same. No row; set in settings.txt */
-NG_SWITCH(first_twice, TUNE,  1, 0,   2, 0, "1 = NG's first added frame of a frame of the game is flipped twice where the game is slower than the mode: the flip the system puts up between two refreshes and covers at the next one is then its copy, and the frame itself is shown. A frame is slower where its own time (from NG's release of the frame before to the game's flip call, without NG's waits) is more than a tenth over the mode's frame time ((added frames + 1) display frames); NG's waits are left out so that a frame the copy made longer does not count. On such a frame where the queue had not run empty after all, the copy holds the first added frame one display frame longer. 2 = at every frame (a test). 0 = never, as before. status.txt first_twice= counts the copies; the counter and shown_fps leave them out. Live")
+ * two refreshes, and the second over it at the next refresh, so the first is never scanned by the probe's count (86 %
+ * of them at 30 FPS on a fixed 120 Hz, about 88 to 95 % with VRR, 27 % at 40 FPS; with first_twice 0 to 3 % at 30
+ * FPS). The probe read the address the system had programmed, not the one the display had taken: whether the first
+ * frame is truly not scanned is not settled (2026-12-14).
+ * The copy is a flip more, and on a fixed output each flip takes a display frame. The first rule (a copy from 1.1 x the
+ * mode's frame time) made more flips than the display has frames while the game ran between 1.1 x and
+ * (flips + 1) / flips x: they piled up and the hold on the flip queue slowed the game (a PS5 Pro, 60 to 120, the game
+ * at 50.7 FPS on its own: 42 to 45 FPS with the copies; found 2026-12-14). Now the copy is made only where the game's
+ * frame has the display frame to spare (common/ng_launch.h ng_first_twice). No row; set in settings.txt */
+NG_SWITCH(first_twice, TUNE,  1, 0,   2, 0, "1 = NG's first added frame of a frame of the game is flipped twice where the game's frame has a whole display frame to spare for it: its own time (from NG's release of the frame before to the game's flip call, without NG's waits) is as long as the frame's flips and one more take on the display (40 to 120: 33.3 ms, a game at 30 FPS or under; 60 to 120: 25 ms, 40 FPS or under; 30 to 60: 50 ms, 20 FPS or under). A frame the hold on the flip queue held gets no copy, and the copy of the frame before does not count at that hold. Between the mode's rate and that rate no copy is made: there it would be a flip more than the display has frames, and the hold on the flip queue would slow the game. 2 = at every frame (a test). 0 = never. status.txt first_twice= counts the copies; the counter and shown_fps leave them out. Live")
 /* A test for first_twice: a game slower than the mode at will */
-NG_SWITCH(slow_test_us, TUNE, 0, 0, 50000, 0, "A test: the game's flip held until this many microseconds after its flip before, before anything of NG's runs, so NG sees a game that slow (33367: 29.97 FPS, under 40 in 40 to 120). 0 = off. Live")
+NG_SWITCH(slow_test_us, TUNE, 0, 0, 50000, 0, "A test: the game's flip held until this many microseconds after NG let the frame before go, before anything of NG's runs, so NG sees a game whose own work for a frame takes that long (33367: 29.97 FPS and under, below 40 in 40 to 120). What NG's waits add to a frame comes on top, as with a game that is slow on its own. 0 = off. Live")
 /* ps5-mvfg sets his flip rate again at every frame his worker shows (m3b3/loop_label_inline.inc worker_frame). The game
  * sets its own rate once each time it applies its video settings (the FGNG Graphics tab, its Graphics page): the apply
  * writes 0xff to its interval byte 0xe7bbb08 (0x3f73e57, 0x40d2bc8), its present function then calls the rate import

@@ -437,6 +437,22 @@ static inline int ng_flip_period_120hz(uint64_t period, uint64_t tsc_hz, int wid
     return period && tsc_hz && period * 1000000u <= tsc_hz * ng_flip_limit_us(wide);
 }
 
+/* first_twice 1 (switches.def, core/show.c): 1 = this frame of the game gets its first added frame flipped twice.
+ * `own`: the game's own time for the frame, from NG's release of the frame before to this flip's entry, without NG's
+ * waits; `flips`: the flips of a frame without the copy (the added frames and the game's own); `hold`: the display
+ * frames each flip is up; `vblank`: a display frame; all times in the same ticks. `waited`: this frame was held at the
+ * flip queue (core/show.c, the hold `queue`): flips are piled up behind the screen already.
+ * The copy is one flip more, and on a fixed output every flip takes a display frame of its own. So it is made only
+ * where the game's frame has that display frame to spare: its own time is (flips + 1) flips' worth or more. Below
+ * that (the old rule made it from 1.1 x the mode's frame time) the copies are more flips than the display has frames:
+ * they pile up, the hold on the flip queue slows the game, and its own time, which leaves that hold out, still reads
+ * slow, so they never stop (a PS5 Pro, 60 to 120, the game at 50.7 FPS on its own: 43 FPS with the copies).
+ * A frame that waited at the flip queue gets none either: the pile goes down by that flip */
+static inline int ng_first_twice(uint64_t own, uint32_t flips, uint32_t hold, uint64_t vblank, int waited)
+{
+    return own && vblank && flips && hold && !waited && own >= (uint64_t)(flips + 1) * hold * vblank;
+}
+
 /* The flip check takes 120 Hz once this many runs came at the limit or under (ng_flip_period_120hz), counted over the
  * stage, not in a row. With vsync flips no such run comes from a 60 Hz output at all; the count only keeps one time
  * stamp read wrong from deciding alone */

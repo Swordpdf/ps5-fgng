@@ -493,6 +493,18 @@ int main(int argc, char **argv)
         EXPECT(ng_flip_period_120hz(at120, hz, 0) && ng_flip_period_120hz(hz / 80, hz, 0) && !ng_flip_period_120hz(hz / 80 + 1, hz, 0) &&
                !ng_flip_period_120hz(at60, hz, 0) && !ng_flip_period_120hz(idle, hz, 0) && !ng_flip_period_120hz(0, hz, 0) &&
                !ng_flip_period_120hz(at120, 0, 0) && NG_FLIP_CHECK_RUNS >= 2 && ng_vblank_119hz(hz) == at120);
+        /* first_twice's copy (ng_first_twice): only where the game's own time is the frame's flips and one more on the
+         * display; 40 to 120 (3 flips): from 4 display frames, 33.3 ms; 60 to 120 (2 flips): from 3, 25.0 ms; 30 to 60
+         * on a 120 Hz output (2 flips, each up 2 display frames): from 6, 50.0 ms. Not in between (the rule before: from
+         * 1.1 x the mode's frame time), not on a frame the flip queue held, not without a time or a display frame */
+        EXPECT(ng_first_twice(4 * at120, 3, 1, at120, 0) && ng_first_twice(5 * at120, 3, 1, at120, 0) &&
+               !ng_first_twice(4 * at120 - 1, 3, 1, at120, 0) && !ng_first_twice(at120 * 33 / 10, 3, 1, at120, 0) &&
+               ng_first_twice(3 * at120, 2, 1, at120, 0) && !ng_first_twice(3 * at120 - 1, 2, 1, at120, 0) &&
+               !ng_first_twice(at120 * 22 / 10, 2, 1, at120, 0) && ng_first_twice(6 * at120, 2, 2, at120, 0) &&
+               !ng_first_twice(6 * at120 - 1, 2, 2, at120, 0) && ng_first_twice(3 * at60, 2, 1, at60, 0) &&
+               !ng_first_twice(4 * at120, 3, 1, at120, 1) && !ng_first_twice(0, 3, 1, at120, 0) &&
+               !ng_first_twice(4 * at120, 3, 1, 0, 0) && !ng_first_twice(4 * at120, 0, 1, at120, 0) &&
+               !ng_first_twice(4 * at120, 3, 0, at120, 0));
         EXPECT(ng_flip_limit_us(0) == 12500 && ng_flip_limit_us(1) == 15000 && ng_flip_period_120hz(hz / 80 + 1, hz, 1) &&
                ng_flip_period_120hz(hz * 3 / 200, hz, 1) && !ng_flip_period_120hz(hz * 3 / 200 + 1, hz, 1) &&
                !ng_flip_period_120hz(at60, hz, 1) && !ng_flip_period_120hz(idle, hz, 1) && !ng_flip_period_120hz(0, hz, 1) &&

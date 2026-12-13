@@ -1236,5 +1236,84 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
                    game, added, least[0], least[1], shown, t->s->fps[0], t->s->fps[1]);
         grid_stop(t, core);
     }
+    /* first_twice (common/ng_launch.h ng_first_twice): a game that is slow on its own, its work for a frame counted from
+     * NG's release of the frame before, on a fixed 120 Hz display. A copy is a flip more, and each flip takes a display
+     * frame. (a) Between the mode's frame time and one display frame more (60 to 120: a game at 40 to 60 FPS; 40 to
+     * 120: 30 to 40; 30 to 60 on that output: 20 to 30) there is no display frame for it: no copy, no hold at the flip
+     * queue, and the game keeps its own rate. The rule before (a copy from 1.1 x the mode's frame time) made 400
+     * copies in 400 frames there and held the game at 25.0 ms where its work took 19 (40.0 FPS for 52.6: a PS5 Pro
+     * showed 43 for 50.7), and at 33.3 ms for 28 in 40 to 120. (b) From one display frame more: a copy at every
+     * frame, nothing held, the same rate; and on the console's display (sim_idle_now: a flip that finds the queue
+     * empty goes up at once and the next covers it unscanned) no first added frame is covered, where without the
+     * copies every one is */
+    {
+        static const struct { int32_t mode; uint64_t work, gpu; int copies; const char *name; } fc[] = {
+            { 2, 19000000, 12000000, 0, "60 to 120, the game's work 19.0 ms" }, { 2, 26000000, 12000000, 1, "60 to 120, 26.0 ms" },
+            { 1, 28000000, 15000000, 0, "40 to 120, 28.0 ms" },                { 1, 32500000, 15000000, 0, "40 to 120, 32.5 ms" },
+            { 1, 33400000, 15000000, 1, "40 to 120, 33.4 ms" },                { 0, 40000000, 15000000, 0, "30 to 60 at 120 Hz, 40 ms" },
+            { 0, 52000000, 15000000, 1, "30 to 60 at 120 Hz, 52 ms" },
+        };
+        const int rate_was = flip_rate;
+        for (unsigned c = 0; c < sizeof fc / sizeof fc[0]; c++) {
+            double period[2] = { 0, 0 };
+            uint64_t lost[2] = { 0, 0 };
+            uint32_t copies[2] = { 0, 0 }, waits[2] = { 0, 0 };
+            for (int twice = 0; twice < 2; twice++) {
+                sim_idle_now = 1;
+                grid_start(t, stub, core, l, &r, fc[c].mode, 1000000000ull / 120, 1, fc[c].gpu, 0);
+                t->s->queue_base = 0; /* the Pro of the run: queue_before=0 */
+                t->s->cfg.first_twice = twice;
+                for (int i = 0; i < 100; i++)
+                    grid_step(&r, fc[c].work);
+                const uint32_t c0 = t->s->first_twice, w0 = t->s->pace_waits;
+                const uint64_t rel0 = grid_rel[(grid_rel_n - 1) % 64];
+                sim_lost = 0;
+                for (int i = 0; i < 400; i++)
+                    grid_step(&r, fc[c].work);
+                period[twice] = (double)(grid_rel[(grid_rel_n - 1) % 64] - rel0) / 400.0 / 1e6;
+                lost[twice] = sim_lost, copies[twice] = t->s->first_twice - c0, waits[twice] = t->s->pace_waits - w0;
+                t->s->cfg.first_twice = 0;
+                grid_stop(t, core);
+                sim_idle_now = 0;
+            }
+            const double work = (double)fc[c].work / 1e6;
+            /* the game's own rate with the switch on as with it off, nothing held at the flip queue */
+            EXPECT(period[0] < work + 0.1 && period[1] < work + 0.1 && waits[0] == 0 && waits[1] == 0 && copies[0] == 0);
+            EXPECT(lost[0] >= 390); /* without the copies the console's display covers every first added frame */
+            if (fc[c].copies)
+                EXPECT(copies[1] >= 398 && lost[1] == 0);
+            else
+                EXPECT(copies[1] == 0);
+            if (fails)
+                printf("  first_twice, %s: off %.2f ms a frame, %llu first frames covered; on %.2f ms, %u copies, %u held, %llu covered\n",
+                       fc[c].name, period[0], (unsigned long long)lost[0], period[1], copies[1], waits[1], (unsigned long long)lost[1]);
+        }
+        /* a frame the flip queue held gets no copy, and a copy alone holds no frame: the GPU 30 ms behind the game's
+         * call, so each call finds the flips of the frame before still waiting */
+        {
+            uint32_t copies[2], waits[2];
+            double period[2];
+            for (int twice = 0; twice < 2; twice++) {
+                grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 30000000, 0);
+                t->s->queue_base = 0;
+                t->s->cfg.first_twice = twice;
+                for (int i = 0; i < 100; i++)
+                    grid_step(&r, 36000000);
+                const uint32_t c0 = t->s->first_twice, w0 = t->s->pace_waits;
+                const uint64_t rel0 = grid_rel[(grid_rel_n - 1) % 64];
+                for (int i = 0; i < 400; i++)
+                    grid_step(&r, 36000000);
+                period[twice] = (double)(grid_rel[(grid_rel_n - 1) % 64] - rel0) / 400.0 / 1e6;
+                copies[twice] = t->s->first_twice - c0, waits[twice] = t->s->pace_waits - w0;
+                t->s->cfg.first_twice = 0;
+                grid_stop(t, core);
+            }
+            EXPECT(copies[1] > 200 && copies[1] + waits[1] <= 400 && waits[1] <= waits[0] && period[1] < period[0] + 0.05);
+            if (fails)
+                printf("  first_twice with the GPU 30 ms behind: off %.2f ms a frame, %u held; on %.2f ms, %u copies, %u held\n",
+                       period[0], waits[0], period[1], copies[1], waits[1]);
+        }
+        flip_rate = rate_was;
+    }
     l->blocks = blocks, l->display_want = want;
 }
