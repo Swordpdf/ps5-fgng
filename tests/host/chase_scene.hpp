@@ -83,11 +83,27 @@ static inline bool chase_car(double x, double y)
  * it */
 static const float K_CONTACT = 0.5f;
 static const double K_CONTACT_PX = 70.0;
+/* `chase_steep` (with chase_diffuser): the profile of the owner's second set of 8-bit captures of 2026-12-13 (W-hf24-01
+ * and W-hf8-10, 1080 rows, the columns beside the plate; lit road 190 to 200). The road under the bumper is at 14 to 16
+ * for some 35 rows, then 0.33 more a row (0.27 to 0.33 from capture to capture) up to 38 to 43 at the shadow's end, 110
+ * to 130 rows below the bumper: twice the slope of the first profile above, and the shadow's far end at 40, not 24.
+ * Here: the shadow at K_STEEP_SHADE of the light (40), under the car's lower edge K_STEEP of that (15) for 70 px, then
+ * rising evenly to all of it 230 px below the edge (0.16 a pixel of 2160 rows), where this scene's shadow ends.
+ * `chase_rear`: the level of the car's lowest 0.35 m, K_DIFF unless a scene says otherwise. In the captures in debug
+ * view 19 with hold_fix 24 (W-hf24-v19-0, behind exhaust smoke, and W-hf24-v19-1, at night) the car right above the
+ * road is at 24 to 25, as light as the road under it, not the first captures' black diffuser */
+static bool chase_steep = false;
+static float chase_rear = K_DIFF;
+static const float K_STEEP_SHADE = 0.20f, K_STEEP = 0.375f;
+static const double K_STEEP_END = 230.0;
+static inline float chase_shade() { return chase_steep ? K_STEEP_SHADE : K_DIFF_SHADE; }
 static inline float chase_contact(double x, double y)
 {
     if (!chase_diffuser || __builtin_fabs(x - K_CX) >= chase_car_half * K_F / K_CAR_Z)
         return 1.0f;
-    const double d = (y - chase_row(chase_fin(x) ? K_LIP - K_FIN : K_LIP)) / K_CONTACT_PX;
+    const double px = y - chase_row(chase_fin(x) ? K_LIP - K_FIN : K_LIP), d = px / K_CONTACT_PX;
+    if (chase_steep)
+        return px < K_CONTACT_PX ? K_STEEP : px < K_STEEP_END ? K_STEEP + (1.0f - K_STEEP) * (float)((px - K_CONTACT_PX) / (K_STEEP_END - K_CONTACT_PX)) : 1.0f;
     return d < 1.0 ? K_CONTACT : d < 3.0 ? K_CONTACT + (1.0f - K_CONTACT) * (float)(d - 1.0) / 2.0f : 1.0f;
 }
 /* the shadow on the ground: 2.2 m across, from 5.2 to 6.4 m, rounded (chase_diffuser: to 10.8 m) */
@@ -140,7 +156,7 @@ static inline void chase_rgb(int x, int y, double n, bool car, bool shadow, floa
     if (car && chase_car(x + 0.5, y + 0.5)) {
         r = 20 + 30 * noise((float)x * 3, (float)y * 3), g = 30, b = 70;
         if (chase_diffuser && y + 0.5 >= chase_row(K_LIP + K_DIFF_UP)) /* (a little grain: 9 to 11) */
-            r = g = b = K_DIFF - 1.0f + 2.0f * noise((float)x * 3, (float)y * 3);
+            r = g = b = chase_rear - 1.0f + 2.0f * noise((float)x * 3, (float)y * 3);
     } else if (y <= (int)K_H0) {
         r = 150, g = 185, b = 225; /* the sky */
     } else {
@@ -153,7 +169,7 @@ static inline void chase_rgb(int x, int y, double n, bool car, bool shadow, floa
         r += l, g += l, b += l;
         r *= chase_night, g *= chase_night, b *= chase_night;
         if (car && shadow && chase_shadow(x + 0.5, y + 0.5)) {
-            const float dark = (chase_coarse ? 0.13f : chase_diffuser ? K_DIFF_SHADE : 0.3f) * chase_contact(x + 0.5, y + 0.5);
+            const float dark = (chase_coarse ? 0.13f : chase_diffuser ? chase_shade() : 0.3f) * chase_contact(x + 0.5, y + 0.5);
             r *= dark, g *= dark, b *= dark;
         }
     }

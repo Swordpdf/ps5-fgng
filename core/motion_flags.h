@@ -9,7 +9,8 @@
  *               tests on means also need one side 20 % darker (both bsk193's, shaders/motion/hold.glsl), 4 = the hold
  *               without the travel cue, everywhere (ps5-mvfg's holdalways), 8 = one sample only and far off the
  *               place: held over textured road too (NG's own), 16 = the hold's tests on means in the dark by a
- *               share of the light: the contact shadow under the car (NG's own)
+ *               share of the light: the contact shadow under the car (NG's own), 32 = the hold's test on the pixel's
+ *               own samples also needs one side 20 % darker (NG's own)
  *   pan_fix     NG's fast-pan fixes, its bits 1 to 16 and 64 (32 is FSR3's: core/fsr3.c)
  *   hud_fix     the HUD rules' bits, for the UI block's `flags` (shaders/common/ng_hud.glsl; core/ui.c):
  *               4 = ps5-mvfg's element boxes (his default with 10-bit frames, so NG's), 2 = the HUD check's
@@ -30,13 +31,15 @@
 #define MOTION_FLAG_PASS_RING  0x2000000u /* pan_fix 64 */
 #define MOTION_FLAG_HOLD_LONE  0x4000000u /* hold_fix 8 */
 #define MOTION_FLAG_HOLD_DIM   0x8000000u /* hold_fix 16 */
+#define MOTION_FLAG_HOLD_PIXEL 0x10000000u /* hold_fix 32 */
 
 static inline uint32_t motion_rule_flags(int32_t same_place, int32_t hold_fix, int32_t pan_fix)
 {
     return (same_place == 1 ? MOTION_FLAG_SAME : same_place == 2 ? MOTION_FLAG_SAME_UNKNOWN : 0u) |
            ((hold_fix & 1) ? MOTION_FLAG_HOLD_EDGE : 0u) | ((hold_fix & 2) ? MOTION_FLAG_HOLD_DARK : 0u) |
            ((hold_fix & 4) ? MOTION_FLAG_HOLD_ALWAYS : 0u) | ((hold_fix & 8) ? MOTION_FLAG_HOLD_LONE : 0u) |
-           ((hold_fix & 16) ? MOTION_FLAG_HOLD_DIM : 0u) | ((pan_fix & 64) ? MOTION_FLAG_PASS_RING : 0u) |
+           ((hold_fix & 16) ? MOTION_FLAG_HOLD_DIM : 0u) | ((hold_fix & 32) ? MOTION_FLAG_HOLD_PIXEL : 0u) |
+           ((pan_fix & 64) ? MOTION_FLAG_PASS_RING : 0u) |
            ((uint32_t)pan_fix & MOTION_FLAG_PAN_BITS) << MOTION_FLAG_PAN_SHIFT;
 }
 

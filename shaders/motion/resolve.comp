@@ -355,6 +355,9 @@ void main()
     // travel cue, the HUD check's half 0), or always (hold_fix 4)
     const bool travel = drive_hold((ng.flags & FLAG_HOLD_ALWAYS) != 0u, ui.frame, uist.w[ST_DRIVE]);
     bool tHeld = false;
+#ifdef NG_DEBUG_BUILD
+    int heldBy = 0, heldMiss = 0; // debug view 21: the hold's round, or what stopped hold_fix 16's rule (hold.glsl)
+#endif
     if (!keep && !uiA && !uiB && float(p.y) >= 300.0 * K && !on_minimap(c, 40.0, K, mapLarge) && !passHold) {
         // the player's car is looked for only while travelling
         float car_depth = 0.0;
@@ -363,6 +366,9 @@ void main()
             car = car_texel(car_depth);
         const bool reject = held(p, r, qA, qB, cA, cB, a0, b0, visA, visB, m, s, size, travel, car_depth);
         tHeld = reject && travel;
+#ifdef NG_DEBUG_BUILD
+        heldBy = hold_round, heldMiss = hold_miss;
+#endif
         if (reject && !travel) {
             o = nr; // r17 alone: the motion is not this pixel's, the nearer game frame (ps5-mvfg's rule 1)
             rule = 1;
@@ -657,6 +663,22 @@ void main()
             const vec3 tintOf = rule == 10 ? vec3(0.0, 0.0, 1.0) : rule >= 6 ? vec3(1.0, 0.0, 1.0) : rule == 5 ? vec3(0.0, 1.0, 1.0) :
                                 pt.band ? vec3(1.0, 1.0, 0.0) : hole ? vec3(1.0, 0.0, 0.0) : visA != visB ? vec3(0.0, 1.0, 0.0) : vec3(-1.0);
             o = vec4(tintOf.x < 0.0 ? result.rgb : mix(result.rgb, tintOf, 0.3), 1.0);
+        }
+        // 21: the shadow hold's rounds (hold.glsl) over the nearer frame, dimmed. A pixel it held, by the round: white =
+        // the pixel's own test, yellow = that test by hold_fix 8 (one sample, the place not still), cyan = the samples'
+        // means, green = those by hold_fix 16, blue = the half-way means, light blue = those by hold_fix 16. A pixel it
+        // did not hold, with hold_fix 16 on, by the condition of that rule that stopped it (of the two rounds on means
+        // the one that came further): dark red = the place's means changed by 24 or more, red = by more than the share,
+        // magenta = the lighter side at DIM_LEVEL or above, violet = not darker by the share, dark blue = no car above.
+        // No tint: the hold or that rule not asked here. And half green added on a pixel not held = one sample only
+        if (view == 21u) {
+            const vec3 by = !tHeld ? (heldMiss == HM_MOVED ? vec3(0.35, 0.0, 0.0) : heldMiss == HM_UNSTILL ? vec3(0.7, 0.0, 0.0) :
+                                      heldMiss == HM_LEVEL ? vec3(0.7, 0.0, 0.7) : heldMiss == HM_SHARE ? vec3(0.35, 0.0, 0.7) :
+                                      heldMiss == HM_NO_CAR ? vec3(0.0, 0.0, 0.35) : vec3(0.0)) + vec3(0.0, visA != visB ? 0.35 : 0.0, 0.0) :
+                            heldBy == HR_PIXEL ? vec3(0.7) : heldBy == HR_LONE ? vec3(0.7, 0.7, 0.0) :
+                            heldBy == HR_MEANS ? vec3(0.0, 0.7, 0.7) : heldBy == HR_MEANS_DIM ? vec3(0.0, 0.7, 0.0) :
+                            heldBy == HR_HALF ? vec3(0.0, 0.0, 0.7) : vec3(0.0, 0.35, 0.7);
+            o = vec4(nr.rgb / 255.0 * 0.3 + by, 1.0);
         }
 #if NG_HDR
         o.rgb *= HDR_WHITE / 255.0;

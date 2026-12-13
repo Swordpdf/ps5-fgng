@@ -61,6 +61,7 @@ const uint FLAG_HOLD_DARK = 0x800000u;  // hold_fix 2: the hold's tests on means
 const uint FLAG_HOLD_ALWAYS = 0x1000000u; // hold_fix 4: the hold without the travel cue (ng_hud.glsl drive_hold)
 const uint FLAG_HOLD_LONE = 0x4000000u; // hold_fix 8: one sample only, far off the place: held over textured road too (hold.glsl)
 const uint FLAG_HOLD_DIM = 0x8000000u;  // hold_fix 16: the hold's tests on means in the dark by a share of the light (hold.glsl)
+const uint FLAG_HOLD_PIXEL = 0x10000000u; // hold_fix 32: the hold's test on the pixel's samples also needs one side clearly darker
 const uint FLAG_PASS_RING = 0x2000000u; // pan_fix 64: the dilation's ring takes the motion of what is seen there (fill.glsl)
 
 const float NEAR = 0.05;

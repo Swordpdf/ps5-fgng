@@ -18,7 +18,9 @@
  * Usage: motion_test [rule [bits]]  (no argument: every test but `specks`, `specks10`, `asphalt`, `asphalt10`, `coarse`
  * and `coarse10`: issue #7's scene on three roads, in 8-bit frames and in 10-bit ones too, which run by their names
  * alone, with `bits` of hold_fix added if given; and `bumper`, `bumper10`, `night`, `night10`: the contact shadow's scenes over their three
- * added frames)
+ * added frames; `steep`, `steep10` [0 [level]]: its steep profile, with the car's lower part at `level`; `roadheld`,
+ * `asphaltheld`, `coarseheld` and each with `10`: the plain road's held pixels by the hold's rounds, hold_fix 8 alone
+ * and with 2, 32 and both)
  */
 #include <cstdio>
 #include <cstring>
@@ -927,8 +929,9 @@ static void test_hold10(void)
  * it, here on the road around the counted part too.
  * What it shows (2026-12-13; t 1/3, 1/2, 2/3; of 191014 road pixels a frame, 135389 of them the contact shadow's):
  *                    light, hold_fix 8 / 24                 error, hold_fix 8 / 24
- *   8-bit       34612, 40483, 23016 / 3009, 2039, 1238      3.45, 3.63, 2.84 / 1.35, 1.32, 1.30
- *   10-bit      33352, 39253, 22236 / 2983, 1955, 1262      3.31, 3.48, 2.67 / 1.34, 1.34, 1.31
+ *   8-bit       34612, 40483, 23016 / 1008, 1414, 1128      3.45, 3.63, 2.84 / 1.18, 1.24, 1.29
+ *   10-bit      33352, 39253, 22236 / 942, 1302, 1155       3.31, 3.48, 2.67 / 1.18, 1.25, 1.30
+ * (with 24 before the strip's own share, 2026-12-13: light 3009, 2039, 1238 and 2983, 1955, 1262)
  * dark: 59 over the three frames with 8, 16 with 24 (8-bit); 41 and 13 (10-bit). With hold_fix 2 too (10 against 26) the
  * 10-bit counts are these to within 4 pixels (hold.glsl: the rule runs after hold_fix 2's, which would undo it there).
  * With twice the texture in the shadow (tried, not in the scene: sd 3.5 at level 24, where the capture has 2.0 at 22 in
@@ -936,11 +939,12 @@ static void test_hold10(void)
  * the texture too then, and the test's rule does not pass.
  * "night", "night10": the same camera and car over the coarse road at 15 % of its light (codes 17 to 36) with no
  * shadow: a dim road with texture, which the rule is not to take for a contact shadow. Without the car hold_fix 16
- * holds no pixel more; with it 179108 of the band's 1649442 over the three frames against 61115 (10-bit: 202435
+ * holds no pixel more; with it 184155 of the band's 1649442 over the three frames against 61115 (10-bit: 207391
  * against 112854), none outside the band, and the mean error on the road under the car is 5.47 against 5.56 (10-bit:
- * 5.50 against 5.58): the dim road held there is no further from the truth than the road warped.
- * `contact` (every run of make, about 25 s): the first added frame of two, 8-bit and 10-bit, and the road at night
- * without the car. `bumper`, `bumper10`, `night`, `night10`: the three added frames, by name. No pixel of the car takes
+ * 5.50 against 5.58): the dim road held there is no further from the truth than the road warped. Most of what it holds
+ * there is the strip under the black diffuser, by the half-way round's test against the car's mean (hold.glsl).
+ * `contact` (every run of make, about 35 s): the first added frame of two, 8-bit and 10-bit, the road at night
+ * without the car, and the steep profile's second added frame of two (test_steep). `bumper`, `bumper10`, `night`, `night10`: the three added frames, by name. No pixel of the car takes
  * the road's colour in any of them (0 of 111386). */
 struct Bumper {
     int dark, light, on_car, band, reach, held, held_out;
@@ -1058,6 +1062,202 @@ static void test_bumper(bool ten, bool quick)
     chase_diffuser = false;
 }
 
+/* The contact shadow with the second captures' profile (chase_scene.hpp chase_steep), and debug view 21 on it: per
+ * pixel the round that held it or what stopped hold_fix 16's rule. Counted on the road of bumper_count's box, apart for
+ * the strip the road crosses in the added frame's time: there A's sample is the car, so the pixel has B's sample alone
+ * (`lone`; the console's view 19 shows that strip green where it is not held) */
+/* debug view 21 at a pixel (resolve.comp's end): the round that held it (hold.glsl HR_*; 0: not held), and for one not
+ * held what stopped hold_fix 16's rule (HM_*; 0: not asked). A tint is 0.7 or 0.35 a channel over the dimmed picture; a
+ * held pixel has full green, or full blue without red */
+static int why_at(const uint8_t *v, bool ten, int *miss)
+{
+    const int hi = ten ? 114 : 176, lo = ten ? 56 : 86;
+    const int R = v[0] >= hi ? 2 : v[0] >= lo, G = v[1] >= hi ? 2 : v[1] >= lo, B = v[2] >= hi ? 2 : v[2] >= lo;
+    const bool held = G == 2 || (B == 2 && R == 0);
+    *miss = held ? 0 : R == 1 ? (B == 2 ? 4 : 1) : R == 2 ? (B == 2 ? 3 : 2) : B == 1 ? 5 : 0;
+    return !held ? 0 : R == 2 ? (B == 2 ? 1 : 2) : G == 2 ? (B == 2 ? 3 : 4) : G == 1 ? 6 : 5;
+}
+struct Why {
+    int road, lone, held[2], round[2][7], miss[2][6], light[2], dark[2]; /* [1]: the strip's pixels */
+    double err[2], over[2]; /* the mean difference from the truth, and the mean of picture minus truth */
+};
+static Why bumper_why(const Frame &A, const Frame &B, const Frame &T, bool ten, float t, int hold)
+{
+    const int PX0 = 1300, PY0 = 1380, PX1 = 2540, PY1 = 2060, X0 = 1500, X1 = 2340, Y0 = 1400, Y1 = 1760; /* bumper_count's */
+    float level[256];
+    for (int v = 0; v < 256; v++)
+        level[v] = ten ? (float)chase_sdr(v) : (float)v;
+    Run pic, why;
+    for (int k = 0; k < 2; k++) {
+        Run &r = k ? why : pic;
+        r.t = t, r.sums = false, r.drive = drive_word(2u, 45u), r.hold_fix = hold, r.view = k ? 21 : 0;
+        r.from = ivec2(PX0, PY0), r.part = ivec2(PX1, PY1);
+        if (ten)
+            r.ten = true, r.ui_flags = UI_HDR;
+        generate(A, B, r);
+    }
+    Why c = {};
+    const double s = (double)KW / KRW;
+    for (int y = Y0; y < Y1; y++)
+        for (int x = X0; x < X1; x++) {
+            if (chase_car(x + 0.5, y + 0.5))
+                continue;
+            const size_t i = (size_t)y * KW + x;
+            const uint8_t *o = &pic.out[4 * i], *v = &why.out[4 * i];
+            float m[2], d;
+            chase_vectors(x + 0.5, y + 0.5, s, true, m, &d);
+            const int lone = chase_car(x + 0.5 + t * m[0] * s, y + 0.5 + t * m[1] * s);
+            int miss;
+            const int round = why_at(v, ten, &miss);
+            const bool held = round != 0;
+            const float l = luma_of(level[o[0]], level[o[1]], level[o[2]]);
+            const float lt = 255.0f * luma_of(T.rgba[i].x, T.rgba[i].y, T.rgba[i].z);
+            c.road++, c.lone += lone;
+            for (int k = 0; k <= lone; k++) {
+                c.held[k] += held, c.round[k][round]++, c.miss[k][miss]++;
+                c.light[k] += lt < 60.0f && l - lt > __builtin_fmaxf(3.0f, 0.15f * lt);
+                c.dark[k] += lt < 60.0f && lt - l > __builtin_fmaxf(3.0f, 0.15f * lt);
+                c.err[k] += __builtin_fabsf(l - lt), c.over[k] += l - lt;
+            }
+        }
+    return c;
+}
+static void why_add(Why &sum, const Why &c)
+{
+    sum.road += c.road, sum.lone += c.lone;
+    for (int k = 0; k < 2; k++) {
+        sum.held[k] += c.held[k], sum.light[k] += c.light[k], sum.dark[k] += c.dark[k], sum.err[k] += c.err[k], sum.over[k] += c.over[k];
+        for (int j = 0; j < 7; j++)
+            sum.round[k][j] += c.round[k][j];
+        for (int j = 0; j < 6; j++)
+            sum.miss[k][j] += c.miss[k][j];
+    }
+}
+static void why_print(const char *what, const Why &c)
+{
+    for (int k = 0; k < 2; k++)
+        printf("    %s, %s %d: held %d (the pixel %d, hold_fix 8 %d, means %d, means by 16 %d, half-way %d, half-way by 16 %d); not "
+               "held: not asked %d, the place's means moved %d, not still by the share %d, level %d, share %d, no car %d; lighter "
+               "than the truth by 15 %% %d, darker %d; mean error %.2f, mean over %.2f\n", what, k ? "the strip's" : "road pixels",
+               k ? c.lone : c.road, c.held[k], c.round[k][1], c.round[k][2], c.round[k][3], c.round[k][4], c.round[k][5],
+               c.round[k][6], c.miss[k][0] - c.held[k], c.miss[k][1], c.miss[k][2], c.miss[k][3], c.miss[k][4], c.miss[k][5],
+               c.light[k], c.dark[k], c.err[k] / (k ? c.lone : c.road), c.over[k] / (k ? c.lone : c.road));
+}
+/* The steep profile under a car whose lower part is as light as the road under it (chase_rear 24), hold_fix 8 against 24:
+ * the three added frames, 8-bit or (ten) 10-bit; quick: the second of two alone, 8-bit, and view 21's held pixels
+ * against view 13's. `rear` (by the command line: `motion_test steep 0 10`): another level of the car's lower part.
+ * What it shows (2026-12-13; of the strip's 39150, 65456, 96228 pixels at t 1/3, 1/2, 2/3, those lighter than the truth
+ * by 15 %, 3 at least; the rule before: the strip by DIM_UNLIKE as the rest, the half-way round against the car's mean):
+ *                       hold_fix 8             24 before             24
+ *   8-bit, rear 24      21163, 28440, 31261    6640, 9379, 11503     5517, 4947, 4603
+ *   8-bit, rear 10      21088, 28233, 29923    1878, 3291, 4649      1843, 3273, 4652
+ *   10-bit, rear 24     21059, 28606, 29703    6665, 9497, 11994     5540, 4816, 4662
+ * Held of the strip with 24, 8-bit, rear 24: 33767, 53273, 73966 (before: 32422, 46308, 58519); rear 10: 38394, 63593,
+ * 90542 (before: 38344, 63208, 90426). Under a black diffuser (rear 10, the daylight captures' case) the rule before
+ * held nearly all of the strip already, by the half-way round's test against the car's mean, which the rule keeps
+ * beside the strip's own: there the change gains nothing to speak of, and a daylight console frame with 24 is not
+ * expected to differ by it. (Tried: the strip's own test in that test's place. Rear 10: 1845, 4411, 4464 lighter and
+ * 58043, 79034 of the strip held at t 1/2, 2/3, less than before; so both stay.)
+ * Not held in the strip with 24, 8-bit, rear 24, by view 21: the side nearer the car not darker by the share 4633,
+ * 10703, 17313 (at t 2/3 most of them where the profile is flat and the warp is right); the place's means not still by
+ * the share 536, 1033, 1811 */
+static int steep_rear = 24;
+static void test_steep(bool ten, bool quick)
+{
+    chase_asphalt = chase_coarse = false, chase_diffuser = chase_steep = true, chase_rear = (float)steep_rear;
+    const float times[3] = { 1.0f / 3.0f, 0.5f, 2.0f / 3.0f };
+    const int base = NG_DEF_hold_fix & ~16, fix = base | 16;
+    Frame A(KW, KH, KRW, KRH), B(KW, KH, KRW, KRH), T(KW, KH, KRW, KRH);
+    chase_frame(A, 0.0, true, true, ten);
+    chase_frame(B, 1.0, true, true, ten);
+    Why off = {}, on = {};
+    for (int ti = quick ? 2 : 0; ti < 3; ti++) {
+        chase_frame(T, times[ti], true, true);
+        const Why a = bumper_why(A, B, T, ten, times[ti], base), b = bumper_why(A, B, T, ten, times[ti], fix);
+        why_add(off, a), why_add(on, b);
+        printf("  the steep contact shadow, the car's lower part at %d, %s, t %.2f:\n", steep_rear, ten ? "10-bit" : "8-bit", times[ti]);
+        char name[32];
+        snprintf(name, sizeof name, "hold_fix %d", base), why_print(name, a);
+        snprintf(name, sizeof name, "hold_fix %d", fix), why_print(name, b);
+        /* the scene has the console's strip: with hold_fix 8 most of it is one sample only and not held, and a fifth of
+         * it at least is lighter than the truth (the least: 24 %, 10-bit under a black diffuser at t 2/3) */
+        EXPECT(2 * a.held[1] < a.lone && 5 * a.light[1] > a.lone, "the steep scene, t %.2f, hold_fix %d: %d of the strip's %d held, %d "
+               "lighter than the truth: the scene no longer shows the strip", times[ti], base, a.held[1], a.lone, a.light[1]);
+    }
+    EXPECT(4 * on.held[1] >= 3 * on.lone && 2 * on.light[1] <= off.light[1] && on.err[1] < off.err[1], "the steep scene, %s: of the "
+           "strip's %d pixels hold_fix %d holds %d (three quarters wanted) and leaves %d lighter than the truth, hold_fix %d %d (half "
+           "at most wanted); mean error %.2f against %.2f", ten ? "10-bit" : "8-bit", on.lone, fix, on.held[1], on.light[1], base,
+           off.light[1], on.err[1] / on.lone, off.err[1] / off.lone);
+    if (quick) {
+        /* view 21 says "held" for the pixels view 13 does, and gives every held pixel a round */
+        const Bumper held = bumper_count(A, B, T, ten, times[2], fix, true, 2);
+        Run why;
+        why.t = times[2], why.sums = false, why.drive = drive_word(2u, 45u), why.hold_fix = fix, why.view = 21;
+        why.from = ivec2(1300, 1380), why.part = ivec2(2540, 2060);
+        generate(A, B, why);
+        int n = 0;
+        for (int y = 1400; y < 2020; y++)
+            for (int x = 1340; x < 2500; x++) {
+                int miss;
+                n += !chase_car(x + 0.5, y + 0.5) && why_at(&why.out[4 * ((size_t)y * KW + x)], ten, &miss) != 0;
+            }
+        EXPECT(n == held.held + held.held_out, "view 21: %d pixels held, view 13: %d", n, held.held + held.held_out);
+    }
+    chase_diffuser = chase_steep = false, chase_rear = K_DIFF;
+}
+
+/* The plain road without the car, the travel cue on: by debug view 21 the round that holds each pixel the hold takes (dev
+ * issue #7's view 19 in 8-bit output: held pixels far over the lit road around the car), and how far the held pixels and
+ * the warped ones are from the true frame. Scene 9's part of the screen, in two halves: the road beside and behind the
+ * car's place (rows 1500 to 1790) and the fast road below it (to the screen's edge) */
+static void test_road_held(bool ten, int road)
+{
+    chase_asphalt = road == 1, chase_coarse = road == 2;
+    const int PX0 = 1200, PY0 = 1500, PX1 = 2900, YM = 1790;
+    const float times[3] = { 1.0f / 3.0f, 0.5f, 2.0f / 3.0f };
+    float level[256];
+    for (int v = 0; v < 256; v++)
+        level[v] = ten ? (float)chase_sdr(v) : (float)v;
+    Frame A(KW, KH, KRW, KRH), B(KW, KH, KRW, KRH), T(KW, KH, KRW, KRH);
+    chase_frame(A, 0.0, false, false, ten);
+    chase_frame(B, 1.0, false, false, ten);
+    const int fixes[4] = { NG_DEF_hold_fix, NG_DEF_hold_fix | 2, NG_DEF_hold_fix | 32, NG_DEF_hold_fix | 34 };
+    for (int f = 0; f < 4; f++) {
+        int all[2] = {}, round[2][7] = {};
+        double err[2][2] = {}; /* [half][held]: the sum of the difference from the truth */
+        int n[2][2] = {};
+        for (int ti = 0; ti < 3; ti++) {
+            chase_frame(T, times[ti], false, false);
+            Run pic, why;
+            for (int k = 0; k < 2; k++) {
+                Run &r = k ? why : pic;
+                r.t = times[ti], r.sums = false, r.drive = drive_word(2u, 45u), r.hold_fix = fixes[f], r.view = k ? 21 : 0;
+                r.from = ivec2(PX0, PY0), r.part = ivec2(PX1, KH);
+                if (ten)
+                    r.ten = true, r.ui_flags = UI_HDR;
+                generate(A, B, r);
+            }
+            for (int y = PY0; y < KH; y++)
+                for (int x = PX0; x < PX1; x++) {
+                    const size_t i = (size_t)y * KW + x;
+                    const uint8_t *o = &pic.out[4 * i];
+                    int miss;
+                    const int by = why_at(&why.out[4 * i], ten, &miss), h = y >= YM;
+                    const float l = luma_of(level[o[0]], level[o[1]], level[o[2]]);
+                    const float lt = 255.0f * luma_of(T.rgba[i].x, T.rgba[i].y, T.rgba[i].z);
+                    all[h]++, round[h][by]++;
+                    err[h][by != 0] += __builtin_fabsf(l - lt), n[h][by != 0]++;
+                }
+        }
+        for (int h = 0; h < 2; h++)
+            printf("  the plain road, %s, hold_fix %d, rows %s: held %d of %d (%.1f %%): the pixel %d, hold_fix 8 %d, means %d, "
+                   "half-way %d; mean error held %.2f, warped %.2f\n", ten ? "10-bit" : "8-bit", fixes[f], h ? "1790 to 2160" : "1500 to 1790",
+                   all[h] - round[h][0], all[h], 100.0 * (all[h] - round[h][0]) / all[h], round[h][1], round[h][2],
+                   round[h][3] + round[h][4], round[h][5] + round[h][6], n[h][1] ? err[h][1] / n[h][1] : 0.0, n[h][0] ? err[h][0] / n[h][0] : 0.0);
+    }
+    chase_asphalt = chase_coarse = false;
+}
+
 /* The same camera and car over the coarse road at night (15 % of the light: codes 17 to 36), no shadow: a dim road with
  * texture, which hold_fix 16 is not to hold. Without the car the rule holds nothing (the same pixels held with and
  * without it); with the car, nothing outside the band under it (bumper_band). quick: the first added frame of two in
@@ -1098,6 +1298,7 @@ static void test_contact(void)
     EXPECT((NG_DEF_hold_fix & 16) == 0, "hold_fix's default is %d: bit 16 is off until a console A/B", NG_DEF_hold_fix);
     test_bumper(false, true);
     test_night(false, true);
+    test_steep(false, true);
 }
 /* ---- 0. the harness itself: a plain pan comes out as the frame at t = 1/2, exactly ---- */
 static void test_plain_pan(void)
@@ -2525,6 +2726,20 @@ int main(int argc, char **argv)
     /* the contact shadow's scene over its three added frames, by name only */
     if (only && (!strcmp(only, "bumper") || !strcmp(only, "bumper10")))
         test_bumper(only[6] != 0, false);
+    /* the plain road's held pixels by the hold's rounds, by name only */
+    {
+        const char *const held[6] = { "roadheld", "roadheld10", "asphaltheld", "asphaltheld10", "coarseheld", "coarseheld10" };
+        for (int k = 0; k < 6; k++)
+            if (only && !strcmp(only, held[k]))
+                test_road_held(k & 1, k / 2);
+    }
+    /* the contact shadow's steep profile over its three added frames, by name only (a third word: the car's lower
+     * part's level) */
+    if (only && (!strcmp(only, "steep") || !strcmp(only, "steep10"))) {
+        if (argc > 3)
+            sscanf(argv[3], "%d", &steep_rear);
+        test_steep(only[5] != 0, false);
+    }
     /* ... and the road at night with hold_fix 16, by name only */
     if (only && (!strcmp(only, "night") || !strcmp(only, "night10")))
         test_night(only[5] != 0, false);
