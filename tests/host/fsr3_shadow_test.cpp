@@ -30,7 +30,12 @@
  * between: see the first printed line).
  * Not in the scene: the console's road contrast and shadow noise, real vectors at the car's edges, optical flow, a
  * shadow that moves on the screen, a thin shadow.
- * Usage: fsr3_shadow_test <shaders/fsr3/fi_resolve.comp> <core/fsr3.c> [scene]
+ * 10-bit frames (HDR output; `ten`): the same scene with each pixel's light as a PQ code (chase_scene.hpp chase_pq) and
+ * core/fsr3.c's F_10BIT, by the name "scene10", the levels counted taken back to sRGB's. The resolve is ps5-mvfg's there:
+ * its shadow hold tests the PQ codes as they are with the 8-bit numbers, his other tests have his own 10-bit numbers.
+ * "coarse", "coarse10": the same on the road with the texture contrast of the owner's HDR capture (chase_scene.hpp
+ * chase_coarse).
+ * Usage: fsr3_shadow_test <shaders/fsr3/fi_resolve.comp> <core/fsr3.c> [scene | scene10 | coarse | coarse10]
  */
 #include <cmath>
 #include <cstdio>
@@ -71,6 +76,16 @@ static const uint FLAGS = 4u | 32u | 262144u | 2097152u | 134217728u | 268435456
 static const uint F_NG_VIEW = 32768u, F_IDS = 524288u;
 /* the setting hold_fix's bit 8, on by default (NG's own) */
 static const uint F_HOLD_LONE = 2147483648u;
+/* core/fsr3.c's F_10BIT: the frames are 10-bit */
+static const uint F_10BIT = 128u;
+static bool ten;         /* the scene in 10-bit frames */
+static float level[256]; /* a byte of the added frame as sRGB's code: a 10-bit frame's is a PQ code */
+static void set_ten(bool on)
+{
+    ten = on;
+    for (int v = 0; v < 256; v++)
+        level[v] = on ? (float)chase_sdr(v) : (float)v;
+}
 
 static const int OW = 3840, OH = 2160, MW = 1280, MH = 720;
 /* the part of the frame the resolve runs on: the car, its shadow, the road below it down to the screen's edge */
@@ -119,6 +134,11 @@ static void build(const Scene &s)
             chase_rgb(x, y, 0.0, s.car, s.car, a);
             chase_rgb(x, y, s.frames, s.car, s.car, b);
             const size_t i = (size_t)y * OW + x;
+            if (ten) {
+                fa[i] = vec4(chase_q10(a[0]), chase_q10(a[1]), chase_q10(a[2]), 1.0f);
+                fb[i] = vec4(chase_q10(b[0]), chase_q10(b[1]), chase_q10(b[2]), 1.0f);
+                continue;
+            }
             fa[i] = vec4(nearbyintf(clamp(a[0], 0.0f, 255.0f)), nearbyintf(clamp(a[1], 0.0f, 255.0f)), nearbyintf(clamp(a[2], 0.0f, 255.0f)), 0.0f) / 255.0f;
             fb[i] = vec4(nearbyintf(clamp(b[0], 0.0f, 255.0f)), nearbyintf(clamp(b[1], 0.0f, 255.0f)), nearbyintf(clamp(b[2], 0.0f, 255.0f)), 0.0f) / 255.0f;
         }
@@ -215,7 +235,7 @@ static void field_at(float t)
 static void resolve(bool debug_build, uint flags, float t, const Scene &s, int x0 = PX0, int y0 = PY0, int x1 = PX1, int y1 = PY1)
 {
     Fsr3Block b = {};
-    b.flags = flags, b.num_levels = 3, b.dir = t > 0.6f ? 1u : 0u, b.t = t, b.w = (uint)OW, b.h = (uint)OH, b.seq = seq;
+    b.flags = flags | (ten ? F_10BIT : 0u), b.num_levels = 3, b.dir = t > 0.6f ? 1u : 0u, b.t = t, b.w = (uint)OW, b.h = (uint)OH, b.seq = seq;
     b.rw = (uint)s.rw, b.rh = (uint)s.rh;
     for (uint i = 0; i < 256; i++) /* core/fsr3.c work_take */
         tags[i] = (i >= 4 && i <= 11) || i == 15 || (i >= 23 && i <= 30 && i != 28) || (i >= 227 && i <= 231) ? 0u : ~0u;
@@ -260,8 +280,9 @@ static bool in_car_square(float t, const Scene &s)
 {
     resolve(true, FLAGS | F_NG_VIEW, t, s, 16, 16, 64, 64);
     const uint8_t *p = px(out, 20, 20);
-    EXPECT((p[0] == 0 && p[1] == 255) || (p[0] == 255 && p[1] == 0), "the view's first square is %u %u %u", p[0], p[1], p[2]);
-    return p[1] == 255;
+    const int full = ten ? 166 : 255; /* the view's colours are at the UI's paper white in a 10-bit frame */
+    EXPECT((p[0] == 0 && p[1] == full) || (p[0] == full && p[1] == 0), "the view's first square is %u %u %u", p[0], p[1], p[2]);
+    return p[1] == full;
 }
 
 /* a region's pixels by class, the class changes along its rows, and the pixels at the wrong level: the shadow is at
@@ -304,7 +325,7 @@ static long measure(const Scene &s, float t, uint flags = FLAGS | F_HOLD_LONE)
                 unknown++;
                 continue;
             }
-            const float l = luma_of(o[0], o[1], o[2]);
+            const float l = luma_of(level[o[0]], level[o[1]], level[o[2]]);
             holes += k != AS_IS && c[2] == 255;
             if (s.car && chase_car(x + 0.5, y + 0.5))
                 continue;
@@ -413,7 +434,9 @@ static void test_scene()
             if (s.car) { /* hold_fix 8 against ps5-mvfg's rule alone */
                 printf("    the same without hold_fix 8:\n");
                 const long without = measure(s, 0.5f, FLAGS);
-                EXPECT(without > 1000 && 4 * with < without, "hold_fix 8: %ld specks with it, %ld without", with, without);
+                /* (10-bit frames and the coarse road: counts only, the bit must not add specks) */
+                EXPECT(ten || chase_coarse ? with <= without : without > 1000 && 4 * with < without,
+                       "hold_fix 8: %ld specks with it, %ld without", with, without);
             }
         }
         else {
@@ -422,7 +445,8 @@ static void test_scene()
             if (s.car) { /* the snap to the nearer frame's sample in the shadow */
                 printf("    the first added frame without hold_fix 8:\n");
                 const long without = measure(s, 1.0f / 3.0f, FLAGS);
-                EXPECT(without > 1000 && 4 * with < without, "hold_fix 8, two added frames: %ld specks with it, %ld without", with, without);
+                EXPECT(ten || chase_coarse ? with <= without : without > 1000 && 4 * with < without,
+                       "hold_fix 8, two added frames: %ld specks with it, %ld without", with, without);
             }
         }
     }
@@ -477,11 +501,14 @@ static void test_shared(char **argv)
 int main(int argc, char **argv)
 {
     if (argc < 3) {
-        printf("usage: fsr3_shadow_test <fi_resolve.comp> <core/fsr3.c> [scene]\n");
+        printf("usage: fsr3_shadow_test <fi_resolve.comp> <core/fsr3.c> [scene | scene10 | coarse | coarse10]\n");
         return 2;
     }
     test_shared(argv);
-    if (argc > 3 && !strcmp(argv[3], "scene"))
+    const char *const name = argc > 3 ? argv[3] : "";
+    set_ten(!strcmp(name, "scene10") || !strcmp(name, "coarse10"));
+    chase_coarse = !strncmp(name, "coarse", 6);
+    if (!strncmp(name, "scene", 5) || chase_coarse)
         test_scene(); /* issue #7's counts: by name only */
     else
         test_view();

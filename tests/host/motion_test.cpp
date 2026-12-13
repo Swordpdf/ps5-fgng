@@ -15,7 +15,8 @@
  * size as the resolve scales them. The compass's per-pixel rule runs at a 4K output alone: its scene also runs at
  * 3840 x 2160, the resolve there on the part of the frame around the bar (Run.part). The Guard (guard.comp) is not run: the scenes have no "player" it would take.
  * What a test proves: the shaders' own logic on these frames. Not the console's compiler, precision or timing.
- * Usage: motion_test [rule]  (no argument: every test but `specks`, issue #7's scene, which runs by its name alone)
+ * Usage: motion_test [rule]  (no argument: every test but `specks`, `specks10`, `asphalt`, `asphalt10`, `coarse` and
+ * `coarse10`: issue #7's scene on three roads, in 8-bit frames and in 10-bit ones too, which run by their names alone)
  */
 #include <cstdio>
 #include <cstring>
@@ -135,7 +136,8 @@ struct Run {
 /* sums over what the passes wrote in every run of this test (the field after the holes pass, the resolve's picture):
  * a change that must keep the picture bit for bit keeps both (printed at the end) */
 static uint64_t sum_field = 1469598103934665603ull, sum_picture = 1469598103934665603ull;
-static int sum_runs;
+static uint64_t sum_picture8 = 1469598103934665603ull; /* the 8-bit runs' pictures alone */
+static int sum_runs, sum_runs8;
 static void sum_add(uint64_t *sum, const void *p, size_t n)
 {
     for (size_t i = 0; i < n; i++)
@@ -222,7 +224,9 @@ static void generate(const Frame &A, const Frame &B, Run &run)
             uist[ST_HUD] |= HUD_COMPASS;
         uist[ST_HUD] = (uist[ST_HUD] | run.hud_on) & ~run.hud_off;
         run.hud_word = uist[ST_HUD];
-        pass_resolveh::run(env, W, H);
+        env.x0 = run.from.x, env.y0 = run.from.y;
+        pass_resolveh::run(env, run.part.x ? run.part.x : W, run.part.y ? run.part.y : H);
+        env.x0 = env.y0 = 0;
     } else {
         /* the HUD check's answer (0: none for this frame, as no check ran) */
         if (run.compass)
@@ -244,6 +248,8 @@ static void generate(const Frame &A, const Frame &B, Run &run)
     sum_add(&sum_field, field.data(), field.size() * 4);
     sum_add(&sum_picture, run.out.data(), run.out.size());
     sum_runs++;
+    if (!run.ten)
+        sum_add(&sum_picture8, run.out.data(), run.out.size()), sum_runs8++;
 }
 
 /* debug view 13 at p: the rule that drew the pixel, by its colour over the dimmed picture (resolve.comp's end) */
@@ -676,16 +682,45 @@ static void test_travel(void)
  *   specks, t 1/3, 1/2, 2/3   hold_fix 0: 361, 848, 364, every one in the exit band; hold_fix 8: 30, 107, 3
  *   plain road held, 3 t      hold_fix 0: 998007 of 3366000; hold_fix 8: 998027
  * The same texture at sd 12.4 (amplitudes about 0.8 times these): hold_fix 0 141, 468, 149; hold_fix 8 1, 0, 0;
- * plain road held 653236 with both. How the counts scale with the road's contrast on the console is not known. */
+ * plain road held 653236 with both. How the counts scale with the road's contrast on the console is not known.
+ * "specks10": the same scene in 10-bit frames too (HDR output: chase_scene.hpp chase_pq, each pixel's light as a PQ
+ * code) through the 10-bit resolve (NG_HDR=1), counted the same way with the added frame's codes taken back to sRGB's.
+ * "asphalt", "asphalt10": the same on the darker road of chase_scene.hpp (the levels of the owner's HDR capture);
+ * "coarse", "coarse10": on the road with that capture's texture contrast (chase_coarse: sd 12 in PQ codes, where the
+ * other two have under 5; in 8-bit frames sd 34, more than twice the concrete's, and past what the hold's numbers
+ * hold: the 8-bit counts of this road are there to compare, no claim about a game's 8-bit picture).
+ * The 10-bit resolve runs every round of the hold on the PQ codes as they are (hold.glsl); before 2026-12-13 it ran the
+ * first test alone, and on the console (HDR, 170 km/h) the specks were there with hold_fix 0 and with 8.
+ * What they show (2026-12-13; sums over t 1/3, 1/2, 2/3; "below": more than a quarter of the road's level below the
+ * truth, a speck or not - a shadow's copy mixed half with the road is one of these and no speck; on the coarse road
+ * the texture alone puts 13 % of the pixels there, so it is not judged):
+ *                         specks, hold_fix 0 / 8   below, hold_fix 0 / 8   plain road held, hold_fix 0 / 8
+ *   concrete, 8-bit            1573 / 140              6131 / 4516             998007 / 998027
+ *   concrete, 10-bit              0 / 0                7741 / 7741               9574 / 9574
+ *     the resolve before          9 / 9               11717 / 11717                69 / 69
+ *   asphalt, 8-bit              161 / 114             21930 / 21871            244317 / 244317
+ *   asphalt, 10-bit               7 / 7               25926 / 25926             21354 / 21354
+ *     the resolve before         34 / 34              34840 / 34840               393 / 393
+ *   coarse, 8-bit             11255 / 5971                                    1876193 / 1892747
+ *   coarse, 10-bit              679 / 366                                      600567 / 600567
+ *     the resolve before       8412 / 3011                                     116398 / 116398
+ * The coarse road is the one that shows the console's finding: thousands of specks from the resolve before, with
+ * hold_fix 0 and with 8. The checks of the 10-bit runs (test_specks10) are against that resolve's counts, so they fail
+ * with it: its specks, a quarter of them at most on the coarse road, and four fifths of its pixels below on the other
+ * two; and no more specks or held plain road than the 8-bit resolve has on the same road.
+ * The hold's rounds on the colours taken back to sRGB's codes (tried: hold.glsl) count as the 8-bit rows do, within
+ * a tenth: more specks than the resolve before on every road (147, 61 and 6175 with hold_fix 8).
+ * All six also count with the travel cue off (on foot: ps5-mvfg's r17 alone), to show what the hold does at all. */
 static const int KW = 3840, KH = 2160, KRW = 2560, KRH = 1440; /* the scene: tests/host/chase_scene.hpp */
-/* the game frame n game frames on from A, with or without the car and its shadow */
-static void chase_frame(Frame &f, double n, bool car, bool shadow)
+/* the game frame n game frames on from A, with or without the car and its shadow; ten: a 10-bit frame */
+static void chase_frame(Frame &f, double n, bool car, bool shadow, bool ten = false)
 {
     for (int y = 0; y < KH; y++)
         for (int x = 0; x < KW; x++) {
             float rgb[3];
             chase_rgb(x, y, n, car, shadow, rgb);
-            f.rgba[(size_t)y * KW + x] = vec4(q8(rgb[0]), q8(rgb[1]), q8(rgb[2]), 0.0f);
+            f.rgba[(size_t)y * KW + x] = ten ? vec4(chase_q10(rgb[0]), chase_q10(rgb[1]), chase_q10(rgb[2]), 1.0f)
+                                             : vec4(q8(rgb[0]), q8(rgb[1]), q8(rgb[2]), 0.0f);
         }
     const double s = (double)KW / KRW;
     for (int y = 0; y < KRH; y++)
@@ -697,82 +732,172 @@ static void chase_frame(Frame &f, double n, bool car, bool shadow)
 }
 static float luma_of(float r, float g, float b) { return 0.299f * r + 0.587f * g + 0.114f * b; }
 
-static void test_specks(void)
+/* what a run of the scene counted, over the three added frames: [0] the travel cue off, [1] hold_fix 0, [2] hold_fix 8;
+ * the plain road's pixels held with hold_fix 0 and 8 */
+struct Specks {
+    int specks[3], band[3], below[3], held_road[2];
+};
+
+/* ten: 10-bit frames and the 10-bit resolve. No HUD rule runs there (the scene has no HUD; with 10-bit frames they go by
+ * place). asphalt, coarse: the darker road, the coarse one (chase_scene.hpp). quick: the specks at t = 1/2 with
+ * hold_fix 0 and 8 alone (no plain road, no run with the cue off, no check of its own) */
+static Specks test_specks(bool ten, bool asphalt, bool coarse = false, bool quick = false)
 {
+    chase_asphalt = asphalt, chase_coarse = coarse;
+    /* a speck: more than a quarter of the road's level below the truth and under half of it (concrete: 50 and 100) */
+    const float quarter = chase_level() / 4.0f, half = chase_level() / 2.0f;
     const int X0 = 1300, Y0 = 1790, X1 = 2800, Y1 = 2160; /* the road below the shadow, down to the screen's edge */
     const int PX0 = 1200, PY0 = 1500, PX1 = 2900;          /* the part the resolve runs on (to the screen's edge) */
+    const char *const name = coarse ? (ten ? "coarse10" : "coarse") : asphalt ? (ten ? "asphalt10" : "asphalt") : ten ? "specks10" : "specks";
+    /* a debug view's colours are at the UI's paper white in a 10-bit frame (resolve.comp: HDR_WHITE of 255) */
+    const int white = ten ? 114 : 176, full = ten ? 166 : 255;
+    /* a byte of the added frame as sRGB's code: a 10-bit frame's is a PQ code */
+    float level[256];
+    for (int v = 0; v < 256; v++)
+        level[v] = ten ? (float)chase_sdr(v) : (float)v;
+    auto setup = [&](Run &r, float t, int hold) { /* hold: -1 the travel cue off, else hold_fix with the cue on */
+        r.t = t, r.sums = false, r.drive = drive_word(2u, hold < 0 ? 0u : 45u), r.hold_fix = hold < 0 ? 0 : hold;
+        r.from = ivec2(PX0, PY0), r.part = ivec2(PX1, KH);
+        if (ten)
+            r.ten = true, r.ui_flags = UI_HDR;
+    };
     Frame A(KW, KH, KRW, KRH), B(KW, KH, KRW, KRH), T(KW, KH, KRW, KRH);
     /* the texture: its luma on the counted road in A, and how much the place changes from A to B there */
-    chase_frame(A, 0.0, false, false);
-    chase_frame(B, 1.0, false, false);
-    double s1 = 0, s2 = 0;
-    int n = 0, moved = 0;
-    for (int y = Y0; y < Y1; y++)
-        for (int x = X0; x < X1; x++, n++) {
-            const vec4 a = A.rgba[(size_t)y * KW + x], b = B.rgba[(size_t)y * KW + x];
-            const double l = 255.0 * luma_of(a.x, a.y, a.z);
-            s1 += l, s2 += l * l;
-            moved += 255.0f * __builtin_fabsf(a.y - b.y) > 24.0f;
-        }
-    const double mean = s1 / n, sd = __builtin_sqrt(s2 / n - mean * mean);
-    printf("  specks: road luma %.0f, sd %.1f; the place changes by more than 24 from A to B on %.0f %% of its pixels\n", mean,
-           sd, 100.0 * moved / n);
+    const int n = (X1 - X0) * (Y1 - Y0);
+    if (!quick) {
+        chase_frame(A, 0.0, false, false, ten);
+        chase_frame(B, 1.0, false, false, ten);
+        double s1 = 0, s2 = 0;
+        int moved = 0;
+        for (int y = Y0; y < Y1; y++)
+            for (int x = X0; x < X1; x++) {
+                const vec4 a = A.rgba[(size_t)y * KW + x], b = B.rgba[(size_t)y * KW + x];
+                const double l = 255.0 * luma_of(a.x, a.y, a.z);
+                s1 += l, s2 += l * l;
+                moved += 255.0f * __builtin_fabsf(a.y - b.y) > 24.0f;
+            }
+        const double mean = s1 / n, sd = __builtin_sqrt(s2 / n - mean * mean);
+        printf("  %s: road luma %.0f, sd %.1f%s; the place changes by more than 24 from A to B on %.0f %% of its pixels\n", name,
+               mean, sd, ten ? " (PQ codes of 255)" : "", 100.0 * moved / n);
+    }
     /* without the car: the pixels held over the plain road, hold_fix 0 and 8 */
     int held_road[2] = { 0, 0 }, road_all = 0;
-    for (float t : { 1.0f / 3.0f, 0.5f, 2.0f / 3.0f })
+    const float times[3] = { 1.0f / 3.0f, 0.5f, 2.0f / 3.0f };
+    const int time0 = quick ? 1 : 0, time1 = quick ? 2 : 3;
+    for (int ti = 0; ti < (quick ? 0 : 3); ti++)
         for (int fix = 0; fix < 2; fix++) {
+            const float t = times[ti];
             Run r;
-            r.t = t, r.sums = false, r.drive = drive_word(2u, 45u), r.hold_fix = fix ? 8 : 0, r.view = 13;
-            r.from = ivec2(PX0, PY0), r.part = ivec2(PX1, KH);
+            setup(r, t, fix ? 8 : 0), r.view = 13;
             generate(A, B, r);
             for (int y = PY0; y < KH; y++)
                 for (int x = PX0; x < PX1; x++) {
                     const uint8_t *v = &r.out[4 * ((size_t)y * KW + x)];
-                    held_road[fix] += v[0] >= 176 && v[1] >= 176 && v[2] >= 176; /* view 13 white: rule 10 */
+                    held_road[fix] += v[0] >= white && v[1] >= white && v[2] >= white; /* view 13 white: rule 10 */
                     road_all += !fix;
                 }
         }
-    printf("  specks: without the car, pixels held of %d over t 1/3, 1/2, 2/3: hold_fix 0 %d, hold_fix 8 %d\n", road_all,
-           held_road[0], held_road[1]);
-    /* with the car and its shadow */
-    chase_frame(A, 0.0, true, true);
-    chase_frame(B, 1.0, true, true);
-    int specks_all[2] = { 0, 0 }, band_all[2] = { 0, 0 };
-    for (float t : { 1.0f / 3.0f, 0.5f, 2.0f / 3.0f }) {
-        chase_frame(T, t, true, false); /* the truth below the shadow: the road, no copy of it */
+    if (!quick)
+        printf("  %s: without the car, pixels held of %d over t 1/3, 1/2, 2/3: hold_fix 0 %d, hold_fix 8 %d\n", name, road_all,
+               held_road[0], held_road[1]);
+    /* with the car and its shadow: the travel cue off, hold_fix 0, hold_fix 8 */
+    chase_frame(A, 0.0, true, true, ten);
+    chase_frame(B, 1.0, true, true, ten);
+    int specks_all[3] = { 0, 0, 0 }, band_all[3] = { 0, 0, 0 }, below_all[3] = { 0, 0, 0 };
+    for (int ti = time0; ti < time1; ti++) {
+        const float t = times[ti];
+        chase_frame(T, t, true, false); /* the truth below the shadow: the road, no copy of it (sRGB codes) */
         Run vis;
-        vis.t = t, vis.sums = false, vis.drive = drive_word(2u, 45u), vis.view = 1;
-        vis.from = ivec2(PX0, PY0), vis.part = ivec2(PX1, KH);
-        generate(A, B, vis);
-        int specks[2] = { 0, 0 }, band[2] = { 0, 0 }, below[2] = { 0, 0 };
-        for (int fix = 0; fix < 2; fix++) {
+        setup(vis, t, NG_DEF_hold_fix), vis.view = 1;
+        if (!quick)
+            generate(A, B, vis);
+        int specks[3] = { 0, 0, 0 }, band[3] = { 0, 0, 0 }, below[3] = { 0, 0, 0 };
+        for (int k = quick ? 1 : 0; k < 3; k++) {
             Run pic;
-            pic.t = t, pic.sums = false, pic.drive = drive_word(2u, 45u), pic.hold_fix = fix ? 8 : 0;
-            pic.from = ivec2(PX0, PY0), pic.part = ivec2(PX1, KH);
+            setup(pic, t, k == 0 ? -1 : k == 1 ? 0 : 8);
             generate(A, B, pic);
             for (int y = Y0; y < Y1; y++)
                 for (int x = X0; x < X1; x++) {
                     const size_t i = (size_t)y * KW + x;
                     const uint8_t *o = &pic.out[4 * i];
-                    const float l = luma_of(o[0], o[1], o[2]);
-                    if (l >= 255.0f * luma_of(T.rgba[i].x, T.rgba[i].y, T.rgba[i].z) - 50.0f)
+                    const float l = luma_of(level[o[0]], level[o[1]], level[o[2]]);
+                    if (l >= 255.0f * luma_of(T.rgba[i].x, T.rgba[i].y, T.rgba[i].z) - quarter)
                         continue;
-                    below[fix]++;
-                    if (l >= 100.0f) /* the road's own darkness (a sample of other road), not the shadow's */
+                    below[k]++;
+                    if (l >= half) /* the road's own darkness (a sample of other road), not the shadow's */
                         continue;
-                    specks[fix]++;
-                    band[fix] += vis.out[4 * i] == 255; /* view 1 red: a hole (here the exit band) */
+                    specks[k]++;
+                    band[k] += !quick && vis.out[4 * i] == full; /* view 1 red: a hole (here the exit band) */
                 }
-            specks_all[fix] += specks[fix], band_all[fix] += band[fix];
+            specks_all[k] += specks[k], band_all[k] += band[k], below_all[k] += below[k];
         }
-        printf("    t %.2f: specks of %d pixels: hold_fix 0 %d (%d in the exit band), hold_fix 8 %d (%d); more than 50 below "
-               "the truth at all %d, %d\n", t, n, specks[0], band[0], specks[1], band[1], below[0], below[1]);
+        if (!quick)
+            printf("    t %.2f: specks of %d pixels: hold_fix 0 %d (%d in the exit band), hold_fix 8 %d (%d); more than %.0f below "
+                   "the truth at all %d, %d; the travel cue off: specks %d (%d), below %d\n", t, n, specks[1], band[1], specks[2],
+                   band[2], quarter, below[1], below[2], specks[0], band[0], below[0]);
     }
-    EXPECT(band_all[0] > 600, "hold_fix 0: only %d specks in the exit band: the scene no longer shows issue #7", band_all[0]);
-    EXPECT(band_all[1] * 5 <= band_all[0], "hold_fix 8: %d specks in the exit band, hold_fix 0 %d: not a fifth or less",
-           band_all[1], band_all[0]);
-    EXPECT(held_road[1] <= held_road[0] + held_road[0] / 100, "hold_fix 8 holds %d pixels of the plain road, hold_fix 0 %d: "
-           "more than 1 %% more", held_road[1], held_road[0]);
+    Specks c = {};
+    for (int k = 0; k < 3; k++)
+        c.specks[k] = specks_all[k], c.band[k] = band_all[k], c.below[k] = below_all[k];
+    c.held_road[0] = held_road[0], c.held_road[1] = held_road[1];
+    if (quick)
+        return c;
+    EXPECT(held_road[1] <= held_road[0] + held_road[0] / 100, "%s: hold_fix 8 holds %d pixels of the plain road, hold_fix 0 %d: "
+           "more than 1 %% more", name, held_road[1], held_road[0]);
+    /* (the coarse road in 8-bit frames: over a quarter are left, see the scene's text) */
+    EXPECT(specks_all[2] <= specks_all[1] && (specks_all[1] * 4 < specks_all[0] || (coarse && !ten)), "%s: specks %d with "
+           "hold_fix 8, %d with 0, %d with the travel cue off", name, specks_all[2], specks_all[1], specks_all[0]);
+    if (!asphalt && !coarse && !ten) { /* the concrete's own numbers in 8-bit frames (10-bit: test_specks10) */
+        EXPECT(band_all[1] > 600, "%s, hold_fix 0: only %d specks in the exit band: the scene no longer shows issue #7", name,
+               band_all[1]);
+        EXPECT(band_all[2] * 5 <= band_all[1], "%s, hold_fix 8: %d specks in the exit band, hold_fix 0 %d: not a fifth or less",
+               name, band_all[2], band_all[1]);
+    }
+    return c;
+}
+
+/* What NG's 10-bit resolve before 2026-12-13 (the hold's first test alone) counted on each road, hold_fix 0 and 8,
+ * sums over the three added frames: the 10-bit checks are against these. quick: on the coarse road at t = 1/2 alone */
+struct Before {
+    int specks[2], below[2];
+};
+static const Before BEFORE_CONCRETE = { { 9, 9 }, { 11717, 11717 } }, BEFORE_ASPHALT = { { 34, 34 }, { 34840, 34840 } };
+static const Before BEFORE_COARSE = { { 8412, 3011 }, { 0, 0 } }, BEFORE_QUICK = { { 3324, 1482 }, { 0, 0 } };
+
+/* the scene in 8-bit and in 10-bit frames. With hold_fix 0 and with 8 the 10-bit resolve leaves no more specks than the
+ * one before, on the coarse road (the console's finding) a quarter at most; on the other two four fifths of its pixels
+ * below the truth at most; and it has no more specks and no more of the plain road held than the 8-bit resolve has on
+ * the same road in 8-bit frames */
+static void test_specks10(bool asphalt, bool coarse = false)
+{
+    const Specks a = test_specks(false, asphalt, coarse), b = test_specks(true, asphalt, coarse);
+    const Before &was = coarse ? BEFORE_COARSE : asphalt ? BEFORE_ASPHALT : BEFORE_CONCRETE;
+    for (int k = 1; k < 3; k++) {
+        const int fix = k == 1 ? 0 : 8;
+        EXPECT(b.specks[k] * (coarse ? 4 : 1) <= was.specks[k - 1], "hold_fix %d: %d specks in 10-bit frames, %d from the resolve "
+               "before", fix, b.specks[k], was.specks[k - 1]);
+        if (!coarse)
+            EXPECT(5 * b.below[k] <= 4 * was.below[k - 1], "hold_fix %d: %d pixels below the truth in 10-bit frames, %d from the "
+                   "resolve before", fix, b.below[k], was.below[k - 1]);
+        EXPECT(b.specks[k] <= a.specks[k], "hold_fix %d: %d specks in 10-bit frames, %d in 8-bit frames", fix, b.specks[k],
+               a.specks[k]);
+        EXPECT(b.held_road[k - 1] <= a.held_road[k - 1], "hold_fix %d: %d pixels of the plain road held in 10-bit frames, %d in "
+               "8-bit frames", fix, b.held_road[k - 1], a.held_road[k - 1]);
+    }
+}
+
+/* On every run of make: the coarse road in 10-bit frames, the added frame at t = 1/2 alone (about 9 s). The specks
+ * with hold_fix 0 and with 8 are a quarter at most of what the resolve before left there: the rounds on means, the
+ * half-way round and hold_fix 8 run with 10-bit buffers */
+static void test_hold10(void)
+{
+    const Specks b = test_specks(true, false, true, true);
+    for (int k = 1; k < 3; k++)
+        EXPECT(4 * b.specks[k] <= BEFORE_QUICK.specks[k - 1], "the coarse road, 10-bit, t 1/2, hold_fix %d: %d specks, %d from the "
+               "resolve before", k == 1 ? 0 : 8, b.specks[k], BEFORE_QUICK.specks[k - 1]);
+    printf("  10-bit shadow hold, the coarse road at t 1/2: specks hold_fix 0 %d, hold_fix 8 %d (the resolve before: %d, %d)\n",
+           b.specks[1], b.specks[2], BEFORE_QUICK.specks[0], BEFORE_QUICK.specks[1]);
+    chase_coarse = false;
 }
 
 /* ---- 0. the harness itself: a plain pan comes out as the frame at t = 1/2, exactly ---- */
@@ -1307,7 +1432,8 @@ static float phone_world(float u, int y, int c)
 {
     return c == 0 ? 40 + 170 * noise(u, (float)y) : c == 1 ? 60 + 140 * noise(u + 300, (float)y) : 80;
 }
-static void scene_phone(Frame &A, Frame &B, float V)
+/* alpha: 1 the 10-bit frames' (3 of 3 everywhere); 0: the same picture as 8-bit frames without a UI mark */
+static void scene_phone(Frame &A, Frame &B, float V, float alpha = 1.0f)
 {
     for (int k = 0; k < 2; k++) {
         Frame &f = k ? B : A;
@@ -1321,7 +1447,7 @@ static void scene_phone(Frame &A, Frame &B, float V)
                                      (x % 3) != 2;
                     r = g = b = ink ? 30.0f : 190.0f;
                 }
-                f.rgba[y * W + x] = vec4(q8(r), q8(g), q8(b), 1.0f); /* 10-bit: alpha 3 of 3 everywhere */
+                f.rgba[y * W + x] = vec4(q8(r), q8(g), q8(b), alpha);
             }
         set_field(f, vec2(-V / S, 0.0f), 30.0f);
     }
@@ -1365,6 +1491,9 @@ static void test_phone(void)
         for (int always = 0; always < 2; always++) {
             Run def, off;
             def.ten = off.ten = true;
+            /* the travel cue off: the boxes' own work (with the cue on, the shadow hold's rounds hold most of the
+             * still panel by themselves, and the run without the boxes no longer shows the case) */
+            def.drive = off.drive = drive_word(2u, 0u);
             def.ui_flags = off.ui_flags = always ? UI_HUD | UI_ALWAYS | UI_HDR : UI_HUD | UI_MARKS_ONLY | UI_HDR;
             off.hud_fix = 0;
             generate(A, B, def);
@@ -1404,6 +1533,24 @@ static void test_phone(void)
                    world_err(off, V, BOX_X0, BOX_Y0, BOX_X1, BOX_Y1), world_err(def, V, 200, 100, 600, 300),
                    world_err(off, V, 200, 100, 600, 300));
         }
+        /* The travel cue on: the hold's rounds on means run, with 10-bit frames as with 8-bit ones. In this scene the
+         * whole world is at one depth ("beside the car") and pans 120 px a game frame (480 at 4K): the rounds hold
+         * pixels of it far from the panel, where its means are still by chance - ps5-mvfg's rounds, the 8-bit resolve
+         * does the same to the same codes. The 10-bit resolve holds no more of the far world than the 8-bit one does
+         * of this picture as 8-bit frames (the boxes off: the panel is not what is measured) */
+        Frame A8, B8;
+        scene_phone(A8, B8, V, 0.0f);
+        Run ten, eight;
+        ten.ten = true, ten.ui_flags = UI_HUD | UI_MARKS_ONLY | UI_HDR;
+        ten.hud_fix = eight.hud_fix = 0, ten.sums = eight.sums = false;
+        ten.drive = eight.drive = drive_word(2u, 45u);
+        generate(A, B, ten);
+        generate(A8, B8, eight);
+        const double far10 = world_err(ten, V, 200, 100, 600, 300), far8 = world_err(eight, V, 200, 100, 600, 300);
+        EXPECT(far10 <= 1.1 * far8 + 0.1, "V %.0f, travelling: the far world off by %.2f a channel in 10-bit frames, %.2f in 8-bit "
+               "frames", V, far10, far8);
+        printf("  the phone's scene travelling, %3.0f px a game frame: the far world off by %.2f in 10-bit frames, %.2f in 8-bit "
+               "frames\n", V, far10, far8);
     }
 }
 
@@ -1795,8 +1942,11 @@ static double map_world_err(const Run &r, float n)
         }
     return e / (3.0 * px);
 }
-static uint64_t sum_map_default = 1469598103934665603ull;
-static const uint64_t MAP_DEFAULT_SUM = 0x30c4f823d32c8a39ull; /* on the shaders before the Large rule */
+/* the Default panel's pictures, the 8-bit runs and the 10-bit ones apart. Together they were 30c4f823d32c8a39 on the
+ * shaders before the Large rule and until 2026-12-13, when the 10-bit resolve got the shadow hold's rounds (hold.glsl):
+ * the 10-bit pictures changed with that (these runs travel), the 8-bit resolve did not (its binary is the same) */
+static uint64_t sum_map_default = 1469598103934665603ull, sum_map_default10 = 1469598103934665603ull;
+static const uint64_t MAP_DEFAULT_SUM = 0x67df4dc8afc3500bull, MAP_DEFAULT_SUM10 = 0x1886f7cd348a3ec7ull;
 static const int MAP_OFF_MIN = 300; /* (720 when the scene was written) */
 
 static void test_minimap(void)
@@ -1919,7 +2069,7 @@ static void test_minimap(void)
             r.check = mode != 2, r.sums = false, r.ten = mode == 2, r.drive = driving;
             r.ui_flags = mode == 0 ? UI_HUD | UI_MARKS_ONLY : mode == 1 ? UI_HUD | UI_ALWAYS : UI_HUD | UI_MARKS_ONLY | UI_HDR;
             generate(A, B, r);
-            sum_add(&sum_map_default, r.out.data(), r.out.size());
+            sum_add(r.ten ? &sum_map_default10 : &sum_map_default, r.out.data(), r.out.size());
             EXPECT((r.hud_word & HUD_LARGE) == 0u && (r.hud_word & HUD_MAP) != 0u && r.hud_word >> HUD_SHIFT == 2u,
                    "the Default panel (blips %d, popup %d, bright %d, mode %d): answer %08x", sc.blips, sc.popup, sc.bright, mode,
                    r.hud_word);
@@ -1942,9 +2092,11 @@ static void test_minimap(void)
         EXPECT(by_mask.hud_word == up_map && by_mask.out == by_hand.out, "10-bit, the Default panel in B's mask (scene %d): "
                "answer %08x, the picture %s", v, by_mask.hud_word, by_mask.out == by_hand.out ? "as before" : "changed");
     }
-    printf("  minimap, Default: %d runs, none Large; sum %016llx\n", scenes, (unsigned long long)sum_map_default);
-    EXPECT(sum_map_default == MAP_DEFAULT_SUM, "minimap, Default: sum %016llx, not the one before the Large rule",
-           (unsigned long long)sum_map_default);
+    printf("  minimap, Default: %d runs, none Large; sums %016llx (8-bit), %016llx (10-bit)\n", scenes,
+           (unsigned long long)sum_map_default, (unsigned long long)sum_map_default10);
+    EXPECT(sum_map_default == MAP_DEFAULT_SUM && sum_map_default10 == MAP_DEFAULT_SUM10,
+           "minimap, Default: sums %016llx, %016llx, not the ones before the Large rule", (unsigned long long)sum_map_default,
+           (unsigned long long)sum_map_default10);
 
     /* --- the corner the vehicle rules skip (nearhud, test 4's poles): 230 px of 4K wider with the Large panel. A pole
      * at render column 120 (x 960..967 of 4K: right of 850, left of 1080), no exact masks --- */
@@ -2013,16 +2165,23 @@ int main(int argc, char **argv)
     struct { const char *name; void (*fn)(void); } tests[] = {
         { "pan", test_plain_pan }, { "same_place", test_same_place }, { "hold_edge", test_hold_edge }, { "hold_dark", test_hold_dark },
         { "nearhud", test_nearhud }, { "sky", test_sky }, { "still_ui", test_still_ui }, { "travel", test_travel },
-        { "ui_motion", test_ui_motion }, { "ring", test_ring }, { "phone", test_phone },
+        { "ui_motion", test_ui_motion }, { "ring", test_ring }, { "phone", test_phone }, { "hold10", test_hold10 },
         { "compass", test_compass }, { "minimap", test_minimap }, { "ui_motion_large", test_ui_motion_large },
     };
     for (auto &t : tests)
         if (!only || !strcmp(only, t.name))
             t.fn();
-    if (only && !strcmp(only, "specks"))
-        test_specks(); /* issue #7's scene: by name only */
-    printf("  sums of %d runs: field %016llx, picture %016llx\n", sum_runs, (unsigned long long)sum_field,
-           (unsigned long long)sum_picture);
+    /* issue #7's scene, by name only: the concrete road, the asphalt and the coarse one, in 8-bit frames or in both */
+    const char *const roads[6] = { "specks", "specks10", "asphalt", "asphalt10", "coarse", "coarse10" };
+    for (int k = 0; k < 6; k++)
+        if (only && !strcmp(only, roads[k])) {
+            if (k & 1)
+                test_specks10(k / 2 == 1, k / 2 == 2);
+            else
+                test_specks(false, k / 2 == 1, k / 2 == 2);
+        }
+    printf("  sums of %d runs: field %016llx, picture %016llx; the %d with 8-bit frames: picture %016llx\n", sum_runs,
+           (unsigned long long)sum_field, (unsigned long long)sum_picture, sum_runs8, (unsigned long long)sum_picture8);
     if (fails)
         printf("FAILED motion_test: %d\n", fails);
     else

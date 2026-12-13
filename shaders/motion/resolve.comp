@@ -372,10 +372,10 @@ void main()
             // crossfaded: the nearer frame alone showed A, A, B, B
             const vec2 mc = motion_of(ng.cur, car) * s;
             o = mix(a0, b0, t);
-#if !NG_HDR // (ps5-mvfg: 8-bit buffers only)
+            // (ps5-mvfg: with 8-bit buffers only, as his rounds on means; NG's 10-bit images are read by the
+            // hardware like the 8-bit ones, hold.glsl)
             if (dot(mc, mc) < 4096.0)
                 o = 255.0 * mix(textureLod(older, (c + t * mc) / size, 0.0), textureLod(newer, (c - (1.0 - t) * mc) / size, 0.0), t);
-#endif
             rule = 10;
         }
     }

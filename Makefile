@@ -252,16 +252,17 @@ $(BUILD)/host/gpu_test.ok: tests/host/gpu_test.c gpu/ng_gpu_words.c gpu/ng_gpu.h
 	@touch $@
 
 # MOTION's shaders run on the PC (tests/host/motion_test.cpp): each pass's .comp as C++ by tools/glsl2cpp.py, in
-# $(BUILD)/host/motion. The generated code is the shader's own, so it is built without warnings; the test with them
+# $(BUILD)/host/motion. The generated code is the shader's own, so it is built without warnings; the test with them.
+# An entry is name:file[:-DNAME=VALUE ...]; both resolves with the debug views (the tests read them)
 MOTION_HOST := snap:snap.comp prep:clear.comp:-DPREP=1 keys:scatter.comp write:scatter.comp:-DWRITE=1 \
                down:down.comp up:up.comp holes:holes.comp resolve:resolve.comp:-DNG_DEBUG_BUILD=1 hud0:uihud.comp:-DHALF=0 \
-               uimo0:uimotion.comp:-DHALF=0 uimo1:uimotion.comp:-DHALF=1 resolveh:resolve.comp:-DNG_HDR=1 \
+               uimo0:uimotion.comp:-DHALF=0 uimo1:uimotion.comp:-DHALF=1 resolveh:resolve.comp:-DNG_HDR=1:-DNG_DEBUG_BUILD=1 \
                hud1:uihud.comp:-DHALF=1
 $(BUILD)/host/motion_test.ok: tests/host/motion_test.cpp tests/host/glsl.hpp tests/host/chase_scene.hpp tools/glsl2cpp.py core/motion_flags.h $(SWITCH_SRC) \
                               $(wildcard shaders/motion/*.comp shaders/motion/*.glsl shaders/common/*.glsl)
 	@mkdir -p $(BUILD)/host/motion
 	@set -e; for p in $(MOTION_HOST); do \
-	    n=$${p%%:*}; r=$${p#*:}; f=$${r%%:*}; d=$${r#$$f}; d=$${d#:}; \
+	    n=$${p%%:*}; r=$${p#*:}; f=$${r%%:*}; d=$${r#$$f}; d=$$(echo "$$d" | tr ':' ' '); \
 	    $(PY) tools/glsl2cpp.py shaders/motion/$$f pass_$$n $(BUILD)/host/motion/$$n.cpp $$d; \
 	    $(HOSTCXX) -std=gnu++20 -O2 -w -Itests/host -c -o $(BUILD)/host/motion/$$n.o $(BUILD)/host/motion/$$n.cpp; \
 	done

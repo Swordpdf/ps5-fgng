@@ -32,6 +32,19 @@ static const double K_F = 2316.0, K_CAM = 1.8, K_H0 = 980.0, K_CX = 1920.0, K_CA
 static const double K_STEP = 55.0 * 0.0317; /* metres a game frame */
 /* the car's half width in metres: 1.0 unless a scene says otherwise */
 static double chase_car_half = 1.0;
+/* the road: sunlit concrete (luma 200, its texture's sd 15) unless a scene says otherwise. `chase_asphalt`: 104 darker
+ * with 0.6 of the texture - luma 96, sd 9, the car's shadow near 28: the levels of the owner's HDR capture of 2026-12-13
+ * taken back to sRGB (lit road at PQ code 111 of 255, the shadow at 61). The texture's share is the most that keeps
+ * the darkest road (50) above half the road's level and the lightest shadow (37) below it, as on the concrete */
+static bool chase_asphalt = false;
+/* `chase_coarse`: asphalt with a coarse aggregate, the texture's contrast of the owner's HDR capture of 2026-12-13 (lit
+ * road: PQ codes 135 to 147 from place to place, sd 8 to 10 in a 1920 x 1080 copy of the 4K picture, so more at 4K; the
+ * shadow 49 to 61). The concrete's noise pushed to two levels, as light stones in dark binder are: sRGB codes 113 to 243
+ * around 178, which chase_pq puts at PQ codes 119 to 163, sd about 12; the shadow at 0.13 of the code (15 to 32: PQ
+ * codes 45 to 66). In PQ codes a place of this road changes by more than 24 from one game frame to the next on about a
+ * fifth of its pixels, as the concrete does in sRGB's codes and as neither of the other roads does in PQ codes */
+static bool chase_coarse = false;
+static inline float chase_level() { return chase_coarse ? 178.0f : chase_asphalt ? 96.0f : 200.0f; }
 static inline bool chase_car(double x, double y)
 {
     return __builtin_fabs(x - K_CX) < chase_car_half * K_F / K_CAR_Z && y >= 1140.0 && y < K_H0 + K_F * K_CAM / K_CAR_Z;
@@ -65,6 +78,8 @@ static inline double road_at(double X, double Z)
         l -= 36.0 * (s > 0.6 ? 1.0 : (s - 0.35) / 0.25);
     return l;
 }
+/* chase_coarse: the concrete's offset over this is one of the two levels (the clamp in chase_road) */
+static const double K_COARSE = 22.0;
 /* the road at the shown pixel, the camera n game frames on from A: four taps down the pixel's length of road (the
  * texture filter) */
 static inline float chase_road(int x, int y, double n)
@@ -72,7 +87,8 @@ static inline float chase_road(int x, int y, double n)
     double sum = 0.0;
     for (int k = 0; k < 4; k++) {
         const double z = K_F * K_CAM / ((double)y + 0.125 + 0.25 * k - K_H0), X = ((double)x + 0.5 - K_CX) * z / K_F;
-        sum += road_at(X, z + n * K_STEP);
+        const double l = road_at(X, z + n * K_STEP);
+        sum += chase_coarse ? 65.0 * __builtin_fmax(-1.0, __builtin_fmin(1.0, l / K_COARSE)) : l;
     }
     return (float)(sum / 4.0);
 }
@@ -85,10 +101,17 @@ static inline void chase_rgb(int x, int y, double n, bool car, bool shadow, floa
     } else if (y <= (int)K_H0) {
         r = 150, g = 185, b = 225; /* the sky */
     } else {
-        const float l = chase_road(x, y, n);
-        r = 213 + l, g = 205 + l, b = 187 + l; /* sunlit concrete: luma 200 */
-        if (car && shadow && chase_shadow(x + 0.5, y + 0.5))
-            r *= 0.3f, g *= 0.3f, b *= 0.3f;
+        float l = chase_road(x, y, n);
+        r = 213, g = 205, b = 187; /* sunlit concrete: luma 200 */
+        if (chase_coarse)
+            r = g = b = 178;
+        else if (chase_asphalt)
+            l *= 0.6f, r -= 104, g -= 104, b -= 104;
+        r += l, g += l, b += l;
+        if (car && shadow && chase_shadow(x + 0.5, y + 0.5)) {
+            const float dark = chase_coarse ? 0.13f : 0.3f;
+            r *= dark, g *= dark, b *= dark;
+        }
     }
     rgb[0] = r, rgb[1] = g, rgb[2] = b;
 }
@@ -107,5 +130,29 @@ static inline void chase_vectors(double X0, double Y0, double s, bool car, float
         *d = (float)(0.05 / z);
     }
 }
+
+/* The scene in 10-bit frames, as the game shows it with HDR output (motion_test "specks10", fsr3_shadow_test "scene10").
+ * A pixel of sRGB code v (0..255) has the light of sRGB's curve, with white (255) at the UI's paper white: PQ code 166
+ * of 255 (shaders/motion/hdr.glsl HDR_WHITE), which ST 2084 puts at 394 nits. The frame holds that light as a PQ code
+ * (chase_pq, 0..255), in 10 bits; chase_sdr is the way back, for the counts: a speck's levels are sRGB's in both. */
+static inline double chase_pq_light(double code)
+{
+    const double p = __builtin_pow(code / 255.0, 32.0 / 2523.0);
+    return 10000.0 * __builtin_pow(__builtin_fmax(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), 16384.0 / 2610.0);
+}
+static inline double chase_pq(double v)
+{
+    const double c = __builtin_fmin(__builtin_fmax(v / 255.0, 0.0), 1.0);
+    const double light = chase_pq_light(166.0) * (c <= 0.04045 ? c / 12.92 : __builtin_pow((c + 0.055) / 1.055, 2.4));
+    const double y = __builtin_pow(light / 10000.0, 2610.0 / 16384.0);
+    return 255.0 * __builtin_pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 2523.0 / 32.0);
+}
+static inline double chase_sdr(double code)
+{
+    const double l = chase_pq_light(code) / chase_pq_light(166.0);
+    return 255.0 * (l <= 0.0031308 ? 12.92 * l : 1.055 * __builtin_pow(l, 1.0 / 2.4) - 0.055);
+}
+/* a channel of a 10-bit frame (0..1) from its sRGB code */
+static inline float chase_q10(float v) { return (float)(__builtin_nearbyint(chase_pq(v) / 255.0 * 1023.0) / 1023.0); }
 
 #endif

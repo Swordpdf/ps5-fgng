@@ -198,6 +198,7 @@ inline vec2 max(vec2 a, vec2 b) { return vec2(max(a.x, b.x), max(a.y, b.y)); }
 inline vec3 min(vec3 a, vec3 b) { return vec3(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z)); }
 inline vec3 max(vec3 a, vec3 b) { return vec3(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z)); }
 inline vec3 max(vec3 a, float s) { return max(a, vec3(s)); }
+inline vec3 exp2(vec3 v) { return vec3(exp2(v.x), exp2(v.y), exp2(v.z)); }
 inline ivec2 min(ivec2 a, ivec2 b) { return ivec2(min(a.x, b.x), min(a.y, b.y)); }
 inline ivec2 max(ivec2 a, ivec2 b) { return ivec2(max(a.x, b.x), max(a.y, b.y)); }
 inline vec2 clamp(vec2 v, vec2 a, vec2 b) { return min(max(v, a), b); }

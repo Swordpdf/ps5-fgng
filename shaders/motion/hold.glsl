@@ -12,6 +12,8 @@
 // against the place, the tests on means) only while his travel cue has the player travelling over the ground
 // (ng_hud.glsl drive_hold, his TEST 5V): without it only r17 runs, and the resolve shows a pixel it rejects from the
 // nearer game frame, not held.
+// With 10-bit display buffers (NG_HDR=1) every round runs as with 8-bit ones, with the same numbers on the PQ codes
+// as they are ("The numbers with 10-bit buffers" below).
 // Needs: older / newer, snap, motion_of(), depth_of(), mx3(), ad3().
 #include "ng_hud.glsl"
 
@@ -43,6 +45,25 @@ ivec2 car_texel(out float depth)
     return at;
 }
 
+// The numbers with 10-bit buffers. A 10-bit pixel is a PQ code (ST 2084), here 0..255; the numbers of the tests below
+// are ps5-mvfg's, found on 8-bit sRGB pictures. His 10-bit resolve runs the first test with the same numbers on the PQ
+// codes as they are, and so does every round here.
+// What a number means there: the game shows its picture with the UI's paper white at code 166 (hdr.glsl HDR_WHITE: 394
+// nits), so a pixel of sRGB code v has the light 394 nits * srgb_to_linear(v / 255) and the PQ code c(v) of that light.
+// One step of v is 0.99 steps of c at v = 30, 0.60 at 78, 0.35 at 166 and 0.24 at 255. A difference of 24 codes is
+// the same contrast in both in the shadow and that of about 60 sRGB codes on a lit road (the owner's captures of
+// 2026-12-13: codes 135 to 150): there a sample must be 2.5 times as far off as in an 8-bit picture to count as
+// unlike, and a place may change 2.5 times as much and count as still. The shadow on that road (codes 50 to 60) is 85
+// codes off, over every number here.
+// No one factor on the numbers fits the road and the shadow, and the tests take the difference between the two. Tried
+// in its place, 2026-12-13: the colours taken back to v (v = 31.08 * 2^(c / 50.81) - 44.23, within 0.5 from code 36 to
+// 178), so that the numbers mean the same contrast in both. On the host scene with the captures' road contrast
+// (tests/host/motion_test.cpp "coarse10"; the road's texture is 2.8 times as strong in v as in c) that left 6175 specks
+// with hold_fix 8 and held 56 % of the plain road, as the 8-bit resolve does on that road in 8-bit frames; on the PQ
+// codes 366 specks and 18 %. Not taken.
+// (Until 2026-12-13 NG's 10-bit resolve ran the first test alone, as ps5-mvfg's does. On the console, HDR output at 170
+// km/h, dev issue #7's specks were there with hold_fix 0 and with 8; on that host scene 8412 and 3011 specks.)
+
 // the mean of 16 texels around q (four filtered reads 8 px out), times 4, 0..1 each
 vec4 mean4(sampler2D s, vec2 q, vec2 size)
 {
@@ -68,17 +89,18 @@ bool darker(vec4 a, vec4 b)
 // Is the pixel p held (or, without travel, rejected by r17)? cA, cB: the warped samples (0..255) at qA, qB; pa, pb: p
 // itself in A and in B (px(), read by the caller); m: the motion used; r: p's texel; travel: r18 and its rounds run
 // (ng_hud.glsl drive_hold); car_depth: the player's car's depth (car_texel), read only with travel.
+// The reads a pixel can take, the same with 8-bit and with 10-bit buffers (the 10-bit images have the display's own
+// format, so a filtered read is the hardware's in both): 24 filtered reads for the means (8 at the place, 8 at the two
+// samples, 8 half way), where the place's means are still and the round before did not hold.
 bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, vec4 pa, vec4 pb, bool visA, bool visB, vec2 m, float s,
           vec2 size, bool travel, float car_depth)
 {
     const vec2 c = vec2(p) + 0.5;
     bool hold = false;
-#if !NG_HDR
     // the means at this place in A and in B: the same for rounds 2 and 6 (and for every added frame), so read once
     // here, at the first round that needs them (where both rounds run: 24 filtered reads, not 32)
     vec4 bA = vec4(0.0), bB = vec4(0.0);
     bool means = false;
-#endif
     if (dot(m, m) > 4.0 && ((visA && visB) || (travel && (visA || visB)))) {
         const vec4 lone = visA ? cA : cB;
         // both visible: the two samples against each other; one: against this pixel in A and in B, the closer
@@ -96,7 +118,9 @@ bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, vec4 pa, vec4 pb
         // what the sample is off at most still counts as staying put
         const bool put = still < 24.0 || ((ng.flags & FLAG_HOLD_LONE) != 0u && !(visA && visB) && err > 2.0 * still);
         hold = err > tol && err > still && put;
-#if !NG_HDR // ps5-mvfg: the rounds on means are for 8-bit buffers only (mvfg.comp r18 rounds 2, 4 and 6)
+        // (ps5-mvfg runs the rounds on means, mvfg.comp r18 rounds 2, 4 and 6, with 8-bit buffers only: his 10-bit
+        // images are RGBA8 views he unpacks himself, and a filtered read of one is four unpacked texels, too much
+        // code for his pass. NG's 10-bit images have the display's format: the same hardware read)
         if (!hold && travel) {
             // over textured road the grain runs under the shadow and the pixel is not still although the shadow is:
             // the same test on means, where the grain averages out. It holds only where the place's means are still
@@ -114,9 +138,7 @@ bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, vec4 pa, vec4 pb
                     hold = visA && visB ? darker(bqA, bqB) : darker(bL, bA) && darker(bL, bB);
             }
         }
-#endif
     }
-#if !NG_HDR
     if (!hold && travel) {
         // The tests above use the samples of this added frame's time: a pixel could be held in one added frame and
         // warped in the next (flicker). One more that is the same for both: B's own vector here, samples half way.
@@ -144,6 +166,5 @@ bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, vec4 pa, vec4 pb
             }
         }
     }
-#endif
     return hold;
 }
