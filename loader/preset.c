@@ -255,6 +255,10 @@ static unsigned line_name(const char *s, const char *e, const char **name)
     return len && q < e && *q == '=' ? len : 0;
 }
 
+/* settings.txt through a temporary name. Its bytes are put on the disk before the rename: a rename that reaches the
+ * disk before them leaves, after a console that lost power or panicked, an empty or cut settings.txt under the right
+ * name, and every setting, kept Graphics row and patch choice back at its default (the loader's own marker and black
+ * box are written the same way, loader/life.c, loader/blackbox.c). As there, a fsync the disk refuses is not an error */
 static int write_whole(const char *path, const char *out, size_t o)
 {
     char tmp[300];
@@ -264,6 +268,8 @@ static int write_whole(const char *path, const char *out, size_t o)
     if (fd < 0)
         return -1;
     const ssize_t w = write(fd, out, o);
+    if (w == (ssize_t)o)
+        fsync(fd);
     close(fd);
     if (w != (ssize_t)o || rename(tmp, path) != 0) {
         unlink(tmp);
