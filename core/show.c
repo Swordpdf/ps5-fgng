@@ -1407,6 +1407,12 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         lost = skipped_run = 0;
         return;
     }
+    /* no end is wanted at this flip. One that was called off part-way (Frame Generation Off and On again within the
+     * drain's frames; a pause for HDR, a Frame Rates change or the 120 Hz question that ended) leaves no count behind:
+     * the generator turns the snapshots on again, and with the count left at 2..MOTION_DRAIN + 1 the next end skipped
+     * motion_end() and most of the wait behind it, so show_end stopped the snapshots and gave up the GPU in one flip:
+     * at the loader's stop NG's GPU memory then went back with the render thread's last snapshot still to run */
+    draining = 0;
     if (launch->expand_calls != launch_seen) {
         /* the game's UI layer may be made anew with its display buffers: not read again until the loader names it
          * anew (core/ui.c). Once a registration, at once, before anything of this flip is planned */
