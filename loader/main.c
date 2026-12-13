@@ -1502,7 +1502,10 @@ static void wait_closed(int launch)
 {
     struct ng_cfg cfg = boot.cfg;
     int follow = ng_life_tab_follows(launch, ng_gametab_added());
-    while (!stop_asked && !replaced && ng_inject_game() > 0) {
+    /* until the start's own game is gone (its process, by its start time), not while any game runs: one closed and
+     * started again inside one look was taken for the old game, and the loader then waited here through the whole new
+     * game with the old start's status. A start that found no process of its own waits for any game, as before */
+    while (!stop_asked && !replaced && (lr.pid > 0 ? game_still_ours() : ng_inject_game() > 0)) {
         nap(follow ? 500 : 1000); /* the settings page's clients are served meanwhile */
         int took = 0;
         follow = follow && game_still_ours(); /* another process's number now: never the start's again */
