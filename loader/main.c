@@ -458,7 +458,7 @@ static int write_status(const char *state, int code)
                       "copy=%u detail=%d wrong=%u first_bad=%u test_flips=%u\n"
                       "tile_test=%u wrong=%u first_bad=%u,%u stray=%u\n"
                       "show_flips=%u skipped=%u done=%u lag_max=%u ring_full=%u peek=%08x %08x %08x %08x\n"
-                      "extra_flips=%u pace_waits=%u queue_before=%u queue_max=%u pace_full=%u pair_drops=%u first_twice=%u (not put in %u)\n"
+                      "extra_flips=%u pace_waits=%u queue_before=%u queue_max=%u pace_full=%u pair_drops=%u first_twice=%u (not put in %u, paid for %u)\n"
                       "frame_ms_before=%.3f display_ms=%.3f frame_ms_doubled=%.3f tsc_hz=%llu\n"
                       "flips_shown_in_stage=%llu\n"
                       "game_fps=%.1f shown_fps=%.1f\n"
@@ -490,7 +490,7 @@ static int write_status(const char *state, int code)
                       p->copy, p->copy_detail, p->copy_wrong, p->copy_first_bad, p->copy_test_flips, p->tile_tested, p->tile_wrong,
                       p->tile_first_bad & 0xffff, p->tile_first_bad >> 16, p->tile_stray, p->show_flips,
                       p->show_skipped, p->show_done, p->show_lag_max, p->ring_full, p->show_peek[0], p->show_peek[1], p->show_peek[2],
-                      p->show_peek[3], p->extra_flips, p->pace_waits, p->queue_base, p->queue_max, p->pace_full, p->pair_drops, p->first_twice, p->first_twice_fails,
+                      p->show_peek[3], p->extra_flips, p->pace_waits, p->queue_base, p->queue_max, p->pace_full, p->pair_drops, p->first_twice, p->first_twice_fails, p->first_twice_paid,
                       (double)p->base_ticks * to_ms, (double)p->vblank_ticks * to_ms, (double)p->double_ticks * to_ms,
                       (unsigned long long)tsc_hz, (unsigned long long)(p->shown_end - p->shown_start),
                       game_fps, shown_fps, p->fps[0], p->fps[1], p->fps[2], p->fps[3], p->warp_frames, p->mix_frames, p->real_frames, p->added_per_frame, p->text_carried, p->text_as_is, p->post_frames, (unsigned long long)p->motion_bytes, p->apply_steps[0], p->apply_steps[1], p->apply_steps[2], p->snaps, p->snap_refused,

@@ -39,6 +39,8 @@ static uint32_t show_hold; /* vblanks each flip is held by the flip rate show_ra
 static uint32_t turn; /* flips of NG's buffers so far: they take turns */
 static uint64_t release_last; /* when the last frame of the game was released (show), for first_twice */
 static uint32_t copy_last;     /* 1 = the frame before flipped first_twice's copy: one flip more waits behind the screen */
+static uint32_t copy_flips;    /* the flips of the frame before without a copy (its added frames and the game's own), 0 = none yet */
+static uint32_t slow_last;     /* 1 = the frame before had a display frame to spare (ng_first_twice by its own time) */
 uint64_t show_t0;
 static uint64_t show_t1;
 static uint32_t text_gen = GEN_MIX; /* the generator the text layer named at the last frame shown (GEN_*) */
@@ -835,7 +837,7 @@ static void rate_look_drop(void)
  * the flip rate */
 static void measures_restart(void)
 {
-    grid_last = 0, look_new = 1, release_last = 0, copy_last = 0;
+    grid_last = 0, look_new = 1, release_last = 0, copy_last = 0, copy_flips = 0, slow_last = 0;
     queue_drain_drop();
     grid_follow_drop();
     rate_wrong = 0, rate_wait = 0; /* the stage starts or comes back: NG's rate is set then (show_rate) */
@@ -1473,9 +1475,27 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     } else {
         grid_last = 0;
     }
-    /* first_twice's copy of the frame before is a flip more behind the screen that is no frame more to wait for: the
-     * hold lets it by, so a copy alone holds no frame of the game */
-    const uint32_t queue_limit = g->queue_base + (uint32_t)NG_SW(&cfg, queue) + copy_last;
+    /* the game's own time for this frame, for first_twice: from the release of the frame before to this flip's entry,
+     * without NG's waits (the grid, the hold on the flip queue), so a frame NG held longer does not read as a slower game
+     * (0 = none: the stage starts or comes back) */
+    const uint64_t own_time = release_last && entry_t > release_last ? entry_t - release_last : 0;
+    /* first_twice's copy took a display frame (show_hold of them) that the game's frame had to spare. A frame that is
+     * slow again has that time too: the copy of the frame before is gone from the queue by the time its own flips get
+     * there, so it does not count at the hold (a copy alone holds no frame of the game). A game that is fast again has
+     * no such time: the copy stays one flip more behind the screen for good, and every frame after it is shown that
+     * much later (a PS5 Pro, 2026-12-14: in 30 to 60 the game was held at the flip queue once a frame for minutes
+     * after a slow spell with copies, never after one without; the display simulation: 16.7 ms more from the game's
+     * call to its frame on screen, 8.3 ms in the 120 FPS modes). So the first frame with no time to spare after a
+     * copy pays for it: it is held the copy's time once, and the grid moves with it, as queue_drain does for a pile */
+    const int spare = ng_first_twice(own_time, copy_flips ? copy_flips : added + 1, show_hold, g->vblank_ticks, 0);
+    if (copy_last && !spare) {
+        const uint64_t t = ticks(), more = (uint64_t)show_hold * (grid_vblank ? grid_vblank : g->vblank_ticks);
+        grid_wait(t, t + more);
+        if (grid_last)
+            grid_last += more;
+        g->first_twice_paid++;
+    }
+    const uint32_t queue_limit = g->queue_base + (uint32_t)NG_SW(&cfg, queue) + (copy_last && spare);
     const uint32_t waits_before = g->pace_waits;
     copy_last = 0; /* set again below, where this frame's copy is made */
     uint32_t waiting = queue_drain(handle, flip_status(handle), placed, sent == finished);
@@ -1486,10 +1506,6 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
         ng_al_look(&al, al_label(0), ticks());
     }
     const uint64_t released = ticks(); /* the game's frame goes on from here: Anti-Lag's last flip without the grid */
-    /* the game's own time for this frame, for first_twice: from the release of the frame before to this flip's entry,
-     * without NG's waits (the grid, the hold on the flip queue), so a frame NG held longer does not read as a slower game
-     * (0 = none: the stage starts or comes back) */
-    const uint64_t own_time = release_last && entry_t > release_last ? entry_t - release_last : 0;
     release_last = released;
     if (waiting > g->queue_max)
         g->queue_max = waiting;
@@ -1564,14 +1580,16 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     if (!sent)
         show_t0 = show_t1;
     /* first_twice (switches.def): the first added frame flipped twice where the game's frame has a display frame to
-     * spare for the copy and no flips are piled up (common/ng_launch.h ng_first_twice) */
+     * spare for the copy and no flips are piled up (common/ng_launch.h ng_first_twice), from the second such frame in
+     * a row: one slow frame among fast ones gets none, as its copy would be paid for at the very next frame (above) */
+    const uint32_t flips_now = (motion ? added : 1) + 1;
+    const int slow = ng_first_twice(own_time, flips_now, show_hold, g->vblank_ticks, 0);
     const int twice = !drop && !refused && (NG_SW(&cfg, first_twice) == 2 ||
-                      (NG_SW(&cfg, first_twice) == 1 &&
-                       ng_first_twice(own_time, (motion ? added : 1) + 1, show_hold, g->vblank_ticks, g->pace_waits != waits_before)));
-    copy_last = (uint32_t)twice;
+                      (NG_SW(&cfg, first_twice) == 1 && slow && slow_last && g->pace_waits == waits_before));
+    slow_last = (uint32_t)slow, copy_flips = flips_now;
     if (twice) {
         if (((flip_fn)g->fn_flip)(a, handle, (uint64_t)launch->first_index + (motion ? buffer[0] : k), d, e, f))
-            g->first_twice++;
+            g->first_twice++, copy_last = 1;
         else
             g->first_twice_fails++;
     }

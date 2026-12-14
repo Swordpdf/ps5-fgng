@@ -1315,5 +1315,50 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         }
         flip_rate = rate_was;
     }
+    /* first_twice's copy is paid for when the game is fast again (core/show.c). A slow spell of 60 frames with a copy
+     * at each but the first (one slow frame alone gets none), then the game fast again: the first fast frame is held
+     * the copy's time once, and from then on the game's frames reach the screen as soon after its call as after a
+     * spell without copies. Without that the copy stayed one flip more behind the screen: 16.7 ms more from the call
+     * to the screen in 30 to 60 on a 120 Hz output and 8.3 ms in 60 to 120 for as long as the game ran, 8.3 then 4.2
+     * ms in 40 to 120 (a PS5 Pro: the game held at the flip queue once a frame after such a spell, never after one
+     * without copies). And one slow frame among fast ones: no copy, nothing to pay */
+    {
+        static const struct { int32_t mode; uint64_t fast, slow, gpu; const char *name; } pc[] = {
+            { 0, 15000000, 52000000, 12000000, "30 to 60 at 120 Hz" }, { 1, 15000000, 36000000, 12000000, "40 to 120" },
+            { 2, 12000000, 27000000, 8000000, "60 to 120" },
+        };
+        const int rate_was = flip_rate;
+        for (unsigned c = 0; c < sizeof pc / sizeof pc[0]; c++) {
+            double after[2] = { 0, 0 }, later[2] = { 0, 0 };
+            uint32_t copies[2] = { 0, 0 }, paid[2] = { 0, 0 }, lone[2] = { 0, 0 };
+            for (int twice = 0; twice < 2; twice++) {
+                sim_idle_now = 1;
+                grid_start(t, stub, core, l, &r, pc[c].mode, 1000000000ull / 120, 1, pc[c].gpu, 0);
+                t->s->queue_base = 0;
+                t->s->cfg.first_twice = twice;
+                grid_delay(&r, pc[c].fast, 300, 0);
+                grid_step(&r, pc[c].slow); /* one slow frame alone */
+                grid_delay(&r, pc[c].fast, 50, 0);
+                lone[0] += t->s->first_twice, lone[1] += t->s->first_twice_paid;
+                const uint32_t c0 = t->s->first_twice, p0 = t->s->first_twice_paid;
+                for (int i = 0; i < 60; i++)
+                    grid_step(&r, pc[c].slow);
+                copies[twice] = t->s->first_twice - c0;
+                after[twice] = grid_delay(&r, pc[c].fast, 0, 200);
+                later[twice] = grid_delay(&r, pc[c].fast, 0, 400);
+                paid[twice] = t->s->first_twice_paid - p0;
+                t->s->cfg.first_twice = 0;
+                grid_stop(t, core);
+                sim_idle_now = 0;
+            }
+            EXPECT(copies[0] == 0 && paid[0] == 0 && copies[1] == 59 && paid[1] == 1 && lone[0] == 0 && lone[1] == 0);
+            EXPECT(after[1] < after[0] + 0.3 && later[1] < later[0] + 0.1);
+            if (fails)
+                printf("  first_twice paid for, %s: after the slow spell %.1f ms from the call to the screen without copies, %.1f ms "
+                       "with %u copies (paid for %u); 200 frames on %.1f and %.1f; one slow frame alone: %u copies, %u paid\n",
+                       pc[c].name, after[0], after[1], copies[1], paid[1], later[0], later[1], lone[0], lone[1]);
+        }
+        flip_rate = rate_was;
+    }
     l->blocks = blocks, l->display_want = want;
 }
