@@ -469,6 +469,7 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
         u->on = 0;
         check_of[0] = check_of[1] = check_of[2] = check_of[3] = 0;
         agree_run = disagree_run = fail_run = 0;
+        distrust = 0; /* earned by checks made in the other format (the buffer test's frames before the path changed) */
     }
     const int gap = last_frame && now - last_frame > GAP_DROP;
     last_frame = now;

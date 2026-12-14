@@ -2832,6 +2832,30 @@ int main(int argc, char **argv)
                     printf("  ui, known layer 10-bit: hdr %u gen %u (was %u) used %u known %u on %u agree %u (was %u)\n",
                            t.s->hdr_on, u->gen, gen0, u->used_gen, u->known, u->on, u->agree, agree0);
                 ui_check_few = 0;
+                /* the known layer's checks disagree while the buffers still count as 10-bit (the buffer test's frames
+                 * after the game went to 8-bit), then the path is 8-bit with little HUD on screen: what the checks of
+                 * the other format said about the layer does not count, the masks are on at once */
+                {
+                    ui_check_bad = 1;
+                    for (int i = 0; i < 12; i++)
+                        ui_game_frame(&ug, i, 1, 1);
+                    EXPECT(u->on == 0);
+                    ui_check_bad = 0, ui_check_few = 1;
+                    t.s->cfg.hdr = 0;
+                    const uint32_t want0 = u->want;
+                    int on_frames = 0;
+                    for (int i = 0; i < 400; i++) {
+                        ui_game_frame(&ug, i, 1, 1);
+                        on_frames += u->on != 0;
+                    }
+                    EXPECT(on_frames == 400 && u->want == want0);
+                    ui_check_few = 0;
+                    for (int i = 0; i < 30; i++)
+                        ui_game_frame(&ug, i, 1, 1);
+                    t.s->cfg.hdr = 1;
+                    for (int i = 0; i < 30; i++)
+                        ui_game_frame(&ug, i, 1, 1);
+                }
                 ug.remember = NULL;
                 unlink(path);
                 t.s->cfg.hdr = 0;
