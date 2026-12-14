@@ -8,7 +8,8 @@
  *   hold_fix    bits: 1 = the hold's half-way test only with both its places 9 px inside the screen, 2 = the hold's
  *               tests on means also need one side 20 % darker (both bsk193's, shaders/motion/hold.glsl), 4 = the hold
  *               without the travel cue, everywhere (ps5-mvfg's holdalways), 8 = one sample only and far off the
- *               place: held over textured road too (NG's own), 16 = the hold's tests on means in the dark by a
+ *               place: held over textured road too, by the pixel's test and the one on means (NG's own),
+ *               16 = the hold's tests on means in the dark by a
  *               share of the light: the contact shadow under the car (NG's own), 32 = the hold's test on the pixel's
  *               own samples also needs one side 20 % darker (NG's own)
  *   pan_fix     NG's fast-pan fixes, its bits 1 to 16 and 64 (32 is FSR3's: core/fsr3.c)

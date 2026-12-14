@@ -727,6 +727,8 @@ static void test_travel(void)
  * hold_fix 0 and with 8. The checks of the 10-bit runs (test_specks10) are against that resolve's counts, so they fail
  * with it: its specks, a quarter of them at most on the coarse road, and four fifths of its pixels below on the other
  * two; and no more specks or held plain road than the 8-bit resolve has on the same road.
+ * Since 2026-12-14 hold_fix 8 runs on the round on means too (hold.glsl loneMeans): the counts with hold_fix 8 above
+ * are the ones before it, the ones with it are at lone_means_check below, which checks the coarse road against them.
  * The hold's rounds on the colours taken back to sRGB's codes (tried: hold.glsl) count as the 8-bit rows do, within
  * a tenth: more specks than the resolve before on every road (147, 61 and 6175 with hold_fix 8).
  * All six also count with the travel cue off (on foot: ps5-mvfg's r17 alone), to show what the hold does at all. */
@@ -760,9 +762,33 @@ struct Specks {
  * contact shadow's rule on */
 static int specks_more;
 
+/* hold_fix 8 on the round on means too (hold.glsl loneMeans, 2026-12-14; dev issue #7, what was left: single dark
+ * pixels on coarse light road in the exit band). What the resolve before it counted on the coarse road with hold_fix 8:
+ * the specks, and the plain road's pixels held with no car there (every one a hold with no shadow to hold). The sums
+ * over the three added frames, and for the runs of every make the added frame at t = 1/2 alone.
+ * With it (the three frames): 8-bit 4349 specks (1029, 1764, 1556 at t 1/3, 1/2, 2/3; before 1350, 2249, 2372) and
+ * 1893816 pixels of the plain road held, 0.06 % more; 10-bit 343 specks (22, 235, 86; before 22, 257, 87) and the same
+ * 600567 held: on PQ codes the road's contrast is under the numbers and few places' means change by 24. The concrete in
+ * 8-bit frames: 103 specks (18, 84, 1; before 30, 107, 3), the same 998027 held; in 10-bit frames and on the asphalt in
+ * both no speck more or less and the same pixels held */
+struct Lone {
+    int specks, held;
+};
+static const Lone LONE_COARSE = { 5971, 1892747 }, LONE_COARSE10 = { 366, 600567 };
+static const Lone LONE_QUICK = { 2249, 633871 }, LONE_QUICK10 = { 257, 201076 };
+/* fewer specks than the resolve before, and at most 0.2 % more of the plain road held */
+static void lone_means_check(const char *name, const Specks &c, const Lone &was)
+{
+    EXPECT(c.specks[2] < was.specks, "%s, hold_fix 8: %d specks, %d from the resolve before hold_fix 8 on the means: no fewer", name,
+           c.specks[2], was.specks);
+    EXPECT(500ll * (c.held_road[1] - was.held) <= was.held, "%s, hold_fix 8: %d pixels of the plain road held, %d from the resolve "
+           "before hold_fix 8 on the means: over 0.2 %% more", name, c.held_road[1], was.held);
+}
+
 /* ten: 10-bit frames and the 10-bit resolve. No HUD rule runs there (the scene has no HUD; with 10-bit frames they go by
  * place). asphalt, coarse: the darker road, the coarse one (chase_scene.hpp). quick: the specks at t = 1/2 with
- * hold_fix 0 and 8 alone (no plain road, no run with the cue off, no check of its own) */
+ * hold_fix 0 and 8 alone, and the plain road's held pixels there with hold_fix 8 (no run with the cue off, no check of
+ * its own) */
 static Specks test_specks(bool ten, bool asphalt, bool coarse = false, bool quick = false)
 {
     chase_asphalt = asphalt, chase_coarse = coarse;
@@ -786,9 +812,9 @@ static Specks test_specks(bool ten, bool asphalt, bool coarse = false, bool quic
     Frame A(KW, KH, KRW, KRH), B(KW, KH, KRW, KRH), T(KW, KH, KRW, KRH);
     /* the texture: its luma on the counted road in A, and how much the place changes from A to B there */
     const int n = (X1 - X0) * (Y1 - Y0);
+    chase_frame(A, 0.0, false, false, ten);
+    chase_frame(B, 1.0, false, false, ten);
     if (!quick) {
-        chase_frame(A, 0.0, false, false, ten);
-        chase_frame(B, 1.0, false, false, ten);
         double s1 = 0, s2 = 0;
         int moved = 0;
         for (int y = Y0; y < Y1; y++)
@@ -806,8 +832,8 @@ static Specks test_specks(bool ten, bool asphalt, bool coarse = false, bool quic
     int held_road[2] = { 0, 0 }, road_all = 0;
     const float times[3] = { 1.0f / 3.0f, 0.5f, 2.0f / 3.0f };
     const int time0 = quick ? 1 : 0, time1 = quick ? 2 : 3;
-    for (int ti = 0; ti < (quick ? 0 : 3); ti++)
-        for (int fix = 0; fix < 2; fix++) {
+    for (int ti = time0; ti < time1; ti++)
+        for (int fix = quick ? 1 : 0; fix < 2; fix++) {
             const float t = times[ti];
             Run r;
             setup(r, t, fix ? 8 : 0), r.view = 13;
@@ -875,6 +901,8 @@ static Specks test_specks(bool ten, bool asphalt, bool coarse = false, bool quic
         EXPECT(band_all[2] * 5 <= band_all[1], "%s, hold_fix 8: %d specks in the exit band, hold_fix 0 %d: not a fifth or less",
                name, band_all[2], band_all[1]);
     }
+    if (coarse && !specks_more)
+        lone_means_check(name, c, ten ? LONE_COARSE10 : LONE_COARSE);
     return c;
 }
 
@@ -910,15 +938,29 @@ static void test_specks10(bool asphalt, bool coarse = false)
 
 /* On every run of make: the coarse road in 10-bit frames, the added frame at t = 1/2 alone (about 9 s). The specks
  * with hold_fix 0 and with 8 are a quarter at most of what the resolve before left there: the rounds on means, the
- * half-way round and hold_fix 8 run with 10-bit buffers */
+ * half-way round and hold_fix 8 run with 10-bit buffers. And hold_fix 8 on the round on means (lone_means_check) */
 static void test_hold10(void)
 {
     const Specks b = test_specks(true, false, true, true);
+    lone_means_check("the coarse road, 10-bit, t 1/2", b, LONE_QUICK10);
     for (int k = 1; k < 3; k++)
         EXPECT(4 * b.specks[k] <= BEFORE_QUICK.specks[k - 1], "the coarse road, 10-bit, t 1/2, hold_fix %d: %d specks, %d from the "
                "resolve before", k == 1 ? 0 : 8, b.specks[k], BEFORE_QUICK.specks[k - 1]);
-    printf("  10-bit shadow hold, the coarse road at t 1/2: specks hold_fix 0 %d, hold_fix 8 %d (the resolve before: %d, %d)\n",
-           b.specks[1], b.specks[2], BEFORE_QUICK.specks[0], BEFORE_QUICK.specks[1]);
+    printf("  10-bit shadow hold, the coarse road at t 1/2: specks hold_fix 0 %d, hold_fix 8 %d (the resolve before: %d, %d); "
+           "before hold_fix 8 on the means %d; the plain road held %d (%d)\n", b.specks[1], b.specks[2], BEFORE_QUICK.specks[0],
+           BEFORE_QUICK.specks[1], LONE_QUICK10.specks, b.held_road[1], LONE_QUICK10.held);
+    chase_coarse = false;
+}
+
+/* On every run of make: the same road in 8-bit frames at t = 1/2, where its contrast is past the hold's numbers and
+ * most places' means change by 24 or more (the scene's text): hold_fix 8 on the round on means leaves fewer specks
+ * than the resolve before it and holds at most 0.2 % more of the plain road */
+static void test_lone_means(void)
+{
+    const Specks a = test_specks(false, false, true, true);
+    lone_means_check("the coarse road, 8-bit, t 1/2", a, LONE_QUICK);
+    printf("  hold_fix 8 on the means, the coarse road, 8-bit, t 1/2: specks hold_fix 0 %d, hold_fix 8 %d (before: %d); the plain "
+           "road held %d (before: %d)\n", a.specks[1], a.specks[2], LONE_QUICK.specks, a.held_road[1], LONE_QUICK.held);
     chase_coarse = false;
 }
 
@@ -2408,8 +2450,9 @@ static uint64_t sum_map_default = 1469598103934665603ull, sum_map_default10 = 14
 /* (the 10-bit sum was 1886f7cd348a3ec7 until the rim's 10-bit rules of 2026-12-13, test 12b: the icons on the rim and the
  * road pixels whose samples read one are the newer game frame's now; the 8-bit sum is the one before. Both changed
  * again with hold_fix's default 9 of 2026-12-13, the half-way round only inside the screen: 67df4dc8afc3500b and
- * 3f700065e86834c9 before) */
-static const uint64_t MAP_DEFAULT_SUM = 0x25372ab2a486830bull, MAP_DEFAULT_SUM10 = 0x797a6daeb31f748full;
+ * 3f700065e86834c9 before; and with hold_fix 8 on the round on means of 2026-12-14 (hold.glsl loneMeans; these runs
+ * travel): 25372ab2a486830b and 797a6daeb31f748f before) */
+static const uint64_t MAP_DEFAULT_SUM = 0x3727dcc4c77e1299ull, MAP_DEFAULT_SUM10 = 0xd961f5072aab938full;
 static const int MAP_OFF_MIN = 300; /* (720 when the scene was written) */
 
 static void test_minimap(void)
@@ -2775,7 +2818,7 @@ int main(int argc, char **argv)
     struct { const char *name; void (*fn)(void); } tests[] = {
         { "pan", test_plain_pan }, { "same_place", test_same_place }, { "hold_edge", test_hold_edge }, { "hold_dark", test_hold_dark },
         { "nearhud", test_nearhud }, { "sky", test_sky }, { "still_ui", test_still_ui }, { "travel", test_travel },
-        { "ui_motion", test_ui_motion }, { "ring", test_ring }, { "phone", test_phone }, { "hold10", test_hold10 }, { "contact", test_contact },
+        { "ui_motion", test_ui_motion }, { "ring", test_ring }, { "phone", test_phone }, { "hold10", test_hold10 }, { "lone_means", test_lone_means }, { "contact", test_contact },
         { "compass", test_compass }, { "minimap", test_minimap }, { "rim", test_rim }, { "ui_motion_large", test_ui_motion_large },
     };
     for (auto &t : tests)
@@ -2818,7 +2861,7 @@ int main(int argc, char **argv)
         printf("FAILED motion_test: %d\n", fails);
     else
         printf("ok motion_test: the MOTION shaders on the PC (a pan, same_place, hold_fix 1 and 2, nearhud, the travel cue, UI motion, "
-               "pan_fix 64's ring, the phone's box with 10-bit frames, hold_fix 16's contact shadow, the compass per pixel, the minimap's two sizes, its rim with 10-bit frames; a sky and a still place "
+               "pan_fix 64's ring, the phone's box with 10-bit frames, hold_fix 8 on the means, hold_fix 16's contact shadow, the compass per pixel, the minimap's two sizes, its rim with 10-bit frames; a sky and a still place "
                "for the sums)\n");
     return fails != 0;
 }

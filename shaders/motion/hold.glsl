@@ -218,7 +218,8 @@ bool under_car(vec2 q, vec2 m, ivec2 r, float s, vec2 size, float car_depth)
 // (ng_hud.glsl drive_hold); car_depth: the player's car's depth (car_texel), read only with travel.
 // The reads a pixel can take, the same with 8-bit and with 10-bit buffers (the 10-bit images have the display's own
 // format, so a filtered read is the hardware's in both): 24 filtered reads for the means (8 at the place, 8 at the two
-// samples, 8 half way), where the place's means are still and the round before did not hold.
+// samples, 8 half way), where the place's means are still and the round before did not hold. With hold_fix 8 a pixel
+// with one sample reads that sample's mean (4 reads) also where the place's means are not still.
 bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, vec4 pa, vec4 pb, bool visA, bool visB, vec2 m, float s,
           vec2 size, bool travel, float car_depth)
 {
@@ -263,21 +264,30 @@ bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, vec4 pa, vec4 pb
         if (!hold && travel) {
             // over textured road the grain runs under the shadow and the pixel is not still although the shadow is:
             // the same test on means, where the grain averages out. It holds only where the place's means are still
-            // (sb < 24): the samples' means are read only there, and only the visible samples' (the one compared)
+            // (sb < 24), or with hold_fix 8 and one sample only (below): the samples' means are read only there, and
+            // only the visible samples' (the one compared)
             bA = mean4(older, c, size), bB = mean4(newer, c, size);
             means = true;
             const float sb = 63.75 * mx3(ad3(bA, bB));
-            if (sb < 24.0) {
+            // hold_fix 8 here too (dev issue #7, what the first test's part of it left: single dark pixels on coarse
+            // light road in the exit band). On a road whose features are as large as the means' 16 px the place's
+            // means change by 24 or more as the pixel does, so a pixel that failed "the place is still" above fails it
+            // here again and the shadow's copy stood. With one sample only the place's means count as staying put by
+            // the first test's measure: changed by half of what the sample's mean is off at most
+            const bool loneMeans = (ng.flags & FLAG_HOLD_LONE) != 0u && !(visA && visB);
+            if (sb < 24.0 || loneMeans) {
                 const vec4 bqA = visA ? mean4(older, qA, size) : vec4(0.0), bqB = visB ? mean4(newer, qB, size) : vec4(0.0);
                 const vec4 bL = visA ? bqA : bqB;
                 const float eb = visA && visB ? mx3(ad3(bqA, bqB)) : min(mx3(ad3(bL, bA)), mx3(ad3(bL, bB)));
-                hold = 63.75 * eb > min(71.0, max(16.0, 0.75 * sb));
+                hold = 63.75 * eb > min(71.0, max(16.0, 0.75 * sb)) && (sb < 24.0 || 63.75 * eb > 2.0 * sb);
                 // hold_fix 2: the same pairs, by a factor
                 if (hold && (ng.flags & FLAG_HOLD_DARK) != 0u)
                     hold = visA && visB ? darker(bqA, bqB) : darker(bL, bA) && darker(bL, bB);
 #ifdef NG_DEBUG_BUILD
                 if (hold)
                     hold_round = HR_MEANS;
+                else if (contact && sb >= 24.0)
+                    hold_miss = HM_MOVED; // hold_fix 16's rule is not asked where the place's means changed (below)
                 else if (contact) {
                     const int miss = visA && visB ? dim_miss(bqA, bqB, DIM_UNLIKE) :
                                      visA ? max(dim_miss(bL, bA, DIM_UNLIKE), dim_miss(bL, bB, DIM_UNLIKE)) :
@@ -288,8 +298,9 @@ bool held(ivec2 p, ivec2 r, vec2 qA, vec2 qB, vec4 cA, vec4 cB, vec4 pa, vec4 pb
                 // hold_fix 16: the same pairs in the dark, by a share of the light, the side nearer the car the darker
                 // one. After hold_fix 2, which it is not put to: its share is the larger one in sRGB's codes, and on PQ
                 // codes hold_fix 2's factor would undo it (in the dark a quarter of the light is a tenth of the code).
-                // With B's sample alone and A's place on the car itself the pixel is in the strip: by the strip's share
-                if (!hold && contact && dim_still(bA, bB)) {
+                // With B's sample alone and A's place on the car itself the pixel is in the strip: by the strip's share.
+                // Only where the place's means are still by the amount too, as before hold_fix 8 ran this round past it
+                if (!hold && contact && sb < 24.0 && dim_still(bA, bB)) {
                     if (visA && visB ? dim_darker(bqA, bqB, DIM_UNLIKE) :
                         visA ? dim_darker(bL, bA, DIM_UNLIKE) && dim_darker(bL, bB, DIM_UNLIKE) :
                                dim_darker(bA, bL, DIM_UNLIKE) && dim_darker(bB, bL, DIM_UNLIKE))

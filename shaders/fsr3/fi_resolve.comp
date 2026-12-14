@@ -399,7 +399,8 @@ bool hud_panels() { return (pc.flags & 1073741824u) != 0u; }
  * white specks on foliage against the sky in fast pans. MOTION's same gate: shaders/motion/resolve.comp `passing` */
 bool pass_hold() { return (pc.flags & 65536u) != 0u; }
 /* NG's own, bit 31 (the setting hold_fix, its bit 8; core/fsr3.c F_HOLD_LONE): the shadow hold below with one sample
- * only, as MOTION's (shaders/motion/hold.glsl) */
+ * only, as MOTION's test on the pixel (shaders/motion/hold.glsl; MOTION's round on means, which takes the bit too, is
+ * not in this resolve) */
 bool hold_lone() { return (pc.flags & 2147483648u) != 0u; }
 /* the player is in a car (owner, PR #145: the re-light is better driving, worse walking - on foot it re-lit the ground
  * around the player, a box of delayed ground): a wide object that stays put on the screen in the lower middle - the
