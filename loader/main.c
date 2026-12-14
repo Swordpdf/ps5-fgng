@@ -928,6 +928,12 @@ static void restart_step(const struct ng_cfg *cfg)
         ng_note(NG_NOTE_INFO, "%s", note);
 }
 
+/* the game held for a write of the tick's (loader/gametab.h ng_gametab_holder), as for restart_step's live writes */
+static int game_held(void (*fn)(void *arg), void *arg, char *why, size_t cap)
+{
+    return ng_inject_held(lr.pid, lr.pid_start, fn, arg, why, cap);
+}
+
 /* Twice a second while the core stays in the game: the settings file again, the status file, the rates. To end:
  * make the file NG_STOP (it is removed), or close the game. */
 static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
@@ -936,6 +942,7 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
     if (load_settings(&fresh) >= 0)
         *cfg = fresh;
     ng_gametab_model(ng_extras_model()); /* the rows' defaults: the preset on this console */
+    ng_gametab_holder(game_held);
     ng_gametab_tick(cfg); /* FGNG's rows in the game's menu, both ways */
     for (char said[440]; ng_gametab_said(said, sizeof said) > 0;)
         ng_bb("%s", said); /* FGNG Graphics' kept rows: what NG applied, what the game did (loader/gametab.h) */

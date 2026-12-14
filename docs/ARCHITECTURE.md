@@ -577,7 +577,9 @@ in `settings.txt`, with `gfx__ps5preset` for the start values it was last kept a
 this start's value, kept and applied at a start whose values differ, the PS5 preset's displacement at 0x3F71EE0 in or
 out, and all of them forgotten by the row Forget Graphics Changes, `graphics_forget`),
 and sets the kept rows at each start through the game's own apply (pending container, then the request byte) only
-while the manager is idle on two looks in a row and the Settings menu is known closed. For a row the game applies only
+while the manager is idle on two looks in a row and the Settings menu is known closed. Pending settings the game left
+old are set to its applied ones first, with the game held for that write (`ng_gametab_holder`, main's `game_held`:
+the game writes them on a thread of its own). For a row the game applies only
 in a device reset, the reset is asked for through `loader/reset.c` (shared with the TAA Live Sizes rows) once the game
 took the apply; a row the game does not take is not applied again in that start. While the Settings menu is open with
 the tab on it writes this start's value as the member record's default of the 38 rows the game resets, so the game's

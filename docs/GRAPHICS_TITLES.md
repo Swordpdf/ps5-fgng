@@ -137,8 +137,14 @@ default; plan in `work/reports/engine/02.md` section 3):
   word +0x8, which the game's copy 0x3F73070 takes along). With both request bytes 0 the game does not read such a C2
   before it writes it anew. So when a kept row waits and two looks in a row find C2 not C1 with all else idle, NG
   writes C1's bytes into C2 (the compared range, from the first byte that differs to the last in each part; the
-  header word and the string are left), reads the request bytes before and after, and the apply follows two looks
-  later; at most 3 times a start, each with a line in `blackbox.txt`. Without a kept line nothing is written. A row the game applies only in its device reset (`ENGINE_DEFERRED`, 23 rows: shadows, textures, water,
+  header word and the string are left), and the apply follows two looks later; at most 3 times a start, each with a
+  line in `blackbox.txt`. The game writes C2 and sets its request byte on a thread of its own, so this one write is
+  made with the game held (`loader/inject.c` ng_inject_held, as the live patches): held, NG reads the request bytes
+  (one set: nothing is written), compares C2 with what the look read while the game ran (changed: the game is inside
+  its copy of C2, nothing is written), writes, and reads the request bytes again. A game that cannot be held (gone,
+  a debugger attached, a thread that does not stop) gets no such write, and the try counts as one of the 3. What a
+  hold cannot see: a game stopped inside its copy before the first byte it writes differs from the old C2.
+  Without a kept line nothing is written. A row the game applies only in its device reset (`ENGINE_DEFERRED`, 23 rows: shadows, textures, water,
   ray tracing ...) gets that reset asked for once the game took the apply, so the reset builds with the new value
   (the game's own path commits such a row inside the reset); a reset already asked for or running then comes after
   the apply too, as the game's update does not apply while a reset runs (console fact 17). The request goes through

@@ -2743,7 +2743,7 @@ static void restores(const struct ng_gametab *t, struct ng_cfg *cfg, const uint8
  * 0x17519B0 applies (C2 into C1). Only while the manager is idle on two ticks in a row: loaded, both request bytes 0,
  * the Settings menu closed, and C2 equal to C1 but for the container's header word and the root's string (the apply
  * copies all of C2: a stale C2 would set other settings back). A C2 that is not C1 with all else idle is an old one
- * (the game's own reset path and its start leave it so, for a whole start): NG sets it to C1 first (gx_c2_level). A row the game applies only in its device reset gets
+ * (the game's own reset path and its start leave it so, for a whole start): NG sets it to C1 first, with the game held (gx_c2_level). A row the game applies only in its device reset gets
  * that reset asked for (loader/reset.c) once the game has taken the apply, so the reset rebuilds with the new value. A
  * row the game does not take from NG's apply is not applied again at this start; a row the game sets back later (a
  * sign-out) is, at most 3 times. A player who never changed a row has no line, and NG writes nothing into the manager.
@@ -2821,9 +2821,12 @@ static uint64_t gx_manager(const struct ng_gametab *t)
 
 /* where C2 first differs from C1 (from compare_from on, but for the header word and the root's string): 0 = nowhere,
  * ~0 = not read */
+static uint8_t gx_c2_seen[0x800]; /* C2 from compare_from on, as the last gx_c2_differs read it (gx_c2_level) */
+
 static uint32_t gx_c2_differs(const struct ng_gametab_engine *e, uint64_t m)
 {
-    static uint8_t c1[0x800], c2[0x800];
+    static uint8_t c1[0x800];
+    uint8_t *const c2 = gx_c2_seen;
     const uint32_t n = e->container_bytes - e->compare_from;
     if (n > sizeof c1 || S.io.rd(S.io.pid, m + e->c1 + e->compare_from, c1, n) != 0 ||
         S.io.rd(S.io.pid, m + e->c2 + e->compare_from, c2, n) != 0)
@@ -2848,9 +2851,23 @@ static uint32_t gx_c2_differs(const struct ng_gametab_engine *e, uint64_t m)
  * the other kind in the Settings menu. The kept rows waited that long, and the game's apply of such a C2 would set
  * every other setting back. So NG gives C2 the bytes of C1, which is what the game's own copy 0x3F73070 does but for
  * the root's string (assigned there, left as it is here, as the compare leaves it out): plain bytes, only from the
- * first to the last that differs in each of the three parts around the header word and the string. Only while both
- * request bytes read 0 right before, and they are read again after. Returns 0 = done, 1 = the game took its manager
- * meanwhile (a request byte set: C2 is the game's or mixed, nothing more is written), -1 = a read or write failed */
+ * first to the last that differs in each of the three parts around the header word and the string.
+ * The game writes C2 and then sets its request byte on a thread of its own, so the check of the request bytes and the
+ * writes are one step only while the game cannot run: the whole of it is done with the game held (gx_held, as the live
+ * patches and the rows' descriptions: loader/inject.c ng_inject_held), and without a hold nothing is written. Before
+ * this, the game could set a request byte and write C2 between NG's check and its up to three writes, and NG's bytes
+ * went over the game's new ones. A hold can stop the game inside its copy of C2, before the request byte: so C2 must
+ * also still be what this tick's look read (gx_c2_seen, read while the game ran); a C2 that changed since is one the
+ * game is writing, and it is left alone. The request bytes are read again after the writes: with the game held they
+ * cannot have changed, and one set all the same says the hold did not keep the game. Returns in `rc` 0 = done, 1 = the
+ * game took its manager meanwhile (a request byte set: nothing is written when it was set at the check), 2 = the game
+ * is writing C2 (it changed since the look: nothing is written), -1 = a read or write failed */
+struct gx_level {
+    const struct ng_gametab_engine *e;
+    uint64_t m;
+    int rc;
+};
+
 static int gx_c2_level(const struct ng_gametab_engine *e, uint64_t m)
 {
     static uint8_t c1[0x800], c2[0x800];
@@ -2864,6 +2881,8 @@ static int gx_c2_level(const struct ng_gametab_engine *e, uint64_t m)
         return -1;
     if (a || d)
         return 1;
+    if (memcmp(c2, gx_c2_seen, n) != 0)
+        return 2;
     for (unsigned p = 0; p < 3; p++) {
         uint32_t lo = part[p][0], hi = part[p][1];
         while (lo < hi && c1[lo - from] == c2[lo - from])
@@ -2876,6 +2895,20 @@ static int gx_c2_level(const struct ng_gametab_engine *e, uint64_t m)
     if (S.io.rd(S.io.pid, m + e->apply, &a, 1) != 0 || S.io.rd(S.io.pid, m + e->deferred, &d, 1) != 0)
         return -1;
     return a || d;
+}
+
+static void gx_c2_level_held(void *arg)
+{
+    struct gx_level *l = arg;
+    l->rc = gx_c2_level(l->e, l->m);
+}
+
+/* how the game is held for gx_c2_level: main's (ng_gametab_holder); NULL = no way to hold it, so C2 is never set */
+static int (*gx_held)(void (*fn)(void *arg), void *arg, char *why, size_t cap);
+
+void ng_gametab_holder(int (*held)(void (*fn)(void *arg), void *arg, char *why, size_t cap))
+{
+    gx_held = held;
 }
 
 /* The records' defaults: this start's values (on = 1: the Settings menu open with the tab on), or the game's own bytes
@@ -3240,15 +3273,25 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
         return;
     }
     /* a C2 that is not C1 on two looks in a row, with all else idle and a kept row to apply: set to C1 (gx_c2_level),
-     * so the next looks find the manager idle and the apply is asked for. At most GX_TRIES times at a start */
+     * with the game held, so the next looks find the manager idle and the apply is asked for. At most GX_TRIES times
+     * at a start, a hold that could not be had included: a stop that does not hold costs the game up to 500 ms
+     * (loader/hold.h) */
     if (wait == differs && G.stale >= 2 && G.levels < GX_TRIES) {
-        const int rc = gx_c2_level(e, m);
+        struct gx_level l = { e, m, -1 };
+        char why[120] = "there is no way to hold it";
+        const int held = gx_held && gx_held(gx_c2_level_held, &l, why, sizeof why) == 0;
+        const int rc = l.rc;
         G.levels++, G.stale = 0;
+        char not_held[280];
+        snprintf(not_held, sizeof not_held, "the game could not be held for NG's write (%s), NG wrote nothing, %s", why,
+                 G.levels < GX_TRIES ? "tried again at a later look" : "not tried again at this start");
         gx_say("graphics_keep: the game's pending settings differed from its applied ones at container +%#x with no "
                "apply asked for (old ones: the game writes them only for an apply of its own that is not for its device "
                "reset); %s (time %u of at most %u at this start)", c2,
-               rc == 0  ? "NG set them to the applied ones, the kept rows' apply is asked for next"
-               : rc > 0 ? "the game took its settings manager meanwhile (a request byte of its own set), NG wrote no more"
+               !held     ? not_held
+               : rc == 0 ? "NG set them to the applied ones, the kept rows' apply is asked for next"
+               : rc == 1 ? "the game took its settings manager meanwhile (a request byte of its own set), NG wrote no more"
+               : rc == 2 ? "the game is writing them (they changed since NG's look), NG wrote nothing"
                : G.levels < GX_TRIES ? "a read or write of NG's there failed, tried again at a later look"
                                      : "a read or write of NG's there failed, not tried again at this start",
                G.levels, GX_TRIES);
