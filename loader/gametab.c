@@ -207,6 +207,9 @@ static struct gx {
                                    * GX_TRIES NG gives up the apply for the rest of the start */
     unsigned c2_left;             /* rows of NG's that may be left in C2 with no apply asked (gx_put_back, or the
                                    * game took its manager meanwhile): 0 again once C2 equals C1 */
+    unsigned stale;               /* looks in a row that found C2 not C1 with all else idle */
+    unsigned levels;              /* times NG set such a C2 to C1 at this start (gx_c2_level): at most GX_TRIES */
+    unsigned to_apply;            /* kept rows whose line differs from the game's applied value at the last look */
     char wait[160];               /* why a kept row is not applied now */
     char bad[120];                /* the lines refused (out of range) */
 } G;
@@ -2739,7 +2742,8 @@ static void restores(const struct ng_gametab *t, struct ng_cfg *cfg, const uint8
  * through the game's own way: the pending container C2, then the request byte M+0x22F0, which the game's update
  * 0x17519B0 applies (C2 into C1). Only while the manager is idle on two ticks in a row: loaded, both request bytes 0,
  * the Settings menu closed, and C2 equal to C1 but for the container's header word and the root's string (the apply
- * copies all of C2: a stale C2 would set other settings back). A row the game applies only in its device reset gets
+ * copies all of C2: a stale C2 would set other settings back). A C2 that is not C1 with all else idle is an old one
+ * (the game's own reset path and its start leave it so, for a whole start): NG sets it to C1 first (gx_c2_level). A row the game applies only in its device reset gets
  * that reset asked for (loader/reset.c) once the game has taken the apply, so the reset rebuilds with the new value. A
  * row the game does not take from NG's apply is not applied again at this start; a row the game sets back later (a
  * sign-out) is, at most 3 times. A player who never changed a row has no line, and NG writes nothing into the manager.
@@ -2832,6 +2836,46 @@ static uint32_t gx_c2_differs(const struct ng_gametab_engine *e, uint64_t m)
             return at;
     }
     return 0;
+}
+
+/* C2 set to C1 where gx_c2_differs compares them, for the kept rows' apply. With both request bytes 0 a C2 that is not
+ * C1 holds nothing the game still wants: the game writes C2 whole right before each apply it asks for through it
+ * (SetSettings 0x6F772CD, the load's end 0x6F73C8E, 0x6F78A4F: the copy, then the request byte), and its update reads
+ * C2 only while that byte is set. But not every change of C1 goes through C2: a change for the game's device reset
+ * goes into C3 and from there into C1 (0x6F77950), and the start's and a sign-out's defaults go into C1 at once
+ * (0x3F72D37). C2 then stays as it was, for the whole start when the load's end took the reset's way (the saved
+ * settings differ from the defaults in a row the game applies only in its reset), until the player applies a row of
+ * the other kind in the Settings menu. The kept rows waited that long, and the game's apply of such a C2 would set
+ * every other setting back. So NG gives C2 the bytes of C1, which is what the game's own copy 0x3F73070 does but for
+ * the root's string (assigned there, left as it is here, as the compare leaves it out): plain bytes, only from the
+ * first to the last that differs in each of the three parts around the header word and the string. Only while both
+ * request bytes read 0 right before, and they are read again after. Returns 0 = done, 1 = the game took its manager
+ * meanwhile (a request byte set: C2 is the game's or mixed, nothing more is written), -1 = a read or write failed */
+static int gx_c2_level(const struct ng_gametab_engine *e, uint64_t m)
+{
+    static uint8_t c1[0x800], c2[0x800];
+    const uint32_t from = e->compare_from, n = e->container_bytes - from;
+    const uint32_t part[3][2] = { { from, e->header },
+                                  { e->header + 4, e->root + e->text_from },
+                                  { e->root + e->text_to, e->container_bytes } };
+    uint8_t a = 1, d = 1;
+    if (n > sizeof c1 || S.io.rd(S.io.pid, m + e->c1 + from, c1, n) != 0 || S.io.rd(S.io.pid, m + e->c2 + from, c2, n) != 0 ||
+        S.io.rd(S.io.pid, m + e->apply, &a, 1) != 0 || S.io.rd(S.io.pid, m + e->deferred, &d, 1) != 0)
+        return -1;
+    if (a || d)
+        return 1;
+    for (unsigned p = 0; p < 3; p++) {
+        uint32_t lo = part[p][0], hi = part[p][1];
+        while (lo < hi && c1[lo - from] == c2[lo - from])
+            lo++;
+        while (hi > lo && c1[hi - 1 - from] == c2[hi - 1 - from])
+            hi--;
+        if (lo < hi && S.io.wr(S.io.pid, m + e->c2 + lo, c1 + (lo - from), hi - lo) != 0)
+            return -1;
+    }
+    if (S.io.rd(S.io.pid, m + e->apply, &a, 1) != 0 || S.io.rd(S.io.pid, m + e->deferred, &d, 1) != 0)
+        return -1;
+    return a || d;
 }
 
 /* The records' defaults: this start's values (on = 1: the Settings menu open with the tab on), or the game's own bytes
@@ -2961,6 +3005,7 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
         return;
     if (!NG_SW(cfg, graphics_keep)) {
         G.state = NG_GX_OFF;
+        G.stale = 0;
         gx_records(t, 0);
         return;
     }
@@ -2969,7 +3014,7 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
     if (!m) {
         if (G.proved < 0 || strncmp(G.why, "waiting", 7))
             G.state = NG_GX_REFUSED;
-        G.idle = 0;
+        G.idle = 0, G.stale = 0;
         return;
     }
     if (G.m && G.m != m) /* a new manager: a new start of its settings */
@@ -2983,13 +3028,13 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
         S.io.rd(S.io.pid, m + e->c1 + e->root, e1, sizeof e1) != 0 ||
         (deferred && S.io.rd(S.io.pid, m + e->c3 + e->root, r3, sizeof r3) != 0)) {
         GX_WHY("waiting: the manager did not answer");
-        G.idle = 0;
+        G.idle = 0, G.stale = 0;
         return;
     }
     const int loaded = state == 2 && (bits & 8);
     if (!loaded) {
         GX_WHY("waiting: the game's settings are not loaded yet");
-        G.idle = 0;
+        G.idle = 0, G.stale = 0;
         return;
     }
     /* a change of the game's own that waits for its device reset, seen first at this look: said for the black box. The
@@ -3169,6 +3214,7 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
     unsigned differ = 0;
     for (unsigned i = 0; i < t->keeps; i++)
         differ += has[i] && !G.refused[i] && gx_word(&t->keep[i], e1) != want[i];
+    G.to_apply = differ;
     static const char differs[] = "the game's pending settings differ from its applied ones";
     uint32_t c2 = 0;
     const char *wait = apply || deferred  ? "the game is applying settings of its own"
@@ -3180,6 +3226,7 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
                        : c2               ? differs
                                           : NULL;
     G.idle = wait ? 0 : G.idle + 1;
+    G.stale = wait == differs ? G.stale + 1 : 0;
     if (!wait)
         G.c2_left = 0; /* C2 equals C1: nothing of NG's left there */
     G.wait[0] = 0;
@@ -3191,6 +3238,20 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
         snprintf(G.wait, sizeof G.wait, "a row's write failed each time: given up for this start after %u tries; the "
                  "rows are applied at the next game start", GX_TRIES);
         return;
+    }
+    /* a C2 that is not C1 on two looks in a row, with all else idle and a kept row to apply: set to C1 (gx_c2_level),
+     * so the next looks find the manager idle and the apply is asked for. At most GX_TRIES times at a start */
+    if (wait == differs && G.stale >= 2 && G.levels < GX_TRIES) {
+        const int rc = gx_c2_level(e, m);
+        G.levels++, G.stale = 0;
+        gx_say("graphics_keep: the game's pending settings differed from its applied ones at container +%#x with no "
+               "apply asked for (old ones: the game writes them only for an apply of its own that is not for its device "
+               "reset); %s (time %u of at most %u at this start)", c2,
+               rc == 0  ? "NG set them to the applied ones, the kept rows' apply is asked for next"
+               : rc > 0 ? "the game took its settings manager meanwhile (a request byte of its own set), NG wrote no more"
+               : G.levels < GX_TRIES ? "a read or write of NG's there failed, tried again at a later look"
+                                     : "a read or write of NG's there failed, not tried again at this start",
+               G.levels, GX_TRIES);
     }
     if (wait) {
         if (wait == differs)
@@ -3329,7 +3390,7 @@ static int gx_status(char *out, size_t cap)
         return snprintf(out, cap, "game_graphics_kept=refused: %s; nothing written into the game's settings\n", G.why);
     if (G.state == NG_GX_WAIT || !G.have_base)
         return snprintf(out, cap, "game_graphics_kept=%s\n", G.why[0] ? G.why : "waiting: not looked at yet");
-    char rows[480] = "", refused[240] = "", over[144] = "", left[240] = "";
+    char rows[480] = "", refused[240] = "", over[144] = "", left[288] = "", due[96] = "";
     unsigned kept = 0, unknown = 0, resets = 0, no = 0;
     for (unsigned i = 0; i < t->keeps; i++) {
         unknown += !G.base_known[i];
@@ -3349,18 +3410,21 @@ static int gx_status(char *out, size_t cap)
     }
     if (G.c2_left)
         snprintf(left, sizeof left, "; %u row%s of NG's may be left in the game's pending settings (a write failed, or "
-                 "the game took its settings manager meanwhile): no apply until they match its applied ones, a restart "
-                 "of the game clears it", G.c2_left, G.c2_left == 1 ? "" : "s");
+                 "the game took its settings manager meanwhile): no apply until they match its applied ones (NG sets "
+                 "them to those before an apply, at most %u times at a start)", G.c2_left, G.c2_left == 1 ? "" : "s", GX_TRIES);
+    if (G.to_apply)
+        snprintf(due, sizeof due, "; %u kept line%s not applied yet (the game still has its own value there)",
+                 G.to_apply, G.to_apply == 1 ? "" : "s");
     if (unknown)
         snprintf(over, sizeof over, "; taken over from an earlier run: this start's values not known for %u row%s (their "
                  "lines are never forgotten in this run)", unknown, unknown == 1 ? "" : "s");
-    return snprintf(out, cap, "game_graphics_kept=%u row%s off this start's game value%s%s; apply %u time%s (%s), %u device "
+    return snprintf(out, cap, "game_graphics_kept=%u row%s off this start's game value%s%s%s; apply %u time%s (%s), %u device "
                     "reset%s asked (%u more done by a reset of the game's); %u set back by the game and set again, %u not "
                     "taken by the game (not applied again at this start%s), %u changes of the game's own not taken; %u "
                     "lines written, %u forgotten (back at this start's value), %u times kept for a start with other "
                     "graphics than when they were kept, %u times all forgotten by Forget Graphics Changes; Restore gives "
                     "this start's value on %u rows while the Settings menu is open%s%s%s%s%s%s\n",
-                    kept, kept == 1 ? "" : "s", rows, over, G.applies, G.applies == 1 ? "" : "s",
+                    kept, kept == 1 ? "" : "s", rows, due, over, G.applies, G.applies == 1 ? "" : "s",
                     G.wait[0] ? G.wait : G.result[0] ? G.result : "nothing to apply", G.resets, G.resets == 1 ? "" : "s",
                     G.resets_game, G.set_back, G.not_taken, refused, G.by_game, G.learned, G.forgot, G.carried,
                     forget_acts, resets,

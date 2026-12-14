@@ -129,7 +129,16 @@ default; plan in `work/reports/engine/02.md` section 3):
   the game's own update 0x17519B0 copies C2 into C1 and applies it. Only while the manager is idle on two looks in a
   row: M+0x22F0 and M+0x22F3 both 0, the Settings menu known closed (a row pool NG cannot read counts as open), and
   C2 the same as C1 but for the container's header word (+0x1C) and the root's string (+0x210..+0x220) (the copy takes
-  all of C2). A row the game applies only in its device reset (`ENGINE_DEFERRED`, 23 rows: shadows, textures, water,
+  all of C2). The game does not keep C2 the same as C1: it writes C2 whole only for an apply it asks for through it
+  (0x6F772CD, 0x6F73C8E, 0x6F78A4F), while a change for its device reset goes through the third container (C3 into C1
+  at 0x6F77950) and the start's defaults go into C1 at once (0x3F72D37). When the load's end takes the reset's way, C2
+  stays old for the whole start, until the player applies a row of the other kind in the Settings menu (console,
+  2026-12-14: two kept rows waited 15 minutes with the first difference at container +0x18, the `profile` part's
+  word +0x8, which the game's copy 0x3F73070 takes along). With both request bytes 0 the game does not read such a C2
+  before it writes it anew. So when a kept row waits and two looks in a row find C2 not C1 with all else idle, NG
+  writes C1's bytes into C2 (the compared range, from the first byte that differs to the last in each part; the
+  header word and the string are left), reads the request bytes before and after, and the apply follows two looks
+  later; at most 3 times a start, each with a line in `blackbox.txt`. Without a kept line nothing is written. A row the game applies only in its device reset (`ENGINE_DEFERRED`, 23 rows: shadows, textures, water,
   ray tracing ...) gets that reset asked for once the game took the apply, so the reset builds with the new value
   (the game's own path commits such a row inside the reset); a reset already asked for or running then comes after
   the apply too, as the game's update does not apply while a reset runs (console fact 17). The request goes through
@@ -152,7 +161,7 @@ default; plan in `work/reports/engine/02.md` section 3):
   still read 0 and only where NG's word is still there, so a later look applies); rows that went in when the game then
   took its manager, its request bytes did not answer, or the request byte's write failed (no put back there). Rows of
   NG's that may be left in the pending container are counted in `game_graphics_kept=` until it matches the applied
-  one again (a restart of the game clears it). And `graphics: the game holds a change of its
+  one again (NG sets it to the applied one before its next apply, see above). And `graphics: the game holds a change of its
   own for its device reset ...` when a look finds the game's own deferred apply waiting (the whole page goes in inside
   the reset; NG writes nothing there; a look twice a second can miss it). A game that ends after rows were raised:
   these lines say whether it ended after NG's apply at its start or after the game's own apply in the menu.

@@ -3580,8 +3580,8 @@ static void keep_put_back(struct ng_cfg *cfg)
                    strstr(said, "graphics_keep: the game took apply 1: applied"));
         }
 
-    /* the put back's own write fails (the last row's whole word went in and stays): that row may be left, said; NG
-     * waits for C2 to match C1; a new start of the game clears it */
+    /* the put back's own write fails (the last row's whole word went in and stays): that row may be left, said; at
+     * the second look that finds C2 not C1 NG sets C2 to C1 (gx_c2_level), and the apply is asked for two looks on */
     keep_start(cfg, file);
     fail_lo = (uint32_t)(c2_at(k[2]) - GAME_BASE), fail_hi = fail_lo + k[2]->bytes, fail_left = 2, fail_part = 8;
     on_fail = none_after;
@@ -3594,15 +3594,24 @@ static void keep_put_back(struct ng_cfg *cfg)
                         "the apply is not asked for, 1 row of NG's not put back (the game took its settings manager, or "
                         "a read or write failed): they may stay there (failed writes at this start: 1)\n"),
            "%s", said);
-    for (int n = 0; n < 3; n++)
-        ng_gametab_tick(cfg);
-    EXPECT(*mgr(E->apply) == 0 && said_lines() == 0);
+    ng_gametab_tick(cfg);
+    EXPECT(*mgr(E->apply) == 0 && said_lines() == 0 && !c2_is_c1());
     ng_gametab_status(status, sizeof status);
     EXPECTM(strstr(status, "(waiting: the game's pending settings differ from its applied ones at container +") &&
            strstr(status, "; 1 row of NG's may be left in the game's pending settings (a write failed, or the game took "
-                          "its settings manager meanwhile): no apply until they match its applied ones, a restart of "
-                          "the game clears it\n"),
+                          "its settings manager meanwhile): no apply until they match its applied ones (NG sets them to "
+                          "those before an apply, at most 3 times at a start)\n"),
            "%s", status);
+    ng_gametab_tick(cfg);
+    EXPECT(*mgr(E->apply) == 0 && c2_is_c1());
+    EXPECTM(said_lines() == 1 && strstr(said, "NG set them to the applied ones, the kept rows' apply is asked for next "
+                                              "(time 1 of at most 3 at this start)\n"),
+            "%s", said);
+    ng_gametab_tick(cfg), ng_gametab_tick(cfg);
+    EXPECT(*mgr(E->apply) == 1 && c2_word(k[0]) == keep[0] && c2_word(k[1]) == keep[1] && c2_word(k[2]) == keep[2]);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(!strstr(status, "may be left"));
+    said_lines();
     keep_start(cfg, file);
     ng_gametab_tick(cfg), ng_gametab_tick(cfg);
     EXPECT(*mgr(E->apply) == 1);
@@ -3623,14 +3632,21 @@ static void keep_put_back(struct ng_cfg *cfg)
         ng_gametab_status(status, sizeof status);
         EXPECT(strstr(status, "; 2 rows of NG's may be left in the game's pending settings"));
         /* its own apply takes C2 as it is (C1 = C2): nothing of NG's left. A change for its device reset leaves C2
-         * as it is (the game commits C3 inside the reset): NG's row stays there, status.txt keeps saying so */
+         * as it is (the game commits C3 inside the reset): NG's row stays there for one look, status.txt says so,
+         * then NG sets C2 to C1 and the apply is asked for */
         *mgr(E->deferred) = 0;
         game_update();
+        ng_gametab_tick(cfg);
+        ng_gametab_status(status, sizeof status);
+        if (b)
+            EXPECTM(strstr(status, "may be left") && *mgr(E->apply) == 0 && !c2_is_c1(), "%s", status);
         for (int n = 0; n < 3; n++)
             ng_gametab_tick(cfg);
         ng_gametab_status(status, sizeof status);
-        EXPECTM(!strstr(status, "may be left") == !b, "%s", status);
-        EXPECT(b ? *mgr(E->apply) == 0 : 1);
+        EXPECTM(!strstr(status, "may be left"), "%s", status);
+        if (b)
+            EXPECTM(*mgr(E->apply) == 1 && said_lines() >= 1 && strstr(said, "NG set them to the applied ones"), "%s", said);
+        said_lines();
     }
     /* another word in an earlier row's place when the write fails: not NG's, left alone */
     keep_start(cfg, file);
@@ -3974,22 +3990,47 @@ static void keep_graphics(void)
     EXPECT(m_same());
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "apply 0 times (waiting: the game is applying settings of its own)"));
+    EXPECT(strstr(status, "; 1 kept line not applied yet (the game still has its own value there); apply 0 times"));
     /* the black box: the game's own change that waits for its device reset, once, with the rows that differ; no apply
      * of NG's in it */
     EXPECT(said_lines() == 1 &&
            !strcmp(said, "graphics: the game holds a change of its own for its device reset (NG wrote none of it); 3 FGNG "
                          "Graphics rows differ from the applied ones: Motion Blur 0 -> 1 (reset), Parallax Occlusion "
                          "Mapping Quality 1 -> 3, Ray-Traced Local Shadows 0 -> 2\n"));
+    /* C2 not C1 with no request byte set (console, 2026-12-14: the game's pending settings stayed old for a whole
+     * start, at container +0x18 first, and two kept rows waited until the player changed a row in the menu): old
+     * ones, which the game does not read before it writes them anew. One look waits, the second sets C2 to C1, from
+     * the first byte that differs to the last in each part and nothing else in the manager; the header word and the
+     * root's string stay C2's own */
     *mgr(E->deferred) = 0;
+    mgr(E->c2 + 0x18)[0] ^= 1;
     mgr(E->c2 + 0x300)[0] ^= 1;
+    set_root(E->c2, "grasslod", 0x3F000000u); /* a setting the apply of such a C2 would set back */
     m_keep();
-    for (int k = 0; k < 3; k++)
-        ng_gametab_tick(&cfg);
-    EXPECT(m_same());
+    ng_gametab_tick(&cfg); /* the rows back from the third container's words: a change of the game's is read */
+    ng_gametab_tick(&cfg);
+    EXPECT(m_same() && said_lines() == 0);
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "apply 0 times (waiting: the game's pending settings differ from its applied ones at container "
-                          "+0x300)"));
-    mgr(E->c2 + 0x300)[0] ^= 1;
+                          "+0x18)"));
+    /* a look that finds the settings not loaded in between: the two looks are counted anew after it */
+    *mgr(E->bits) &= (uint8_t)~8;
+    ng_gametab_tick(&cfg);
+    *mgr(E->bits) |= 8;
+    ng_gametab_tick(&cfg);
+    EXPECT(m_same() && said_lines() == 0);
+    ng_gametab_tick(&cfg);
+    EXPECT(c2_is_c1() && *mgr(E->apply) == 0);
+    EXPECT(!memcmp(mgr(E->c2 + E->root + E->text_from), "another string", 14) &&
+           !memcmp(mgr(E->c2 + E->header), "\x12\x01\x09\x00", 4));
+    memcpy(m_was + E->c2 + E->compare_from, mgr(E->c2 + E->compare_from), E->container_bytes - E->compare_from);
+    EXPECT(m_same());
+    EXPECTM(said_lines() == 1 &&
+            !strcmp(said, "graphics_keep: the game's pending settings differed from its applied ones at container +0x18 "
+                          "with no apply asked for (old ones: the game writes them only for an apply of its own that is "
+                          "not for its device reset); NG set them to the applied ones, the kept rows' apply is asked for "
+                          "next (time 1 of at most 3 at this start)\n"),
+            "%s", said);
     pool(80, 5, 0x90, 0x1ffff);
     m_keep();
     for (int k = 0; k < 3; k++)
@@ -4007,6 +4048,45 @@ static void keep_graphics(void)
     pool(80, 0, 0x90, 0x1ffff);
     ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
     EXPECT(*mgr(E->apply) == 1);
+    game_update();
+    ng_gametab_tick(&cfg);
+    EXPECT(e1("pomquality") == 0 && e1("grasslod") == 0x3F800000u); /* the kept row in, no other setting set back */
+    said_lines();
+    /* C2 old again after each time: set to C1 at most 3 times at a start, then NG waits and writes no more */
+    keep_start(&cfg, MARK "gfx_pomquality=0\n");
+    ng_gametab_tick(&cfg);
+    for (int n = 0; n < 3; n++) {
+        mgr(E->c2 + 0x300)[0] ^= 1;
+        ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+        EXPECTM(c2_is_c1() && *mgr(E->apply) == 0, "time %d", n);
+    }
+    EXPECT(said_lines() == 3 && strstr(said, "(time 3 of at most 3 at this start)\n"));
+    mgr(E->c2 + 0x300)[0] ^= 1;
+    m_keep();
+    for (int k = 0; k < 4; k++)
+        ng_gametab_tick(&cfg);
+    EXPECT(m_same() && said_lines() == 0);
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "apply 0 times (waiting: the game's pending settings differ from its applied ones at container "
+                          "+0x300)"));
+    /* no kept line: an old C2 is left as it is (NG writes nothing into the manager then) */
+    keep_start(&cfg, "sharpen=40\n");
+    mgr(E->c2 + 0x300)[0] ^= 1;
+    m_keep();
+    for (int k = 0; k < 4; k++)
+        ng_gametab_tick(&cfg);
+    EXPECT(m_same() && said_lines() == 0);
+    /* the game takes its manager between NG's read and its write there: nothing is written */
+    keep_start(&cfg, MARK "gfx_pomquality=0\n");
+    ng_gametab_tick(&cfg);
+    mgr(E->c2 + 0x300)[0] ^= 1;
+    ng_gametab_tick(&cfg);
+    *mgr(E->apply) = 1;
+    m_keep();
+    ng_gametab_tick(&cfg);
+    EXPECT(m_same());
+    *mgr(E->apply) = 0;
+    said_lines();
     /* ... nor while the pool's pointer does not answer */
     keep_start(&cfg, MARK "gfx_pomquality=0\n");
     rd_fail_at = GAME_BASE + T->pool_at;
