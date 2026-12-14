@@ -144,6 +144,10 @@ default; plan in `work/reports/engine/02.md` section 3):
   its copy of C2, nothing is written), writes, and reads the request bytes again. A game that cannot be held (gone,
   a debugger attached, a thread that does not stop) gets no such write, and the try counts as one of the 3. What a
   hold cannot see: a game stopped inside its copy before the first byte it writes differs from the old C2.
+  The kept rows' own writes into C2 and NG's request byte are made with the game held too (gx_rows_apply): held, NG
+  reads the request bytes and compares C2 with C1 again, and writes nothing when the game took its manager since
+  the look (a request byte set, or C2 not C1: the game inside its copy), so NG's request byte never asks for a C2
+  the game has half written. A game that cannot be held gets the rows with it running, as before the hold.
   Without a kept line nothing is written. A row the game applies only in its device reset (`ENGINE_DEFERRED`, 23 rows: shadows, textures, water,
   ray tracing ...) gets that reset asked for once the game took the apply, so the reset builds with the new value
   (the game's own path commits such a row inside the reset); a reset already asked for or running then comes after

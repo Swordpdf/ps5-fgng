@@ -147,10 +147,11 @@ int ng_gametab_status(char *out, size_t cap);
  * in the menu, where NG wrote nothing. Called after each tick until it returns 0 (loader/main.c) */
 int ng_gametab_said(char *out, size_t cap);
 
-/* How ng_gametab_tick holds the game for the one write of the kept rows that must not meet a write of the game's (its
- * pending settings set to its applied ones, loader/gametab.c gx_c2_level): held(fn, arg, why, cap) holds the game, runs
- * fn(arg) and resumes it, 0 = fn ran, else why says why not (loader/inject.c ng_inject_held). Without one, or when the
- * hold cannot be had, that write is not made (a black box line says so) */
+/* How ng_gametab_tick holds the game for the kept rows' writes that must not meet a write of the game's (its pending
+ * settings set to its applied ones, loader/gametab.c gx_c2_level; the rows and the request byte, gx_rows_apply):
+ * held(fn, arg, why, cap) holds the game, runs fn(arg) and resumes it, 0 = fn ran, else fn did not run and why says
+ * why not (loader/inject.c ng_inject_held). Without one, or when the hold cannot be had, the first write is not made
+ * (a black box line says so) and the rows are written with the game running */
 void ng_gametab_holder(int (*held)(void (*fn)(void *arg), void *arg, char *why, size_t cap));
 
 /* The game's Settings menu, by its row pool (read only, now): 1 open (rows in use), 0 closed, -1 not known (no table for

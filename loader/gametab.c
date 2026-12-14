@@ -3031,6 +3031,118 @@ static unsigned gx_put_back(const struct ng_gametab *t, uint64_t m, const uint32
     return left;
 }
 
+/* The kept rows into C2 and then the request byte: gx_step's apply, run with the game held where it can be (gx_held).
+ * The game writes C2 whole and then sets its request byte on a thread of its own (gx_c2_level), and its update applies
+ * C2 as soon as a request byte is set: an apply asked for by NG while the game is inside its copy would apply a C2 that
+ * is half the game's new one. So the look's findings are read again here, with the game held: both request bytes 0 and
+ * C2 equal to C1 (a hold can stop the game inside its copy, which C2 then shows). If not, nothing is written and the
+ * next looks wait for the game. Without a hold the same is done with the game running, as it was before: the rows are
+ * a few words, the game's own apply takes them along or writes over them, and only a copy of the game's that is under
+ * way in those microseconds meets NG's request byte */
+struct gx_rows {
+    const struct ng_gametab *t;
+    uint64_t m;
+    const uint32_t *want;
+    const uint8_t *has, *e1;
+};
+
+static void gx_rows_apply(void *arg)
+{
+    const struct gx_rows *const r = arg;
+    const struct ng_gametab *const t = r->t;
+    const struct ng_gametab_engine *const e = t->engine;
+    const uint64_t m = r->m;
+    const uint32_t *const want = r->want;
+    const uint8_t *const has = r->has, *const e1 = r->e1;
+    uint8_t a = 1, d = 1;
+    if (S.io.rd(S.io.pid, m + e->apply, &a, 1) != 0 || S.io.rd(S.io.pid, m + e->deferred, &d, 1) != 0 || a || d ||
+        gx_c2_differs(e, m) != 0) {
+        G.idle = 0; /* the game took its manager since the look: the next looks say what they wait for */
+        return;
+    }
+    int any = 0;
+    char list[GX_LIST] = "";
+    unsigned rows = 0, shown = 0;
+    uint32_t was[NG_GT_KEEP];      /* C2's word of each row NG wrote, as read just before NG's write */
+    uint8_t in[NG_GT_KEEP] = { 0 }; /* written into C2 in this look */
+    for (unsigned i = 0; i < t->keeps; i++) {
+        const struct ng_gametab_keep *k = &t->keep[i];
+        if (!has[i] || G.refused[i] || gx_word(k, e1) == want[i])
+            continue;
+        const uint64_t at = m + e->c2 + e->root + k->off;
+        was[i] = 0;
+        const int read = S.io.rd(S.io.pid, at, &was[i], k->bytes) == 0;
+        if (!read || S.io.wr(S.io.pid, at, &want[i], k->bytes) != 0) {
+            /* rows may be in C2 already: put back (gx_put_back), and a line says so (once for the same row and the
+             * same rows before it; the tick tries again) */
+            G.row_fails++;
+            int other = 0;
+            const unsigned left = gx_put_back(t, m, want, was, in, i, read, &other);
+            memset(G.wrote, 0, sizeof G.wrote);
+            G.c2_left = left;
+            if (G.fail_said[0] != i + 1 || G.fail_said[1] != rows || other) {
+                G.fail_said[0] = i + 1, G.fail_said[1] = rows;
+                gx_more(list, sizeof list, rows, shown);
+                char after[160] = "";
+                if (left)
+                    snprintf(after, sizeof after, ", %u row%s of NG's not put back (the game took its settings manager, "
+                             "or a read or write failed): they may stay there", left, left == 1 ? "" : "s");
+                else if (rows)
+                    snprintf(after, sizeof after, ", the rows put back to the game's words");
+                gx_say("graphics_keep: the write of the kept row %s into the game's pending settings failed, after %u "
+                       "row%s went in%s%s; the apply is not asked for%s%s (failed writes at this start: %u)", k->title,
+                       rows, rows == 1 ? "" : "s", rows ? ": " : "", list, after,
+                       other ? "; the failed row left alone, the game wrote another word there meanwhile" : "",
+                       G.row_fails);
+            }
+            /* each such round writes up to 2 x rows + 1 words into the game: at most GX_TRIES at a start */
+            if (rows && ++G.put_backs == GX_TRIES)
+                gx_say("graphics_keep: a row's write into the game's pending settings failed after other rows went in, "
+                       "each time put back: the kept rows' apply given up for this start after %u tries; the rows are "
+                       "applied at the next game start", GX_TRIES);
+            return;
+        }
+        any = 1, G.wrote[i] = in[i] = 1;
+        rows++;
+        gx_row(list, sizeof list, &shown, k, gx_word(k, e1), want[i]);
+    }
+    if (!any)
+        return;
+    gx_more(list, sizeof list, rows, shown);
+    a = d = 1;
+    const int answered = S.io.rd(S.io.pid, m + e->apply, &a, 1) == 0 && S.io.rd(S.io.pid, m + e->deferred, &d, 1) == 0;
+    if (!answered || a || d) {
+        /* the game took the manager meanwhile: an apply of its own takes C2 as it is, a change for its device reset
+         * leaves it (the game puts that one into C3); or its request bytes did not answer. NG's rows may stay in C2 */
+        memset(G.wrote, 0, sizeof G.wrote);
+        G.c2_left = rows;
+        gx_say("graphics_keep: %u kept row%s went into the game's pending settings, then %s: the apply is not asked for, "
+               "the rows may stay there: %s", rows, rows == 1 ? "" : "s",
+               answered ? "the game took its settings manager (a request byte of its own set)"
+                        : "the game's request bytes did not answer",
+               list);
+        return;
+    }
+    const uint8_t one = 1;
+    if (S.io.wr(S.io.pid, m + e->apply, &one, 1) != 0) {
+        memset(G.wrote, 0, sizeof G.wrote);
+        G.c2_left = rows;
+        gx_say("graphics_keep: %u kept row%s went into the game's pending settings, then the write of its request byte "
+               "failed: the apply is not asked for, the rows stay there: %s", rows, rows == 1 ? "" : "s", list);
+        return;
+    }
+    if (G.applies)
+        G.set_back++;
+    G.applies++;
+    G.asked = 1, G.idle = 0;
+    gx_say("graphics_keep: apply %u of this start asked for (the kept rows into the game's pending settings, then its "
+           "request byte): %s%s", G.applies, list,
+           G.applies > 1 ? "; the game had set them back" : "");
+    for (unsigned i = 0; i < t->keeps; i++)
+        if (has[i] && !G.refused[i])
+            G.seen[i] = want[i]; /* NG's own write: not a change of the player's */
+}
+
 static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
 {
     const struct ng_gametab_engine *e = t->engine;
@@ -3305,87 +3417,10 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
     }
     if (G.idle < 2)
         return;
-    int any = 0;
-    char list[GX_LIST] = "";
-    unsigned rows = 0, shown = 0;
-    uint32_t was[NG_GT_KEEP];      /* C2's word of each row NG wrote, as read just before NG's write */
-    uint8_t in[NG_GT_KEEP] = { 0 }; /* written into C2 in this look */
-    for (unsigned i = 0; i < t->keeps; i++) {
-        const struct ng_gametab_keep *k = &t->keep[i];
-        if (!has[i] || G.refused[i] || gx_word(k, e1) == want[i])
-            continue;
-        const uint64_t at = m + e->c2 + e->root + k->off;
-        was[i] = 0;
-        const int read = S.io.rd(S.io.pid, at, &was[i], k->bytes) == 0;
-        if (!read || S.io.wr(S.io.pid, at, &want[i], k->bytes) != 0) {
-            /* rows may be in C2 already: put back (gx_put_back), and a line says so (once for the same row and the
-             * same rows before it; the tick tries again) */
-            G.row_fails++;
-            int other = 0;
-            const unsigned left = gx_put_back(t, m, want, was, in, i, read, &other);
-            memset(G.wrote, 0, sizeof G.wrote);
-            G.c2_left = left;
-            if (G.fail_said[0] != i + 1 || G.fail_said[1] != rows || other) {
-                G.fail_said[0] = i + 1, G.fail_said[1] = rows;
-                gx_more(list, sizeof list, rows, shown);
-                char after[160] = "";
-                if (left)
-                    snprintf(after, sizeof after, ", %u row%s of NG's not put back (the game took its settings manager, "
-                             "or a read or write failed): they may stay there", left, left == 1 ? "" : "s");
-                else if (rows)
-                    snprintf(after, sizeof after, ", the rows put back to the game's words");
-                gx_say("graphics_keep: the write of the kept row %s into the game's pending settings failed, after %u "
-                       "row%s went in%s%s; the apply is not asked for%s%s (failed writes at this start: %u)", k->title,
-                       rows, rows == 1 ? "" : "s", rows ? ": " : "", list, after,
-                       other ? "; the failed row left alone, the game wrote another word there meanwhile" : "",
-                       G.row_fails);
-            }
-            /* each such round writes up to 2 x rows + 1 words into the game: at most GX_TRIES at a start */
-            if (rows && ++G.put_backs == GX_TRIES)
-                gx_say("graphics_keep: a row's write into the game's pending settings failed after other rows went in, "
-                       "each time put back: the kept rows' apply given up for this start after %u tries; the rows are "
-                       "applied at the next game start", GX_TRIES);
-            return;
-        }
-        any = 1, G.wrote[i] = in[i] = 1;
-        rows++;
-        gx_row(list, sizeof list, &shown, k, gx_word(k, e1), want[i]);
-    }
-    if (!any)
-        return;
-    gx_more(list, sizeof list, rows, shown);
-    uint8_t a = 1, d = 1;
-    const int answered = S.io.rd(S.io.pid, m + e->apply, &a, 1) == 0 && S.io.rd(S.io.pid, m + e->deferred, &d, 1) == 0;
-    if (!answered || a || d) {
-        /* the game took the manager meanwhile: an apply of its own takes C2 as it is, a change for its device reset
-         * leaves it (the game puts that one into C3); or its request bytes did not answer. NG's rows may stay in C2 */
-        memset(G.wrote, 0, sizeof G.wrote);
-        G.c2_left = rows;
-        gx_say("graphics_keep: %u kept row%s went into the game's pending settings, then %s: the apply is not asked for, "
-               "the rows may stay there: %s", rows, rows == 1 ? "" : "s",
-               answered ? "the game took its settings manager (a request byte of its own set)"
-                        : "the game's request bytes did not answer",
-               list);
-        return;
-    }
-    const uint8_t one = 1;
-    if (S.io.wr(S.io.pid, m + e->apply, &one, 1) != 0) {
-        memset(G.wrote, 0, sizeof G.wrote);
-        G.c2_left = rows;
-        gx_say("graphics_keep: %u kept row%s went into the game's pending settings, then the write of its request byte "
-               "failed: the apply is not asked for, the rows stay there: %s", rows, rows == 1 ? "" : "s", list);
-        return;
-    }
-    if (G.applies)
-        G.set_back++;
-    G.applies++;
-    G.asked = 1, G.idle = 0;
-    gx_say("graphics_keep: apply %u of this start asked for (the kept rows into the game's pending settings, then its "
-           "request byte): %s%s", G.applies, list,
-           G.applies > 1 ? "; the game had set them back" : "");
-    for (unsigned i = 0; i < t->keeps; i++)
-        if (has[i] && !G.refused[i])
-            G.seen[i] = want[i]; /* NG's own write: not a change of the player's */
+    struct gx_rows r = { t, m, want, has, e1 };
+    char why[120];
+    if (!gx_held || gx_held(gx_rows_apply, &r, why, sizeof why) != 0)
+        gx_rows_apply(&r); /* no hold to be had (a debugger on the game, or the stop not taken): as before the hold */
 }
 
 static unsigned forget_acts; /* Forget Graphics Changes done since the loader was sent (ng_gametab_forget) */

@@ -3536,8 +3536,9 @@ static void third_on_fail(uint64_t at) /* the game writes a whole word of its ow
 /* The game held for NG's write of C2 (loader/gametab.c gx_c2_level, ng_gametab_holder), and the game's own apply as a
  * thread of its own would do it (SetSettings: C2 whole, then the request byte). The stand-in game runs only at the
  * hooks: at read number race_read of its request byte within a tick (0: never), or stopped inside its copy when the
- * hold begins (race_mid). While it is held it does nothing: what it was about to do is done when it is resumed */
-static int held_now, hold_refuse, race_mid, race_due, race_done, race_was_held;
+ * hold begins (race_mid). While it is held it does nothing: what it was about to do is done when it is resumed
+ * (hold_leaks: a hold that does not keep the game, which then runs at the hook all the same) */
+static int held_now, hold_refuse, hold_leaks, hold_late, race_mid, race_due, race_done, race_was_held;
 static unsigned holds, race_read, race_reads, c2_wr, c2_wr_unheld, c2_wr_late;
 static uint8_t race_c2[0x800]; /* the pending settings the game writes */
 static void race_image(void)
@@ -3560,7 +3561,7 @@ static void race_on_read(uint64_t at)
     if (at != GAME_BASE + M_AT + E->apply || !race_read || ++race_reads != race_read)
         return;
     race_was_held = held_now;
-    if (held_now)
+    if (held_now && !hold_leaks)
         race_due = 1;
     else
         race_takes();
@@ -3580,6 +3581,8 @@ static int test_held(void (*fn)(void *arg), void *arg, char *why, size_t cap)
         return -1;
     }
     holds++;
+    if (hold_late) /* the game took its manager right before the stop reached it */
+        race_takes();
     if (race_mid) { /* stopped inside its copy of C2: the first bytes are in, the request byte is not set yet */
         memcpy(mgr(E->c2 + E->compare_from), race_c2 + E->compare_from, 0x100 - E->compare_from);
         race_due = 1;
@@ -3608,7 +3611,7 @@ static void race_start(struct ng_cfg *cfg, unsigned at_read, int mid)
 static void race_end(void)
 {
     on_game_read = NULL, on_game_write = NULL;
-    race_read = 0, race_mid = 0, hold_refuse = 0;
+    race_read = 0, race_mid = 0, hold_refuse = 0, hold_leaks = 0, hold_late = 0;
     said_lines();
 }
 static int c2_is_race(void)
@@ -4232,6 +4235,55 @@ static void keep_graphics(void)
     ng_gametab_holder(test_held);
     EXPECT(m_same() && holds == 0 && said_lines() == 1 &&
            strstr(said, "the game could not be held for NG's write (there is no way to hold it), NG wrote nothing"));
+    race_end();
+    /* a hold that does not keep the game: it takes its manager right after NG's check of the request bytes, NG's
+     * bytes go over the game's, and the read of the request bytes after the writes says so */
+    race_start(&cfg, 2, 0);
+    hold_leaks = 1;
+    ng_gametab_tick(&cfg);
+    EXPECT(race_done && race_was_held && holds == 1 && c2_wr >= 1 && *mgr(E->apply) == 1);
+    EXPECTM(said_lines() == 1 &&
+            strstr(said, "the game took its settings manager meanwhile (a request byte of its own set), NG wrote no more "
+                         "(time 1 of at most 3 at this start)\n"), "%s", said);
+    race_end();
+    /* The kept rows' own writes and NG's request byte (gx_rows_apply) are made with the game held too: after C2 is set
+     * to C1, the apply two looks on holds the game once more, and no byte of C2 is written with it running */
+    race_start(&cfg, 0, 0);
+    ng_gametab_tick(&cfg);
+    EXPECT(holds == 1 && *mgr(E->apply) == 0);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(holds == 2 && c2_wr_unheld == 0 && *mgr(E->apply) == 1 && !race_done);
+    EXPECT(said_lines() == 2 && strstr(said, "apply 1 of this start asked for"));
+    race_end();
+    /* ... that hold stops the game inside its copy of C2, its request byte not set yet: C2 is not C1 now, so NG writes
+     * no row and asks for no apply (the game's update would take a C2 half written); the game ends its copy and its
+     * own apply runs with nothing of NG's in it */
+    race_start(&cfg, 0, 0);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    EXPECT(holds == 1 && *mgr(E->apply) == 0);
+    c2_wr = 0, race_mid = 1;
+    ng_gametab_tick(&cfg);
+    EXPECT(holds == 2 && c2_wr == 0 && race_done && c2_is_race() && *mgr(E->apply) == 1);
+    race_mid = 0;
+    game_update();
+    EXPECT(e1("grasslod") == 0x3F000000u && e1("pomquality") != 0);
+    race_end();
+    /* ... the game takes its manager (C2 whole, its request byte) between the look and the hold: nothing of NG's is
+     * written */
+    race_start(&cfg, 0, 0);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    c2_wr = 0, hold_late = 1;
+    ng_gametab_tick(&cfg);
+    EXPECT(holds == 2 && c2_wr == 0 && race_done && c2_is_race() && *mgr(E->apply) == 1);
+    race_end();
+    /* ... a game that cannot be held then: the rows and the request byte are written with it running, as before */
+    race_start(&cfg, 0, 0);
+    ng_gametab_tick(&cfg), ng_gametab_tick(&cfg);
+    hold_refuse = 1;
+    ng_gametab_tick(&cfg);
+    EXPECT(holds == 1 && c2_wr_unheld >= 1 && *mgr(E->apply) == 1);
+    game_update();
+    EXPECT(e1("pomquality") == 0);
     race_end();
     /* ... nor while the pool's pointer does not answer */
     keep_start(&cfg, MARK "gfx_pomquality=0\n");
