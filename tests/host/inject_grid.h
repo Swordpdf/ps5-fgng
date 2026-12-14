@@ -1360,5 +1360,45 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         }
         flip_rate = rate_was;
     }
+    /* the payment is what the frame lacks, not a whole display frame (core/show.c). A game whose own time moves around
+     * first_twice's limit (a 30 FPS cap in 40 to 120): two frames 0.3 ms over it, one 0.3 ms under, again. The second
+     * gets a copy and the third pays for it: 0.3 ms. A whole display frame there was 2.8 ms a frame more in the 120
+     * FPS modes and 5.6 ms in 30 to 60 on a 120 Hz output: 8 to 11 % of the game's rate (bsk193's host review of
+     * 40b99fc) */
+    {
+        static const struct { int32_t mode; uint64_t limit, gpu; const char *name; } nc[] = {
+            { 1, 4 * (1000000000ull / 120), 15000000, "40 to 120" }, { 2, 3 * (1000000000ull / 120), 12000000, "60 to 120" },
+            { 0, 6 * (1000000000ull / 120), 15000000, "30 to 60 at 120 Hz" },
+        };
+        const int rate_was = flip_rate;
+        for (unsigned c = 0; c < sizeof nc / sizeof nc[0]; c++) {
+            double period[2] = { 0, 0 };
+            uint32_t copies = 0, paid = 0;
+            for (int twice = 0; twice < 2; twice++) {
+                sim_idle_now = 1;
+                grid_start(t, stub, core, l, &r, nc[c].mode, 1000000000ull / 120, 1, nc[c].gpu, 0);
+                t->s->queue_base = 0;
+                t->s->cfg.first_twice = twice;
+                for (int i = 0; i < 99; i++)
+                    grid_step(&r, nc[c].limit + (i % 3 == 2 ? -300000 : 300000));
+                const uint32_t c0 = t->s->first_twice, p0 = t->s->first_twice_paid;
+                const uint64_t rel0 = grid_rel[(grid_rel_n - 1) % 64];
+                for (int i = 0; i < 600; i++)
+                    grid_step(&r, nc[c].limit + (i % 3 == 2 ? -300000 : 300000));
+                period[twice] = (double)(grid_rel[(grid_rel_n - 1) % 64] - rel0) / 600.0 / 1e6;
+                if (twice)
+                    copies = t->s->first_twice - c0, paid = t->s->first_twice_paid - p0;
+                t->s->cfg.first_twice = 0;
+                grid_stop(t, core);
+                sim_idle_now = 0;
+            }
+            EXPECT(copies >= 190 && copies <= 210 && paid >= 190 && paid <= 210); /* one of each in three frames */
+            EXPECT(period[1] < period[0] + 0.3);
+            if (fails)
+                printf("  first_twice around the limit, %s: off %.2f ms a frame, on %.2f ms, %u copies, %u paid for\n",
+                       nc[c].name, period[0], period[1], copies, paid);
+        }
+        flip_rate = rate_was;
+    }
     l->blocks = blocks, l->display_want = want;
 }

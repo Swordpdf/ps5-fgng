@@ -1486,10 +1486,19 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
      * much later (a PS5 Pro, 2026-12-14: in 30 to 60 the game was held at the flip queue once a frame for minutes
      * after a slow spell with copies, never after one without; the display simulation: 16.7 ms more from the game's
      * call to its frame on screen, 8.3 ms in the 120 FPS modes). So the first frame with no time to spare after a
-     * copy pays for it: it is held the copy's time once, and the grid moves with it, as queue_drain does for a pile */
-    const int spare = ng_first_twice(own_time, copy_flips ? copy_flips : added + 1, show_hold, g->vblank_ticks, 0);
+     * copy pays for it: it is held once, and the grid moves with it, as queue_drain does for a pile.
+     * Held what it lacks, not more: the frame's own flips and the copy take (flips + 1) display frames, and its own
+     * time is all of that but the rest. A frame a fraction of a ms under the limit pays that fraction; only a frame
+     * with no part of the copy's display frame to spare pays the whole of it. A whole one at every such frame cost a
+     * game whose own time moves around the limit (a 30 FPS cap in 40 to 120: slow, slow, just under, again) one
+     * display frame in three frames, 8 to 11 % of its rate (bsk193's host review of 40b99fc, 2026-12-14) */
+    const uint32_t flips_before = copy_flips ? copy_flips : added + 1;
+    const int spare = ng_first_twice(own_time, flips_before, show_hold, g->vblank_ticks, 0);
     if (copy_last && !spare) {
-        const uint64_t t = ticks(), more = (uint64_t)show_hold * (grid_vblank ? grid_vblank : g->vblank_ticks);
+        const uint64_t whole = (uint64_t)show_hold * (grid_vblank ? grid_vblank : g->vblank_ticks);
+        const uint64_t need = (uint64_t)(flips_before + 1) * show_hold * g->vblank_ticks; /* ng_first_twice's limit */
+        const uint64_t more = own_time && need > own_time && need - own_time < whole ? need - own_time : whole;
+        const uint64_t t = ticks();
         grid_wait(t, t + more);
         if (grid_last)
             grid_last += more;
