@@ -796,13 +796,113 @@ static int grid_hold(uint64_t handle, uint64_t period)
 static uint32_t pile_run;              /* frames in a row with a pile over queue_base, as above */
 static uint64_t pile_since, drain_last; /* the first of them; the last drain (ticks; 0 = none yet) */
 
+/* --- a display frame to spare in 30 to 60 ---
+ * queue_drain takes a pile back only where NG's frame before is done on the GPU as the game's next flip comes in. In
+ * 30 to 60 with the game's heaviest graphics (the Quality preset on a PS5 Pro, a base PS5) it is not: the game's flip
+ * comes in while the GPU is still on the frame before (every such report, 2026-12-12 to 12-18: lag_max=1 and 0 drains
+ * in up to 358,747 frames, where the 40 to 120 reports beside them count 5 to 115). A pile from the hitches of a start
+ * so stayed for the whole session, each flip of it a display frame, 16.7 ms, between the controller and the screen (a
+ * tester of 1.0.0-beta7-test3: "huge input delay").
+ * The count of flips waiting cannot say whether one of them waits for nothing: it counts the GPU's too. The system
+ * says it: its flip status holds for the last flip shown when the GPU handed it to the display and when it went up
+ * (words 4 and 2). Between the two the finished frame did nothing but wait for the screen. Taken for a frame's first
+ * flip, its added frame (the game's own is handed over with it and goes up one flip later, so its wait less one flip's
+ * time is the same): a frame whose first flip waited a whole flip's time and a margin more had a display frame to
+ * spare. It could have been released that much later, and its first flip had still been ready the margin before its
+ * vblank.
+ * The evidence is SPARE_RUN frames of the game in a row, each in motion and each at a flip of its own, that all had
+ * it: a frame of a menu or a still picture is light on the GPU and says nothing of the game's, so it neither counts
+ * nor ends the run, and a frame with less ends it. Then NG drains one flip's time as queue_drain does (the frame waits
+ * once and the grid moves on with it, so the game and Anti-Lag's read of the controller come that much later for
+ * good): at a frame nobody sees (a camera cut, a still frame), or once DRAIN_LATE_S passed with none, and DRAIN_GAP_S
+ * after any drain. One at a time: it ends where the first flip waits less than a flip's time and the margin, and by
+ * what was measured never less than the margin. Where the frames wait for the GPU instead (the game sends them sooner
+ * than the GPU takes them), a drain takes that wait first: the GPU's own times do not move, so the first flip's wait
+ * stays and the next drain follows.
+ * The setting `queue` says how much stays: 2, the default, half a flip's time as the margin; 1 a quarter; 3 and 4 keep
+ * one and two whole flips more, so they change next to nothing. A frame with first_twice's copy has one flip more and
+ * starts the run anew.
+ * A drain whose display frame was needed after all shows as the pile back where it was (a flip missed its vblank,
+ * seen once as a frame shown twice). That within SPARE_WATCH_S doubles the time to the next such drain, up to
+ * SPARE_GAP_MOST times DRAIN_GAP_S; a drain that held halves it again. The wait is told (status.txt
+ * first_flip_wait_ms=) wherever 30 to 60 runs at a fixed rate; nothing is drained outside it, on a screen with VRR,
+ * or with pace_grid 2 (the grid as up to 1.0.0-beta7) */
+#define SPARE_RUN 64u
+#define SPARE_WATCH_S 60u
+#define SPARE_GAP_MOST 64u
+static uint32_t spare_run;     /* frames of the game in motion in a row, each at a flip of its own, with a flip's time to spare */
+static uint64_t spare_since;   /* when they became SPARE_RUN */
+static uint64_t spare_seen;    /* the flips shown at the last look that was judged */
+static uint32_t spare_twice;   /* first_twice's count at the run's start */
+static uint32_t spare_gap = 1; /* DRAIN_GAP_S times this before the next such drain */
+static uint32_t spare_level;   /* the flips that waited at the last such drain, before it; 0 = none is watched */
+static uint64_t spare_until;   /* the end of that watch */
+
+/* the ticks the first flip of the last frame shown waited for the screen; ~0 = not known */
+static uint64_t spare_wait(uint64_t now, uint64_t slot)
+{
+    const uint64_t shown = g->flip_status[2], handed = g->flip_status[4];
+    if (g->flip_status_rc != 0 || !handed || handed > shown || !ng_flip_time_ok(shown, now, g->tsc_hz))
+        return ~0ull;
+    uint64_t wait = shown - handed;
+    if ((uint32_t)g->flip_status[7] < launch->first_index) { /* the game's own frame: the flip after its added frame */
+        if (wait < slot)
+            return ~0ull;
+        wait -= slot;
+    }
+    return wait <= slot * 8 ? wait : ~0ull;
+}
+
+/* at the frame's release where queue_drain has nothing to take, with the flip status just read. Returns the flips
+ * waiting after a drain, else `waiting` */
+static uint32_t spare_drain(uint64_t handle, uint32_t waiting, int placed)
+{
+    const uint64_t now = ticks(), slot = (uint64_t)show_hold * grid_vblank;
+    if (spare_level) { /* the last drain is watched */
+        if (now >= spare_until) {
+            spare_level = 0, spare_gap = spare_gap > 1 ? spare_gap / 2 : 1;
+        } else if (waiting >= spare_level) {
+            spare_level = 0, spare_gap = spare_gap < SPARE_GAP_MOST ? spare_gap * 2 : SPARE_GAP_MOST;
+            g->spare_back += g->spare_back < 255;
+        }
+    }
+    if (show_mode != 0 || g->added_per_frame != 1 || g->grid_vrr || !slot || !g->tsc_hz) {
+        spare_run = 0;
+        return waiting;
+    }
+    const int unseen = scene_unseen();
+    if (g->flip_status_rc != 0 || g->flip_status[0] != spare_seen) { /* a flip went up since the last look */
+        spare_seen = g->flip_status[0];
+        const uint32_t q = (uint32_t)NG_SW(&cfg, queue);
+        const uint64_t wait = spare_wait(now, slot), need = slot * (q > 2 ? q - 1 : 1) + slot / (q < 2 ? 4 : 2);
+        g->spare_wait_us = wait == ~0ull ? 0xffffffffu : (uint32_t)(wait * 1000000u / g->tsc_hz);
+        if (!unseen) { /* a frame of the game in motion: evidence */
+            if (wait == ~0ull || wait < need || g->first_twice != spare_twice)
+                spare_twice = g->first_twice, spare_run = 0;
+            else if (spare_run < SPARE_RUN && ++spare_run == SPARE_RUN)
+                spare_since = now;
+        }
+    }
+    if (NG_SW(&cfg, pace_grid) != 1 || !placed || spare_run < SPARE_RUN ||
+        (drain_last && now - drain_last < (uint64_t)DRAIN_GAP_S * spare_gap * g->tsc_hz) ||
+        (!unseen && now - spare_since < (uint64_t)DRAIN_LATE_S * g->tsc_hz))
+        return waiting;
+    grid_wait(now, now + slot);
+    grid_last += slot;
+    drain_last = ticks(), spare_run = 0;
+    spare_level = waiting, spare_until = drain_last + (uint64_t)SPARE_WATCH_S * g->tsc_hz;
+    g->spare_drains++;
+    g->spare_drains_late += !unseen && g->spare_drains_late < 255;
+    return flip_status(handle);
+}
+
 /* at the frame's release, after its place on the grid (`placed`: grid_hold's answer), with `waiting` flips waiting and
  * `gpu_done` 1 when NG's frame before is done on the GPU. Returns the flips waiting after a drain, else `waiting` */
 static uint32_t queue_drain(uint64_t handle, uint32_t waiting, int placed, int gpu_done)
 {
     if (!placed || !gpu_done || g->grid_vrr || waiting <= g->queue_base) {
         pile_run = 0;
-        return waiting;
+        return spare_drain(handle, waiting, placed); /* 30 to 60: a display frame to spare all the same? */
     }
     const uint64_t now = ticks();
     if (!pile_run++)
@@ -822,6 +922,7 @@ static uint32_t queue_drain(uint64_t handle, uint32_t waiting, int placed, int g
 static void queue_drain_drop(void) /* a grid that starts anew drains the pile itself (grid_hold) */
 {
     pile_run = 0;
+    spare_run = 0, spare_level = 0, spare_seen = 0; /* spare_gap stays: what the game's life has shown */
 }
 
 /* The flip rate the shown flips had, from the flip status at each frame's release: the flips shown since the release

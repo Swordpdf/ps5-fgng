@@ -613,6 +613,17 @@ static int write_status(const char *state, int code)
                       (double)p->grid_period * to_ms, p->grid_floor_fps, p->grid_waits,
                       (double)p->grid_wait_ticks * to_ms, p->grid_late, p->grid_anchors, p->grid_drains,
                       p->queue_drains, p->queue_drains_late, (double)p->grid_vblank * to_ms, grid_how, p->grid_fits, p->grid_fit_refused, p->grid_fit_breaks);
+        /* 30 to 60: the display frame to spare (core/show.c spare_drain) */
+        char first_wait[48] = "not known";
+        if (p->spare_wait_us != 0xffffffffu)
+            snprintf(first_wait, sizeof first_wait, "%.1f", (double)p->spare_wait_us / 1000.0);
+        n += snprintf(text + n, sizeof text - (size_t)n,
+                      "queue_spare=%s drained=%u (%u of them with no camera cut or still frame to hide it; the pile came "
+                      "back after %u) first_flip_wait_ms=%s (30 to 60 on a fixed rate: what the first flip of the last "
+                      "frame shown waited for the screen once the GPU had handed it over, at the core's last look, told with "
+                      "the drain off too; 0.0 before the first look)\n",
+                      p->cfg.pace_grid == 1 ? "on" : p->cfg.pace_grid ? "off (pace_grid=2)" : "off (pace_grid=0)",
+                      (unsigned)p->spare_drains, (unsigned)p->spare_drains_late, (unsigned)p->spare_back, first_wait);
     }
     if (n > 0 && (size_t)n < sizeof text - 640) { /* even flips on a screen with VRR (core/pace.c, common/ng_pace.h) */
         static const char *const screen[] = { "not seen as one with VRR", "with VRR by the display measure",

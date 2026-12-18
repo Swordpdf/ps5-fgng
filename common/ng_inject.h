@@ -198,6 +198,11 @@ struct ng_shared {
     volatile uint32_t fsr3_generated;  /* added frames from its passes */
     volatile uint32_t fsr3_as_is;      /* added frames that were the newer game frame as it is (first, menu, cut) */
     volatile uint32_t fsr3_passes;     /* passes of the last frame */
+    /* C  30 to 60, the GPU still on the frame before at each release (core/show.c spare_drain): what the first flip
+     *    of the last frame shown waited for the screen once the GPU had handed it over, at the last look; 0xffffffff
+     *    = not known. Here and after change_did below: in two gaps of the block, which has no room left at its end
+     *    (no other field moves by them) */
+    volatile uint32_t spare_wait_us;
     /* C  the buffer of the game's UI layer's masks and UI motion (core/ui.c), from the game's free direct memory: taken
      *    only once the loader names a layer; base 0 = none. The stub gives it back with MOTION's (released bit 4) */
     volatile uint64_t uimask_base, uimask_phys, uimask_bytes;
@@ -318,6 +323,10 @@ struct ng_shared {
     volatile uint32_t change_hz, change_seq, change_done;
     volatile int32_t change_why;
     volatile uint32_t change_did;
+    /* C  core/show.c spare_drain: display frames to spare drained (spare_drains_late: of them with nothing to hide
+     *    it) and such drains after which the pile came back within SPARE_WATCH_S (spare_back); the last two stop at 255 */
+    volatile uint16_t spare_drains;
+    volatile uint8_t spare_drains_late, spare_back;
     volatile uint64_t change_bytes;
     volatile uint64_t change_hz_ticks;
     /* L  sceKernelVirtualQuery, looked up only where the game profile knows the L3+R3 effect (struct ng_game live.fx):

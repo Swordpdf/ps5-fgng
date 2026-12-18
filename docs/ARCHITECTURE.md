@@ -192,7 +192,7 @@ GPU:
    the flips the system showed (flip status) from the measure at the start on, with his `refresh_known` check and his
    `refresh_track` every 20 s; until a fit is in the grid waits. Then it holds the game's thread on the flip queue
    (`queue`), at most 4 display frames a frame; a frame whose hold ran out is counted (`pace_full`), and with the trial
-   switch `pair_drop` it shows the game's frame alone, ps5-mvfg's queued-pair drop. The timing is ps5-mvfg's EARLY one
+   switch `pair_drop` it shows the game's frame alone, ps5-mvfg's queued-pair drop. A flip that missed its vblank leaves one flip more waiting at every frame from then on; `queue_drain` takes such a pile back at a camera cut or a still frame where NG's frame before is done on the GPU at the release. In 30 to 60 with the game's heaviest graphics it never is, so there `spare_drain` judges by the system's flip status instead (the time from the GPU handing a flip to the display to the flip going up): a frame whose first flip waited a whole display frame and a margin had one to spare, and after 64 such frames of the game in motion in a row one display frame is drained the same way, one at a time, with a longer wait to the next try when the pile came back (`status.txt` `queue_spare=`; `pace_grid` 2 = the grid without it, as before). The timing is ps5-mvfg's EARLY one
    (the added frames and the game's frame k flip at frame k's own flip); his LATE timing is not ported. NG's flip rate
    is set when the stage starts or comes back. With `rate_again=2`, the default, it is set again at the next frame once
    a measure of 16 frames finds another rate (the game sets its own 30 FPS rate once at each apply of its video

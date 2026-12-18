@@ -183,6 +183,8 @@ static struct { uint64_t ready, called; int real; uint64_t index; } sim_q[64];
 static unsigned sim_head, sim_tail;
 static int sim_timing; /* 1 = the delays below are summed, and the vblanks the display had no flip for counted */
 static uint64_t sim_delay_sum, sim_delay_n, sim_delay_min, sim_delay_max, sim_starved;
+/* the last flip shown: when the GPU was done with its frame and handed the flip to the display, and its buffer */
+static uint64_t sim_shown_ready, sim_shown_index;
 static int sim_clock_us; /* 1 = the flip status gives the time of the last flip in microseconds: not the processor's clock */
 /* A screen with VRR at the display measure (core/tests.c display_measure: a wait to the next vblank, then two it times),
  * over up to SIM_MEASURES measures in a row (core/show.c change_step measures again up to 4 times): the timed waits of
@@ -234,6 +236,7 @@ static void sim_run(uint64_t now)
             return;
         const unsigned h = sim_head++ % 64;
         sim_shown++, sim_shown_at = at;
+        sim_shown_ready = sim_q[h].ready, sim_shown_index = sim_q[h].index;
         sim_any_real[sim_any_n % 512] = (uint8_t)sim_q[h].real, sim_any_at[sim_any_n++ % 512] = at;
         if (sim_q[h].real)
             sim_shown_real(at, sim_q[h].called);
@@ -246,6 +249,7 @@ static void sim_run(uint64_t now)
             sim_since >= (uint64_t)flip_rate + 1 && !sim_now_at) {
             const unsigned h = sim_head++ % 64;
             sim_shown++, sim_shown_at = ready, sim_since = 0;
+            sim_shown_ready = sim_q[h].ready, sim_shown_index = sim_q[h].index;
             sim_now_at = ready, sim_now_index = sim_q[h].index;
             if (sim_q[h].real)
                 sim_shown_real(ready, sim_q[h].called);
@@ -262,6 +266,7 @@ static void sim_run(uint64_t now)
             const unsigned h = sim_head++ % 64;
             sim_lost += sim_now_at && sim_q[h].index != sim_now_index;
             sim_shown++, sim_shown_at = sim_vblank, sim_since = 0;
+            sim_shown_ready = sim_q[h].ready, sim_shown_index = sim_q[h].index;
             if (sim_q[h].real && sim_timing) {
                 const uint64_t d = sim_vblank - sim_q[h].called;
                 sim_delay_sum += d, sim_delay_n++;
@@ -480,7 +485,14 @@ static int32_t fake_flip_status(int32_t handle, uint64_t *status)
         output_switch_due();
         sim_run(drawn_tsc);
         status[0] = sim_shown, status[2] = sim_clock_us ? sim_shown_at / 1000u : sim_shown_at;
-        status[6] = (uint64_t)(sim_tail - sim_head) << 32;
+        /* as the console's: when the GPU handed the last flip shown to the display, that flip's buffer, and of the
+         * flips waiting those the GPU has not reached yet */
+        status[4] = sim_clock_us ? sim_shown_ready / 1000u : sim_shown_ready;
+        status[7] = sim_shown ? sim_shown_index : 0;
+        uint32_t on_gpu = 0;
+        for (unsigned i = sim_head; i != sim_tail; i++)
+            on_gpu += sim_q[i % 64].ready > drawn_tsc;
+        status[6] = (uint64_t)(sim_tail - sim_head) << 32 | on_gpu;
         return 0;
     }
     status[0] = game_flips;

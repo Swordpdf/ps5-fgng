@@ -124,6 +124,44 @@ static double grid_delay(struct scene_run *r, uint64_t work_ns, int settle, int 
     return sim_delay_n ? (double)sim_delay_sum / (double)sim_delay_n / 1e6 : 0.0;
 }
 
+/* a frame as grid_step with NG's frame before not done on the GPU when the flip comes in: its end marker reads one
+ * frame behind at the entry, as on a console whose GPU is still on that frame (status.txt lag_max=1 at every frame of
+ * 30 to 60 with the game's heaviest graphics). The stand-in GPU writes the marker at the call, so it is right again
+ * after the step. `kind` 0: a frame in motion, 1: with the game's camera cut byte, 2: a still frame (the game does not
+ * call its upscaler: a menu) */
+static void grid_step_behind(struct session *t, struct scene_run *r, uint64_t work_ns, int kind)
+{
+    *(volatile uint32_t *)(uintptr_t)(t->s->gpu_base + 0xc0) -= 1;
+    if (kind != 2) {
+        grid_step_cut(r, work_ns, kind);
+        return;
+    }
+    const uint64_t until = drawn_tsc + work_ns;
+    pace_run(until);
+    drawn_tsc = until;
+    const unsigned tail = sim_tail;
+    flip_called = 0;
+    scene_step(r, 0, 0, 1.0f, -1);
+    pace_mark_note(flip_called ? flip_called : drawn_tsc);
+    for (unsigned i = tail; i != sim_tail; i++)
+        if (sim_q[i % 64].real)
+            grid_rel[grid_rel_n++ % 64] = sim_q[i % 64].called;
+}
+
+/* grid_delay with such frames: the mean time from a frame's release to the vblank its own flip went up, ms */
+static double grid_delay_behind(struct session *t, struct scene_run *r, uint64_t work_ns, int settle, int frames)
+{
+    for (int i = 0; i < settle; i++)
+        grid_step_behind(t, r, work_ns, 0);
+    sim_delay_sum = sim_delay_n = sim_delay_min = sim_delay_max = 0;
+    const int timing = sim_timing;
+    sim_timing = 1;
+    for (int i = 0; i < frames; i++)
+        grid_step_behind(t, r, work_ns, 0);
+    sim_timing = timing;
+    return sim_delay_n ? (double)sim_delay_sum / (double)sim_delay_n / 1e6 : 0.0;
+}
+
 /* how far the release `k` frames back lies from a grid of period p that the release `k0` frames back is on (0 = on it) */
 static uint64_t grid_off(unsigned k0, unsigned k, uint64_t p)
 {
@@ -842,6 +880,150 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
                    p->queue_drains, p->queue_drains_late, late_at, pending_late,
                    (unsigned long long)(sim_starved - starved2), p->grid_waits, p->grid_late, p->grid_anchors);
         sim_timing = 0;
+        grid_stop(t, core);
+    }
+
+    /* 5x. 30 to 60 with the GPU still on the frame before when the game's flip comes in (the Quality preset on a PS5
+     * Pro: a tester's "huge input delay" on 1.0.0-beta7-test3, 2026-12-18). The game 20 ms, its GPU frame 36 ms, and
+     * NG's end marker one frame behind at every flip (grid_step_behind), so queue_drain's gpu_done never holds, as in
+     * the console's reports (0 drains in up to 358,747 frames). One frame whose GPU work takes 75 ms misses its
+     * vblanks: from then on each frame's first flip waits that many display frames more for the screen after the GPU
+     * handed it over, which the flip status tells (first_flip_wait_ms).
+     *   a. pace_grid 2, the grid as up to 1.0.0-beta7: the pile stays over 25 s with a camera cut in them.
+     *   b. Frame Queue 4 keeps two display frames more than the margin: nothing is drained.
+     *   c. pace_grid 1, Frame Queue 2: no drain before SPARE_RUN frames or without a cut; at a camera cut one display
+     *      frame goes, the next once the run is full again and DRAIN_LATE_S passed with nothing to hide it, until the
+     *      first flip waits less than a display frame and a half, and no less than half of one. No display frame goes
+     *      without a new flip by it, the pile does not come back, and the delay falls by what the wait fell.
+     *   d. Still frames (a menu) are no evidence: with a new pile and an empty run, 700 of them drain nothing; frames
+     *      in motion fill the run, and the next still frame hides the drain.
+     *   e. A pile back within SPARE_WATCH_S of a drain (a second heavy frame) makes the next one wait twice as long.
+     *   f. 40 to 120 with the same GPU and the same pile: nothing of this runs */
+    {
+        const uint64_t v = 1000000000ull / 60, work = 20000000;
+        const uint32_t slot_us = (uint32_t)(v / 1000u), need_us = slot_us * 3 / 2;
+        grid_start(t, stub, core, l, &r, 0, v, 1, 20000000, 0);
+        const struct ng_shared *p = t->s;
+        sim_g = 36000000;
+        t->s->cfg.pace_grid = 2;
+        const double before = grid_delay_behind(t, &r, work, 200, 100);
+        const uint32_t wait0 = p->spare_wait_us, gpu0 = (uint32_t)p->flip_status[6];
+        sim_timing = 1;
+        sim_g = 75000000; /* one heavy frame */
+        grid_step_behind(t, &r, work, 0);
+        sim_g = 36000000;
+        for (int i = 0; i < 6; i++)
+            grid_step_behind(t, &r, work, 0);
+        const double piled = grid_delay_behind(t, &r, work, 0, 100);
+        const uint32_t wait1 = p->spare_wait_us, piles = (wait1 - wait0 + slot_us / 2) / slot_us;
+        EXPECT(p->show_lag_max >= 1 && gpu0 == 2 && wait0 < slot_us && piles >= 1 && piles <= 3 && wait1 >= need_us &&
+               wait1 < slot_us * 7 / 2 && piled > before + 16.0);
+        /* a. as before: the pile stays */
+        for (int i = 0; i < 750; i++)
+            grid_step_behind(t, &r, work, i == 100);
+        const double stays = grid_delay_behind(t, &r, work, 0, 100);
+        EXPECT(p->queue_drains == 0 && p->spare_drains == 0 && p->spare_wait_us + 300 > wait1 &&
+               p->spare_wait_us < wait1 + 300 && stays > piled - 0.5 && stays < piled + 0.5);
+        /* b. Frame Queue 4 */
+        t->s->cfg.pace_grid = 1, t->s->cfg.queue = 4;
+        for (int i = 0; i < 750; i++)
+            grid_step_behind(t, &r, work, i == 100);
+        const double kept = grid_delay_behind(t, &r, work, 0, 100);
+        /* the wait with nothing held on the flip queue (Frame Queue 2 holds the pile's frames 3.3 ms each here) */
+        const uint32_t wait_b = p->spare_wait_us;
+        EXPECT(p->spare_drains == 0 && wait_b + 300 > wait1 && wait_b < wait1 + slot_us / 2 && wait_b < slot_us * 7 / 2);
+        /* c. Frame Queue 2 */
+        const uint32_t wanted = (wait_b - need_us) / slot_us + 1; /* drains until the wait is below the need */
+        t->s->cfg.queue = 2;
+        const uint64_t starved0 = sim_starved;
+        for (int i = 0; i < 60; i++)
+            grid_step_behind(t, &r, work, 0);
+        const uint32_t early = p->spare_drains;
+        for (int i = 0; i < 40; i++) /* the run is full: nothing to hide a drain yet */
+            grid_step_behind(t, &r, work, 0);
+        const uint32_t unhidden = p->spare_drains;
+        grid_step_behind(t, &r, work, 1); /* a camera cut */
+        const uint32_t at_cut = p->spare_drains, late_at_cut = p->spare_drains_late;
+        int frames_to_next = -1;
+        for (int i = 0; i < 2300; i++) { /* 77 s with no cut: past the watch of the last drain */
+            grid_step_behind(t, &r, work, 0);
+            if (frames_to_next < 0 && p->spare_drains == 2)
+                frames_to_next = i;
+        }
+        const uint32_t drained = p->spare_drains, wait2 = p->spare_wait_us;
+        const double after = grid_delay_behind(t, &r, work, 0, 100);
+        const double fell = (double)(wait_b - wait2) / 1000.0, back_to = (double)(wait2 - wait0) / 1000.0;
+        EXPECT(early == 0 && unhidden == 0 && at_cut == 1 && late_at_cut == 0 && drained == wanted &&
+               p->spare_drains_late == drained - 1 && p->queue_drains == 0 && p->spare_back == 0 &&
+               sim_starved == starved0);
+        EXPECT(wait2 + 300 > wait_b - drained * slot_us && wait2 < wait_b - drained * slot_us + 300 && wait2 < need_us &&
+               wait2 + 50 >= slot_us / 2 && after > before + back_to - 0.5 && after < before + back_to + 0.5 &&
+               after < kept - fell + 0.5 && after > kept - fell - 0.5);
+        /* SPARE_RUN frames fill the run again, then DRAIN_LATE_S with nothing to hide it */
+        EXPECT(drained < 2 || (frames_to_next >= 355 && frames_to_next <= 375));
+        printf("  30 to 60, the GPU a frame behind when the flip comes in: release to its flip %.1f ms, the first flip "
+               "waits %.1f ms for the screen; after a heavy frame %.1f ms and %.1f ms, and so it stays with pace_grid 2 "
+               "(%.1f ms after 25 s) and with Frame Queue 4 (%.1f ms and %.1f ms); pace_grid 1, Frame Queue 2: %u display frame(s) "
+               "drained (the first at a camera cut, the next %d frames on), %.1f ms and %.1f ms, %llu display frames "
+               "without a new flip by it\n",
+               before, wait0 / 1000.0, piled, wait1 / 1000.0, stays, kept, wait_b / 1000.0, drained, frames_to_next, after,
+               wait2 / 1000.0,
+               (unsigned long long)(sim_starved - starved0));
+        /* d. still frames are no evidence */
+        sim_g = 75000000;
+        grid_step_behind(t, &r, work, 0);
+        sim_g = 36000000;
+        for (int i = 0; i < 6; i++)
+            grid_step_behind(t, &r, work, 0);
+        const uint32_t d_start = p->spare_drains, back_start = p->spare_back;
+        for (int i = 0; i < 700; i++)
+            grid_step_behind(t, &r, work, 2);
+        const uint32_t d_stills = p->spare_drains, wait_stills = p->spare_wait_us;
+        for (int i = 0; i < 100; i++)
+            grid_step_behind(t, &r, work, 0);
+        const uint32_t d_moving = p->spare_drains;
+        int stills_to_drain = -1;
+        for (int i = 0; i < 8 && stills_to_drain < 0; i++) {
+            grid_step_behind(t, &r, work, 2);
+            if (p->spare_drains != d_moving)
+                stills_to_drain = i;
+        }
+        const uint32_t d1 = p->spare_drains, late1 = p->spare_drains_late;
+        EXPECT(wait_stills >= need_us && d_stills == d_start && d_moving == d_start && stills_to_drain >= 0 &&
+               d1 == d_start + 1 && late1 == drained - 1 && p->spare_back == back_start);
+        /* e. the pile back within SPARE_WATCH_S of that drain: the next one waits twice as long */
+        for (int i = 0; i < 30; i++)
+            grid_step_behind(t, &r, work, 0);
+        sim_g = 75000000; /* one second after that drain */
+        grid_step_behind(t, &r, work, 0);
+        sim_g = 36000000;
+        int next_at = -1;
+        for (int i = 0; i < 1200; i++) { /* a camera cut every 50 frames */
+            grid_step_behind(t, &r, work, i % 50 == 49);
+            if (next_at < 0 && p->spare_drains != d1)
+                next_at = i;
+        }
+        /* 2 x DRAIN_GAP_S from the drain: 600 frames less the 31 before the heavy frame, at the next cut */
+        EXPECT(p->spare_back == back_start + 1 && next_at >= 560 && next_at <= 620);
+        if (fails)
+            printf("  spare: wanted %u, early %u unhidden %u at_cut %u; stills: wait %.1f ms, drains %u -> %u -> %u, %d "
+                   "stills to the drain; back %u -> %u, the next drain %d frames after the second heavy frame, wait %.1f ms\n",
+                   wanted, early, unhidden, at_cut, wait_stills / 1000.0, d_start, d_stills, d1, stills_to_drain,
+                   back_start, p->spare_back, next_at, p->spare_wait_us / 1000.0);
+        sim_timing = 0;
+        grid_stop(t, core);
+        /* f. 40 to 120: the same GPU a frame behind, the same pile: left alone */
+        grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 15000000, 0);
+        p = t->s;
+        (void)grid_delay_behind(t, &r, 15000000, 200, 100);
+        const uint32_t pending_f = (uint32_t)(p->flip_status[6] >> 32);
+        sim_g = 40000000;
+        grid_step_behind(t, &r, 15000000, 0);
+        sim_g = 15000000;
+        for (int i = 0; i < 750; i++)
+            grid_step_behind(t, &r, 15000000, i % 100 == 99);
+        EXPECT((uint32_t)(p->flip_status[6] >> 32) > pending_f && p->spare_drains == 0 && p->queue_drains == 0 &&
+               p->spare_back == 0);
         grid_stop(t, core);
     }
 
