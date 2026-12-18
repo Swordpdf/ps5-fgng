@@ -620,14 +620,17 @@ static int write_status(const char *state, int code)
         static const char *const thread[] = { "not started (no screen with VRR yet, or vrr_pace=0)", "running",
                                               "none: a system function was not found", "none: the system refused it",
                                               "idle: the system refused its flips, the flips go at once as before" };
-        const struct ng_pace *const k = &r.pace;
-        if (k->magic == NG_PACE_MAGIC)
+        const struct ng_pace *const b = &r.pace;
+        const struct ng_pace_report *const k = &r.pace_report; /* all 0 until the core has looked at the block */
+        if (b->magic == NG_PACE_MAGIC)
             n += snprintf(text + n, sizeof text - (size_t)n,
-                          "vrr_pace=%d screen=%s thread=%s (functions: flip %d, thread %d, join %d; create said %#x; beats "
-                          "%u) frames=%u flips: even %u, at once %u, not made (the next frame came first) %u, refused %u "
-                          "(last %#x) gap_ms=%.3f of frame_ms=%.3f late_max_ms=%.3f\n",
+                          "vrr_pace=%d screen=%s thread=%s (functions: flip %d, thread %d, join %d; the core's report %s; "
+                          "create said %#x; beats %u) frames=%u flips: even %u, at once %u, not made (the next frame came "
+                          "first) %u, refused %u (last %#x) gap_ms=%.3f of frame_ms=%.3f late_max_ms=%.3f\n",
                           (int)p->cfg.vrr_pace, k->vrr < 4 ? screen[k->vrr] : "?", k->state < 5 ? thread[k->state] : "?",
-                          k->fn_submit_flip != 0, k->fn_thread_create != 0, k->fn_thread_join != 0, (unsigned)k->create_rc,
+                          b->fn_submit_flip != 0, b->fn_thread_create != 0, b->fn_thread_join != 0,
+                          !b->report ? "not there yet" : ng_pace_report_at(b, p->region, p->region_bytes) ? "read" : "not in the core's memory",
+                          (unsigned)k->create_rc,
                           k->beats, k->frames, k->even, k->burst, k->dropped, k->refused, (unsigned)k->last_rc,
                           k->gap_us / 1000.0, k->frame_us / 1000.0, k->late_max_us / 1000.0);
         else

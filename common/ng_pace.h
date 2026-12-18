@@ -26,6 +26,13 @@
  * The thread runs the core's code, so it must be gone before the core's memory is: it ends when it sees `stop`, and
  * the stub joins it (scePthreadJoin) before it gives the core's memory back.
  *
+ * Where it lives. The game's spare data is full but for the 40 bytes between struct ng_live and struct ng_ui: struct
+ * ng_pace (the system's functions and where the core's report is) lies there, and the pacer's state and counters,
+ * struct ng_pace_report, lie in the core's own memory, where the loader reads them and the stub finds the thread to
+ * join. (1.0.0-beta7-test1 had one block of 0x68 bytes at 0xc80, which is struct ng_live's place: the live render's
+ * block went over it at every start, so no pacer ran; common/ng_spare.h now holds every block of the spare data in
+ * one chain.)
+ *
  * One writer per field: L the loader, C the core at the flip (the game's render thread), T the pacer's thread */
 #ifndef NG_PACE_H
 #define NG_PACE_H
@@ -33,7 +40,7 @@
 #include <stdint.h>
 
 #define NG_PACE_MAGIC  0x3145434150474e47ull /* "GNGPACE1" */
-#define NG_PACE_OFFSET 0xc80u                /* from struct ng_shared: the room between struct ng_text and struct ng_ui */
+#define NG_PACE_OFFSET 0xcd8u                /* from struct ng_shared: the 40 bytes between struct ng_live and struct ng_ui */
 
 enum ng_pace_state {
     NG_PACE_NONE,     /* not asked for yet (no screen with VRR seen, or vrr_pace 0) */
@@ -45,7 +52,7 @@ enum ng_pace_state {
 };
 #define NG_PACE_REFUSALS 4u
 
-/* why the screen counts as one with VRR (struct ng_pace vrr) */
+/* why the screen counts as one with VRR (struct ng_pace_report vrr) */
 enum ng_pace_vrr {
     NG_VRR_NO,    /* a fixed rate, or not known */
     NG_VRR_START, /* the VRR rule at the display measure (common/ng_launch.h ng_display_vrr) */
@@ -53,11 +60,18 @@ enum ng_pace_vrr {
     NG_VRR_SET    /* the setting vrr_pace 2 */
 };
 
+/* in the game's spare data */
 struct ng_pace {
     uint64_t magic;            /* L  NG_PACE_MAGIC */
     uint64_t fn_submit_flip;   /* L  sceVideoOutSubmitFlip */
     uint64_t fn_thread_create; /* L  scePthreadCreate */
     uint64_t fn_thread_join;   /* L  scePthreadJoin */
+    volatile uint64_t report;  /* C  struct ng_pace_report, in the core's memory; 0 = the core has not looked at the
+                                *    block yet. The stub clears it at the stop, before the core's memory goes */
+};
+
+/* in the core's memory (core/pace.c) */
+struct ng_pace_report {
     volatile uint64_t thread;  /* C  the pacer's thread, 0 = none. The stub joins it at the stop and clears it */
     volatile uint64_t fn_step; /* C  the pacer's step (core/pace.c pace_step), for the host test's drawn clock */
     volatile uint32_t state;   /* C  enum ng_pace_state */
@@ -73,9 +87,20 @@ struct ng_pace {
     volatile uint32_t frame_us; /* T  the game's frame time the gap is from */
     volatile uint32_t late_max_us; /* T  the latest a flip was made after its time */
     volatile uint32_t beats;   /* T  the thread's loop: it lives */
+    uint32_t pad;
 };
 
-_Static_assert(sizeof(struct ng_pace) <= 0x80, "struct ng_pace must fit the room before struct ng_ui");
+_Static_assert(sizeof(struct ng_pace) == 40, "struct ng_pace is the 40 bytes between struct ng_live and struct ng_ui");
+
+/* where the loader reads the core's report: struct ng_pace's `report` when it lies whole inside the core's memory
+ * (`region`, `region_bytes`: struct ng_shared), else 0 (not there yet, or not the core's) */
+static inline uint64_t ng_pace_report_at(const struct ng_pace *p, uint64_t region, uint64_t region_bytes)
+{
+    const uint64_t at = p->magic == NG_PACE_MAGIC ? p->report : 0;
+    if (!at || !region || region_bytes < sizeof(struct ng_pace_report) || (at & 7))
+        return 0;
+    return at >= region && at - region <= region_bytes - sizeof(struct ng_pace_report) ? at : 0;
+}
 
 /* the game's frame time after one more sample (0 = none yet): smoothed by 1/8 either way; a sample under half the
  * mode's frame time (`base`) or over three of them is none */

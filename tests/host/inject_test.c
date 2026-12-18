@@ -284,7 +284,7 @@ static void sim_flip(uint64_t c)
 }
 
 /* --- the pacer (core/pace.c, common/ng_pace.h) on the drawn clock. No thread: the system's "create" makes none, and
- * the test runs the pacer's step (struct ng_pace fn_step) at the times the step asks for, between the game's own
+ * the test runs the pacer's step (struct ng_pace_report fn_step) at the times the step asks for, between the game's own
  * calls and inside its sleeps (pace_run). The end marker reads to the step as the GPU would have written it, sim_g
  * after the frame's flip call: the stand-in GPU writes it at the call, so each step gets the value of its own time
  * (pace_marks) and the real one is put back after it. The pacer's flips go into the display's queue ready at once, before
@@ -299,6 +299,15 @@ static uint32_t pace_seen;
 static int pace_made, pace_joined, pace_steps;
 static uint64_t pace_calls;
 static int pace_no; /* 1 = the system's function for the thread is not found; 2 = it refuses the thread; 3 = its flips */
+/* the core's report of a session's pacer: in the core's memory, named by the block once the core has looked at the
+ * block (all 0 until then, and for a session with no block). Not to be read after the session's stop: the core's memory
+ * is gone then, and the stub has cleared the block's `report` */
+static const struct ng_pace_report *pace_rep(const struct ng_shared *s)
+{
+    static const struct ng_pace_report none;
+    const struct ng_pace *const b = s ? (const struct ng_pace *)((const uint8_t *)s + NG_PACE_OFFSET) : NULL;
+    return b && b->magic == NG_PACE_MAGIC && b->report ? (const struct ng_pace_report *)(uintptr_t)b->report : &none;
+}
 static int32_t fake_thread_create(void **thread, const void *attr, void *(*entry)(void *), void *arg, const char *name)
 {
     (void)attr, (void)entry, (void)arg, (void)name;
@@ -346,7 +355,7 @@ static void pace_mark_note(uint64_t called)
 static void pace_run(uint64_t until)
 {
     volatile uint32_t *const marker = pace_marker();
-    if (!pace_sim || !pace_sim->fn_step || pace_sim->state != NG_PACE_RUNNING || !marker || pace_in)
+    if (!pace_sim || !pace_rep(pace_shared)->fn_step || pace_rep(pace_shared)->state != NG_PACE_RUNNING || !marker || pace_in)
         return;
     pace_in = 1;
     for (int i = 0; i < 4096; i++) {
@@ -365,7 +374,7 @@ static void pace_run(uint64_t until)
         }
         const uint32_t real = *marker;
         *marker = pace_seen;
-        pace_next = ((uint64_t (*)(uint64_t))(uintptr_t)pace_sim->fn_step)(drawn_tsc);
+        pace_next = ((uint64_t (*)(uint64_t))(uintptr_t)pace_rep(pace_shared)->fn_step)(drawn_tsc);
         *marker = real;
         pace_steps++;
     }
@@ -441,7 +450,7 @@ static int32_t fake_wait_vblank(int32_t handle)
             const uint64_t from = drawn_tsc, shown = sim_shown;
             for (;;) {
                 const uint64_t next = sim_vrr_next(), to = next > from ? next : from + SIM_VRR_IDLE;
-                const uint64_t step = pace_sim && pace_sim->state == NG_PACE_RUNNING && !pace_in ? pace_next & ~1ull : ~0ull;
+                const uint64_t step = pace_sim && pace_rep(pace_shared)->state == NG_PACE_RUNNING && !pace_in ? pace_next & ~1ull : ~0ull;
                 if (step >= to) {
                     drawn_tsc = to;
                     break;

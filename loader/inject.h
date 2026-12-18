@@ -70,7 +70,8 @@ struct ng_inject_result {
     struct ng_ui ui;            /* the last copy read from the game */
     struct ng_text text;        /* the last copy of the text layer's block read from the game (magic 0: none) */
     struct ng_hitch hitch;      /* the last copy read from the game (loader/hitch.c) */
-    struct ng_pace pace;        /* ... (core/pace.c: even flips on a screen with VRR) */
+    struct ng_pace pace;        /* ... (core/pace.c: even flips on a screen with VRR): the block in the spare data */
+    struct ng_pace_report pace_report; /* ... and the core's report, read from the core's memory (all 0: not read yet) */
 };
 
 struct ng_launch_result {

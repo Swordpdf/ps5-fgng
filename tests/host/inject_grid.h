@@ -1108,6 +1108,25 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
                ng_pace_interval(33000000, 12000000, 25000000) == 33000000 && /* half a frame of the mode: no frame time */
                ng_pace_interval(33000000, 76000000, 25000000) == 33000000);  /* a stall */
 
+        { /* where the loader reads the core's report: only inside the core's memory, whole */
+            const uint64_t region = 0x20c0e0000ull, bytes = 0x100000;
+            struct ng_pace at = { NG_PACE_MAGIC, 1, 2, 3, region + 0x1000 };
+            EXPECT(ng_pace_report_at(&at, region, bytes) == region + 0x1000);
+            at.report = region + bytes - sizeof(struct ng_pace_report);
+            EXPECT(ng_pace_report_at(&at, region, bytes) == at.report);
+            at.report += 8; /* its end past the core's */
+            EXPECT(ng_pace_report_at(&at, region, bytes) == 0);
+            at.report = region - 8;
+            EXPECT(ng_pace_report_at(&at, region, bytes) == 0);
+            at.report = region + 0x1004; /* no place of a struct */
+            EXPECT(ng_pace_report_at(&at, region, bytes) == 0);
+            at.report = 0; /* the core has not looked yet */
+            EXPECT(ng_pace_report_at(&at, region, bytes) == 0);
+            at.report = region + 0x1000;
+            EXPECT(ng_pace_report_at(&at, 0, bytes) == 0 && ng_pace_report_at(&at, region, 8) == 0);
+            at.magic = 0; /* another block's bytes */
+            EXPECT(ng_pace_report_at(&at, region, bytes) == 0);
+        }
         const struct ng_launch keep = *l;
         l->hz_want = 1, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = 0;
         for (int pace = 0; pace < 2; pace++) {
@@ -1116,17 +1135,20 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
             grid_start(t, stub, core, l, &r, 1, slot, 1, 15000000, 0);
             grid_force = 0, grid_vrr_ns = 0, grid_waits[0] = grid_waits[1] = 0, grid_pace = 0;
             const struct ng_shared *p = t->s;
-            const struct ng_pace *k = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
+            const struct ng_pace *b = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
             EXPECT(p->grid_vrr == 1 && p->added_per_frame == 2);
             for (int i = 0; i < 300; i++)
                 grid_step(&r, 33300000);
             double lo, hi;
             const int order = pace_shown(240, &lo, &hi);
+            const struct ng_pace_report *const k = pace_rep(p);
             printf("  a screen with VRR, the game at 30 FPS in 40 to 120, vrr_pace %d: its flips %.2f to %.2f ms apart%s\n", pace,
                    lo, hi, pace ? "" : " (as it was)");
             if (!pace) {
-                EXPECT(lo > 8.2 && lo < 8.5 && hi > 15.5 && order == 0 && pace_made == 0 && k->magic == 0);
+                EXPECT(lo > 8.2 && lo < 8.5 && hi > 15.5 && order == 0 && pace_made == 0 && b->magic == 0 && b->report == 0);
             } else {
+                /* the core's report is in the core's memory, where the loader looks for it */
+                EXPECT(b->report && ng_pace_report_at(b, p->region, p->region_bytes) == b->report);
                 if (fails || lo < 10.6 || hi > 11.6)
                     printf("  pacer: state %u vrr %u frames %u even %u at once %u not made %u refused %u gap %u us of %u us late %u us "
                            "steps %d calls %llu\n", k->state, k->vrr, k->frames, k->even, k->burst, k->dropped, k->refused,
@@ -1164,9 +1186,10 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
                     grid_step(&r, 33300000);
                 EXPECT(pace_shown(240, &lo, &hi) == 0 && lo > 10.6 && hi < 11.6);
             }
-            const uint32_t beats = k->beats;
+            const int steps = pace_steps;
             grid_stop(t, core);
-            EXPECT(pace_joined == pace && k->thread == 0 && k->beats == beats);
+            /* joined once, no step of the pacer's at or after the stop, and the block forgot the core's memory */
+            EXPECT(pace_joined == pace && pace_steps == steps && b->report == 0);
         }
 
         /* The same screen, not seen at the display measure (both of its waits 120 Hz frames: 3 starts of 4 on a PS5
@@ -1180,7 +1203,7 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
             grid_start(t, stub, core, l, &r, 1, slot, 1, 15000000, 0);
             grid_force = 0, grid_vrr_ns = 0, grid_waits[0] = grid_waits[1] = 0, grid_pace = 0;
             const struct ng_shared *p = t->s;
-            const struct ng_pace *k = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
+            const struct ng_pace *b = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
             EXPECT(p->grid_vrr == (pace == 2) && p->added_per_frame == 2 && p->vblank_forced == 0);
             int seen_at = -1;
             for (int i = 0; i < 400; i++) {
@@ -1192,6 +1215,8 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
                 grid_step(&r, 33300000);
             double lo, hi;
             const int order = pace_shown(240, &lo, &hi);
+            const struct ng_pace_report *const k = pace_rep(p);
+            EXPECT(pace ? b->report != 0 : b->magic == 0);
             printf("  a screen with VRR not seen at the start, vrr_pace %d: %s (frame %d), its flips %.2f to %.2f ms apart\n",
                    pace, pace ? p->grid_vrr ? "seen" : "NOT seen" : "not looked for", seen_at, lo, hi);
             if (fails)
@@ -1211,9 +1236,11 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
             grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 15000000, 0);
             grid_force = 0, grid_pace = 0;
             const struct ng_shared *p = t->s;
-            const struct ng_pace *k = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
+            const struct ng_pace *b = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
             for (int i = 0; i < 1200; i++)
                 grid_step(&r, i < 600 ? work[i % 8] : i % 20 == 7 ? 45000000 : 26000000 + (uint64_t)(i % 7) * 1000000);
+            const struct ng_pace_report *const k = pace_rep(p);
+            (void)b;
             if (fails)
                 printf("  fixed 120 Hz: vrr %u fits %u refused %u state %u\n", p->grid_vrr, p->grid_fits, p->grid_fit_refused, k->state);
             EXPECT(p->grid_vrr == 0 && k->vrr == NG_VRR_NO && k->state == NG_PACE_NONE && pace_made == 0 && p->grid_fits > 0);
@@ -1230,11 +1257,13 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
             grid_start(t, stub, core, l, &r, 1, slot, 1, 15000000, 0);
             grid_force = 0, grid_vrr_ns = 0, grid_waits[0] = grid_waits[1] = 0, grid_pace = 0;
             const struct ng_shared *p = t->s;
-            const struct ng_pace *k = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
+            const struct ng_pace *b = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
             for (int i = 0; i < 200; i++)
                 grid_step(&r, 33300000);
             double lo, hi;
             const int order = pace_shown(240, &lo, &hi);
+            const struct ng_pace_report *const k = pace_rep(p);
+            EXPECT(b->report != 0); /* the core looked at the block and says why there is no thread */
             EXPECT(p->grid_vrr == 1 && k->state == (c ? NG_PACE_NO_THREAD : NG_PACE_NO_FN) && k->frames == 0 && k->thread == 0 &&
                    (c ? k->create_rc == (int32_t)0x80020023 && pace_made == 1 : pace_made == 0) && lo > 8.2 && lo < 8.5 &&
                    hi > 15.5 && order == 0);
@@ -1252,11 +1281,12 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
             grid_start(t, stub, core, l, &r, 1, slot, 1, 15000000, 0);
             grid_force = 0, grid_vrr_ns = 0, grid_waits[0] = grid_waits[1] = 0, grid_pace = 0;
             const struct ng_shared *p = t->s;
-            const struct ng_pace *k = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
+            const struct ng_pace *b = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
             for (int i = 0; i < 200; i++)
                 grid_step(&r, 33300000);
             double lo, hi;
             const int order = pace_shown(240, &lo, &hi);
+            const struct ng_pace_report *const k = pace_rep(p);
             printf("  the pacer's flips refused: state %u, %u frames given, %u refused (last %#x) in %llu calls; then %.2f to %.2f ms "
                    "apart, %d out of order\n", k->state, k->frames, k->refused, (unsigned)k->last_rc,
                    (unsigned long long)pace_calls, lo, hi, order);
@@ -1265,7 +1295,7 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
                    k->last_rc == (int32_t)0x80290001 && k->frames >= 2 && k->frames <= 5 && k->even == 0 &&
                    pace_calls == k->refused && lo > 8.2 && lo < 8.5 && hi > 15.5 && order == 0);
             grid_stop(t, core);
-            EXPECT(pace_joined == 1 && k->thread == 0);
+            EXPECT(pace_joined == 1 && b->report == 0); /* joined, and the block forgot the core's memory */
             pace_no = 0;
         }
         *l = keep;

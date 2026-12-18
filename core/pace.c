@@ -8,12 +8,17 @@
  * game's frame time, and lets the frame before's flips go if any is still to come.
  *
  * The thread is a thin shell around pace_step(now), which does at most one thing and says when it wants to be called
- * again: the host test runs the step against its drawn clock, without a thread (struct ng_pace fn_step).
+ * again: the host test runs the step against its drawn clock, without a thread (struct ng_pace_report fn_step).
+ *
+ * The pacer's state and counters (struct ng_pace_report) are here, in the core's memory: the game's spare data has
+ * room only for the functions and for where this is (struct ng_pace `report`: the loader reads it there, and the stub
+ * finds the thread to join).
  *
  * Nothing here is called while `stop` is set: the thread ends at it, and the stub joins the thread before the core's
  * memory goes (core/stub.c pace_out) */
 #include "core.h"
 #include "../common/ng_pace.h"
+#include "../common/ng_spare.h" /* every block of the game's spare data, in one chain */
 
 typedef int32_t (*submit_fn)(int32_t, int32_t, int32_t, int64_t);
 typedef int32_t (*create_fn)(void **, const void *, void *(*)(void *), void *, const char *);
@@ -43,9 +48,23 @@ static uint64_t last_t0;        /* the frame before's (0 = no sample from it) */
 static volatile uint64_t interval; /* the game's frame time, marker to marker (show reads it: pace_even) */
 static uint32_t last_job;
 
+static struct ng_pace_report report;
+static submit_fn submit; /* the block's, taken when the thread is made: the pacer reads nothing of the spare data */
+
 static struct ng_pace *block(void)
 {
     return (struct ng_pace *)((uint8_t *)g + NG_PACE_OFFSET);
+}
+
+/* the block is the loader's (its magic): it learns where the report is */
+static int linked(void)
+{
+    struct ng_pace *const b = block();
+    if (b->magic != NG_PACE_MAGIC)
+        return 0;
+    if (b->report != (uint64_t)(uintptr_t)&report)
+        b->report = (uint64_t)(uintptr_t)&report;
+    return 1;
 }
 
 static uint32_t us(uint64_t t)
@@ -60,7 +79,7 @@ static uint32_t marker(void)
     return *(volatile uint32_t *)(gpu + OFF_DONE2);
 }
 
-static void let_go(struct ng_pace *p, const struct job *j)
+static void let_go(struct ng_pace_report *p, const struct job *j)
 {
     p->dropped += j->n - at_flip;
     at_flip = 0, marked = 0, tries = 0, wait_from = 0;
@@ -70,7 +89,7 @@ static void let_go(struct ng_pace *p, const struct job *j)
 /* One step at `now`. Returns when it wants the next: the low bit set = at that very time (a flip's), else about then */
 static uint64_t pace_step(uint64_t now)
 {
-    struct ng_pace *const p = block();
+    struct ng_pace_report *const p = &report;
     const uint64_t poll = g->tsc_hz / 4000u + 1; /* 250 us */
     if (taken == given) /* nothing in hand (the frame time's samples are of frames in a row: last_job) */
         return (now + poll * 4) & ~1ull;
@@ -127,8 +146,7 @@ static uint64_t pace_step(uint64_t now)
     }
     if (gap && (now | 1) < (due | 1)) /* the low bit is the answer's mark: a time is its other bits */
         return due | 1;
-    const int32_t rc = ((submit_fn)p->fn_submit_flip)((int32_t)j->handle, (int32_t)j->index[at_flip], (int32_t)j->mode,
-                                                       (int64_t)j->arg);
+    const int32_t rc = submit((int32_t)j->handle, (int32_t)j->index[at_flip], (int32_t)j->mode, (int64_t)j->arg);
     if (rc == QUEUE_FULL && tries < 8) { /* a millisecond later, eight times; then it counts as refused */
         tries++;
         return (now + poll * 4) & ~1ull;
@@ -157,7 +175,7 @@ static uint64_t pace_step(uint64_t now)
 
 static void *thread(void *arg)
 {
-    struct ng_pace *const p = arg;
+    struct ng_pace_report *const p = arg;
     const usleep_fn nap = (usleep_fn)g->fn_usleep;
     while (!g->stop) {
         const uint64_t next = pace_step(ticks());
@@ -182,17 +200,19 @@ static void *thread(void *arg)
 /* show: 1 = the pacer's thread is there and takes frames. The first call that finds the three functions makes it */
 int pace_ready(void)
 {
-    struct ng_pace *const p = block();
-    if (p->magic != NG_PACE_MAGIC || g->stop)
+    const struct ng_pace *const b = block();
+    struct ng_pace_report *const p = &report;
+    if (g->stop || !linked()) /* linked: the stub must find the thread before there is one */
         return 0;
     if (p->state == NG_PACE_NONE) {
         p->fn_step = (uint64_t)(uintptr_t)pace_step;
-        if (!p->fn_submit_flip || !p->fn_thread_create || !p->fn_thread_join || !g->fn_usleep || !g->tsc_hz) {
+        if (!b->fn_submit_flip || !b->fn_thread_create || !b->fn_thread_join || !g->fn_usleep || !g->tsc_hz) {
             p->state = NG_PACE_NO_FN;
             return 0;
         }
+        submit = (submit_fn)b->fn_submit_flip;
         void *made = 0;
-        const int32_t rc = ((create_fn)p->fn_thread_create)(&made, 0, thread, p, 0);
+        const int32_t rc = ((create_fn)b->fn_thread_create)(&made, 0, thread, p, 0);
         p->create_rc = rc;
         if (rc != 0 || !made) {
             p->state = NG_PACE_NO_THREAD;
@@ -232,7 +252,7 @@ int pace_give(uint32_t mark, uint64_t handle, const uint32_t *index, uint32_t n,
     j->handle = handle, j->mode = mode, j->arg = arg, j->slot = slot;
     __asm__ volatile("" ::: "memory"); /* the job is whole before the pacer may read it */
     given = given + 1;
-    block()->frames += n != 0;
+    report.frames += n != 0;
     return 1;
 }
 
@@ -245,7 +265,6 @@ void pace_reset(void)
 /* show: the screen counts as one with VRR, and why (enum ng_pace_vrr), for status.txt */
 void pace_vrr(uint32_t why)
 {
-    struct ng_pace *const p = block();
-    if (p->magic == NG_PACE_MAGIC)
-        p->vrr = why;
+    report.vrr = why;
+    linked();
 }

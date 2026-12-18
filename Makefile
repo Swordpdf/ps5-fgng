@@ -69,7 +69,7 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/patch_test.ok) $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/gametab_test.ok) \
       $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/hold_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(BUILD)/host/budget_test.ok $(BUILD)/host/hud_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
       $(BUILD)/host/qr_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/web_test.ok) \
-      $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/antilag_test.ok \
+      $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/spare_test.ok $(BUILD)/host/antilag_test.ok \
       $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok \
       $(BUILD)/host/fsr3_uimo_test.ok $(BUILD)/host/fsr3_shadow_test.ok $(BUILD)/host/sensors_test.ok \
       $(BUILD)/host/post_test.ok
@@ -90,6 +90,29 @@ $(BUILD)/host/pause_image_test.ok: tests/host/pause_image_test.py $(PAUSE_BINS) 
                                    tools/gen_sunset.py tools/gen_font.py
 	@mkdir -p $(@D)
 	$(PY) tests/host/pause_image_test.py $(PAUSE_BINS) games/gta6
+	@touch $@
+
+# common/ng_spare.h, the chain over NG's blocks in the game's spare data: every NG_..._OFFSET of common/ is in it (as a
+# block's start and as the end of the block before it), the test builds as it is, and it fails to build with each block
+# moved onto a neighbour, by a static assert (not by any other error)
+SPARE_BREAKS := 1 2 3 4 5 6
+$(BUILD)/host/spare_test.ok: tests/host/spare_test.c $(wildcard common/*.h)
+	@mkdir -p $(@D)
+	@names=$$(grep -ho 'define NG_[A-Z0-9_]*_OFFSET' common/*.h | sed 's/define //' | sort -u); \
+	[ -n "$$names" ] || { echo "FAILED spare_test: no NG_..._OFFSET found in common/ (the check is blind)"; exit 1; }; \
+	for n in $$names; do \
+	    c=$$(grep -c "^_Static_assert(.*$$n" common/ng_spare.h); \
+	    if [ "$$c" -lt 2 ]; then echo "FAILED spare_test: $$n is not in the chain of common/ng_spare.h (as a start and as an end)"; exit 1; fi; done
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/spare_test.c
+	$(@:.ok=)
+	@for b in $(SPARE_BREAKS); do \
+	    if $(HOSTCC) -fsyntax-only -DBREAK=$$b tests/host/spare_test.c 2>/dev/null; then \
+	        echo "FAILED spare_test: BREAK=$$b compiled (a link of common/ng_spare.h is missing)"; exit 1; fi; \
+	    out=$$($(HOSTCC) -fsyntax-only -DBREAK=$$b tests/host/spare_test.c 2>&1); \
+	    all=$$(printf '%s\n' "$$out" | grep -c 'error:'); asserts=$$(printf '%s\n' "$$out" | grep -c 'error: static assertion failed'); \
+	    if [ "$$asserts" -eq 0 ] || [ "$$all" -ne "$$asserts" ]; then \
+	        echo "FAILED spare_test: BREAK=$$b failed for another reason than a static assert"; exit 1; fi; done
+	@echo "ok spare_test: $(words $(SPARE_BREAKS)) moved blocks refused"
 	@touch $@
 
 # core/layout.h: the test builds as it is, and fails to build with each region moved into its neighbour, by a static

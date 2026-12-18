@@ -32,6 +32,7 @@
 #include "../common/ng_fx.h"
 #include "../common/ng_game.h"
 #include "../common/ng_inject.h"
+#include "../common/ng_spare.h" /* every block of the game's spare data, in one chain */
 #include "gametab.h"
 #include "hold.h"
 #include "inject.h"
@@ -1992,7 +1993,9 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     /* the text block (version, patch counts) first: the core reads it once its tile test passed */
     const uint64_t text_at = shared_at + NG_TEXT_OFFSET;
     const int text = ng_text_fits(game->shared_bytes) && wr(pid, text_at, &ng_text_block, sizeof ng_text_block) == 0;
-    /* the pacer's block: before the shared block, which arms the stub. Not written: no magic, no pacer */
+    /* the pacer's block: before the shared block, which arms the stub. Not written: no magic, no pacer. Its place is
+     * its own (common/ng_spare.h): the live render's block, which may be an earlier run's that the game's size entry
+     * still reads, is not touched by it */
     pace.magic = NG_PACE_MAGIC;
     if (NG_PACE_OFFSET + sizeof pace > game->shared_bytes || wr(pid, shared_at + NG_PACE_OFFSET, &pace, sizeof pace) != 0)
         ng_bb_nosync("probe: the pacer's block was not written: flips at once on every screen");
@@ -2222,7 +2225,11 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                     ng_bb("%s", said);
             }
             rd(pid, shared_at + NG_HITCH_OFFSET, &r->hitch, sizeof r->hitch); /* loader/hitch.c */
-            rd(pid, shared_at + NG_PACE_OFFSET, &r->pace, sizeof r->pace);    /* core/pace.c, for status.txt */
+            if (rd(pid, shared_at + NG_PACE_OFFSET, &r->pace, sizeof r->pace) == 0) { /* core/pace.c, for status.txt */
+                const uint64_t at = ng_pace_report_at(&r->pace, s.region, s.region_bytes); /* in the core's memory */
+                if (at)
+                    rd(pid, at, &r->pace_report, sizeof r->pace_report);
+            }
             if (change.seq && s.change_done == change.seq) { /* the core answered: with the launch block as it is now */
                 if (rd(pid, s.launch_at, &change.launch, sizeof change.launch) == 0)
                     change.pending = 0, change.seq = 0, change.answered = 1;
@@ -2513,7 +2520,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 wr(pid, pad_at, zero, sizeof(struct ng_pad));
             wr(pid, shared_at + NG_UI_OFFSET, zero, sizeof(struct ng_ui));
             wr(pid, shared_at + NG_HITCH_OFFSET, zero, sizeof(struct ng_hitch));
-            wr(pid, shared_at + NG_PACE_OFFSET, zero, sizeof(struct ng_pace)); /* the stub joined its thread at the stop */
+            /* the pacer's block, its own 40 bytes: the stub joined its thread at the stop */
+            wr(pid, shared_at + NG_PACE_OFFSET, zero, sizeof(struct ng_pace));
             wr(pid, shared_at + NG_FX_OFFSET, zero, sizeof(struct ng_fx_block));
             wr(pid, shared_at, zero, sizeof s);
             wr(pid, shared_at + NG_WEBQR_OFFSET, zero, sizeof(struct ng_webqr)); /* written or not, as the text block */

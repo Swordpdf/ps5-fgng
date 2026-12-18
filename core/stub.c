@@ -128,14 +128,19 @@ static inline __attribute__((always_inline)) int pad_out(struct ng_shared *s)
 }
 
 /* The pacer's thread (core/pace.c) runs the core's code: it ends when it sees the stop (within 2 ms), and this waits
- * until it is gone, whole, before the core's memory goes */
+ * until it is gone, whole, before the core's memory goes. The thread is named in the core's report, which is in the
+ * core's memory: still there here, and not after, so the block forgets it */
 static inline __attribute__((always_inline)) void pace_out(struct ng_shared *s)
 {
     struct ng_pace *const p = (struct ng_pace *)((uint8_t *)s + NG_PACE_OFFSET);
-    if (p->magic != NG_PACE_MAGIC || !p->thread || !p->fn_thread_join)
+    if (p->magic != NG_PACE_MAGIC || !p->report)
         return;
-    ((join_fn)p->fn_thread_join)((void *)(uintptr_t)p->thread, 0);
-    p->thread = 0;
+    struct ng_pace_report *const r = (struct ng_pace_report *)(uintptr_t)p->report;
+    if (r->thread && p->fn_thread_join) {
+        ((join_fn)p->fn_thread_join)((void *)(uintptr_t)r->thread, 0);
+        r->thread = 0;
+    }
+    p->report = 0;
 }
 
 /* gives one block back to the system: the game needs every byte of its direct memory (the first console runs
