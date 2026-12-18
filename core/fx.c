@@ -33,12 +33,22 @@ static void take(uint32_t *out, uint64_t p, uint32_t words)
         out[i] = q32(p + 4ull * i);
 }
 
+/* ticks of the clock in microseconds, at most what 32 bits hold */
+static uint64_t micros(const struct ng_fx_env *env, uint64_t ticks)
+{
+    if (!env->hz)
+        return 0;
+    /* whole seconds apart: ticks * 1000000 leaves 64 bits after about an hour and a half of a 3 GHz clock */
+    const uint64_t us = ticks / env->hz * 1000000ull + ticks % env->hz * 1000000ull / env->hz;
+    return us < 0xffffffffull ? us : 0xffffffffull;
+}
+
 /* [p, p + n) inside one mapping with at least `need` (1 read, 3 read and write): the gate before every read of the
  * game's memory here, as his ul_mem_ok */
 static int mem_ok(const struct ng_fx_env *env, uint64_t p, uint64_t n, int32_t need)
 {
     struct ng_fx_vq q;
-    if (p < 0x10000ull || p >= 0x0000800000000000ull || !n || env->query(env->ctx, p, 0, &q) != 0)
+    if (p < 0x10000ull || p >= 0x0000800000000000ull || !n || env->query(env->ctx, p, &q) != 0)
         return 0;
     return (q.prot & need) == need && q.start <= p && p + n <= q.end;
 }
@@ -47,7 +57,7 @@ static int mem_ok(const struct ng_fx_env *env, uint64_t p, uint64_t n, int32_t n
 static int64_t off_at(const struct ng_fx_env *env, uint64_t p)
 {
     struct ng_fx_vq q;
-    if (env->query(env->ctx, p, 0, &q) != 0 || !(q.bits & NG_FX_DIRECT) || p < q.start || p >= q.end)
+    if (env->query(env->ctx, p, &q) != 0 || !(q.bits & NG_FX_DIRECT) || p < q.start || p >= q.end)
         return -1;
     return (int64_t)(q.offset + (p - q.start));
 }
@@ -139,7 +149,7 @@ static int check(struct ng_fx *st, const struct ng_fx_env *env, const struct ng_
             continue; /* no copy was found for this pair before: counted once */
         rep->found[k]++;
         struct ng_fx_vq q;
-        if (env->query(env->ctx, eo, 0, &q) != 0 || (q.prot & 3) != 3 || eo < q.start || eo + 32 > q.end) {
+        if (env->query(env->ctx, eo, &q) != 0 || (q.prot & 3) != 3 || eo < q.start || eo + 32 > q.end) {
             settled--;
             continue;
         }
@@ -187,9 +197,9 @@ static int check(struct ng_fx *st, const struct ng_fx_env *env, const struct ng_
         }
         st->failed[k] = n ? 0 : key;
     }
-    const uint64_t us = env->hz ? (env->now(env->ctx) - t0) * 1000000ull / env->hz : 0;
+    const uint64_t us = micros(env, env->now(env->ctx) - t0);
     if (us > rep->check_us_max)
-        rep->check_us_max = (uint32_t)(us < 0xffffffffull ? us : 0xffffffffull);
+        rep->check_us_max = (uint32_t)us;
     return settled;
 }
 
@@ -286,9 +296,15 @@ static int gpu_done(struct ng_fx *st, const struct ng_fx_env *env, struct ng_fx_
 {
     if (now < st->next_wait)
         return -1;
+    const uint64_t t0 = env->now(env->ctx);
     const int r = env->caught_up(env->ctx);
+    const uint64_t ticks = env->now(env->ctx) - t0;
+    st->waited += ticks;
     if (r < 0)
         return -1;
+    const uint64_t us = micros(env, ticks);
+    if (us > rep->wait_us_max)
+        rep->wait_us_max = (uint32_t)us;
     st->next_wait = now + env->hz / 4;
     rep->waits++;
     rep->waits_out += (uint32_t)(r == 0);
@@ -318,27 +334,9 @@ static void restore_safe(struct ng_fx *st, const struct ng_fx_env *env, const st
     restore_now(st, env, in, rep);
 }
 
-/* the mappings of the game's direct memory under [orig, orig + len) other than the image's own; *walked: mappings
- * looked at, bit 31 set when the walk ended at its limit */
-static uint32_t others(const struct ng_fx_env *env, uint64_t base, uint64_t orig, uint64_t len, uint32_t *walked)
-{
-    struct ng_fx_vq q;
-    uint32_t n = 0, i = 0;
-    uint64_t at = 0;
-    for (; i < NG_FX_WALK_MAX; i++) {
-        if (env->query(env->ctx, at, 1, &q) != 0 || q.end <= at)
-            break;
-        if ((q.bits & NG_FX_DIRECT) && !(q.start <= base && base < q.end) && q.offset < orig + len &&
-            orig < q.offset + (q.end - q.start))
-            n++;
-        at = q.end;
-    }
-    *walked = i | (i == NG_FX_WALK_MAX ? 0x80000000u : 0u);
-    return n;
-}
-
-/* the effect's colour object rt: its addresses, the game's memory under them, who else maps it. 0 = prepared, else
- * enum ng_fx_why */
+/* the effect's colour object rt: its addresses and the game's memory under them. 0 = prepared, else enum ng_fx_why.
+ * Who else maps that memory is not looked for (fx.h, 2.): the answer was "others" in every game seen, and getting it
+ * took a walk of all the game's mappings on this flip, 18 to 24 s. The image's one mapping is all that is asked */
 static uint32_t prepare(struct ng_fx *st, const struct ng_fx_env *env, const struct ng_fx_in *in, struct ng_fx_report *rep,
                         uint64_t rt)
 {
@@ -357,18 +355,12 @@ static uint32_t prepare(struct ng_fx *st, const struct ng_fx_env *env, const str
     if (!len)
         return NG_FX_WHY_LAYOUT;
     struct ng_fx_vq q;
-    if (env->query(env->ctx, base, 0, &q) != 0 || !(q.bits & NG_FX_DIRECT) || base < q.start || base + len > q.end)
+    if (env->query(env->ctx, base, &q) != 0 || !(q.bits & NG_FX_DIRECT) || base < q.start || base + len > q.end)
         return NG_FX_WHY_MAPPING;
     if (q.mtype != (int32_t)f->mtype)
         return NG_FX_WHY_TYPE;
     const uint64_t orig = q.offset + (base - q.start);
-    uint32_t walked = 0;
-    const uint32_t n = others(env, base, orig, len, &walked);
     rep->mem_orig = orig;
-    rep->mem_others = n;
-    rep->mem_walked = walked;
-    if (!n && !(walked & 0x80000000u))
-        return NG_FX_WHY_ALONE;
     st->obj = rt, st->base = base, st->len = len, st->orig = orig, st->prot = q.prot;
     st->prep_epoch = in->reset_calls;
     st->prepared = 1;
@@ -521,6 +513,8 @@ void ng_fx_flip(struct ng_fx *st, const struct ng_fx_env *env, const struct ng_f
         return;
     }
     const uint64_t now = env->now(env->ctx);
+    uint64_t t_mem = now; /* from here on the flip is held by the memory part */
+    st->waited = 0;
     if (!in->applied || in->pending || in->in_reset) {
         /* the start's size again, or the game's reset asked for or running: nothing is read, NG's memory goes now */
         rep->gate = in->applied ? NG_FX_RESET : NG_FX_AS_STARTED;
@@ -532,7 +526,13 @@ void ng_fx_flip(struct ng_fx *st, const struct ng_fx_env *env, const struct ng_f
         const int on = effect_on(f);
         rep->effect = (uint32_t)on;
         descriptors(st, env, in, rep, on, now);
+        t_mem = env->now(env->ctx);
         memory(st, env, in, rep, on, on ? image(env, f, f->render[0]) : 0, now);
     }
+    /* how long this part held the flip, its wait for the GPU apart (gpu_done): the record keeps the longest */
+    const uint64_t held = env->now(env->ctx) - t_mem;
+    const uint64_t us = micros(env, held > st->waited ? held - st->waited : 0);
+    if (us > rep->mem_us_max)
+        rep->mem_us_max = (uint32_t)us;
     rep->mem_state = st->state == NG_FX_MEM_HELD && st->stale ? NG_FX_MEM_KEPT : st->state;
 }

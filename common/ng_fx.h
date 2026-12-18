@@ -77,7 +77,6 @@ enum ng_fx_why {
     NG_FX_WHY_LAYOUT,  /* not the layout NG knows: 4 bytes a texel, its compression keys after its texels */
     NG_FX_WHY_MAPPING, /* not inside one mapping of the game's direct memory */
     NG_FX_WHY_TYPE,    /* the game's memory there is not of the type its GPU mappings have */
-    NG_FX_WHY_ALONE,   /* no other mapping shares its memory: nothing to do */
     NG_FX_WHY_ROOM,    /* the game has too little direct memory free to spare it */
     NG_FX_WHY_ALLOC,   /* the system gave no memory, or it could not be mapped to be zeroed */
     NG_FX_WHY_SWAP,    /* NG's memory could not be mapped over the image (mem_rc) */
@@ -112,8 +111,9 @@ struct ng_fx_report {
     volatile uint64_t mem_bytes;
     volatile uint64_t mem_orig;        /* the game's direct memory there, and NG's */
     volatile uint64_t mem_phys;
-    volatile uint32_t mem_others;      /* other mappings of the game's direct memory there, at the last look */
-    volatile uint32_t mem_walked;      /* mappings walked for it; bit 31 = the walk ended at its limit */
+    volatile uint32_t mem_us_max;      /* the longest this part held one flip of the game, in microseconds, without
+                                        * its wait for the GPU: reading the image, taking and zeroing memory, the maps */
+    volatile uint32_t wait_us_max;     /* the longest wait for the GPU at a flip, in microseconds (50 ms at most) */
     volatile uint32_t swaps_frame;     /* NG's memory put in at a flip that found the GPU done with the frames before */
     volatile uint32_t swaps_off;       /* ... with the effect off for a second */
     volatile uint32_t backs;           /* the game's memory put back (then NG's released) */

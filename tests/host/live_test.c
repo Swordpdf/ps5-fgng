@@ -588,14 +588,14 @@ static void test_fx_lines(void)
     /* a record that says nothing yet (the game's images at the size it started with): no line */
     ticks(&cfg, 4);
     EXPECT(noted_times(line) == 0);
-    /* the effect started, entries re-pointed, the image left alone (a base PS5 whose image shares no memory): one line */
+    /* the effect started, entries re-pointed, the image left alone (a game with too little memory free): one line */
     r->gate = NG_FX_ACTING;
-    r->starts = 1, r->repointed[0] = 4, r->mem_why = NG_FX_WHY_ALONE;
+    r->starts = 1, r->repointed[0] = 4, r->mem_why = NG_FX_WHY_ROOM;
     ticks(&cfg, 1);
     EXPECT(noted_times(line) == 1 &&
            noted("live: the L3+R3 effect: 1 starts seen, 4 entries re-pointed; its colour image: none of NG's; NG's memory "
-                 "put in 0 times, put back 0, lost 0, kept after a reset 0; last left alone: no other mapping shares its "
-                 "memory (rc 0)"));
+                 "put in 0 times, put back 0, lost 0, kept after a reset 0; last left alone: the game has too little "
+                 "direct memory free (rc 0)"));
     /* the same record again: nothing */
     r->checks = 40, r->waits = 3; /* numbers that are not the line's */
     ticks(&cfg, 5);

@@ -35,9 +35,14 @@
  *    physical memory; at 720p the effect's colour image shares its pages with colour tables whose passes write them
  *    between the effect's draws and its tonemap's read (8 x 8 blocks over about 9 % of the frame). With the effect on,
  *    NG reads which direct memory lies under the render-size colour image (its texels and its compression keys, in
- *    64 KiB pages) and walks the game's mappings for others of the same memory. When there are some, NG takes new
- *    direct memory of that size, zeroes it, and maps it over the image's addresses (fixed, with the game's protection),
- *    so every descriptor and register the game holds stays valid and only the effect writes it. It goes in at a flip
+ *    64 KiB pages), takes new direct memory of that size, zeroes it, and maps it over the image's addresses (fixed,
+ *    with the game's protection), so every descriptor and register the game holds stays valid and only the effect
+ *    writes it. NG does not look for who else maps the image's memory (ps5-mvfg did not either): the system only
+ *    answers that one mapping at a time, and the walk over the game's 9,500 to 12,800 mappings held the game's flip
+ *    for 18 to 24 s at the effect's first start, about 1.9 ms a mapping (six games of three base PS5s, beta5 to
+ *    beta7; every one of them had 3 or 4 other mappings of it, the Pro at 720p 15 to 19). So nothing here asks the
+ *    system for more than the one mapping an address lies in, and the record gives the longest time this part held
+ *    a flip (mem_us_max). It goes in at a flip
  *    where the GPU has finished every frame of the game before (NG's end marker of the frame before is back; while
  *    frame generation shows, the flip waits for it up to 50 ms, at most every quarter of a second, 8 times an image),
  *    or once the effect has been off for a second (nothing uses the addresses then). The game's memory goes back,
@@ -65,7 +70,6 @@
 #define NG_FX_PAGE      0x10000ull       /* the image's memory in 64 KiB pages */
 #define NG_FX_FIXED     0x10             /* SCE_KERNEL_MAP_FIXED */
 #define NG_FX_DIRECT    2u               /* sceKernelVirtualQuery: a mapping of direct memory */
-#define NG_FX_WALK_MAX  16384u           /* mappings walked for others of the image's memory */
 #define NG_FX_META_MAX  (64ull << 20)    /* the compression keys at most this far after the image's base */
 #define NG_FX_WAIT_TRIES 8u              /* flips that wait for the GPU, for one image */
 
@@ -82,8 +86,9 @@ _Static_assert(sizeof(struct ng_fx_vq) == 72, "SceKernelVirtualQueryInfo is 72 b
 struct ng_fx_env {
     void *ctx;
     uint64_t hz; /* ticks of now() per second */
-    /* the mapping at `at` (next = 1: the first one at or after it). 0 = answered */
-    int (*query)(void *ctx, uint64_t at, int next, struct ng_fx_vq *q);
+    /* the mapping `at` lies in. 0 = answered. There is no "the next mapping after it" here, on purpose: that is what
+     * a walk of the game's mappings is made of, and one held the game's flip for 18 to 24 s (see 2. above) */
+    int (*query)(void *ctx, uint64_t at, struct ng_fx_vq *q);
     /* direct memory of the game's free memory: 0 = taken; NG_FX_NO_ROOM = the game keeps what it needs */
     int32_t (*alloc)(void *ctx, uint64_t bytes, int32_t type, int64_t *phys);
     /* fixed 0: anywhere, *at answered; fixed 1: at *at, over what is there */
@@ -128,6 +133,7 @@ struct ng_fx {
     uint64_t back_since;    /* ticks: the game's memory wanted back while the effect runs */
     uint64_t next_wait;     /* ticks: the next flip that may wait for the GPU */
     uint32_t wait_tries;    /* of them for this image */
+    uint64_t waited;        /* ticks this flip waited for the GPU (not counted as this part's own work) */
     uint32_t stale;         /* 1 = a reset ran while NG's memory was in */
 };
 

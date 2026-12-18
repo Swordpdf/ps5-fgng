@@ -15,8 +15,11 @@
  * view, an object that is not a texture), a reset that changes bases and entries while the objects stay; then the
  * colour image's own memory put in at a flip that saw the GPU done or with the effect off a second, put back before a
  * reset of NG's (at once, or after a second without such a flip), at once for the game's own reset, kept after a reset
- * not seen coming, released when the game mapped the addresses again, and left alone where no other mapping shares
- * the image's memory, where the game has no memory to spare, and with the switch fx_memory 0.
+ * not seen coming, released when the game mapped the addresses again, and left alone where the game has no memory to
+ * spare, and with the switch fx_memory 0. Last, what held the game's flip for 18 to 24 s at the effect's first start
+ * on the testers' base PS5s (a walk of all the game's mappings, about 1.9 ms each): a game with 12,000 more mappings
+ * and a system that takes 2 ms to answer for one. No flip of any test here asks the system about more than
+ * QUERIES_A_FLIP mappings, and the stand-in system cannot be asked for "the next mapping" at all.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,6 +72,11 @@ static int fails;
 #define H 720u
 #define DATA         (10ull * 6ull * 0x10000ull) /* 1280 x 720 RGBA8 in 64 KiB pages of 128 x 128 */
 #define LEN          (DATA + 0x10000ull)          /* and its keys, 4 x 8 KiB in one page */
+#define FILL_AT      (IMG + LEN)                  /* w.filler more mappings of 64 KiB, back to back after the image's */
+#define FILL_ORIG    0x80000000ull
+/* the mappings one flip may ask the system about. The most any flip here asks is printed with the test's last line;
+ * the walk asked about every mapping of the game, 9,500 to 12,800 on the consoles */
+#define QUERIES_A_FLIP 64
 
 struct map {
     uint64_t start, end, offset;
@@ -85,7 +93,11 @@ static struct world {
     int queries, allocs, temp_maps, fixed_maps, unmaps, releases, flushes, waits;
     uint64_t zeroed, next_phys, released_bytes;
     int no_room;
+    int filler;           /* mappings after the image's (FILL_AT) */
+    uint64_t query_ms;    /* what the system takes to answer for one mapping, on the fake clock */
+    uint64_t caught_ms;   /* ... and what the wait for the GPU takes */
 } w;
+static int most_queries;  /* the most mappings one flip asked about, over the whole test */
 
 static int map_find(uint64_t at)
 {
@@ -100,19 +112,17 @@ static void map_add(uint64_t start, uint64_t end, uint64_t offset, int32_t prot,
     w.maps[w.nmaps++] = (struct map){ start, end, offset, prot, mtype, bits };
 }
 
-static int f_query(void *ctx, uint64_t at, int next, struct ng_fx_vq *q)
+static int f_query(void *ctx, uint64_t at, struct ng_fx_vq *q)
 {
     (void)ctx;
     w.queries++;
-    int best = -1;
-    for (int i = 0; i < w.nmaps; i++) {
-        const struct map *m = &w.maps[i];
-        if (m->start <= at && at < m->end) {
-            best = i;
-            break;
-        }
-        if (next && m->start >= at && (best < 0 || m->start < w.maps[best].start))
-            best = i;
+    w.t += w.query_ms;
+    const int best = map_find(at);
+    if (best < 0 && w.filler && at >= FILL_AT && at < FILL_AT + (uint64_t)w.filler * 0x10000ull) {
+        memset(q, 0, sizeof *q);
+        q->start = at & ~0xffffull, q->end = q->start + 0x10000ull, q->offset = FILL_ORIG + (q->start - FILL_AT);
+        q->prot = 0x33, q->mtype = 12, q->bits = NG_FX_DIRECT;
+        return 0;
     }
     if (best < 0)
         return -1;
@@ -195,6 +205,7 @@ static int f_caught(void *ctx)
     (void)ctx;
     if (w.caught >= 0)
         w.waits++;
+    w.t += w.caught_ms;
     return w.caught;
 }
 
@@ -307,7 +318,10 @@ static void fresh(void)
 
 static void flip(void)
 {
+    const int asked = w.queries;
     ng_fx_flip(&st, &env, &in, &rep);
+    if (w.queries - asked > most_queries)
+        most_queries = w.queries - asked;
     w.t += 25; /* 40 frames a second */
 }
 
@@ -533,8 +547,7 @@ static void test_memory(void)
     /* the effect on, the GPU done at the first flip that waits: NG's memory in */
     fresh();
     flip();
-    EXPECT(rep.mem_others == 1 && rep.mem_orig == ORIG && rep.mem_base == IMG && rep.mem_bytes == LEN &&
-           rep.mem_format == 56);
+    EXPECT(rep.mem_orig == ORIG && rep.mem_base == IMG && rep.mem_bytes == LEN && rep.mem_format == 56);
     EXPECT(w.allocs == 1 && w.temp_maps == 1 && w.zeroed == LEN && w.unmaps == 1 && w.fixed_maps == 1);
     EXPECT(rep.mem_state == NG_FX_MEM_HELD && rep.swaps_frame == 1 && rep.bytes_mapped == LEN && offset_at(IMG) != ORIG);
     EXPECT(offset_at(ALIAS_AT) == ORIG + 0x30000); /* the other mapping keeps the game's memory */
@@ -661,24 +674,24 @@ static void test_memory(void)
     flip();
     EXPECT(rep.mem_state == NG_FX_MEM_NONE && rep.lost == 1 && w.releases == 1);
 
-    /* no other mapping of the image's memory: nothing to do */
+    /* no other mapping of the image's memory: NG's goes in all the same (nothing looks for the others: fx.h, 2.) */
     fresh();
     w.nmaps--; /* the colour tables' mapping gone */
-    flips(5);
-    EXPECT(rep.mem_why == NG_FX_WHY_ALONE && rep.mem_others == 0 && w.allocs == 0 && rep.mem_state == NG_FX_MEM_NONE);
-    /* ... looked at again only after a reset (another layout) */
-    map_add(ALIAS_AT, ALIAS_AT + 0x20000, ORIG + 0x30000, 0x32, 12, NG_FX_DIRECT);
-    flips(5);
-    EXPECT(rep.mem_state == NG_FX_MEM_NONE && w.allocs == 0);
-    in.reset_calls++;
     flip();
-    EXPECT(rep.mem_state == NG_FX_MEM_HELD && rep.mem_others == 1);
+    EXPECT(rep.mem_state == NG_FX_MEM_HELD && w.allocs == 1 && rep.swaps_frame == 1 && offset_at(IMG) != ORIG);
 
     /* the game has no memory to spare: left alone */
     fresh();
     w.no_room = 1;
     flips(5);
     EXPECT(rep.mem_why == NG_FX_WHY_ROOM && rep.mem_state == NG_FX_MEM_NONE && w.temp_maps == 0);
+    /* ... looked at again only after a reset (another layout) */
+    w.no_room = 0;
+    flips(5);
+    EXPECT(rep.mem_state == NG_FX_MEM_NONE && w.allocs == 0);
+    in.reset_calls++;
+    flip();
+    EXPECT(rep.mem_state == NG_FX_MEM_HELD && w.allocs == 1);
 
     /* another memory type under the image, or the image across two mappings: left alone */
     fresh();
@@ -747,7 +760,7 @@ static void test_console(void)
     EXPECT(!memcmp(w.heap + 0x1460, rc, 32) && !memcmp(w.heap + 0x1440, rm, 32)); /* the output-size entries */
     EXPECT(!memcmp(w.heap + 0x16a0, rc, 32) && !memcmp(w.heap + 0x1680, rm, 32)); /* the render-size ones as they were */
     /* the colour image's memory: format 56, its keys 0x3c0000 on, 0x3d0000 bytes in all */
-    EXPECT(rep.mem_format == 56 && rep.mem_base == base_rc && rep.mem_bytes == 0x3d0000 && rep.mem_others == 1 &&
+    EXPECT(rep.mem_format == 56 && rep.mem_base == base_rc && rep.mem_bytes == 0x3d0000 &&
            rep.mem_state == NG_FX_MEM_HELD);
     /* the next checks find the output-size entries re-pointed: no look at the heap, nothing written */
     flips(40);
@@ -757,6 +770,66 @@ static void test_console(void)
     const uint32_t checks = rep.checks;
     flips(40);
     EXPECT(rep.effect == 0 && rep.checks == checks);
+}
+
+/* What the testers' base PS5s showed (six games, beta5 to beta7-test2): the effect's first start after the live
+ * reset held one frame for 18 to 24 s, 1.9 ms for each of the game's 9,500 to 12,800 mappings, because the memory part
+ * walked them all for others of the image's memory. Here the game has 12,000 more mappings back to back after the
+ * image's and the system takes 2 ms to answer for one: the effect starts, and NG's memory is in at that very flip
+ * with a handful of mappings asked about. Then the record's two times: this part's own work, and its wait for the
+ * GPU apart */
+static void test_no_walk(void)
+{
+    fresh();
+    effect(0);
+    flips(40); /* the frames after the reset with the effect off: the descriptors settled */
+    EXPECT(rep.mem_state == NG_FX_MEM_NONE && w.allocs == 0);
+    w.filler = 12000;
+    w.query_ms = 2;
+    int asked = w.queries;
+    uint64_t t0 = w.t;
+    effect(1);
+    flip();
+    EXPECT(rep.starts == 1 && rep.mem_state == NG_FX_MEM_HELD && rep.swaps_frame == 1 && offset_at(IMG) != ORIG);
+    EXPECT(w.queries - asked >= 1 && w.queries - asked <= QUERIES_A_FLIP);
+    EXPECT(w.t - t0 - 25 == 2ull * (uint64_t)(w.queries - asked)); /* the flip took its queries' time, nothing more */
+    EXPECT(rep.mem_us_max >= 2000 && rep.mem_us_max <= 2000u * (uint32_t)(w.queries - asked) && rep.wait_us_max == 0);
+    EXPECT(rep.mem_us_max <= 2000u * QUERIES_A_FLIP); /* the walk: 24,000,000 here, and status.txt would have said so */
+    /* the effect stays on for a minute, goes off, comes back: no flip asks about more */
+    asked = w.queries;
+    flips(2400);
+    EXPECT(w.queries - asked <= 2400 * 8); /* a few a flip while NG's memory is in (the measure: one for the memory) */
+    effect(0);
+    flips(80);
+    effect(1);
+    flips(80);
+    EXPECT(rep.starts == 2 && rep.mem_state == NG_FX_MEM_HELD && w.allocs == 1);
+    /* a reset of NG's with the big game: the game's memory back, and NG's in again after it, the same way */
+    in.want = NG_LIVE_HALF;
+    flip();
+    EXPECT(rep.mem_state == NG_FX_MEM_NONE && rep.backs == 1 && offset_at(IMG) == ORIG);
+    in.applied = NG_LIVE_HALF;
+    in.reset_calls++;
+    flips(12); /* the next wait for the GPU comes a quarter of a second after the last one */
+    EXPECT(rep.mem_state == NG_FX_MEM_HELD && w.allocs == 2 && rep.swaps_frame == 2);
+
+    /* the two times of the record. The system answers at once and the GPU takes 7 ms to be seen done: the wait is the
+     * wait's, none of it this part's own */
+    fresh();
+    w.caught_ms = 7;
+    flip();
+    EXPECT(rep.mem_state == NG_FX_MEM_HELD && rep.waits == 1 && rep.wait_us_max == 7000 && rep.mem_us_max == 0);
+    /* ... and the other way round: 3 ms an answer, the GPU seen done at once */
+    fresh();
+    w.query_ms = 3;
+    flip();
+    EXPECT(rep.mem_state == NG_FX_MEM_HELD && rep.wait_us_max == 0 && rep.mem_us_max >= 3000 &&
+           rep.mem_us_max <= 3000u * (uint32_t)w.queries && rep.check_us_max >= 3000);
+    /* the longest stays: quick flips after it change nothing */
+    const uint32_t longest = rep.mem_us_max;
+    w.query_ms = 0;
+    flips(50);
+    EXPECT(rep.mem_us_max == longest);
 }
 
 int main(void)
@@ -770,12 +843,15 @@ int main(void)
     test_descriptors();
     test_memory();
     test_console();
+    test_no_walk();
     free(w.arena);
     free(w.heap);
+    EXPECT(most_queries >= 1 && most_queries <= QUERIES_A_FLIP);
     if (fails) {
         printf("FAILED fx_test: %d\n", fails);
         return 1;
     }
-    printf("fx_test: ok\n");
+    printf("fx_test: ok (no flip asked the system about more than %d mappings; %d allowed)\n", most_queries,
+           QUERIES_A_FLIP);
     return 0;
 }

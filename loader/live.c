@@ -291,7 +291,6 @@ static const char *const fx_why[] = { "-",
                                       "not the layout NG knows",
                                       "not inside one mapping of the game's direct memory",
                                       "the game's memory there is of another type",
-                                      "no other mapping shares its memory",
                                       "the game has too little direct memory free",
                                       "the system gave no memory",
                                       "NG's memory could not be mapped over it",
@@ -812,17 +811,17 @@ static int fx_status(char *out, size_t cap)
                         "the longest %u us\n",
                         r->on_frame, r->checks, r->check_us_max), cap);
     n = add(n, snprintf(out + n, cap - (size_t)n,
-                        "fx_memory=%s; image at %#llx (format %u), %#llx bytes, the game's direct memory %#llx, %u other "
-                        "mappings of it (%u walked%s); NG's direct %#llx; put in %u times at a finished frame, %u with the effect off "
+                        "fx_memory=%s; image at %#llx (format %u), %#llx bytes, the game's direct memory %#llx; NG's "
+                        "direct %#llx; put in %u times at a finished frame, %u with the effect off "
                         "(%llu bytes remapped); put back %u (%u without a finished frame), lost %u, kept after a reset %u; "
-                        "GPU waits %u (%u saw no end); last left alone: %s (rc %#x); resets asked with it in %u; black box "
+                        "GPU waits %u (%u saw no end, the longest %u us); a flip held at most %u us by it, the waits "
+                        "apart; last left alone: %s (rc %#x); resets asked with it in %u; black box "
                         "lines %u, changes left out of them %u%s%s\n",
                         r->mem_state < sizeof fx_state / sizeof fx_state[0] ? fx_state[r->mem_state] : "?",
                         (unsigned long long)r->mem_base,
-                        r->mem_format, (unsigned long long)r->mem_bytes, (unsigned long long)r->mem_orig, r->mem_others,
-                        r->mem_walked & 0x7fffffffu, (r->mem_walked & 0x80000000u) ? ", the walk's limit" : "",
+                        r->mem_format, (unsigned long long)r->mem_bytes, (unsigned long long)r->mem_orig,
                         (unsigned long long)r->mem_phys, r->swaps_frame, r->swaps_off, (unsigned long long)r->bytes_mapped,
-                        r->backs, r->backs_now, r->lost, r->kept, r->waits, r->waits_out,
+                        r->backs, r->backs_now, r->lost, r->kept, r->waits, r->waits_out, r->wait_us_max, r->mem_us_max,
                         r->mem_why < sizeof fx_why / sizeof fx_why[0] ? fx_why[r->mem_why] : "?", (unsigned)r->mem_rc, L.fx_forced,
                         L.fx_lines, L.fx_left_all, L.fx_left[0] ? "; NG left: " : "", L.fx_left), cap);
     return n;

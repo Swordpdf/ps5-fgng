@@ -1189,10 +1189,11 @@ static uint32_t fx_marked;     /* 1 = the game's frame before this flip carries 
 typedef int32_t (*vq_fn)(const void *, int32_t, void *, uint64_t);
 typedef int32_t (*unmap_fn)(void *, uint64_t);
 
-static int fx_query(void *ctx, uint64_t at, int next, struct ng_fx_vq *q)
+/* the one mapping `at` lies in (flags 0). Never the system's "find the next one" (flags 1): core/fx.h, 2. */
+static int fx_query(void *ctx, uint64_t at, struct ng_fx_vq *q)
 {
     (void)ctx;
-    return ((vq_fn)g->fn_virtual_query)((const void *)(uintptr_t)at, next, q, sizeof *q) == 0 ? 0 : -1;
+    return ((vq_fn)g->fn_virtual_query)((const void *)(uintptr_t)at, 0, q, sizeof *q) == 0 ? 0 : -1;
 }
 
 /* from the game's free direct memory, never its last MOTION_RESERVE (as MOTION takes its work memory) */

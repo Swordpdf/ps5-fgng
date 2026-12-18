@@ -364,9 +364,11 @@ whether the effect is on or not), on the 16 flips after the effect starts (the g
 and twice a second while it is on. A pair for which no copy was found is not searched again until a reset. With the
 effect off and nothing new, nothing of the game's is read.
 
-The memory (his fx own memory): where the colour image's game memory is also mapped elsewhere (a walk of the game's
-mappings by `sceKernelVirtualQuery`), NG takes direct memory of the same type and size (never the last 64 MiB the
-game has free, as MOTION), zeroes it, and maps it over the image's addresses (`MAP_FIXED`). That happens only where
+The memory (his fx own memory): NG takes direct memory of the colour image's type and size (never the last 64 MiB
+the game has free, as MOTION), zeroes it, and maps it over the image's addresses (`MAP_FIXED`). NG does not look for
+who else maps the image's game memory first: that took a walk of all the game's mappings by `sceKernelVirtualQuery`
+on the game's flip, about 1.9 ms each, 18 to 24 s for the 9,500 to 12,800 of a base PS5 at the effect's first start
+(every game seen had others of it). `core/fx.c` asks the system only for the mapping an address lies in. That happens only where
 the GPU cannot be using the old memory: at a flip where the stage's end marker of the game's previous frame is back
 (up to 50 ms of wait, at most every quarter of a second, 8 tries per image), or after the effect has been off one
 second. The game's memory goes back the same way before a reset of NG's (the loader holds its reset request until the
@@ -380,8 +382,9 @@ nofxown), only to compare.
 
 `status.txt` `fx_fix=` gives the gate, the effect's state and its starts seen, and per image how many checks searched
 the heap, how many entries were re-pointed, the sizes last read and the copies left; `fx_memory=` whether NG's memory is
-in (or kept), the image's address, format and bytes, the other mappings found, the swaps at a finished frame and with
-the effect off, the bytes remapped, the puts back, and why it was last left alone. `blackbox.txt` has a line (`live: the L3+R3
+in (or kept), the image's address, format and bytes, the swaps at a finished frame and with
+the effect off, the bytes remapped, the puts back, the waits for the GPU with the longest, the longest time the memory
+part held one flip of the game (its waits apart), and why it was last left alone. `blackbox.txt` has a line (`live: the L3+R3
 effect: ...`: starts seen, entries re-pointed, NG's memory in, back, lost or kept, why an image was left alone) at once
 when NG's memory was lost or kept after a reset, and for every other change at most one every 10 s, with what changed
 since the line before; of those only the first 32 in a run, then every 64th, the next line and `fx_memory=` saying how
