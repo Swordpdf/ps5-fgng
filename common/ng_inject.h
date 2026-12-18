@@ -90,6 +90,8 @@ struct ng_shared {
     volatile uint32_t cfg_set; /* L  1 = `cfg` holds the settings; 0 = the core uses the defaults */
     volatile struct ng_cfg cfg; /* L  the settings; the loader writes them again when the file changes */
     volatile uint32_t capture_req; /* L  debug build: a new number = make the working picture debug_view names */
+    volatile uint32_t grid_vrr;    /* C  the screen with VRR (below, at grid_game). Here: the four bytes before direct_end
+                                    *    were empty, and the block has none to spare before struct ng_webqr */
 
     /* the core image (L) and where it went (S) */
     uint64_t direct_end;       /* L  the size of direct memory: the upper search limit */
@@ -256,7 +258,6 @@ struct ng_shared {
     /* C  a screen with VRR (core/tests.c display_take: the VRR rule took 119.88 Hz, common/ng_launch.h ng_display_vrr):
      *    grid_vrr 1 = the grid runs on that frame with no fit, and its period follows the game's own frame time
      *    (core/show.c grid_follow), grid_game in ticks (0 = none measured yet) */
-    volatile uint32_t grid_vrr;
     volatile uint64_t grid_game;
     /* C  the upscaler's watch (core/scene.c), at each flip of the game while the stage shows, whatever the generator:
      *    flips whose calls carried the game's cut byte; flips whose field of view jumped by 1/32 of itself or more

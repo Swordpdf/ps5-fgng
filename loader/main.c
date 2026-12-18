@@ -614,6 +614,26 @@ static int write_status(const char *state, int code)
                       (double)p->grid_wait_ticks * to_ms, p->grid_late, p->grid_anchors, p->grid_drains,
                       p->queue_drains, p->queue_drains_late, (double)p->grid_vblank * to_ms, grid_how, p->grid_fits, p->grid_fit_refused, p->grid_fit_breaks);
     }
+    if (n > 0 && (size_t)n < sizeof text - 640) { /* even flips on a screen with VRR (core/pace.c, common/ng_pace.h) */
+        static const char *const screen[] = { "not seen as one with VRR", "with VRR by the display measure",
+                                              "with VRR by the times of its flips", "taken as one with VRR (vrr_pace=2)" };
+        static const char *const thread[] = { "not started (no screen with VRR yet, or vrr_pace=0)", "running",
+                                              "none: a system function was not found", "none: the system refused it",
+                                              "idle: the system refused its flips, the flips go at once as before" };
+        const struct ng_pace *const k = &r.pace;
+        if (k->magic == NG_PACE_MAGIC)
+            n += snprintf(text + n, sizeof text - (size_t)n,
+                          "vrr_pace=%d screen=%s thread=%s (functions: flip %d, thread %d, join %d; create said %#x; beats "
+                          "%u) frames=%u flips: even %u, at once %u, not made (the next frame came first) %u, refused %u "
+                          "(last %#x) gap_ms=%.3f of frame_ms=%.3f late_max_ms=%.3f\n",
+                          (int)p->cfg.vrr_pace, k->vrr < 4 ? screen[k->vrr] : "?", k->state < 5 ? thread[k->state] : "?",
+                          k->fn_submit_flip != 0, k->fn_thread_create != 0, k->fn_thread_join != 0, (unsigned)k->create_rc,
+                          k->beats, k->frames, k->even, k->burst, k->dropped, k->refused, (unsigned)k->last_rc,
+                          k->gap_us / 1000.0, k->frame_us / 1000.0, k->late_max_us / 1000.0);
+        else
+            n += snprintf(text + n, sizeof text - (size_t)n, "vrr_pace=%d (no pacer's block in this game: flips at once)\n",
+                          (int)p->cfg.vrr_pace);
+    }
     if (n > 0 && (size_t)n < sizeof text - 384) { /* Frame Generation Off and the flip rate (core/show.c off_flip) */
         char off_how[256];
         if (ng_screen_off_lock(off_how, sizeof off_how, p->off_why, p->off_rate, p->off_fps,

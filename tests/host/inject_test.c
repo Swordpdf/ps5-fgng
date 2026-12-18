@@ -28,6 +28,7 @@
 #include "../../common/ng_apply.h"
 #include "../../common/ng_pad.h"
 #include "../../common/ng_hitch.h"
+#include "../../common/ng_pace.h"
 #include "../../common/ng_webqr.h"
 #include "../../loader/uiscan.h"
 #include <sys/uio.h>
@@ -130,6 +131,7 @@ static uint64_t rdtsc_now(void)
  * prctl(PR_SET_TSC) makes the processor's rdtsc fault; the handler answers it with a counter that goes up by `step`
  * at each read, the core's and the test's alike, and runs the instruction on. Off again: the real counter */
 static uint64_t drawn_tsc, drawn_step;
+static void pace_trap(void); /* the pacer's steps due by the drawn clock (below) */
 static void drawn_tsc_trap(int sig, siginfo_t *info, void *ctx)
 {
     ucontext_t *const uc = ctx;
@@ -140,6 +142,7 @@ static void drawn_tsc_trap(int sig, siginfo_t *info, void *ctx)
         return;
     }
     drawn_tsc += drawn_step;
+    pace_trap();
     uc->uc_mcontext.gregs[REG_RAX] = (greg_t)(drawn_tsc & 0xffffffffu);
     uc->uc_mcontext.gregs[REG_RDX] = (greg_t)(drawn_tsc >> 32);
     uc->uc_mcontext.gregs[REG_RIP] += 2;
@@ -196,6 +199,9 @@ static unsigned sim_wait_at = 3 * SIM_MEASURES;
 #define SIM_VRR_IDLE 20873000u
 static uint64_t sim_vrr, sim_real_at[256];
 static unsigned sim_real_n;
+static uint64_t sim_any_at[512]; /* ... and every flip's (the pacer's test) */
+static uint8_t sim_any_real[512];
+static unsigned sim_any_n;
 static void sim_shown_real(uint64_t at, uint64_t called)
 {
     sim_real_at[sim_real_n++ % 256] = at;
@@ -228,6 +234,7 @@ static void sim_run(uint64_t now)
             return;
         const unsigned h = sim_head++ % 64;
         sim_shown++, sim_shown_at = at;
+        sim_any_real[sim_any_n % 512] = (uint8_t)sim_q[h].real, sim_any_at[sim_any_n++ % 512] = at;
         if (sim_q[h].real)
             sim_shown_real(at, sim_q[h].called);
     }
@@ -265,13 +272,140 @@ static void sim_run(uint64_t now)
         sim_now_at = 0; /* covered, or scanned from this vblank */
     }
 }
+static uint64_t flip_called; /* when the frame's flips were called (the last of them) */
 static void sim_flip(uint64_t c)
 {
+    flip_called = drawn_tsc;
     sim_run(drawn_tsc);
     if (sim_tail - sim_head < 64) {
         const unsigned t = sim_tail++ % 64;
         sim_q[t].ready = drawn_tsc + sim_g, sim_q[t].called = drawn_tsc, sim_q[t].real = c < 2, sim_q[t].index = c;
     }
+}
+
+/* --- the pacer (core/pace.c, common/ng_pace.h) on the drawn clock. No thread: the system's "create" makes none, and
+ * the test runs the pacer's step (struct ng_pace fn_step) at the times the step asks for, between the game's own
+ * calls and inside its sleeps (pace_run). The end marker reads to the step as the GPU would have written it, sim_g
+ * after the frame's flip call: the stand-in GPU writes it at the call, so each step gets the value of its own time
+ * (pace_marks) and the real one is put back after it. The pacer's flips go into the display's queue ready at once, before
+ * the flip packets of a later frame the GPU has not reached yet --- */
+static struct ng_pace *pace_sim; /* the session's block while its pacer is run here; NULL = none */
+static struct ng_shared *pace_shared;
+static uint64_t pace_next;
+static int pace_in;
+static struct { uint64_t at; uint32_t mark; } pace_marks[16];
+static unsigned pace_marks_n;
+static uint32_t pace_seen;
+static int pace_made, pace_joined, pace_steps;
+static uint64_t pace_calls;
+static int pace_no; /* 1 = the system's function for the thread is not found; 2 = it refuses the thread; 3 = its flips */
+static int32_t fake_thread_create(void **thread, const void *attr, void *(*entry)(void *), void *arg, const char *name)
+{
+    (void)attr, (void)entry, (void)arg, (void)name;
+    pace_made++;
+    if (pace_no == 2)
+        return (int32_t)0x80020023;
+    *thread = (void *)(uintptr_t)0x7ead;
+    return 0;
+}
+static int32_t fake_thread_join(void *thread, void **value)
+{
+    (void)value;
+    pace_joined += thread == (void *)(uintptr_t)0x7ead;
+    return 0;
+}
+static int32_t fake_submit_flip(int32_t handle, int32_t index, int32_t mode, int64_t arg)
+{
+    (void)handle, (void)mode, (void)arg;
+    pace_calls++;
+    if (pace_no == 3)
+        return (int32_t)0x80290001; /* a system that takes no flip from a thread */
+    sim_run(drawn_tsc);
+    if (sim_tail - sim_head < 64) {
+        unsigned t = sim_tail++;
+        for (; t != sim_head && sim_q[(t - 1) % 64].ready > drawn_tsc; t--) /* a packet the GPU has not reached */
+            sim_q[t % 64] = sim_q[(t - 1) % 64];
+        sim_q[t % 64].ready = drawn_tsc, sim_q[t % 64].called = drawn_tsc, sim_q[t % 64].real = index < 2;
+        sim_q[t % 64].index = (uint64_t)index;
+    }
+    return 0;
+}
+static volatile uint32_t *pace_marker(void) /* NG's end marker (core/core.h OFF_DONE2) */
+{
+    return pace_shared && pace_shared->gpu_base ? (volatile uint32_t *)(uintptr_t)(pace_shared->gpu_base + 0xc0) : NULL;
+}
+/* the game's frame was called at `called`: its marker is the GPU's sim_g from then, with its flip packets */
+static void pace_mark_note(uint64_t called)
+{
+    if (!pace_sim || !pace_marker())
+        return;
+    pace_marks[pace_marks_n % 16].at = called + sim_g;
+    pace_marks[pace_marks_n++ % 16].mark = *pace_marker();
+}
+/* the pacer's steps due up to `until`, each at its own time on the drawn clock */
+static void pace_run(uint64_t until)
+{
+    volatile uint32_t *const marker = pace_marker();
+    if (!pace_sim || !pace_sim->fn_step || pace_sim->state != NG_PACE_RUNNING || !marker || pace_in)
+        return;
+    pace_in = 1;
+    for (int i = 0; i < 4096; i++) {
+        const uint64_t at = pace_next & ~1ull;
+        if (at > until)
+            break;
+        if (at > drawn_tsc)
+            drawn_tsc = at;
+        for (unsigned k = 0; k < 16 && k < pace_marks_n; k++) {
+            const unsigned m = (pace_marks_n - 1 - k) % 16;
+            if (pace_marks[m].at <= drawn_tsc) {
+                if ((int32_t)(pace_marks[m].mark - pace_seen) > 0)
+                    pace_seen = pace_marks[m].mark;
+                break;
+            }
+        }
+        const uint32_t real = *marker;
+        *marker = pace_seen;
+        pace_next = ((uint64_t (*)(uint64_t))(uintptr_t)pace_sim->fn_step)(drawn_tsc);
+        *marker = real;
+        pace_steps++;
+    }
+    pace_in = 0;
+}
+static void pace_trap(void)
+{
+    if (pace_sim && !pace_in && (pace_next & ~1ull) <= drawn_tsc)
+        pace_run(drawn_tsc);
+}
+/* The last `n` flips on the screen with VRR: the shortest and the longest time from one to the next, in ms. Returns the
+ * flips out of order among them: a frame of the game is two of NG's flips then its own, so one of its own that does not
+ * come after two of NG's counts (a frame with a flip left out counts too) */
+static int pace_shown(unsigned n, double *lo, double *hi)
+{
+    int bad = 0;
+    *lo = 1e9, *hi = 0;
+    for (unsigned k = sim_any_n - n; k < sim_any_n; k++) {
+        const double d = (double)(sim_any_at[k % 512] - sim_any_at[(k - 1) % 512]) / 1e6;
+        *lo = d < *lo ? d : *lo, *hi = d > *hi ? d : *hi;
+        if (sim_any_real[k % 512])
+            bad += sim_any_real[(k - 1) % 512] || sim_any_real[(k - 2) % 512];
+        else
+            bad += !sim_any_real[(k - 1) % 512] && !sim_any_real[(k - 2) % 512];
+    }
+    return bad;
+}
+
+/* a session's pacer on the drawn clock from here on (its block: the loader's, loader/inject.c), or none */
+static void pace_sim_set(struct ng_shared *s)
+{
+    pace_shared = s, pace_sim = s ? (struct ng_pace *)((uint8_t *)s + NG_PACE_OFFSET) : NULL;
+    pace_next = 0, pace_marks_n = 0, pace_seen = 0, pace_made = pace_joined = pace_steps = 0, pace_calls = 0, pace_in = 0;
+    if (!s)
+        return;
+    memset(pace_sim, 0, sizeof *pace_sim);
+    pace_sim->magic = NG_PACE_MAGIC;
+    pace_sim->fn_submit_flip = (uint64_t)(uintptr_t)fake_submit_flip;
+    pace_sim->fn_thread_create = pace_no == 1 ? 0 : (uint64_t)(uintptr_t)fake_thread_create;
+    pace_sim->fn_thread_join = (uint64_t)(uintptr_t)fake_thread_join;
 }
 
 /* a 120 Hz request's switch of the display, in time (fake_configure_output, change_run): due once the processor's
@@ -303,8 +437,20 @@ static int32_t fake_wait_vblank(int32_t handle)
             return 0;
         }
         if (sim_vrr) {
-            const uint64_t next = sim_vrr_next();
-            drawn_tsc = next > drawn_tsc ? next : drawn_tsc + SIM_VRR_IDLE;
+            /* to the next flip that goes up; one of the pacer's may come before the one that waits now */
+            const uint64_t from = drawn_tsc, shown = sim_shown;
+            for (;;) {
+                const uint64_t next = sim_vrr_next(), to = next > from ? next : from + SIM_VRR_IDLE;
+                const uint64_t step = pace_sim && pace_sim->state == NG_PACE_RUNNING && !pace_in ? pace_next & ~1ull : ~0ull;
+                if (step >= to) {
+                    drawn_tsc = to;
+                    break;
+                }
+                pace_run(step > drawn_tsc ? step : drawn_tsc);
+                sim_run(drawn_tsc);
+                if (sim_shown != shown)
+                    break;
+            }
         } else {
             drawn_tsc = sim_vblank + sim_v;
         }
@@ -365,7 +511,9 @@ static int32_t fake_usleep(uint32_t us)
 {
     usleep_calls++;
     if (sim_on) { /* the drawn clock: a nanosecond a tick */
-        drawn_tsc += (uint64_t)us * 1000u;
+        const uint64_t until = drawn_tsc + (uint64_t)us * 1000u;
+        pace_run(until); /* the pacer's thread runs while the game's sleeps */
+        drawn_tsc = until;
         return 0;
     }
     return usleep(us);

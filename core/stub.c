@@ -16,6 +16,7 @@
 #include "../common/ng_inject.h"
 #include "../common/ng_apply.h"
 #include "../common/ng_pad.h"
+#include "../common/ng_pace.h"
 
 typedef uint64_t (*flip_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 typedef int32_t (*alloc_fn)(int64_t, int64_t, uint64_t, uint64_t, int32_t, int64_t *);
@@ -26,6 +27,7 @@ typedef int (*close_fn)(int);
 typedef int (*entry_fn)(struct ng_shared *);
 typedef int32_t (*unmap_fn)(void *, uint64_t);
 typedef int32_t (*release_fn)(int64_t, uint64_t);
+typedef int32_t (*join_fn)(void *, void **);
 
 #define GO_TIMEOUT_FLIPS 3600u /* about a minute at the game's slowest */
 #define ALLOC_TRIES      8u    /* the system can refuse memory for a moment; one try per flip */
@@ -125,6 +127,17 @@ static inline __attribute__((always_inline)) int pad_out(struct ng_shared *s)
     return p->busy == 0;
 }
 
+/* The pacer's thread (core/pace.c) runs the core's code: it ends when it sees the stop (within 2 ms), and this waits
+ * until it is gone, whole, before the core's memory goes */
+static inline __attribute__((always_inline)) void pace_out(struct ng_shared *s)
+{
+    struct ng_pace *const p = (struct ng_pace *)((uint8_t *)s + NG_PACE_OFFSET);
+    if (p->magic != NG_PACE_MAGIC || !p->thread || !p->fn_thread_join)
+        return;
+    ((join_fn)p->fn_thread_join)((void *)(uintptr_t)p->thread, 0);
+    p->thread = 0;
+}
+
 /* gives one block back to the system: the game needs every byte of its direct memory (the first console runs
  * left it 128 KiB and it ended soon after) */
 static inline __attribute__((always_inline)) void drop(struct ng_shared *s, uint64_t at, uint64_t phys, uint64_t bytes,
@@ -153,6 +166,7 @@ uint64_t ng_stub_flip(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e
         if (!apply_out(s) || !pad_out(s))
             return ((flip_fn)s->fn_flip)(a, b, c, d, e, f); /* a thread of the game is still in the core: next flip */
         s->core_flip = 0;
+        pace_out(s);
         if (!s->gpu_busy && !s->gpu_keep) {
             /* NG's GPU block, the generator's work memory, core/ui.c's buffer: one drop in a loop (the stub's size:
              * STUB_MAX) */

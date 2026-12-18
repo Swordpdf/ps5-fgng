@@ -100,7 +100,7 @@ int main(void)
     EXPECT(cfg.intro == 1 && cfg.pause_image == 2 && cfg.pause_image_style == 0 && cfg.pad_hook == 1);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 91); /* with counter_box, hdr_rehold, hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
+    EXPECT(ng_switch_count == 92); /* with vrr_pace, counter_box, hdr_rehold, hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
                                     * pause_image_step, pause_image_scale, pad_hook,
                                     * pan_fix, same_place, hold_fix, hud_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
                                     * debugger_wait, menu_graphics, menu_graphics_all, limit_back, force_120hz, flip_wide, output_read, closefix_left, first_twice, slow_test_us, pace_grid,
@@ -135,7 +135,7 @@ int main(void)
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 75); /* with counter_box, hdr_rehold, hud, ui_masks, intro_style, pause_mark,
+    EXPECT(ng_switch_count == 76); /* with vrr_pace, counter_box, hdr_rehold, hud, ui_masks, intro_style, pause_mark,
                                     * pan_fix, same_place, hold_fix, hud_fix,
                                     * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, force_120hz, flip_wide, output_read,
                                     * closefix_left, first_twice, slow_test_us, pace_grid,

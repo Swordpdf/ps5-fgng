@@ -10,6 +10,7 @@
 #include "../common/ng_apply.h"
 #include "../common/ng_pad.h"
 #include "../common/ng_hitch.h"
+#include "../common/ng_pace.h"
 #include "../common/ng_ui.h"
 #include "../common/ng_text.h"
 #include "../common/ng_webqr.h"
@@ -69,6 +70,7 @@ struct ng_inject_result {
     struct ng_ui ui;            /* the last copy read from the game */
     struct ng_text text;        /* the last copy of the text layer's block read from the game (magic 0: none) */
     struct ng_hitch hitch;      /* the last copy read from the game (loader/hitch.c) */
+    struct ng_pace pace;        /* ... (core/pace.c: even flips on a screen with VRR) */
 };
 
 struct ng_launch_result {

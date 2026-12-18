@@ -234,6 +234,19 @@ extern uint64_t show_t0, rate_handle;
 int32_t show_rate(uint64_t handle);
 int32_t show_first_rate(uint64_t handle); /* the first one: decides Unlocked (mode 3) for the core's life */
 int show_unlocked(void);
+/* 0 = the game's flip as it is; else the scan-out buffer the game's own flip packet shows in its place, plus 1 (the
+ * stub's answer for it, core/stub.c): set by show() for the frame it just planned, read once */
+uint64_t show_place(void);
+/* the screen with VRR (struct ng_shared grid_vrr): `by_rule` the display measure's answer (core/tests.c display_take);
+ * returns grid_vrr with the setting vrr_pace and what the flips' times showed since (core/show.c grid_measure) */
+uint32_t show_vrr(uint32_t by_rule);
+/* core/pace.c: even flips on a screen with VRR (common/ng_pace.h) */
+int pace_ready(void);
+int pace_even(uint32_t flips, uint64_t slot);
+int pace_give(uint32_t mark, uint64_t handle, const uint32_t *index, uint32_t n, uint32_t flips, uint64_t mode,
+              uint64_t arg, uint64_t slot);
+void pace_reset(void);
+void pace_vrr(uint32_t why);
 /* The mode this start runs (common/ng_launch.h ng_mode_run_why, every case there): a 120 Hz mode runs as 30 to 60 when
  * the launch's answer says the output is not 120 Hz (with force_120hz=1, unless the display measures 120 Hz: both
  * waits answered, each 120 Hz alone), or, with no answer, while the display measures a frame of 10 ms or more; the

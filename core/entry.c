@@ -69,7 +69,9 @@ static uint64_t core_flip(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
     }
     if (g->probe_runs >= NG_PROBE_RUNS && g->probe_pass == NG_PROBE_RUNS && launch) {
         show(a, b, c, d, e, f, now);
-        return 0; /* the game's own flip stays as it is */
+        /* the game's own flip stays as it is, or shows NG's first added frame while the pacer makes the frame's other
+         * flips, the game's frame last (core/pace.c) */
+        return show_place();
     }
     if (!g->stop && g->probe != NG_PROBE_TIMEOUT && g->probe_runs < NG_PROBE_RUNS && now - last_done >= 2)
         send((struct cb_head *)(uintptr_t)a, g->probe_runs);

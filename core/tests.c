@@ -121,8 +121,13 @@ void display_take(void)
     g->vblank_forced = vblank != g->vblank_measured;
     g->vblank_ticks = vblank;
     /* a screen with VRR: the time grid runs on this frame with no fit and follows the game (core/show.c grid_measure) */
-    g->grid_vrr = ng_display_vrr(g->vblank_wait[0], g->vblank_wait[1], g->vblank_wait_rc, g->tsc_hz, launch, run,
-                                 g->run_force) ? 1u : 0u;
+    g->grid_vrr = show_vrr(ng_display_vrr(g->vblank_wait[0], g->vblank_wait[1], g->vblank_wait_rc, g->tsc_hz, launch, run,
+                                          g->run_force) ? 1u : 0u);
+    if (g->grid_vrr && !g->vblank_forced && ng_display_120hz(vblank, g->tsc_hz) != 1) {
+        /* by the setting vrr_pace 2 alone (the rule would have taken 119.88 Hz above): the same frame */
+        g->vblank_ticks = ng_vblank_119hz(g->tsc_hz);
+        g->vblank_forced = 1;
+    }
     g->flip_check_runs = 0, g->flip_check_short = 0, g->flip_check_min = 0;
     g->flip_check = ng_display_check(g->vblank_measured, g->vblank_wait[0], g->vblank_wait[1], g->vblank_wait_rc,
                                      g->tsc_hz, launch, run, g->run_force) ? 1u : 0u;

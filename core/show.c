@@ -4,6 +4,7 @@
  * The tests this stage passes first (the copy, the tile test, the frame time) are in tests.c.
  */
 #include "core.h"
+#include "../common/ng_pace.h"
 #include "antilag.h"
 #include "fx.h"
 #include "../common/ng_live.h"
@@ -173,6 +174,7 @@ void copy_setup(struct ng_shared *s)
     stage_block(OFF_UBO2, COPY_WIDTH, copy_height, 0.0f);
     stage_block(OFF_UBO3, COPY_WIDTH, copy_height, 0.5f); /* half way between the two frames */
     *(volatile uint64_t *)(gpu + OFF_FENCE2) = 0;
+    pace_reset(); /* the end marker starts anew */
     *(volatile uint64_t *)(gpu + OFF_DONE2) = 0;
     flush(gpu + OFF_FENCE2, 0x80);
     const struct ng_image test[2] = { block_rows(l->block_at[2]), block_rows(l->block_at[3]) };
@@ -310,6 +312,7 @@ static uint32_t skipped_run, lost;
 /* the end of the stage, whatever the reason: the game's flip rate is as it was, nothing of NG is in flight */
 static void show_end(uint64_t handle, uint32_t how)
 {
+    pace_reset(); /* the pacer makes no flip of the stage that ends */
     motion_end();
     rate_back();
     flip_status(handle);
@@ -523,10 +526,36 @@ static uint64_t refresh_known(uint64_t vblank)
  * the screen's top rate (ps5-mvfg's driver likewise takes 119.88 Hz there once flips show it, driver/ps5vk_wsi.c
  * 133r57e). Its period follows the game's own frame time (grid_follow) */
 #define FIT_N 48u
+/* A screen with VRR the rule at the display measure did not see (a PS5 Pro, 2026-12-12: 3 starts of 4, both waits of
+ * the measure 120 Hz frames; testers' beta7 reports with VRR on and grid_vrr 0), seen by its flips: on an output at a
+ * fixed rate every flip goes up at a vblank, so FIT_N of their times lie on one line within a few microseconds; on a
+ * screen with VRR and a game slower than the mode each frame's first flip goes up when it comes, at any time, and the
+ * times lie on no line (off by more than 1/32 of a display frame: the fit is not used). VRR_FITS such sets in a row
+ * with none on a line between, while the start runs a 120 Hz mode the system granted on a 120 Hz frame (what the rule
+ * asks too): a screen with VRR from then on, for this game's life (vrr_seen). A set that is on a line but at no known
+ * rate, or at another rate than the one in use, is not such a set. With the game as fast as the mode the flips of a
+ * screen with VRR lie on a line too (8.3 ms apart): nothing is seen then, and nothing needs to be (the flips are even
+ * as they are) */
+#define VRR_FITS 4u
+static uint32_t off_line, vrr_seen;
 static uint64_t fit_t[FIT_N + 1];
 static uint32_t fit_n;              /* times in fit_t after fit_t[0]; fit_t[0] 0 = none yet */
 static uint64_t fit_count, fit_next; /* the flip count of the last time taken; when the next fit may start (ticks) */
 static uint64_t grid_vblank;        /* the display frame the fit found (VRR: the core's); 0 = no fit yet: no grid */
+
+static void display_anew(void);
+
+uint32_t show_vrr(uint32_t by_rule)
+{
+    const int32_t set = NG_SW(&cfg, vrr_pace);
+    /* as the rule: only a 120 Hz mode the system granted (common/ng_launch.h ng_display_vrr) */
+    const int granted = launch && ng_mode_asks_120hz(mode_run()) && ng_launch_120hz(launch) == 1;
+    const uint32_t why = by_rule ? NG_VRR_START
+                         : set == 2 && granted ? NG_VRR_SET
+                         : set && vrr_seen && granted ? NG_VRR_LIVE : NG_VRR_NO;
+    pace_vrr(why);
+    return why != NG_VRR_NO;
+}
 
 /* the line's slope through fit_t[0..n] in display frames of `unit`, rounded to a tick; *off = the farthest time from it */
 static uint64_t fit_slope(uint32_t n, uint64_t unit, uint64_t *off)
@@ -596,8 +625,16 @@ static void grid_measure(uint64_t now)
     const uint64_t known = refresh_known(p2), mhz = p2 ? g->tsc_hz * 1000u / p2 : 0;
     if (!p2 || off2 > p2 / 32 || !known) {
         g->grid_fit_refused++;
+        off_line = p2 && off2 > p2 / 32 ? off_line + 1 : 0;
+        if (off_line >= VRR_FITS && !vrr_seen && NG_SW(&cfg, vrr_pace) && ng_mode_asks_120hz(mode_run()) &&
+            ng_launch_120hz(launch) == 1 && ng_display_120hz(g->vblank_ticks, g->tsc_hz) == 1) {
+            vrr_seen = 1;
+            g->grid_vrr = show_vrr(0);
+            display_anew(); /* the grid on a screen with VRR: its display frame anew, as at a Frame Rates change */
+        }
         return;
     }
+    off_line = 0;
     if (grid_vblank) {
         const uint64_t cur = grid_vblank, khz = refresh_known(cur);
         if (p2 > cur + cur / 100 || p2 + cur / 100 < cur || (khz && (mhz * 1000u < khz * 998u || mhz * 1000u > khz * 1002u))) {
@@ -1264,9 +1301,18 @@ static void fx_flip(void)
     ng_fx_flip(&fx_state, &env, &in, &fx_report);
 }
 
+static uint64_t place; /* show_place */
+uint64_t show_place(void)
+{
+    const uint64_t p = place;
+    place = 0;
+    return p;
+}
+
 void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, uint64_t f, uint32_t now)
 {
     struct cb_head *const cb = (struct cb_head *)(uintptr_t)a;
+    place = 0;
     const uint32_t words = (uint32_t)(launch->block_bytes / 4);
     if (g->cfg_set)
         copy(&cfg, (const void *)&g->cfg, sizeof cfg); /* the loader may have written new settings */
@@ -1593,7 +1639,30 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
      * a row: one slow frame among fast ones gets none, as its copy would be paid for at the very next frame (above) */
     const uint32_t flips_now = (motion ? added : 1) + 1;
     const int slow = ng_first_twice(own_time, flips_now, show_hold, g->vblank_ticks, 0);
-    const int twice = !drop && !refused && (NG_SW(&cfg, first_twice) == 2 ||
+    /* Even flips on a screen with VRR, while the game is slower than the mode (core/pace.c, common/ng_pace.h): none of
+     * the frame's flips goes into the command buffer here. The game's own flip packet, which the stub writes after
+     * this, shows NG's first buffer of the turn (place) when the GPU is done with the frame, and the pacer's thread
+     * makes the others at their times, the game's frame last. No copy of the first added frame there (first_twice): it
+     * is not covered, the next flip comes a gap later, not with it. A frame of a game as fast as the mode, a dropped
+     * one and one the pacer does not take go as before; the pacer is told of each (no flips for it), so that no flip
+     * of the frame before comes after this one's */
+    int even = 0;
+    if (g->grid_vrr && NG_SW(&cfg, vrr_pace) && handle == launch->handle && pace_ready()) {
+        const uint32_t ours = motion ? added : 1, mark = sent + 1 + mix_base;
+        const uint64_t slot = (uint64_t)show_hold * g->vblank_ticks;
+        uint32_t rest[3], n = 0;
+        for (uint32_t j = 1; j < ours; j++)
+            rest[n++] = launch->first_index + buffer[j];
+        rest[n++] = (uint32_t)index;
+        if (!drop && !refused && pace_even(flips_now, slot))
+            even = pace_give(mark, handle, rest, n, flips_now, d, e, slot);
+        if (even) {
+            place = (uint64_t)launch->first_index + (motion ? buffer[0] : k) + 1;
+            g->extra_flips += ours, turn += ours;
+        } else
+            pace_give(mark, handle, rest, 0, flips_now, d, e, slot);
+    }
+    const int twice = !even && !drop && !refused && (NG_SW(&cfg, first_twice) == 2 ||
                       (NG_SW(&cfg, first_twice) == 1 && slow && slow_last && g->pace_waits == waits_before));
     slow_last = (uint32_t)slow, copy_flips = flips_now;
     if (twice) {
@@ -1604,7 +1673,7 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     }
     /* a dropped frame (pair_drop): its passes ran, its NG buffers are not flipped, so the turn stays and the next frame
      * writes the same ones (none of them on screen) */
-    for (uint32_t j = 0; j < (drop ? 0 : motion ? added : 1) && !refused; j++) {
+    for (uint32_t j = 0; j < (drop || even ? 0 : motion ? added : 1) && !refused; j++) {
         if (((flip_fn)g->fn_flip)(a, handle, (uint64_t)launch->first_index + (motion ? buffer[j] : k), d, e, f))
             g->extra_flips++, turn++;
         else

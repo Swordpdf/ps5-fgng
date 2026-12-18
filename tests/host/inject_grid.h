@@ -17,6 +17,7 @@ static int32_t grid_force, grid_wide; /* the start's force_120hz, flip_wide (str
 static uint64_t grid_waits[2]; /* the next start's two timed waits of the display measure (sim_wait_ns); 0 = as the display runs */
 static uint64_t grid_vrr_ns;   /* the next start's screen with VRR (sim_vrr: its shortest frame); 0 = a fixed raster */
 static uint64_t grid_own_at;   /* the next start's place of the game's own flip interval (struct ng_shared rate_own_at) */
+static int32_t grid_pace;      /* the next start's vrr_pace, with the pacer's block and the system's stand-ins; 0 = none */
 
 static void grid_begin(uint64_t v_ns, uint64_t gpu_ns)
 {
@@ -35,6 +36,7 @@ static void grid_begin(uint64_t v_ns, uint64_t gpu_ns)
 
 static void grid_end(void)
 {
+    pace_shared = NULL, pace_sim = NULL;
     sim_on = 0, sim_vrr = 0;
     drawn_tsc_set(0);
 }
@@ -43,9 +45,15 @@ static void grid_end(void)
  * byte), NG's snapshot, the flip */
 static void grid_step_cut(struct scene_run *r, uint64_t work_ns, int cut)
 {
-    drawn_tsc += work_ns;
+    {
+        const uint64_t until = drawn_tsc + work_ns;
+        pace_run(until); /* the pacer's thread runs while the game works (inject_test.c) */
+        drawn_tsc = until;
+    }
     const unsigned tail = sim_tail;
+    flip_called = 0;
     scene_step(r, 1, cut, 1.0f, -1);
+    pace_mark_note(flip_called ? flip_called : drawn_tsc);
     for (unsigned i = tail; i != sim_tail; i++)
         if (sim_q[i % 64].real)
             grid_rel[grid_rel_n++ % 64] = sim_q[i % 64].called;
@@ -72,6 +80,8 @@ static void grid_start(struct session *t, const char *stub, const char *core, st
     t->s->cfg.rate_again = NG_DEF_rate_again;
     t->s->run_mode = mode, t->s->run_force = grid_force, t->s->run_flip_wide = grid_wide;
     t->s->rate_own_at = grid_own_at;
+    t->s->cfg.vrr_pace = grid_pace;
+    pace_sim_set(grid_pace ? t->s : NULL);
     t->s->cfg_set = 1;
     flip_rate = 1, rate_calls = queue_now = 0;
     *r = (struct scene_run){ t, l, core, (struct ng_apply *)((uint8_t *)t->s + NG_APPLY_OFFSET), 1, 1, 1.0f, 0 };
@@ -1075,6 +1085,188 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
                 grid_stop(t, core);
             }
             EXPECT(mean[1] > 31.5 && mean[1] < 33.1 && spread[0] > 2.9 && spread[1] < spread[0] / 2);
+        }
+        *l = keep;
+    }
+
+    /* 6b. Even flips on a screen with VRR (core/pace.c, common/ng_pace.h). The rules first; then the game at 30 FPS in
+     * 40 to 120 on the screen of 6 (seen at the display measure). vrr_pace 0, as it was: the frame's three flips go up
+     * 8.34 ms apart and the last stays until the next frame, 16.6 ms. vrr_pace 1: every flip about 11.1 ms after the
+     * one before, two of NG's then the game's own, none left out, none refused. Then the game as fast as the mode: its
+     * flips go as before (none through the pacer), 8.34 ms apart; slow again: even again. At the stop the stub joins
+     * the pacer's thread before the core's memory goes */
+    {
+        const uint64_t slot = 8341675;
+        EXPECT(ng_pace_gap(33300000, 3, slot) == 11100000 && ng_pace_gap(25025025, 3, slot) == 0 &&
+               ng_pace_gap(27600000, 3, slot) == 9200000 && ng_pace_gap(27400000, 3, slot) == 0 &&
+               ng_pace_gap(33366700, 2, slot * 2) == 0 && ng_pace_gap(40000000, 2, slot * 2) == 20000000 &&
+               ng_pace_gap(33300000, 0, slot) == 0);
+        EXPECT(ng_pace_held(0, 25000000) == 25000000 && ng_pace_held(33000000, 25000000) == 33000000 &&
+               ng_pace_held(90000000, 25000000) == 75000000 && ng_pace_held(20000000, 25000000) == 25000000);
+        EXPECT(ng_pace_interval(0, 33000000, 25000000) == 33000000 && ng_pace_interval(33000000, 41000000, 25000000) == 34000000 &&
+               ng_pace_interval(33000000, 25000000, 25000000) == 32000000 &&
+               ng_pace_interval(33000000, 12000000, 25000000) == 33000000 && /* half a frame of the mode: no frame time */
+               ng_pace_interval(33000000, 76000000, 25000000) == 33000000);  /* a stall */
+
+        const struct ng_launch keep = *l;
+        l->hz_want = 1, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = 0;
+        for (int pace = 0; pace < 2; pace++) {
+            grid_force = 1, grid_vrr_ns = slot, grid_pace = pace;
+            grid_waits[0] = 8319000, grid_waits[1] = 20884000;
+            grid_start(t, stub, core, l, &r, 1, slot, 1, 15000000, 0);
+            grid_force = 0, grid_vrr_ns = 0, grid_waits[0] = grid_waits[1] = 0, grid_pace = 0;
+            const struct ng_shared *p = t->s;
+            const struct ng_pace *k = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
+            EXPECT(p->grid_vrr == 1 && p->added_per_frame == 2);
+            for (int i = 0; i < 300; i++)
+                grid_step(&r, 33300000);
+            double lo, hi;
+            const int order = pace_shown(240, &lo, &hi);
+            printf("  a screen with VRR, the game at 30 FPS in 40 to 120, vrr_pace %d: its flips %.2f to %.2f ms apart%s\n", pace,
+                   lo, hi, pace ? "" : " (as it was)");
+            if (!pace) {
+                EXPECT(lo > 8.2 && lo < 8.5 && hi > 15.5 && order == 0 && pace_made == 0 && k->magic == 0);
+            } else {
+                if (fails || lo < 10.6 || hi > 11.6)
+                    printf("  pacer: state %u vrr %u frames %u even %u at once %u not made %u refused %u gap %u us of %u us late %u us "
+                           "steps %d calls %llu\n", k->state, k->vrr, k->frames, k->even, k->burst, k->dropped, k->refused,
+                           k->gap_us, k->frame_us, k->late_max_us, pace_steps, (unsigned long long)pace_calls);
+                EXPECT(lo > 10.6 && hi < 11.6 && order == 0);
+                EXPECT(k->state == NG_PACE_RUNNING && k->vrr == NG_VRR_START && pace_made == 1 && k->thread == 0x7ead &&
+                       k->even >= 480 && k->refused == 0 && k->dropped <= 2 && k->late_max_us < 300 &&
+                       k->gap_us > 10900 && k->gap_us < 11300 && k->frame_us > 32700 && k->frame_us < 33900);
+                EXPECT(p->first_twice == 0);
+                /* the game as fast as the mode (15 ms of work, the grid's 25.0 ms): no frame through the pacer */
+                for (int i = 0; i < 100; i++)
+                    grid_step(&r, 15000000);
+                const uint32_t frames0 = k->frames, even0 = k->even;
+                for (int i = 0; i < 100; i++)
+                    grid_step(&r, 15000000);
+                const int order2 = pace_shown(240, &lo, &hi);
+                printf("  ... the game as fast as the mode: %.2f to %.2f ms apart, %u frames through the pacer\n", lo, hi,
+                       k->frames - frames0);
+                EXPECT(k->frames == frames0 && k->even == even0 && lo > 8.2 && hi < 8.5 && order2 == 0 && k->refused == 0);
+                /* slow again, with a frame time that moves (30.0 to 33.0 ms): even within the frame, the game's own
+                 * frames as far apart as the game makes them */
+                static const uint64_t work[8] = { 30000000, 33000000, 31500000, 32250000, 30750000, 32625000, 30375000, 31125000 };
+                for (int i = 0; i < 300; i++)
+                    grid_step(&r, work[i % 8]);
+                const int order3 = pace_shown(240, &lo, &hi);
+                printf("  ... at 30.0 to 33.0 ms: %.2f to %.2f ms apart, not made %u\n", lo, hi, k->dropped);
+                EXPECT(lo > 9.3 && hi < 12.6 && order3 == 0 && k->frames > frames0 + 250 && k->dropped <= 4 && k->refused == 0);
+                /* a stall of the game (one frame of 90 ms), then a game suddenly fast: nothing out of order, the
+                 * pacer is not left behind */
+                grid_step(&r, 90000000);
+                for (int i = 0; i < 60; i++)
+                    grid_step(&r, i < 30 ? 15000000 : 33300000);
+                EXPECT(pace_shown(120, &lo, &hi) == 0 && k->refused == 0 && k->state == NG_PACE_RUNNING);
+                for (int i = 0; i < 200; i++)
+                    grid_step(&r, 33300000);
+                EXPECT(pace_shown(240, &lo, &hi) == 0 && lo > 10.6 && hi < 11.6);
+            }
+            const uint32_t beats = k->beats;
+            grid_stop(t, core);
+            EXPECT(pace_joined == pace && k->thread == 0 && k->beats == beats);
+        }
+
+        /* The same screen, not seen at the display measure (both of its waits 120 Hz frames: 3 starts of 4 on a PS5
+         * Pro): vrr_pace 0 never sees it; vrr_pace 1 sees it by the times of its flips, within some seconds of play
+         * below the mode's rate, and its flips are even from then on; vrr_pace 2 takes it as one from the start. An
+         * output at a fixed 120 Hz is never taken for one, vrr_pace 1 */
+        for (int pace = 0; pace < 3; pace++) {
+            static const uint64_t work[8] = { 30000000, 33000000, 31500000, 32250000, 30750000, 32625000, 30375000, 31125000 };
+            grid_force = 1, grid_vrr_ns = slot, grid_pace = pace;
+            grid_waits[0] = 8341000, grid_waits[1] = 8342000;
+            grid_start(t, stub, core, l, &r, 1, slot, 1, 15000000, 0);
+            grid_force = 0, grid_vrr_ns = 0, grid_waits[0] = grid_waits[1] = 0, grid_pace = 0;
+            const struct ng_shared *p = t->s;
+            const struct ng_pace *k = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
+            EXPECT(p->grid_vrr == (pace == 2) && p->added_per_frame == 2 && p->vblank_forced == 0);
+            int seen_at = -1;
+            for (int i = 0; i < 400; i++) {
+                grid_step(&r, work[i % 8]);
+                if (seen_at < 0 && p->grid_vrr)
+                    seen_at = i;
+            }
+            for (int i = 0; i < 300; i++)
+                grid_step(&r, 33300000);
+            double lo, hi;
+            const int order = pace_shown(240, &lo, &hi);
+            printf("  a screen with VRR not seen at the start, vrr_pace %d: %s (frame %d), its flips %.2f to %.2f ms apart\n",
+                   pace, pace ? p->grid_vrr ? "seen" : "NOT seen" : "not looked for", seen_at, lo, hi);
+            if (fails)
+                printf("  fits %u refused %u state %u vrr %u even %u not made %u\n", p->grid_fits, p->grid_fit_refused,
+                       pace ? k->state : 0, pace ? k->vrr : 0, pace ? k->even : 0, pace ? k->dropped : 0);
+            if (!pace)
+                EXPECT(p->grid_vrr == 0 && seen_at < 0 && lo > 8.2 && lo < 8.5 && hi > 15.5 && order == 0);
+            else
+                EXPECT(p->grid_vrr == 1 && k->vrr == (pace == 2 ? NG_VRR_SET : NG_VRR_LIVE) && k->state == NG_PACE_RUNNING &&
+                       (pace == 2 ? seen_at == 0 : seen_at > 100 && seen_at < 300) && lo > 10.6 && hi < 11.6 && order == 0 &&
+                       k->refused == 0);
+            grid_stop(t, core);
+        }
+        {
+            static const uint64_t work[8] = { 30000000, 33000000, 31500000, 32250000, 30750000, 32625000, 30375000, 31125000 };
+            grid_force = 1, grid_pace = 1;
+            grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 15000000, 0);
+            grid_force = 0, grid_pace = 0;
+            const struct ng_shared *p = t->s;
+            const struct ng_pace *k = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
+            for (int i = 0; i < 1200; i++)
+                grid_step(&r, i < 600 ? work[i % 8] : i % 20 == 7 ? 45000000 : 26000000 + (uint64_t)(i % 7) * 1000000);
+            if (fails)
+                printf("  fixed 120 Hz: vrr %u fits %u refused %u state %u\n", p->grid_vrr, p->grid_fits, p->grid_fit_refused, k->state);
+            EXPECT(p->grid_vrr == 0 && k->vrr == NG_VRR_NO && k->state == NG_PACE_NONE && pace_made == 0 && p->grid_fits > 0);
+            grid_stop(t, core);
+            EXPECT(pace_joined == 0);
+        }
+
+        /* The system's functions for the thread not found, or the thread refused: the flips as they were, and
+         * status.txt says which */
+        for (int c = 0; c < 2; c++) {
+            grid_force = 1, grid_vrr_ns = slot, grid_pace = 1;
+            grid_waits[0] = 8319000, grid_waits[1] = 20884000;
+            pace_no = c + 1;
+            grid_start(t, stub, core, l, &r, 1, slot, 1, 15000000, 0);
+            grid_force = 0, grid_vrr_ns = 0, grid_waits[0] = grid_waits[1] = 0, grid_pace = 0;
+            const struct ng_shared *p = t->s;
+            const struct ng_pace *k = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
+            for (int i = 0; i < 200; i++)
+                grid_step(&r, 33300000);
+            double lo, hi;
+            const int order = pace_shown(240, &lo, &hi);
+            EXPECT(p->grid_vrr == 1 && k->state == (c ? NG_PACE_NO_THREAD : NG_PACE_NO_FN) && k->frames == 0 && k->thread == 0 &&
+                   (c ? k->create_rc == (int32_t)0x80020023 && pace_made == 1 : pace_made == 0) && lo > 8.2 && lo < 8.5 &&
+                   hi > 15.5 && order == 0);
+            grid_stop(t, core);
+            EXPECT(pace_joined == 0);
+            pace_no = 0;
+        }
+        /* The system refuses the thread's flips: after NG_PACE_REFUSALS in a row no frame goes to the pacer any more,
+         * the flips are as they were (the two or three frames of the game given until then showed NG's first frame
+         * alone); the thread is still joined at the stop */
+        {
+            grid_force = 1, grid_vrr_ns = slot, grid_pace = 1;
+            grid_waits[0] = 8319000, grid_waits[1] = 20884000;
+            pace_no = 3;
+            grid_start(t, stub, core, l, &r, 1, slot, 1, 15000000, 0);
+            grid_force = 0, grid_vrr_ns = 0, grid_waits[0] = grid_waits[1] = 0, grid_pace = 0;
+            const struct ng_shared *p = t->s;
+            const struct ng_pace *k = (const struct ng_pace *)((const uint8_t *)p + NG_PACE_OFFSET);
+            for (int i = 0; i < 200; i++)
+                grid_step(&r, 33300000);
+            double lo, hi;
+            const int order = pace_shown(240, &lo, &hi);
+            printf("  the pacer's flips refused: state %u, %u frames given, %u refused (last %#x) in %llu calls; then %.2f to %.2f ms "
+                   "apart, %d out of order\n", k->state, k->frames, k->refused, (unsigned)k->last_rc,
+                   (unsigned long long)pace_calls, lo, hi, order);
+            /* the frames given before the pacer said so still have their flips tried: a few more than the four */
+            EXPECT(k->state == NG_PACE_REFUSED && k->refused >= NG_PACE_REFUSALS && k->refused <= NG_PACE_REFUSALS + 6 &&
+                   k->last_rc == (int32_t)0x80290001 && k->frames >= 2 && k->frames <= 5 && k->even == 0 &&
+                   pace_calls == k->refused && lo > 8.2 && lo < 8.5 && hi > 15.5 && order == 0);
+            grid_stop(t, core);
+            EXPECT(pace_joined == 1 && k->thread == 0);
+            pace_no = 0;
         }
         *l = keep;
     }

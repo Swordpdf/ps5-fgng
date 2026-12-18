@@ -1859,6 +1859,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     if (ng_core_img_len < sizeof *head || head->magic != NG_CORE_MAGIC || head->image_bytes != ng_core_img_len)
         STOP(NG_INJ_INTERNAL, "the core image inside the loader is damaged");
     struct ng_shared s;
+    struct ng_pace pace; /* core/pace.c: the system's functions for it, looked up with the others below */
+    memset(&pace, 0, sizeof pace);
     memset(&s, 0, sizeof s);
     s.magic = NG_SHARED_MAGIC;
     s.abi = NG_ABI_VERSION;
@@ -1954,6 +1956,12 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             s.fn_resolution_status = symbol(pid, video_libs, "sceVideoOutGetResolutionStatus", NULL);
         /* Anti-Lag: its sleep, and the controller read the slot must hold */
         s.fn_usleep = symbol(pid, kernel_libs, "sceKernelUsleep", NULL);
+        /* optional: even flips on a screen with VRR (core/pace.c, common/ng_pace.h): a thread of NG's in the game
+         * that makes a frame's flips at their times, and the join that ends it before the core's memory goes. One not
+         * found: no thread, the flips go at once as before (status.txt vrr_pace=) */
+        pace.fn_submit_flip = symbol(pid, video_libs, "sceVideoOutSubmitFlip", NULL);
+        pace.fn_thread_create = symbol(pid, kernel_libs, "scePthreadCreate", NULL);
+        pace.fn_thread_join = symbol(pid, kernel_libs, "scePthreadJoin", NULL);
         /* optional: the L3+R3 effect's fix after a live render-size change (core/fx.c), only for a game whose profile
          * knows the effect (no lookup more in this stop otherwise) */
         if (game->live.fx.render[0])
@@ -1984,6 +1992,10 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     /* the text block (version, patch counts) first: the core reads it once its tile test passed */
     const uint64_t text_at = shared_at + NG_TEXT_OFFSET;
     const int text = ng_text_fits(game->shared_bytes) && wr(pid, text_at, &ng_text_block, sizeof ng_text_block) == 0;
+    /* the pacer's block: before the shared block, which arms the stub. Not written: no magic, no pacer */
+    pace.magic = NG_PACE_MAGIC;
+    if (NG_PACE_OFFSET + sizeof pace > game->shared_bytes || wr(pid, shared_at + NG_PACE_OFFSET, &pace, sizeof pace) != 0)
+        ng_bb_nosync("probe: the pacer's block was not written: flips at once on every screen");
     int ok = wr(pid, shared_at, &s, sizeof s) == 0 && wr(pid, stub_at, stub, ng_stub_bin_len) == 0;
     uint64_t now = 0;
     ok = ok && rd(pid, slot, &now, 8) == 0 && now == original; /* still untouched */
@@ -2210,6 +2222,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                     ng_bb("%s", said);
             }
             rd(pid, shared_at + NG_HITCH_OFFSET, &r->hitch, sizeof r->hitch); /* loader/hitch.c */
+            rd(pid, shared_at + NG_PACE_OFFSET, &r->pace, sizeof r->pace);    /* core/pace.c, for status.txt */
             if (change.seq && s.change_done == change.seq) { /* the core answered: with the launch block as it is now */
                 if (rd(pid, s.launch_at, &change.launch, sizeof change.launch) == 0)
                     change.pending = 0, change.seq = 0, change.answered = 1;
@@ -2500,6 +2513,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 wr(pid, pad_at, zero, sizeof(struct ng_pad));
             wr(pid, shared_at + NG_UI_OFFSET, zero, sizeof(struct ng_ui));
             wr(pid, shared_at + NG_HITCH_OFFSET, zero, sizeof(struct ng_hitch));
+            wr(pid, shared_at + NG_PACE_OFFSET, zero, sizeof(struct ng_pace)); /* the stub joined its thread at the stop */
             wr(pid, shared_at + NG_FX_OFFSET, zero, sizeof(struct ng_fx_block));
             wr(pid, shared_at, zero, sizeof s);
             wr(pid, shared_at + NG_WEBQR_OFFSET, zero, sizeof(struct ng_webqr)); /* written or not, as the text block */
