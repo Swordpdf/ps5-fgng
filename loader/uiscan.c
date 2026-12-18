@@ -275,7 +275,9 @@ static struct {
                       * a note half written, reads nothing of the game's words and is not one */
     struct ng_ui_counts counts, written; /* the walk counters now, and as last written into the game (begin: all 0) */
     uint32_t on, turns;                  /* the masks as the last ng_ui_turn saw them, and their turns this game */
-    uint32_t at[4];                      /* the self-check's counts at the last turn: checks, agree, few, disagree */
+    uint32_t at[5];                      /* the self-check's counts at the last turn: checks, agree, few, unsure, disagree */
+    uint32_t quick_left;                 /* quick polls that may still walk in this search (ng_ui_quick) */
+    int quick_now, walked;               /* the poll being made is a quick one; the last poll walked a note */
 } st;
 
 /* the loader stays from game to game (loader/main.c run_once): nothing of one game's search is kept for the next */
@@ -324,7 +326,12 @@ void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_
     memset(&u, 0, sizeof u);
     if (!game || !game->ui_bytes || rd(pid, block_at, &u, sizeof u) != 0 || u.magic != NG_UI_MAGIC)
         return;
-    st.polls++;
+    /* a quick poll (ng_ui_quick) is no poll of the twice-a-second count: the walks that go by that count, and the
+     * walks that found nothing before the search slows down, stay as they are in time */
+    const int quick = st.quick_now;
+    st.quick_now = 0, st.walked = 0;
+    if (!quick)
+        st.polls++;
     /* The words the core says it reads (the last ones published): proven readable on every poll, whatever the walk
      * below does and whatever the core asked, and taken back at once when they are not (the image is gone) */
     if (u.used_gen && u.used_gen == st.gen_whole && (st.words[0] || st.words[1]) && !readable(game, pid, rd, st.words)) {
@@ -349,7 +356,7 @@ void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_
             st.after = mark[0] + 1;
         st.misses = 0; /* a new search: walks every poll again */
     }
-    if (ng_ui_walk_due(st.polls, st.have, again, st.misses)) {
+    if (quick ? again || !st.have : ng_ui_walk_due(st.polls, st.have, again, st.misses)) {
         struct ng_ui_scan_stats stats = { 0, 0, 0, 0 };
         uint32_t w[8];
         int found = 0, walked = 0;
@@ -366,6 +373,7 @@ void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_
                 }
             }
         }
+        st.walked = walked;
         if (walked) { /* the counters are of walks: a poll with nothing to walk leaves them */
             st.counts.scans++;
             st.counts.links = stats.links, st.counts.tables = stats.tables;
@@ -379,7 +387,7 @@ void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_
              * like this, and after NG_UI_MISSES_MAX of them in a row it is walked less often. A note half written or
              * no note to walk (a loading screen before the render thread notes anything) read nothing and do not
              * count: the walks every poll are kept for when there are words to walk */
-            if (walked && st.misses < NG_UI_MISSES_MAX)
+            if (walked && !quick && st.misses < NG_UI_MISSES_MAX)
                 st.misses++;
             if (st.have && !readable(game, pid, rd, st.words)) {
                 static const uint32_t none[8];
@@ -395,8 +403,8 @@ void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_
         wr(pid, block_at + offsetof(struct ng_ui, scans), &st.counts, sizeof st.counts);
         st.written = st.counts;
     }
-    if (u.confirmed != st.confirmed_seen) {
-        st.confirmed_seen = u.confirmed;
+    if (u.agree != st.confirmed_seen) { /* a check agreed with the words in use: remembered */
+        st.confirmed_seen = u.agree;
         if (st.have && u.used_gen == st.gen_whole)
             remember(remember_path, st.words);
     }
@@ -406,13 +414,32 @@ void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_
 
 _Static_assert(NG_UI_TURN_EVERY == 64, "ng_ui_turn's line names every 64th turn");
 
+int ng_ui_quick(pid_t pid, uint64_t block_at, ng_ui_rw rd)
+{
+    uint32_t want = 0;
+    if (!st.polls || rd(pid, block_at + offsetof(struct ng_ui, want), &want, sizeof want) != 0)
+        return 0;
+    if (want != st.want_seen)
+        st.quick_left = NG_UI_QUICK_WALKS; /* the core dropped the layer: a new search */
+    else if (st.have)
+        return 0;
+    else {
+        if (st.walked && st.quick_left)
+            st.quick_left--; /* the quick poll before this one walked a note and found nothing */
+        if (!st.quick_left)
+            return 0;
+    }
+    st.quick_now = 1;
+    return 1;
+}
+
 int ng_ui_turn(const struct ng_ui *u, char *out, size_t cap)
 {
     if (u->magic != NG_UI_MAGIC || !u->on == !st.on)
         return 0;
-    const uint32_t now[4] = { u->checks, u->agree, u->few, u->disagree };
-    uint32_t d[4];
-    for (int i = 0; i < 4; i++)
+    const uint32_t now[5] = { u->checks, u->agree, u->few, u->unsure, u->disagree };
+    uint32_t d[5];
+    for (int i = 0; i < 5; i++)
         d[i] = now[i] - st.at[i], st.at[i] = now[i];
     st.on = u->on != 0;
     st.turns++;
@@ -420,10 +447,14 @@ int ng_ui_turn(const struct ng_ui *u, char *out, size_t cap)
         return 0;
     const int n = snprintf(out, cap,
                            "ui_masks: %s (turn %u) at check %u; since the turn before: %u checks, %u agree, %u too "
-                           "little, %u disagree; the last check: %u points in B's opaque mask, %u of them the game's UI "
-                           "mark, r %.3f; layer gen %u, in use %u, remembered %u, asked again %u%s",
-                           st.on ? "on" : "off", st.turns, u->checks, d[0], d[1], d[2], d[3], u->last_set, u->last_good,
-                           (double)u->last_r / 1000.0, u->gen, u->used_gen, u->known, u->want,
+                           "little, %u unsure, %u disagree; the last check: %u points in B's opaque mask, %u of them the "
+                           "game's UI mark, r %.3f; layer gen %u, in use %u, remembered %u, asked again %u; layers "
+                           "dropped: %u remade, %u menu, %u rested, %u unsure%s",
+                           st.on ? "on" : "off", st.turns, u->checks, d[0], d[1], d[2], d[3], d[4],
+                           ng_ui_points(u->last_points, 0), ng_ui_points(u->last_points, 1), (double)u->last_r / 1000.0,
+                           u->gen, u->used_gen, u->known, u->want, ng_ui_drop_count(u->drops, NG_UI_DROP_REMADE),
+                           ng_ui_drop_count(u->drops, NG_UI_DROP_MENU), ng_ui_drop_count(u->drops, NG_UI_DROP_REST),
+                           ng_ui_drop_count(u->drops, NG_UI_DROP_UNSURE),
                            st.turns == NG_UI_TURN_LINES ? "; from here on a line for every 64th turn only" : "");
     return n < 0 ? 0 : (size_t)n >= cap ? (int)cap - 1 : n;
 }
@@ -436,8 +467,9 @@ int ng_ui_status(char *out, size_t cap, const struct ng_ui *u)
     return snprintf(out, cap,
                     "ui_layer=%s gen=%u in_use=%u remembered=%u walks=%u pieces=%u tables=%u asked_again=%u\n"
                     "ui_words=%08x %08x %08x %08x %08x %08x %08x %08x\n"
-                    "ui_masks=%s checks=%u agree=%u too_little=%u disagree=%u confirmed=%u turns=%u\n"
+                    "ui_masks=%s checks=%u agree=%u too_little=%u unsure=%u disagree=%u turns=%u\n"
                     "ui_last_check=%u points in B's opaque mask, %u of them the game's UI mark; r %.3f\n"
+                    "ui_drops=remade %u, menu %u, rested %u, unsure %u (layers in use dropped, 255 at most)\n"
                     "ui_frames=masks %u, UI motion %u; layers without room for their buffer %u\n"
                     "ui_tiles=with UI %u moving %u unsure %u list_full %u\n"
                     "hud_check=%s%s (size: hold %u, last look %s, points panel %u Large %u guard %u)\n"
@@ -447,7 +479,10 @@ int ng_ui_status(char *out, size_t cap, const struct ng_ui *u)
                     u->gen && (u->words[0] || u->words[1]) ? "found" : "not found", u->gen, u->used_gen, u->known,
                     u->scans, u->links, u->tables, u->want, u->words[0], u->words[1], u->words[2], u->words[3],
                     u->words[4], u->words[5], u->words[6], u->words[7], u->on ? "on" : "off", u->checks, u->agree,
-                    u->few, u->disagree, u->confirmed, st.turns, u->last_set, u->last_good, (double)u->last_r / 1000.0,
+                    u->few, u->unsure, u->disagree, st.turns, ng_ui_points(u->last_points, 0),
+                    ng_ui_points(u->last_points, 1), (double)u->last_r / 1000.0,
+                    ng_ui_drop_count(u->drops, NG_UI_DROP_REMADE), ng_ui_drop_count(u->drops, NG_UI_DROP_MENU),
+                    ng_ui_drop_count(u->drops, NG_UI_DROP_REST), ng_ui_drop_count(u->drops, NG_UI_DROP_UNSURE),
                     u->mask_frames, u->motion_frames, u->no_room, u->tiles[0], u->tiles[1], u->tiles[2], u->tiles[3],
                     u->hud & 8 ? "none yet" : hud[u->hud & 3], (u->hud & 12) == 4 ? ", large minimap" : "",
                     u->hud >> 8 & 127, u->hud >> 15 & 1 ? "asked" : "no masks", u->hud >> 16 & 31, u->hud >> 21 & 31,

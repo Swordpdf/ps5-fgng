@@ -221,6 +221,62 @@ int main(void)
             printf("  the drop's mark, case %d: walks %u gen %u\n", k, w, block.gen);
     }
 
+    /* Between two polls (ng_ui_quick, the loader's ticks). Nothing before the first poll, and nothing while the layer
+     * is known and the core has not dropped it (one read of 4 bytes, no walk). The core drops it (a menu): the next
+     * tick polls at once; in the menu (no note past the drop) the quick polls walk nothing and use up none of their
+     * walks; the first note past the drop is walked by the tick that sees it and the layer published, without a poll of
+     * the twice-a-second count between. Then quiet again */
+    {
+        ng_ui_reset();
+        memset(&block, 0, sizeof block);
+        image_there = 1;
+        EXPECT(ng_ui_begin(&game, 1, BLOCK, wr) == 1);
+        EXPECT(ng_ui_quick(1, BLOCK, rd) == 0);
+        note(CMD_UI, 1);
+        polls(&game, 1, 1, &w, &c);
+        EXPECT(block.gen == 1);
+        unsigned w0 = walks;
+        for (int i = 0; i < 50; i++)
+            EXPECT(ng_ui_quick(1, BLOCK, rd) == 0);
+        EXPECT(walks == w0);
+        core_seen = 0, core_frame();
+        EXPECT(core_has);
+        core_forget(); /* notes of frames 0 to 2 done at the drop */
+        int quick = 0;
+        for (int i = 0; i < 200; i++) /* 8 s of menu: every tick polls, none walks */
+            if (ng_ui_quick(1, BLOCK, rd))
+                quick++, ng_ui_poll(&game, 1, BLOCK, rd, wr, NULL, NULL);
+        EXPECT(quick == 200 && walks == w0 && block.gen == 1);
+        note(CMD_UI, 4); /* the menu closed: frames 3 and 4 noted */
+        EXPECT(ng_ui_quick(1, BLOCK, rd) == 1);
+        ng_ui_poll(&game, 1, BLOCK, rd, wr, NULL, NULL);
+        EXPECT(walks == w0 + 1 && block.gen == 2 && block.gen_want == block.want && !memcmp((const void *)block.words, layer, 32));
+        core_frame();
+        EXPECT(core_has);
+        EXPECT(ng_ui_quick(1, BLOCK, rd) == 0);
+        /* a drop after which the game shows no layer (a cutscene without UI): the quick polls walk NG_UI_QUICK_WALKS
+         * notes that find nothing (the first quick poll has no note past the drop yet), then the ticks are quiet and
+         * the polls go on as before: none of the quick walks counted before the search slows down */
+        core_forget();
+        quick = 0, w0 = walks;
+        for (uint32_t f = 6; f < 400; f++) {
+            note(CMD_EMPTY, f);
+            if (ng_ui_quick(1, BLOCK, rd))
+                quick++, ng_ui_poll(&game, 1, BLOCK, rd, wr, NULL, NULL);
+        }
+        EXPECT(quick == (int)NG_UI_QUICK_WALKS + 1 && walks == w0 + NG_UI_QUICK_WALKS && block.gen == 2);
+        if (fails)
+            printf("  quick polls, no layer: %d quick, walks %u, gen %u\n", quick, walks - w0, block.gen);
+        note(CMD_EMPTY, 401);
+        polls(&game, 2, NG_UI_MISSES_MAX + 1, &w, &c);
+        EXPECT(w == NG_UI_MISSES_MAX);
+        note(CMD_UI, 404); /* the layer is back: found by the next walk that is due */
+        polls(&game, NG_UI_MISSES_MAX + 2, NG_UI_LOOK_EVERY * 2, &w, &c);
+        EXPECT(w == 1 && block.gen == 3 && !memcmp((const void *)block.words, layer, 32));
+        if (fails)
+            printf("  quick polls: %d quick, walks %u, gen %u\n", quick, walks - w0, block.gen);
+    }
+
     /* a game that has the layer: found at the first walk and published, then looked at every NG_UI_LOOK_EVERY polls
      * (the counters written with it); nothing else is written while it stays */
     ng_ui_reset();
@@ -380,18 +436,21 @@ int main(void)
         u.checks = 5, u.agree = 2, u.few = 3, u.used_gen = u.gen = 1;
         EXPECT(ng_ui_turn(&u, line, sizeof line) == 0);
         u.on = 1;
-        u.last_set = 40, u.last_good = 38, u.last_r = 953;
+        u.last_points = 40 | 38 << 16, u.last_r = 953;
         EXPECT(ng_ui_turn(&u, line, sizeof line) > 0 &&
                !strcmp(line, "ui_masks: on (turn 1) at check 5; since the turn before: 5 checks, 2 agree, 3 too little, 0 "
-                             "disagree; the last check: 40 points in B's opaque mask, 38 of them the game's UI mark, r "
-                             "0.953; layer gen 1, in use 1, remembered 0, asked again 0"));
+                             "unsure, 0 disagree; the last check: 40 points in B's opaque mask, 38 of them the game's UI "
+                             "mark, r 0.953; layer gen 1, in use 1, remembered 0, asked again 0; layers dropped: 0 remade, "
+                             "0 menu, 0 rested, 0 unsure"));
         EXPECT(ng_ui_turn(&u, line, sizeof line) == 0);
-        u.checks = 30, u.agree = 20, u.few = 6, u.disagree = 4, u.on = 0;
-        u.last_set = 50, u.last_good = 12, u.last_r = -120;
+        u.checks = 37, u.agree = 20, u.few = 6, u.unsure = 7, u.disagree = 4, u.on = 0;
+        u.last_points = 50 | 12 << 16, u.last_r = -120;
+        u.drops = 3u << NG_UI_DROP_REMADE * 8 | 9u << NG_UI_DROP_MENU * 8 | 255u << NG_UI_DROP_REST * 8 | 1u << NG_UI_DROP_UNSURE * 8;
         EXPECT(ng_ui_turn(&u, line, sizeof line) > 0 &&
-               !strcmp(line, "ui_masks: off (turn 2) at check 30; since the turn before: 25 checks, 18 agree, 3 too "
-                             "little, 4 disagree; the last check: 50 points in B's opaque mask, 12 of them the game's UI "
-                             "mark, r -0.120; layer gen 1, in use 1, remembered 0, asked again 0"));
+               !strcmp(line, "ui_masks: off (turn 2) at check 37; since the turn before: 32 checks, 18 agree, 3 too "
+                             "little, 7 unsure, 4 disagree; the last check: 50 points in B's opaque mask, 12 of them the "
+                             "game's UI mark, r -0.120; layer gen 1, in use 1, remembered 0, asked again 0; layers dropped: "
+                             "3 remade, 9 menu, 255 rested, 1 unsure"));
         unsigned lines = 0, last = 0;
         for (unsigned t = 3; t <= 200; t++) {
             u.on = t & 1, u.checks++;
@@ -402,7 +461,9 @@ int main(void)
         }
         EXPECT(lines == NG_UI_TURN_LINES - 2 + 3 && last == 192 && strstr(line, "ui_masks: off (turn 192) "));
         EXPECT(ng_ui_turn(&u, line, sizeof line) == 0);
-        EXPECT(ng_ui_status(out, sizeof out, &u) > 0 && strstr(out, " confirmed=0 turns=200\n"));
+        EXPECT(ng_ui_status(out, sizeof out, &u) > 0 && strstr(out, " too_little=6 unsure=7 disagree=4 turns=200\n") &&
+               strstr(out, "\nui_last_check=50 points in B's opaque mask, 12 of them the game's UI mark; r -0.120\n") &&
+               strstr(out, "\nui_drops=remade 3, menu 9, rested 255, unsure 1 (layers in use dropped, 255 at most)\n"));
         /* a new game starts over; a line cut to its buffer */
         ng_ui_reset();
         u.on = 1;
@@ -410,7 +471,7 @@ int main(void)
     }
 
     /* status.txt: the HUD rules the added frames ran by (core/ui.c hud_frames, exact_gaps, exact_drops); the whole UI
-     * text with every counter at its widest stays under the 1024 bytes loader/main.c leaves it */
+     * text with every counter at its widest stays under the 1152 bytes loader/main.c leaves it */
     {
         static struct ng_ui u;
         static char out[2048];
@@ -435,8 +496,8 @@ int main(void)
         u.magic = NG_UI_MAGIC;
         u.last_r = -2147483647 - 1;
         n = ng_ui_status(out, sizeof out, &u);
-        EXPECT(n > 0 && n < 1024 && strstr(out, "hud_frames="));
-        if (n >= 1024)
+        EXPECT(n > 0 && n < 1152 && strstr(out, "hud_frames="));
+        if (n >= 1152)
             printf("ui status %d bytes\n", n);
     }
 

@@ -60,6 +60,17 @@ void ng_ui_reset(void);
 void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_rw rd, ng_ui_wr wr, const char *remember,
                 struct ng_ui *copy);
 
+/* Between two polls, every other tick of the loader (40 ms): 1 = poll now, not at the poll's turn (the next ng_ui_poll
+ * is then a quick one: not counted as a poll, and a walk of it that finds nothing is not counted before the search
+ * slows down). The core dropped the layer (its `want` moved: one read of 4 bytes says so), or the search after a drop
+ * has not found it yet. Before, the layer the game shows again after a menu, a loading screen or a rest of the
+ * generator was named at the next poll or the ones after it: 0.6 to 2.9 s without the masks each time in the testers'
+ * reports of 1.0.0-beta7 (90 of their 172 turns off were such drops). Now the first note the render thread makes past
+ * the drop is walked within 40 ms. A quick poll with no note to walk (a menu) reads the block and nothing else; one
+ * that walks and finds nothing uses up one of NG_UI_QUICK_WALKS, and with those gone the search goes on at the polls */
+#define NG_UI_QUICK_WALKS 50u
+int ng_ui_quick(pid_t pid, uint64_t block_at, ng_ui_rw rd);
+
 /* The masks on or off (struct ng_ui on, the core's self-check: off after a few disagreeing checks in a row, on after a
  * few agreeing, and off while new words wait for their first check) since the last call: one line for blackbox.txt in
  * out, with the self-check's answers since the turn before, the last check and the layer's words in use, so a report

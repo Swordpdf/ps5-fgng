@@ -59,6 +59,8 @@ static int hud_now = NG_DEF_hud; /* the setting hud of those sessions */
 static uint32_t ui_layer_words[8]; /* the UI layer the stand-in game names */
 static int ui_check_bad;           /* 1: the stand-in GPU's self-check answers "the layer and the frame disagree" */
 static int ui_check_few;           /* 1: it answers "too little UI to judge" (no point in B's opaque mask) */
+static int ui_check_mode;          /* core/ui.c's unsure answers. 1: r 0.87 on its 128 points; 2: no correlation on a
+                                    * dozen points; 3: the frame of one brightness at its points (a fade to black) */
 /* with 10-bit buffers: self-checks asked with UI_HDR (core/ui.c), and checks whose frame was not read in the format of
  * their buffers; MOTION's 10-bit resolves with the exact masks on (their UI block), and where their buffer was */
 static int ui_checks_hdr, ui_check_fmt_bad, resolve_hdr_exact;
@@ -678,9 +680,12 @@ static int gpu_run(const uint32_t *w, const uint32_t *end)
                         /* agreeing: the brightness rises and falls together (r = 1), and with 8-bit buffers every point
                          * marked. 10-bit ones carry no mark (none counted). Disagreeing: no point marked, and no
                          * correlation (r = 0) */
-                        const float sums[5] = { 350, 350, 52500, 52500, ui_check_bad ? 30625 : 52500 }, none[5] = { 0 };
-                        res[1 + i] = ui_check_few ? 0u : 4u << 16 | (ui_check_bad || hdr ? 0u : 4u);
-                        memcpy(&res[33 + i * 5], ui_check_few ? none : sums, sizeof sums);
+                        const float sums[5] = { 350, 350, 52500, ui_check_mode == 3 ? 30625 : 52500,
+                                                ui_check_bad || ui_check_mode >= 2 ? 30625 : ui_check_mode == 1 ? 49656 : 52500 };
+                        const float none[5] = { 0 };
+                        const int counted = !ui_check_few && (ui_check_mode != 2 || i < 3);
+                        res[1 + i] = !counted ? 0u : 4u << 16 | (ui_check_bad || hdr ? 0u : 4u);
+                        memcpy(&res[33 + i * 5], counted ? sums : none, sizeof sums);
                     }
                     res[0] = block[1];
                     ui_checks_run++;
@@ -2487,7 +2492,7 @@ int main(int argc, char **argv)
             EXPECT(!memcmp((const void *)u->words, ui_layer_words, 32) && u->used_gen == u->gen && u->gen >= 2);
             EXPECT(gen_before_remake >= 1 && on_after_remake == 0 && u->want >= 1 && u->on == 1);
             EXPECT(ui_masks_run > 950 && ui_checks_run == ui_masks_run && ui_huds_run > 1000);
-            EXPECT(u->checks > 100 && u->agree == u->checks && u->confirmed == u->agree && u->mask_frames == (uint32_t)ui_masks_run);
+            EXPECT(u->checks > 100 && u->agree == u->checks && u->mask_frames == (uint32_t)ui_masks_run);
             EXPECT(motions_before_remake > 0 && (uint32_t)ui_motions_run > motions_before_remake &&
                    (uint32_t)ui_motions_run == 2 * u->motion_frames);
             if (fails)
@@ -2611,6 +2616,55 @@ int main(int argc, char **argv)
                     for (int step = 0; step < 5; step++)
                         printf("  ui, remembered layer step %d: gen %u used %u known %u on %u agree %u few %u\n", step,
                                res[step][0], res[step][1], res[step][2], res[step][3], res[step][4], res[step][5]);
+            }
+            /* The self-check's answers that are neither "agree" nor "disagree" (core/ui.c DISAGREE_OFF), with the masks
+             * on and the layer proven in this session: r 0.87 on 128 points, no correlation on a dozen points, a frame
+             * of one brightness (a fade to black). They change nothing, however many: three of any of them turned the
+             * masks off before (the testers' reports of 1.0.0-beta7). Checks with no correlation on 128 points turn
+             * the proven layer off after about a second of nothing else, not after three; unsure checks do not turn
+             * it on again (the layer is dropped and named anew meanwhile: still off), agreeing ones do */
+            {
+                for (int i = 0; i < 30; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                EXPECT(u->on == 1);
+                const uint32_t want0 = u->want;
+                uint32_t got[3][3];
+                for (int mode = 1; mode <= 3; mode++) {
+                    const uint32_t unsure0 = u->unsure, few0 = u->few, dis0 = u->disagree;
+                    ui_check_mode = mode;
+                    int on_frames = 0;
+                    for (int i = 0; i < 300; i++) {
+                        ui_game_frame(&ug, i, 1, 1);
+                        on_frames += u->on != 0;
+                    }
+                    got[mode - 1][0] = (uint32_t)on_frames, got[mode - 1][1] = u->unsure - unsure0, got[mode - 1][2] = u->few - few0;
+                    EXPECT(on_frames == 300 && u->want == want0 && u->disagree == dis0);
+                    EXPECT(mode == 3 ? u->few > few0 + 250 && u->unsure < unsure0 + 8 : u->unsure > unsure0 + 250);
+                }
+                ui_check_mode = 0;
+                ui_check_bad = 1;
+                int off_at = -1;
+                for (int i = 0; i < 100 && off_at < 0; i++) {
+                    ui_game_frame(&ug, i, 1, 1);
+                    if (!u->on)
+                        off_at = i;
+                }
+                EXPECT(off_at >= 24 && off_at <= 40);
+                ui_check_bad = 0, ui_check_mode = 1;
+                int on_frames = 0;
+                for (int i = 0; i < 300; i++) {
+                    ui_game_frame(&ug, i, 1, 1);
+                    on_frames += u->on != 0;
+                }
+                EXPECT(on_frames == 0 && u->want > want0 && ng_ui_drop_count(u->drops, NG_UI_DROP_UNSURE) >= 1);
+                ui_check_mode = 0;
+                for (int i = 0; i < 60; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                EXPECT(u->on == 1 && u->used_gen == u->gen);
+                if (fails)
+                    printf("  ui, unsure answers: on/unsure/few %u/%u/%u %u/%u/%u %u/%u/%u, off at %d, on while unsure %d, "
+                           "drops %08x, on %u\n", got[0][0], got[0][1], got[0][2], got[1][0], got[1][1], got[1][2],
+                           got[2][0], got[2][1], got[2][2], off_at, on_frames, u->drops, u->on);
             }
             /* A known layer and a menu that closes between two polls of the loader. The core's drop marks where the
              * render thread's notes were (drop_note, drop_want, then want); the first poll after the menu walks the
@@ -2837,7 +2891,7 @@ int main(int argc, char **argv)
                  * the other format said about the layer does not count, the masks are on at once */
                 {
                     ui_check_bad = 1;
-                    for (int i = 0; i < 12; i++)
+                    for (int i = 0; i < 45; i++) /* a layer proven in this session: off after a second of them */
                         ui_game_frame(&ug, i, 1, 1);
                     EXPECT(u->on == 0);
                     ui_check_bad = 0, ui_check_few = 1;

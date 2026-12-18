@@ -45,8 +45,8 @@ struct ng_ui {
     uint64_t magic;                 /* L  NG_UI_MAGIC: the game has a UI layer and the loader looks for it */
     volatile uint32_t gen;          /* L  a new number = new `words` (all 0 = the layer is gone: do not read it).
                                      *    NG_UI_GEN_BUSY set while the words are being written */
-    volatile uint32_t known;        /* L  1 = these words were confirmed in an earlier session (status only: the
-                                     *    masks still wait for this session's self-check) */
+    volatile uint32_t known;        /* L  1 = these words were confirmed in an earlier session: the masks are on at
+                                     *    once, and this session's self-checks go on (core/ui.c) */
     volatile uint32_t words[8];     /* L  the layer's descriptor, as the game's draws have it */
     volatile uint32_t gen_want;     /* L  `want` as the loader read it before the walk these words came from: the core
                                      *    takes them only while its `want` is still that (a walk that began before the
@@ -59,9 +59,13 @@ struct ng_ui {
     volatile uint32_t want;         /* C  a new number = the core dropped the layer (the game made its images anew) */
     volatile uint32_t used_gen;     /* C  the gen in use, 0 = none */
     volatile uint32_t on;           /* C  1 = the resolves use the masks */
-    volatile uint32_t confirmed;    /* C  rises when a check agrees with the words in use (the loader remembers them) */
+    volatile uint32_t unsure;       /* C  checks that neither agreed nor disagreed (core/ui.c DISAGREE_OFF): they
+                                     *    change nothing */
     volatile uint32_t checks, agree, few, disagree; /* C  the self-check's answers */
-    volatile uint32_t last_set, last_good;          /* C  the last check: grid points in B's opaque mask, of them 255 in B */
+    volatile uint32_t last_points;  /* C  the last check: grid points in B's opaque mask (the low 16 bits), of them
+                                     *    255 in B (the high 16): ng_ui_points */
+    volatile uint32_t drops;        /* C  layers in use that the core dropped, by the reason, a byte each (255 at most):
+                                     *    NG_UI_DROP_* */
     volatile int32_t last_r;        /* C  ... and the brightness correlation, x 1000 */
     volatile uint32_t mask_frames;  /* C  game frames the mask pass ran in */
     volatile uint32_t motion_frames; /* C  game frames UI motion ran in */
@@ -80,6 +84,25 @@ struct ng_ui {
                                      *    The loader then walks the notes made since the drop (one more to spare), not
                                      *    only those made since its own poll saw it (a menu closed between two polls) */
 };
+
+/* why the core dropped a layer it had in use (struct ng_ui drops: byte NG_UI_DROP_x) */
+enum {
+    NG_UI_DROP_REMADE, /* the game made its images or its display buffers anew */
+    NG_UI_DROP_MENU,   /* the game stopped calling its upscaler (a menu, a loading screen) */
+    NG_UI_DROP_REST,   /* the generator rested, ended or skipped frames */
+    NG_UI_DROP_UNSURE, /* the self-check stayed without agreement while the masks were off: the loader looks again */
+};
+
+static inline uint32_t ng_ui_drop_count(uint32_t drops, uint32_t why)
+{
+    return drops >> (why * 8u) & 0xffu;
+}
+
+/* the last check's points: which 0 = in B's opaque mask, 1 = of them 255 in B */
+static inline uint32_t ng_ui_points(uint32_t last_points, int which)
+{
+    return which ? last_points >> 16 : last_points & 0xffffu;
+}
 
 _Static_assert(sizeof(struct ng_ui) <= 0x100, "struct ng_ui must fit the spare data");
 /* struct ng_text (0xc00) ends before NG_UI_OFFSET: common/ng_text.h asserts it (it includes this file) */

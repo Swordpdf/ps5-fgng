@@ -101,7 +101,27 @@ _Static_assert(MOTION_UI_HUD == UI_HUD && MOTION_UI_EXACT == UI_EXACT && MOTION_
 #define HUD_GROUPS 128u /* uihud.comp half 1's work groups of 8 x 8 (shaders/common/ng_hud.glsl, tests/host/hud_test.c) */
 #define AGREE_ON  2u  /* checks in a row that agree: the masks on */
 #define GAP_DROP  8u  /* game frames MOTION did not plan (FSR3, a pause, its memory taken anew): the layer is dropped */
+/* The self-check's verdicts (check_read). Testers' reports of 1.0.0-beta7 (five base PS5s, all with 10-bit buffers,
+ * 2026-12-14 to 12-16): the right layer, remembered and agreeing in 64 to 92 % of the checks, was turned off 82 times
+ * by checks whose r was 0.62 to 0.92 (most 0.80 to 0.90, often on a dozen points: 12 of them at r 0.872 kept the masks
+ * off for minutes in one room), and stayed off until two checks in a row reached 0.90 again: up to 9.9 % of the added
+ * frames ran by the HUD rules instead, with subtitles and the HUD breaking up. No check of a right layer read under
+ * 0.6. A wrong image gives r about 0 on many points. So there are three answers now, not two:
+ *   agree     r 0.90 or more (8-bit: and 4 of 5 points carry the game's UI mark), as before;
+ *   disagree  STRONG_POINTS points or more, and r under R_WRONG (8-bit: or under half the points marked): the layer
+ *             and the frame have nothing to do with each other;
+ *   unsure    everything between: it changes nothing (as "too little UI").
+ * Off after DISAGREE_OFF disagreeing checks with no agreeing one between, and for a layer this session has proven
+ * (PROVEN_AT agreeing checks of these very words) only after PROVEN_OFF of them: a second of nothing but
+ * disagreement, where a remake of the game's images (seen by motion.c, show.c and the loader's read test) is the only
+ * way such a layer goes wrong */
 #define DISAGREE_OFF 3u
+#define PROVEN_OFF 30u
+#define PROVEN_AT 8u
+#define STRONG_POINTS 32u
+#define R_AGREE 0.90f
+#define R_WRONG 0.50f
+#define FLAT_FRAME 4.0f /* the frame's brightness at the points: a variance under 2 of 255, squared */
 #define LOOK_AGAIN 120u /* checks in a row without agreement while off: the layer is dropped, the loader looks again */
 #define IDLE_DROP 2u    /* flips in a row without a call of the game's upscaler (scene.c's SCENE_STALE_RUN: a menu): the
                          * layer is dropped. The game may make its images anew there, and motion.c cannot see it */
@@ -129,6 +149,10 @@ static int have;
 static int layer_known;              /* the words in use were confirmed in an earlier session (the loader's list) */
 static int distrust;                 /* such a layer disagreed in this session: it waits for an agreeing check again
                                       * (ps5-mvfg's g_fg_uim_distrust) */
+static uint32_t proven_words[8];     /* the last words that earned PROVEN_AT agreeing checks in this session */
+static int proven_any;               /* proven_words holds such words */
+static int layer_proven;             /* the words in use are those */
+static uint32_t agree_here;          /* agreeing checks of the words in use since they were taken */
 static uint32_t mask_of[3];          /* the game frame whose masks each slot holds (0 = none) */
 static uint32_t check_of[4];         /* the game frame whose self-check each result slot holds (0 = none) */
 static uint32_t agree_run, disagree_run, fail_run;
@@ -347,21 +371,24 @@ void ui_note(const uint32_t *up, const uint32_t *down)
 
 static void drop(struct ng_ui *u)
 {
-    have = 0, layer_known = 0;
+    have = 0, layer_known = 0, layer_proven = 0;
     u->used_gen = 0;
     u->on = 0;
     mask_of[0] = mask_of[1] = mask_of[2] = 0;
     check_of[0] = check_of[1] = check_of[2] = check_of[3] = 0;
-    agree_run = disagree_run = fail_run = 0;
+    agree_run = disagree_run = fail_run = agree_here = 0;
 }
 
 /* The layer's words may name an image that is gone: dropped, and the words the loader has handed over so far are not
  * taken either (they may be from before). The loader is asked to look again in the render thread's words from now on,
- * and to prove the image readable again, before anything reads it */
-static void forget(struct ng_ui *u)
+ * and to prove the image readable again, before anything reads it. why: NG_UI_DROP_*, counted for status.txt when a
+ * layer was in use (struct ng_ui drops) */
+static void forget(struct ng_ui *u, uint32_t why)
 {
     if (u->magic != NG_UI_MAGIC)
         return;
+    if (have && ng_ui_drop_count(u->drops, why) < 255u)
+        u->drops += 1u << (why * 8u);
     drop(u);
     seen_gen = u->gen & ~NG_UI_GEN_BUSY; /* one being written now is from before as well */
     /* where the render thread's notes were at the drop, for the loader: the notes after it are of frames after the one
@@ -377,13 +404,13 @@ static void forget(struct ng_ui *u)
  * frame: nothing of this file reads the old layer again */
 void ui_remade(void)
 {
-    forget(block_ui());
+    forget(block_ui(), NG_UI_DROP_REMADE);
 }
 
 /* motion.c: MOTION's stage ends or pauses */
 void ui_rest(void)
 {
-    forget(block_ui());
+    forget(block_ui(), NG_UI_DROP_REST);
     last_frame = 0;
 }
 
@@ -402,7 +429,8 @@ static float root(float x)
     return r;
 }
 
-/* a self-check's answer (ps5-mvfg's mvfg_after_chain): too little UI to judge, agreeing, or disagreeing */
+/* a self-check's answer (ps5-mvfg's mvfg_after_chain): too little to judge, agreeing, disagreeing or unsure (the
+ * rules: above, at DISAGREE_OFF) */
 static void check_read(struct ng_ui *u, const uint32_t *res, int hdr)
 {
     uint32_t nset = 0, ngood = 0;
@@ -421,29 +449,40 @@ static void check_read(struct ng_ui *u, const uint32_t *res, int hdr)
     const float cov = s[4] / n - (s[0] / n) * (s[1] / n);
     const float r = vx > 0 && vy > 0 ? cov / root(vx * vy) : 0;
     u->checks++;
-    u->last_set = nset, u->last_good = ngood;
+    u->last_points = (nset > 0xffffu ? 0xffffu : nset) | (ngood > 0xffffu ? 0xffffu : ngood) << 16;
     u->last_r = (int32_t)(r * 1000.0f);
-    if (nset < 8 || vx < 100.0f) { /* under 8 points, or UI of one brightness */
+    /* nothing to compare: under 8 points, UI of one brightness, or a frame of one brightness under it (the game's
+     * fades to black with the HUD still in its layer: r is 0 there for the right layer too, and three such frames
+     * turned the masks off before) */
+    const int flat = nset < 8 || vx < 100.0f || vy < FLAT_FRAME;
+    const int marked = hdr || (uint64_t)ngood * 5 >= (uint64_t)nset * 4; /* 10-bit: no mark to count */
+    const int unmarked = !hdr && (uint64_t)ngood * 2 < nset;
+    if (flat) {
         u->few++;
-    } else if (r >= 0.90f && (hdr || (uint64_t)ngood * 5 >= (uint64_t)nset * 4)) { /* 10-bit: no mark to count */
-        u->agree++;
+    } else if (r >= R_AGREE && marked) {
+        u->agree++; /* the loader remembers these words (loader/uiscan.c) */
         disagree_run = 0, fail_run = 0;
-        u->confirmed++;
+        if (agree_here < PROVEN_AT && ++agree_here == PROVEN_AT) {
+            copy(proven_words, layer, sizeof proven_words);
+            proven_any = layer_proven = 1;
+        }
         if (++agree_run >= AGREE_ON)
             u->on = 1, distrust = 0;
         return;
-    } else {
+    } else if (nset >= STRONG_POINTS && (r < R_WRONG || unmarked)) {
         u->disagree++;
         agree_run = 0;
-        if (++disagree_run >= DISAGREE_OFF && u->on)
-            u->on = 0, distrust = 1; /* on again only after AGREE_ON agreeing checks in a row */
+        if (++disagree_run >= (layer_proven ? PROVEN_OFF : DISAGREE_OFF) && u->on)
+            u->on = 0, distrust = 1; /* on again only after AGREE_ON agreeing checks */
+    } else {
+        u->unsure++; /* as too little: no run changes */
     }
     if (++fail_run >= LOOK_AGAIN) {
         fail_run = 0;
         /* the loader looks again. What it had is not kept in use meanwhile: the loader proves readable only words
          * the core says it reads, and these may be an image the game has let go (the masks are off anyway) */
         if (!u->on)
-            forget(u);
+            forget(u, NG_UI_DROP_UNSURE);
     }
 }
 
@@ -476,8 +515,8 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
     idle_run = called ? 0 : idle_run < IDLE_DROP ? idle_run + 1 : idle_run;
     const int idle = idle_run >= IDLE_DROP;
     const int wanted = fit && u->magic == NG_UI_MAGIC && NG_SW(&cfg, ui_masks);
-    if ((have && (remade || !wanted || idle)) || gap)
-        forget(u); /* named anew, and proven readable anew, before it is read again (a remake: ui_remade did it) */
+    if ((have && (remade || !wanted || idle)) || gap) /* named anew, and proven readable anew, before it is read again */
+        forget(u, remade ? NG_UI_DROP_REMADE : idle && wanted ? NG_UI_DROP_MENU : NG_UI_DROP_REST);
     const uint32_t gen = u->gen;
     if (wanted && !idle && gen != seen_gen && !(gen & NG_UI_GEN_BUSY)) {
         __asm__ volatile("" ::: "memory");
@@ -496,14 +535,17 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
             else if (named) {
                 copy(layer, w, sizeof layer);
                 have = 1, layer_known = known == 1;
+                layer_proven = proven_any; /* these very words agreed PROVEN_AT times in this session */
+                for (uint32_t i = 0; i < 8; i++)
+                    layer_proven &= w[i] == proven_words[i];
                 u->used_gen = gen;
                 u->on = 0; /* until the check agrees in this session, or the next lines */
             }
         }
     }
-    /* a layer confirmed in an earlier session (these exact words: the loader's uimask-ok list) is used at once and the
-     * self-checks go on: DISAGREE_OFF disagreeing in a row turn it off for this session (distrust), and "too little UI"
-     * never does (ps5-mvfg; the owner's Pro 2026-12-10: 3,404 of 3,623 checks said too little with the HUD mostly hidden,
+    /* a layer confirmed in an earlier session or earlier in this one (these exact words: the loader's uimask-ok list,
+     * written at the first agreeing check) is used at once and the self-checks go on: disagreeing checks turn it off for this session (distrust: the rules
+     * at DISAGREE_OFF), and "too little UI" never does (ps5-mvfg; the owner's Pro 2026-12-10: 3,404 of 3,623 checks said too little with the HUD mostly hidden,
      * and the masks were on 249 frames of 5,150 while they waited for two agreeing in a row). With 10-bit buffers too:
      * the layer is RGBA8 either way and its words the same (ps5-mvfg kept a list per mode; the owner's Pro, HDR, the same
      * day: the masks on in half the frames, each drop waiting for two agreeing checks again) */

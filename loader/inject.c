@@ -2185,6 +2185,15 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 webqr_menu(pid, shared_at, cfg, &webqr_look, &webqr_pending, &webqr_sent);
                 ng_gametab_watch(); /* Write Report turned Off and On between two ticks (loader/gametab.h) */
             }
+            /* the game's UI layer (loader/uiscan.h): its poll twice a second, and at once when the core dropped the
+             * layer or the search after a drop is still on (ng_ui_quick), so the masks are back a few frames after a
+             * menu and not at the next poll or later */
+            if (r->ui_on && (resident % 25 == 0 || (resident % 2 && ng_ui_quick(pid, shared_at + NG_UI_OFFSET, ui_rd)))) {
+                ng_ui_poll(game, pid, shared_at + NG_UI_OFFSET, ui_rd, wr, NG_UI_REMEMBER_PATH, &r->ui);
+                char turn[640];
+                if (ng_ui_turn(&r->ui, turn, sizeof turn) > 0)
+                    ng_bb("%s", turn); /* the masks on or off: why, for a report (loader/uiscan.h) */
+            }
             if (resident % 25)
                 continue;
             r->shared = s;
@@ -2194,12 +2203,6 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 rd(pid, pad_at, &r->pad, sizeof r->pad);
             if (r->apply_hooked)
                 ng_live_tick(game, &live, cfg, apply_at, &r->apply); /* the live render, LOD bias, heat haze */
-            if (r->ui_on) {
-                ng_ui_poll(game, pid, shared_at + NG_UI_OFFSET, ui_rd, wr, NG_UI_REMEMBER_PATH, &r->ui);
-                char turn[480];
-                if (ng_ui_turn(&r->ui, turn, sizeof turn) > 0)
-                    ng_bb("%s", turn); /* the masks on or off: why, for a report (loader/uiscan.h) */
-            }
             { /* the game's own count of its GPU memory, for a report (loader/budget.h): read only, by its own reader
                * (its own counts, game_access_budget=; a failed read is no black box line and ends nothing) */
                 char said[400];
