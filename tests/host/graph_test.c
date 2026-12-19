@@ -1,7 +1,7 @@
 /* graph_test.c - host test of a graph pack run (gpu/ng_graph.c, common/ng_pack.h).
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * A small made-up pack is built here by hand: two shaders (file headers only, their code four words of nothing), six
+ * A small made-up pack is built here by hand: two shaders (file headers only, their code four words of nothing), eight
  * images, two states. Every expected place, flag and word below is worked out by hand from the rules in ng_graph.h,
  * not taken from the code under test.
  *
@@ -46,35 +46,39 @@ static struct {
     .code = { 0xb0b0b0b0, 0xb1b1b1b1, 0xb2b2b2b2, 0xb3b3b3b3 },
 };
 
-enum { IMG_A, IMG_B, IMG_C, IMG_D, IMG_NEWER, IMG_ADDED, IMAGES };
+enum { IMG_A, IMG_B, IMG_C, IMG_D, IMG_NEWER, IMG_ADDED, IMG_OLDER, IMG_SCRATCH, IMAGES };
 #define FRAME_W 64
 #define FRAME_H 36
 static const struct ngp_image images[IMAGES] = {
     [IMG_A] = { 64, 36, NGP_RGBA8, NGP_WORK, 0 },   [IMG_B] = { 64, 36, NGP_RGBA8, NGP_WORK, 0 },
     [IMG_C] = { 16, 9, NGP_R16F, NGP_WORK, 0 },     [IMG_D] = { 300, 2, NGP_R8, NGP_WORK, 0 },
     [IMG_NEWER] = { 64, 36, NGP_RGBA8, NGP_NEWER, 0 }, [IMG_ADDED] = { 64, 36, NGP_RGBA8, NGP_ADDED, 0 },
+    [IMG_OLDER] = { 64, 36, NGP_RGBA8, NGP_OLDER, 0 }, [IMG_SCRATCH] = { 64, 36, NGP_RGBA8, NGP_SCRATCH, 0 },
 };
 
-/* state 0: pass 0 the game's frame -> A; pass 1 A, B -> C; pass 2 B -> D.  state 1: the same with A and B exchanged.
- * An added frame: C -> the added frame (state 0), D -> the added frame (state 1) */
+/* state 0: pass 0 the game's frame -> A; pass 1 A, B -> C; pass 2 B -> D; pass 3 the game's two frames -> the scratch.
+ * state 1 (passes 4 .. 7): the same with A and B exchanged.
+ * An added frame: C -> the added frame (pass 8, state 0), D -> the added frame (pass 9, state 1) */
 static const struct ngp_bind binds[] = {
     /* pass 0 */ { 0, NGP_BLOCK, 0, 0, 0, 0 }, { 1, NGP_READ, 0, 0, IMG_NEWER, 0 }, { 2, NGP_WRITE, 0, 0, IMG_A, 0 },
     /* pass 1: binding 0 is one the compiler removed from shader B */
     { 0, NGP_BLOCK, 0, 0, 0, 0 }, { 1, NGP_READ, 1, 0, IMG_A, 0 }, { 2, NGP_READ, 0, 1, IMG_B, 0 }, { 3, NGP_WRITE, 0, 0, IMG_C, 0 },
     /* pass 2 */ { 0, NGP_BLOCK, 0, 0, 0, 0 }, { 1, NGP_READ, 0, 0, IMG_B, 0 }, { 2, NGP_WRITE, 0, 0, IMG_D, 0 },
-    /* pass 3 */ { 0, NGP_BLOCK, 0, 0, 0, 0 }, { 1, NGP_READ, 0, 0, IMG_NEWER, 0 }, { 2, NGP_WRITE, 0, 0, IMG_B, 0 },
-    /* pass 4 */ { 1, NGP_READ, 1, 0, IMG_B, 0 }, { 2, NGP_READ, 0, 1, IMG_A, 0 }, { 3, NGP_WRITE, 0, 0, IMG_C, 0 },
-    /* pass 5 */ { 0, NGP_BLOCK, 0, 0, 0, 0 }, { 1, NGP_READ, 0, 0, IMG_A, 0 }, { 2, NGP_WRITE, 0, 0, IMG_D, 0 },
-    /* pass 6 */ { 0, NGP_BLOCK, 0, 0, 0, 0 }, { 1, NGP_READ, 1, 0, IMG_C, 0 }, { 2, NGP_WRITE, 0, 0, IMG_ADDED, 0 },
-    /* pass 7 */ { 0, NGP_BLOCK, 0, 0, 0, 0 }, { 1, NGP_READ, 1, 0, IMG_D, 0 }, { 2, NGP_WRITE, 0, 0, IMG_ADDED, 0 },
+    /* pass 3 */ { 1, NGP_READ, 0, 0, IMG_OLDER, 0 }, { 2, NGP_READ, 0, 0, IMG_NEWER, 0 }, { 3, NGP_WRITE, 0, 0, IMG_SCRATCH, 0 },
+    /* pass 4 */ { 0, NGP_BLOCK, 0, 0, 0, 0 }, { 1, NGP_READ, 0, 0, IMG_NEWER, 0 }, { 2, NGP_WRITE, 0, 0, IMG_B, 0 },
+    /* pass 5 */ { 1, NGP_READ, 1, 0, IMG_B, 0 }, { 2, NGP_READ, 0, 1, IMG_A, 0 }, { 3, NGP_WRITE, 0, 0, IMG_C, 0 },
+    /* pass 6 */ { 0, NGP_BLOCK, 0, 0, 0, 0 }, { 1, NGP_READ, 0, 0, IMG_A, 0 }, { 2, NGP_WRITE, 0, 0, IMG_D, 0 },
+    /* pass 7 */ { 1, NGP_READ, 0, 0, IMG_OLDER, 0 }, { 2, NGP_READ, 0, 0, IMG_NEWER, 0 }, { 3, NGP_WRITE, 0, 0, IMG_SCRATCH, 0 },
+    /* pass 8 */ { 0, NGP_BLOCK, 0, 0, 0, 0 }, { 1, NGP_READ, 1, 0, IMG_C, 0 }, { 2, NGP_WRITE, 0, 0, IMG_ADDED, 0 },
+    /* pass 9 */ { 0, NGP_BLOCK, 0, 0, 0, 0 }, { 1, NGP_READ, 1, 0, IMG_D, 0 }, { 2, NGP_WRITE, 0, 0, IMG_ADDED, 0 },
 };
 static const struct ngp_pass passes[] = {
-    { 0, 8, 5, 3, 0 }, { 1, 1, 1, 4, 3 }, { 0, 38, 1, 3, 7 },
-    { 0, 8, 5, 3, 10 }, { 1, 1, 1, 3, 13 }, { 0, 38, 1, 3, 16 },
-    { 0, 8, 5, 3, 19 }, { 0, 8, 5, 3, 22 },
+    { 0, 8, 5, 3, 0 }, { 1, 1, 1, 4, 3 }, { 0, 38, 1, 3, 7 }, { 1, 4, 3, 3, 10 },
+    { 0, 8, 5, 3, 13 }, { 1, 1, 1, 3, 16 }, { 0, 38, 1, 3, 19 }, { 1, 4, 3, 3, 22 },
+    { 0, 8, 5, 3, 25 }, { 0, 8, 5, 3, 28 },
 };
 static const struct ngp_list lists[] = {
-    { NGP_REAL, 0, 0, 0, 3 }, { NGP_REAL, 1, 0, 3, 3 }, { NGP_ADDED_LIST, 0, 0, 6, 1 }, { NGP_ADDED_LIST, 1, 0, 7, 1 },
+    { NGP_REAL, 0, 0, 0, 4 }, { NGP_REAL, 1, 0, 4, 4 }, { NGP_ADDED_LIST, 0, 0, 8, 1 }, { NGP_ADDED_LIST, 1, 0, 9, 1 },
 };
 static const uint8_t block[32] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
                                    17, 18, 19, 20, 0x77, 0x77, 0x77, 0x77, 25, 26, 27, 28, 29, 30, 31, 32 };
@@ -118,7 +122,7 @@ static void build(void)
     sh[1].at = append(&shader_b, sizeof shader_b, 16), sh[1].bytes = sizeof shader_b;
     h.shader_count = 2, h.shaders_at = append(sh, sizeof sh, 4);
     h.list_count = 4, h.lists_at = append(lists, sizeof lists, 4);
-    h.pass_count = 8, h.passes_at = append(passes, sizeof passes, 4);
+    h.pass_count = 10, h.passes_at = append(passes, sizeof passes, 4);
     h.bind_count = sizeof binds / sizeof binds[0], h.binds_at = append(binds, sizeof binds, 4);
     h.block_bytes = sizeof block, h.block_at = append(block, sizeof block, 4);
     memcpy(pack, &h, sizeof h);
@@ -278,7 +282,7 @@ int main(int argc, char **argv)
     BROKEN(((struct ngp_list *)(void *)(pack + header()->lists_at))[3].pass_count = 2, -15);
     BROKEN(((struct ngp_list *)(void *)(pack + header()->lists_at))[1].state = 0, -16);
     BROKEN(((struct ngp_pass *)(void *)(pack + header()->passes_at))[4].shader = 2, -17);
-    BROKEN(((struct ngp_pass *)(void *)(pack + header()->passes_at))[7].bind_count = 4, -17);
+    BROKEN(((struct ngp_pass *)(void *)(pack + header()->passes_at))[9].bind_count = 4, -17);
     BROKEN(((struct ngp_pass *)(void *)(pack + header()->passes_at))[2].groups_y = 0, -17);
     BROKEN(bind_at(5)->image = IMAGES, -18);
     BROKEN(bind_at(5)->binding = 1, -18);          /* not rising */
@@ -286,16 +290,19 @@ int main(int argc, char **argv)
     BROKEN(bind_at(2)->image = IMG_NEWER, -19);    /* the game's frame written */
     BROKEN(bind_at(8)->image = IMG_ADDED, -19);    /* the added frame read */
     BROKEN(bind_at(2)->image = IMG_ADDED, -19);    /* an added frame in a frame's list */
+    BROKEN(bind_at(12)->image = IMG_OLDER, -19);   /* the game's older frame written */
+    BROKEN(bind_at(10)->image = IMG_SCRATCH, -19); /* the scratch read */
+    BROKEN(bind_at(27)->image = IMG_SCRATCH, -19); /* the scratch in an added frame's list */
     BROKEN(bind_at(8)->kind = NGP_WRITE, -20);     /* a store where the shader samples */
-    BROKEN(bind_at(13)->binding = 0, -20);         /* shader B's binding 1 not given */
+    BROKEN(bind_at(16)->binding = 0, -20);         /* shader B's binding 1 not given */
     BROKEN(bind_at(5)->image = IMG_C, -21);        /* read and written by one pass */
 #undef BROKEN
 
     /* --- the layout ---
      * fixed part: 0 fence; 256 the block (32 -> 256); 512 shader A's code; 768 shader B's; from 1024 the tables that
-     * never change, each to a multiple of 64: pass 1 (B, 128) 1024, pass 2 (A, 96 -> 128) 1152, pass 4 1280,
-     * pass 5 1408; the ring from 1536. A place: 3 blocks of 64 = 192, a frame's changing tables 128 (pass 0 or 3),
-     * 3 added frames of 128 (pass 6 or 7) = 704 -> 768. 4 places: 4608 bytes.
+     * never change, each to a multiple of 64: pass 1 (B, 128) 1024, pass 2 (A, 96 -> 128) 1152, pass 5 1280,
+     * pass 6 1408; the ring from 1536. A place: 3 blocks of 64 = 192, a frame's changing tables 256 (passes 0 and 3,
+     * or 4 and 7: 128 each), 3 added frames of 128 (pass 8 or 9) = 832 -> 1024. 4 places: 1536 + 4096 = 5632 bytes.
      * images at multiples of 65536: A 65536, B 131072, C 196608, D 262144, the end 327680 */
     build();
     EXPECT(ng_graph_open(&g, pack, pack_bytes, 64, 32, 3, 4, ALIGN) == -100);
@@ -304,17 +311,19 @@ int main(int argc, char **argv)
     EXPECT(ng_graph_open(&g, pack, pack_bytes, FRAME_W, FRAME_H, 3, 4, 0x3000) == -101);
     EXPECT(ng_graph_open(&g, pack, pack_bytes, FRAME_W, FRAME_H, 3, 4, ALIGN) == 0);
     EXPECT(g.block_at == 256 && g.code_at[0] == 512 && g.code_at[1] == 768);
-    EXPECT(g.table_at[1] == 1024 && g.table_at[2] == 1152 && g.table_at[4] == 1280 && g.table_at[5] == 1408);
-    EXPECT(g.table_at[0] == 0 && g.table_at[3] == 0 && g.table_at[6] == 0 && g.table_at[7] == 0);
-    EXPECT(g.ring_at == 1536 && g.block_step == 64 && g.ring_blocks == 192 && g.ring_real == 128 && g.added_step == 128);
-    EXPECT(g.ring_step == 768 && g.fixed_bytes == 4608 && g.bytes == 327680);
+    EXPECT(g.table_at[1] == 1024 && g.table_at[2] == 1152 && g.table_at[5] == 1280 && g.table_at[6] == 1408);
+    EXPECT(g.table_at[0] == 0 && g.table_at[3] == 128 && g.table_at[4] == 0 && g.table_at[7] == 128 && g.table_at[8] == 0 && g.table_at[9] == 0);
+    EXPECT(g.ring_at == 1536 && g.block_step == 64 && g.ring_blocks == 192 && g.ring_real == 256 && g.added_step == 128);
+    EXPECT(g.ring_step == 1024 && g.fixed_bytes == 5632 && g.bytes == 327680);
+    EXPECT(g.uses[NGP_WORK] && g.uses[NGP_NEWER] && g.uses[NGP_ADDED] && g.uses[NGP_OLDER] && g.uses[NGP_SCRATCH]);
     EXPECT(g.work_images == 4 && g.work_bytes == 64u * 4 * 36 * 2 + 256u * 9 + 512u * 2);
-    /* pass 0 first of its list and the game's frame; pass 1 reads what pass 0 wrote; pass 2 touches nothing of pass 1 */
-    EXPECT(g.pass_flags[0] == (NG_GRAPH_BARRIER | NG_GRAPH_CHANGES) && g.pass_flags[1] == NG_GRAPH_BARRIER && g.pass_flags[2] == 0);
-    EXPECT(g.pass_flags[3] == (NG_GRAPH_BARRIER | NG_GRAPH_CHANGES) && g.pass_flags[4] == NG_GRAPH_BARRIER && g.pass_flags[5] == 0);
-    EXPECT(g.pass_flags[6] == (NG_GRAPH_BARRIER | NG_GRAPH_CHANGES) && g.pass_flags[7] == (NG_GRAPH_BARRIER | NG_GRAPH_CHANGES));
+    /* pass 0 first of its list and the game's frame; pass 1 reads what pass 0 wrote; pass 2 touches nothing of pass 1;
+     * pass 3 nothing of passes 1 and 2, and its images are the frame's */
+    EXPECT(g.pass_flags[0] == (NG_GRAPH_BARRIER | NG_GRAPH_CHANGES) && g.pass_flags[1] == NG_GRAPH_BARRIER && g.pass_flags[2] == 0 && g.pass_flags[3] == NG_GRAPH_CHANGES);
+    EXPECT(g.pass_flags[4] == (NG_GRAPH_BARRIER | NG_GRAPH_CHANGES) && g.pass_flags[5] == NG_GRAPH_BARRIER && g.pass_flags[6] == 0 && g.pass_flags[7] == NG_GRAPH_CHANGES);
+    EXPECT(g.pass_flags[8] == (NG_GRAPH_BARRIER | NG_GRAPH_CHANGES) && g.pass_flags[9] == (NG_GRAPH_BARRIER | NG_GRAPH_CHANGES));
     EXPECT(ng_graph_reach(&g, GPU) && !ng_graph_reach(&g, 0x340000000ull) && !ng_graph_reach(&g, GPU + 0x80));
-    EXPECT(ng_graph_reach(&g, 0x2fffff000ull - 4608 + 0x1000) && !ng_graph_reach(&g, 0x2fffff000ull));
+    EXPECT(ng_graph_reach(&g, 0x300000000ull - 5632) && !ng_graph_reach(&g, 0x300000000ull - 5632 + 256));
 
     struct ng_image a, b, c, d, none;
     EXPECT(ng_graph_image(&g, IMG_A, GPU, &a) == 0 && a.address == GPU + 65536 && a.width == 64 && a.height == 36 &&
@@ -329,7 +338,7 @@ int main(int argc, char **argv)
     memset(mem, 0xee, g.bytes);
     ng_graph_place(&g, mem, GPU);
     EXPECT(memcmp(mem + 256, block, 32) == 0 && memcmp(mem + 512, shader_a.code, 16) == 0 && memcmp(mem + 768, shader_b.code, 16) == 0);
-    EXPECT(mem[0] == 0 && mem[7] == 0 && mem[528] == 0 && mem[4607] == 0 && mem[4608] == 0xee); /* zeroed to its end, no further */
+    EXPECT(mem[0] == 0 && mem[7] == 0 && mem[528] == 0 && mem[5631] == 0 && mem[5632] == 0xee); /* zeroed to its end, no further */
     uint32_t want[12], want_block[4];
     /* pass 1 (shader B): binding 1 = A, 0 outside, bilinear, at 0; binding 2 = B, clamp, nearest, at 48; binding 3 = C at 96 */
     ng_desc_sampled_image_edge(want, &a, NG_BILINEAR, NG_EDGE_ZERO);
@@ -338,7 +347,7 @@ int main(int argc, char **argv)
     EXPECT(same_words(mem + 1024 + 48, want, 12));
     ng_desc_storage_image(want, &c);
     EXPECT(same_words(mem + 1024 + 96, want, 8));
-    /* pass 2 (shader A): the block at 0, B at 16, D at 64. pass 5: A in B's place */
+    /* pass 2 (shader A): the block at 0, B at 16, D at 64. pass 6: A in B's place */
     ng_desc_uniform_buffer(want_block, GPU + 256, 32);
     EXPECT(same_words(mem + 1152, want_block, 4));
     ng_desc_sampled_image_edge(want, &b, NG_BILINEAR, NG_EDGE_CLAMP);
@@ -347,32 +356,48 @@ int main(int argc, char **argv)
     EXPECT(same_words(mem + 1152 + 64, want, 8));
     ng_desc_sampled_image_edge(want, &a, NG_BILINEAR, NG_EDGE_CLAMP);
     EXPECT(same_words(mem + 1408 + 16, want, 12));
-    /* pass 4: B then A */
+    /* pass 5: B then A */
     ng_desc_sampled_image_edge(want, &b, NG_BILINEAR, NG_EDGE_ZERO);
     EXPECT(same_words(mem + 1280, want, 12));
 
     /* --- frames --- */
-    struct ng_image newer, added[3], wrong;
+    struct ng_image newer, older, added[3], wrong;
     ng_image_tiled(&newer, NG_FMT_RGB10A2, FRAME_W, FRAME_H);
     newer.address = 0x7000000000ull;
+    ng_image_tiled(&older, NG_FMT_RGB10A2, FRAME_W, FRAME_H);
+    older.address = 0x7080000000ull;
     for (int k = 0; k < 3; k++) {
         ng_image_tiled(&added[k], NG_FMT_RGB10A2, FRAME_W, FRAME_H);
         added[k].address = 0x7100000000ull + (uint64_t)k * 0x100000;
     }
     ng_image_tiled(&wrong, NG_FMT_RGB10A2, FRAME_W, FRAME_H + 1);
     const float phase[3] = { 0.25f, 0.5f, 0.75f };
-    EXPECT(ng_graph_frame(&g, mem, GPU, &wrong, added, phase, 2) == 0 && g.state == 0 && g.place == 0 && g.frames == 0);
-    EXPECT(ng_graph_frame(&g, mem, GPU, &newer, added, phase, 4) == 0 && g.frames == 0); /* more than the slots */
+    struct ng_graph_io io = { &newer, &older, &added[0], added, phase, 2 };
+#define FRAME(count_) (io.count = (count_), ng_graph_frame(&g, mem, GPU, &io))
+    io.newer = &wrong;
+    EXPECT(FRAME(2) == 0 && g.state == 0 && g.place == 0 && g.frames == 0);
+    io.newer = &newer, io.older = 0;
+    EXPECT(FRAME(2) == 0 && g.frames == 0); /* the pack reads the older frame: it must be there */
+    io.older = &older, io.scratch = &wrong;
+    EXPECT(FRAME(2) == 0 && g.frames == 0);
+    io.scratch = &added[0];
+    EXPECT(FRAME(4) == 0 && g.frames == 0); /* more than the slots */
 
-    /* the first frame: state 0 -> 1, place 1 (1536 + 768 = 2304), the real list alone (passes 3, 4, 5) */
-    EXPECT(ng_graph_frame(&g, mem, GPU, &newer, added, phase, 2) == 3 && ng_graph_adds(&g) == 0);
+    /* the first frame: state 0 -> 1, place 1 (1536 + 1024 = 2560), the real list alone (passes 4 .. 7) */
+    EXPECT(FRAME(2) == 4 && ng_graph_adds(&g) == 0);
     EXPECT(g.state == 1 && g.place == 1 && g.frames == 1);
-    const uint8_t *t3 = mem + 2304 + 192; /* pass 3's table: behind the place's blocks */
-    EXPECT(same_words(t3, want_block, 4)); /* a frame's pass reads the block as the pack gives it */
+    const uint8_t *t4 = mem + 2560 + 192; /* pass 4's table: behind the place's blocks; pass 7's 128 further */
+    EXPECT(same_words(t4, want_block, 4)); /* a frame's pass reads the block as the pack gives it */
     ng_desc_sampled_image_edge(want, &newer, NG_BILINEAR, NG_EDGE_CLAMP);
-    EXPECT(same_words(t3 + 16, want, 12));
+    EXPECT(same_words(t4 + 16, want, 12));
     ng_desc_storage_image(want, &b);
-    EXPECT(same_words(t3 + 64, want, 8));
+    EXPECT(same_words(t4 + 64, want, 8));
+    ng_desc_sampled_image_edge(want, &older, NG_BILINEAR, NG_EDGE_CLAMP);
+    EXPECT(same_words(t4 + 128, want, 12)); /* pass 7 (shader B): the older frame at 0, the newer at 48, the scratch at 96 */
+    ng_desc_sampled_image_edge(want, &newer, NG_BILINEAR, NG_EDGE_CLAMP);
+    EXPECT(same_words(t4 + 128 + 48, want, 12));
+    ng_desc_storage_image(want, &added[0]);
+    EXPECT(same_words(t4 + 128 + 96, want, 8));
     uint32_t words[NG_GRAPH_EMIT_WORDS];
     struct seen s;
 #define EMIT(i, flush_each) \
@@ -381,72 +406,74 @@ int main(int argc, char **argv)
         EXPECT(ng_graph_emit(&g, GPU, (i), &w_, (flush_each)) == 0); \
         s = read_words(words, (uint32_t)(w_.at - words)); \
     } while (0)
-    /* pass 3: barrier 1 at the fence (the memory's start), shader A's code, its table in place 1, 8 x 5 groups.
-     * Words: 17 the barrier, 38 + 2 + 3 user words + 5 the dispatch, 2 the flush (pass 4 has a barrier) */
+    /* pass 4: barrier 1 at the fence (the memory's start), shader A's code, its table in place 1, 8 x 5 groups.
+     * Words: 17 the barrier, 38 + 2 + 3 user words + 5 the dispatch, 2 the flush (pass 5 has a barrier) */
     EMIT(0, 0);
     EXPECT(s.barrier == 1 && s.fence == GPU && s.value == 1 && s.dispatch == 1 && s.flush == 1 && s.words == 17 + 48 + 2);
-    EXPECT(s.code_lo == (uint32_t)((GPU + 512) >> 8) && s.code_hi == 0 && s.users == 3 && s.user[2] == (uint32_t)(GPU + 2304 + 192));
+    EXPECT(s.code_lo == (uint32_t)((GPU + 512) >> 8) && s.code_hi == 0 && s.users == 3 && s.user[2] == (uint32_t)(GPU + 2560 + 192));
     EXPECT(s.gx == 8 && s.gy == 5 && (s.mode & 0x8000u));
-    /* pass 4: barrier 2, shader B (1 user word, 64-wide waves), its fixed table at 1280, no flush: pass 5 has no barrier */
+    /* pass 5: barrier 2, shader B (1 user word, 64-wide waves), its fixed table at 1280, no flush: pass 6 has no barrier */
     EMIT(1, 0);
     EXPECT(s.barrier == 1 && s.value == 2 && s.flush == 0 && s.words == 17 + 46);
     EXPECT(s.code_lo == (uint32_t)((GPU + 768) >> 8) && s.users == 1 && s.user[0] == (uint32_t)(GPU + 1280) && s.gx == 1 && s.gy == 1 && !(s.mode & 0x8000u));
-    /* pass 5: no barrier, the last of the frame: flushed */
+    /* pass 6: no barrier, and none before pass 7: not flushed. pass 7: the last of the frame: flushed */
     EMIT(2, 0);
-    EXPECT(s.barrier == 0 && s.flush == 1 && s.words == 48 + 2 && s.user[2] == (uint32_t)(GPU + 1408) && s.gx == 38 && s.gy == 1);
+    EXPECT(s.barrier == 0 && s.flush == 0 && s.words == 48 && s.user[2] == (uint32_t)(GPU + 1408) && s.gx == 38 && s.gy == 1);
+    EMIT(3, 0);
+    EXPECT(s.barrier == 0 && s.flush == 1 && s.words == 46 + 2 && s.user[0] == (uint32_t)(GPU + 2560 + 192 + 128) && s.gx == 4 && s.gy == 3);
     EMIT(1, 1); /* every dispatch flushed when asked */
     EXPECT(s.barrier == 1 && s.value == 3 && s.flush == 1 && s.words == 17 + 46 + 2);
     {
         struct ng_words w = { words, words + NG_GRAPH_EMIT_WORDS, 0 };
-        EXPECT(ng_graph_emit(&g, GPU, 3, &w, 0) == -1 && w.at == words); /* past the frame */
+        EXPECT(ng_graph_emit(&g, GPU, 4, &w, 0) == -1 && w.at == words); /* past the frame */
         struct ng_words small = { words, words + 20, 0 };
         EXPECT(ng_graph_emit(&g, GPU, 0, &small, 0) != 0); /* no room: said so */
     }
     g.barrier_no = 3;
 
-    /* the second frame: state 1 -> 0, place 2 (1536 + 2 * 768 = 3072): passes 0, 1, 2, then pass 6 for each of two
+    /* the second frame: state 1 -> 0, place 2 (1536 + 2 * 1024 = 3584): passes 0 .. 3, then pass 8 for each of two
      * added frames. Their blocks at the place's start, 64 apart, the phase at 20; their tables behind the blocks (192)
-     * and the frame's changing tables (128): 3072 + 320, 128 apart */
-    EXPECT(ng_graph_frame(&g, mem, GPU, &newer, added, phase, 2) == 5 && ng_graph_adds(&g) == 2);
+     * and the frame's changing tables (256): 3584 + 448, 128 apart */
+    EXPECT(FRAME(2) == 6 && ng_graph_adds(&g) == 2);
     EXPECT(g.state == 0 && g.place == 2 && g.frames == 2);
-    const uint8_t *t0 = mem + 3072 + 192;
+    const uint8_t *t0 = mem + 3584 + 192;
     ng_desc_storage_image(want, &a);
     EXPECT(same_words(t0 + 64, want, 8));
     for (int k = 0; k < 2; k++) {
-        const uint8_t *blk = mem + 3072 + k * 64, *t6 = mem + 3072 + 320 + k * 128;
+        const uint8_t *blk = mem + 3584 + k * 64, *t8 = mem + 3584 + 448 + k * 128;
         uint8_t want_bytes[32];
         memcpy(want_bytes, block, 32);
         memcpy(want_bytes + PHASE_AT, &phase[k], 4);
         EXPECT(memcmp(blk, want_bytes, 32) == 0);
-        ng_desc_uniform_buffer(want, GPU + 3072 + (uint64_t)k * 64, 32);
-        EXPECT(same_words(t6, want, 4));
+        ng_desc_uniform_buffer(want, GPU + 3584 + (uint64_t)k * 64, 32);
+        EXPECT(same_words(t8, want, 4));
         ng_desc_sampled_image_edge(want, &c, NG_BILINEAR, NG_EDGE_ZERO);
-        EXPECT(same_words(t6 + 16, want, 12));
+        EXPECT(same_words(t8 + 16, want, 12));
         ng_desc_storage_image(want, &added[k]);
-        EXPECT(same_words(t6 + 64, want, 8));
-        EMIT(3 + (uint32_t)k, 0);
-        EXPECT(s.barrier == 1 && s.value == 4u + (uint32_t)k && s.flush == 1 && s.user[2] == (uint32_t)(GPU + 3072 + 320 + (uint64_t)k * 128));
+        EXPECT(same_words(t8 + 64, want, 8));
+        EMIT(4 + (uint32_t)k, 0);
+        EXPECT(s.barrier == 1 && s.value == 4u + (uint32_t)k && s.flush == 1 && s.user[2] == (uint32_t)(GPU + 3584 + 448 + (uint64_t)k * 128));
     }
     EXPECT(memcmp(mem + 256, block, 32) == 0); /* the pack's own block is never touched */
     EMIT(0, 0);
-    EXPECT(s.barrier == 1 && s.user[2] == (uint32_t)(GPU + 3072 + 192));
+    EXPECT(s.barrier == 1 && s.user[2] == (uint32_t)(GPU + 3584 + 192));
     EMIT(1, 0);
     EXPECT(s.user[0] == (uint32_t)(GPU + 1024) && s.flush == 0);
 
-    /* the third: state 1 again, place 3, and pass 7 reads D; the fourth wraps to place 0 */
-    EXPECT(ng_graph_frame(&g, mem, GPU, &newer, added, phase, 1) == 4 && g.state == 1 && g.place == 3);
+    /* the third: state 1 again, place 3 (4608), and pass 9 reads D; the fourth wraps to place 0 (1536) */
+    EXPECT(FRAME(1) == 5 && g.state == 1 && g.place == 3);
     ng_desc_sampled_image_edge(want, &d, NG_BILINEAR, NG_EDGE_ZERO);
-    EXPECT(same_words(mem + 1536 + 3 * 768 + 320 + 16, want, 12));
-    EXPECT(ng_graph_frame(&g, mem, GPU, &newer, added, phase, 3) == 6 && g.state == 0 && g.place == 0);
-    EMIT(5, 0); /* the third added frame's dispatch */
-    EXPECT(s.user[2] == (uint32_t)(GPU + 1536 + 320 + 2 * 128));
+    EXPECT(same_words(mem + 4608 + 448 + 16, want, 12));
+    EXPECT(FRAME(3) == 7 && g.state == 0 && g.place == 0);
+    EMIT(6, 0); /* the third added frame's dispatch */
+    EXPECT(s.user[2] == (uint32_t)(GPU + 1536 + 448 + 2 * 128));
     EXPECT(memcmp(mem + 1536 + 2 * 64 + PHASE_AT, &phase[2], 4) == 0);
-    EXPECT(mem[4608] == 0xee); /* nothing written past the fixed part */
+    EXPECT(mem[5632] == 0xee); /* nothing written past the fixed part */
 
     /* a new start: a first frame again, from state 0 */
     ng_graph_restart(&g);
-    EXPECT(ng_graph_frame(&g, mem, GPU, &newer, added, phase, 3) == 3 && ng_graph_adds(&g) == 0 && g.state == 1);
-    EXPECT(ng_graph_frame(&g, mem, GPU, &newer, added, phase, 0) == 3 && ng_graph_adds(&g) == 0 && g.state == 0);
+    EXPECT(FRAME(3) == 4 && ng_graph_adds(&g) == 0 && g.state == 1);
+    EXPECT(FRAME(0) == 4 && ng_graph_adds(&g) == 0 && g.state == 0);
 
     free(mem);
     if (fails) {

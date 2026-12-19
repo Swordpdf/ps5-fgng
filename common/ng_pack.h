@@ -35,9 +35,11 @@
 enum ngp_format { NGP_RGBA8, NGP_R8, NGP_RGBA16F, NGP_RG16F, NGP_R16F, NGP_FORMATS };
 
 enum ngp_role {
-    NGP_WORK,  /* the graph's own image */
-    NGP_NEWER, /* the game's newest frame as it is shown: read only, its format the display's */
-    NGP_ADDED, /* the added frame being made: written only, its format the display's */
+    NGP_WORK,    /* the graph's own image */
+    NGP_NEWER,   /* the game's newest frame as it is shown: read only, its format the display's */
+    NGP_ADDED,   /* the added frame being made: written only, in an ADDED list; its format the display's */
+    NGP_OLDER,   /* the game's frame before the newest, as it was shown: read only */
+    NGP_SCRATCH, /* a frame nobody reads, for a store of a REAL list that has to go somewhere: written only */
     NGP_ROLES
 };
 
@@ -55,7 +57,7 @@ struct ngp_header {
     uint32_t header_bytes; /* sizeof(struct ngp_header) */
     uint32_t file_bytes;
     uint32_t sum;          /* ngp_sum() of the whole file with this field as 0 */
-    uint32_t frame_w, frame_h; /* the frame the pack was made for: NGP_NEWER and NGP_ADDED images have this size */
+    uint32_t frame_w, frame_h; /* the frame the pack was made for: every image that is not NGP_WORK has this size */
     uint32_t states;
     uint32_t image_count, images_at;   /* struct ngp_image */
     uint32_t shader_count, shaders_at; /* struct ngp_shader */
@@ -70,7 +72,7 @@ _Static_assert(sizeof(struct ngp_header) == 96, "pack header size");
 
 struct ngp_image {
     uint16_t width, height;
-    uint8_t format; /* enum ngp_format; for NGP_NEWER and NGP_ADDED the display's format is used in its place */
+    uint8_t format; /* enum ngp_format; for an image that is not NGP_WORK the display's format is used in its place */
     uint8_t role;   /* enum ngp_role */
     uint16_t zero;
 };

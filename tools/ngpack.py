@@ -11,7 +11,7 @@ The text, one statement a line, '#' starts a comment:
     states <count>
     block <hex bytes> [phase <offset>]          the settings block, and where the added frame's phase goes (a float)
     image <name> <format> <width> <height> <role>
-                                                format: rgba8 r8 rgba16f rg16f r16f; role: work newer added
+                                                format: rgba8 r8 rgba16f rg16f r16f; role: work newer added older scratch
     shader <name> <file>                        a .ngs file of the shader folder
     list real|added <state>                     the passes that follow belong to it; one of each for every state
     pass <shader name> <groups x> <groups y>
@@ -29,7 +29,7 @@ import sys
 MAGIC = 0x3150474E
 NONE = 0xFFFFFFFF
 FORMATS = {"rgba8": 0, "r8": 1, "rgba16f": 2, "rg16f": 3, "r16f": 4}
-ROLES = {"work": 0, "newer": 1, "added": 2}
+ROLES = {"work": 0, "newer": 1, "added": 2, "older": 3, "scratch": 4}
 KINDS = {"real": 0, "added": 1}
 
 

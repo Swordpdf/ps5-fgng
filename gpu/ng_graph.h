@@ -48,6 +48,7 @@ struct ng_graph {
     uint32_t table_at[NG_GRAPH_PASSES_MAX]; /* a pass's table: from the memory's start, or (changing with the frame)
                                                from the start of its list's tables in a ring place */
     uint8_t pass_flags[NG_GRAPH_PASSES_MAX];
+    uint8_t uses[NGP_ROLES]; /* the pack has an image of that role */
     uint16_t list_of[NGP_LIST_KINDS][NGP_STATES_MAX];
     /* the run */
     uint32_t state, place, frames, barrier_no;
@@ -82,13 +83,22 @@ void ng_graph_place(struct ng_graph *g, uint8_t *cpu, uint64_t gpu);
 /* The next frame is a first one again: after frames of the game the graph did not see */
 void ng_graph_restart(struct ng_graph *g);
 
-/* One frame of the game. Moves the state, takes the next ring place and writes what changes with the frame: `newer`
- * is the game's newest frame; added[k] is where added frame k goes and phase[k] where it lies between the last two
- * frames (0 .. 1), k < count <= slots. Returns the frame's dispatches (the range of ng_graph_emit), or 0 for images
- * of another size than the pack's frame. The first frame after a start runs the real list alone: there is nothing
- * to add a frame from, and ng_graph_adds() says 0. */
-uint32_t ng_graph_frame(struct ng_graph *g, uint8_t *cpu, uint64_t gpu, const struct ng_image *newer,
-                        const struct ng_image *added, const float *phase, uint32_t count);
+/* The images of a frame that are not the pack's own, each of the pack's frame size */
+struct ng_graph_io {
+    const struct ng_image *newer;   /* the game's newest frame */
+    const struct ng_image *older;   /* its frame before that; 0 where the pack has no NGP_OLDER image */
+    const struct ng_image *scratch; /* a frame nobody reads now; 0 where the pack has no NGP_SCRATCH image. It may be
+                                       added[0]: an ADDED list runs behind the REAL list */
+    const struct ng_image *added;   /* [count] where the added frames go */
+    const float *phase;             /* [count] where each lies between the two frames, 0 .. 1 */
+    uint32_t count;                 /* <= slots */
+};
+
+/* One frame of the game. Moves the state, takes the next ring place and writes what changes with the frame. Returns
+ * the frame's dispatches (the range of ng_graph_emit), or 0 for a missing image or one of another size than the
+ * pack's frame (nothing changed then). The first frame after a start runs the real list alone: there is nothing to
+ * add a frame from, and ng_graph_adds() says 0. */
+uint32_t ng_graph_frame(struct ng_graph *g, uint8_t *cpu, uint64_t gpu, const struct ng_graph_io *io);
 
 /* The added frames the last ng_graph_frame makes */
 static inline uint32_t ng_graph_adds(const struct ng_graph *g)

@@ -40,6 +40,8 @@ image c r16f 16 9 work
 image d r8 300 2 work
 image newer rgba8 64 36 newer
 image added rgba8 64 36 added
+image older rgba8 64 36 older
+image scratch rgba8 64 36 scratch
 shader A a.ngs
 shader B b.ngs
 list real 0
@@ -56,6 +58,10 @@ pass A 38 1
 bind 0 block
 bind 1 read b clamp linear
 bind 2 write d
+pass B 4 3
+bind 1 read older clamp linear
+bind 2 read newer clamp linear
+bind 3 write scratch
 list real 1
 pass A 8 5
 bind 0 block
@@ -69,6 +75,10 @@ pass A 38 1
 bind 0 block
 bind 1 read a clamp linear
 bind 2 write d
+pass B 4 3
+bind 1 read older clamp linear
+bind 2 read newer clamp linear
+bind 3 write scratch
 list added 0
 pass A 8 5
 bind 0 block
@@ -101,9 +111,9 @@ expect(r.returncode == 0, "the good text is refused: " + r.stderr)
 subprocess.run([test, "--write", f"{work}/hand.ngp"], check=True)
 expect(open(f"{work}/good.ngp", "rb").read() == open(f"{work}/hand.ngp", "rb").read(), "the pack differs from graph_test's own")
 r = subprocess.run([test, f"{work}/good.ngp"], capture_output=True, text=True)
-want = ("pack ok: frame 64x36, states 2, images 6 (work 4, 21760 bytes), shaders 2, passes 8, binds 25, block 32\n"
-        "state 0: a frame 3 dispatches (2 barriers), an added frame 1 (1 barriers); tables that change 4\n"
-        "memory with 3 added frames, 4 places, images at multiples of 65536: fixed 4608, all 327680 bytes\n")
+want = ("pack ok: frame 64x36, states 2, images 8 (work 4, 21760 bytes), shaders 2, passes 10, binds 31, block 32\n"
+        "state 0: a frame 4 dispatches (2 barriers), an added frame 1 (1 barriers); tables that change 6\n"
+        "memory with 3 added frames, 4 places, images at multiples of 65536: fixed 5632, all 327680 bytes\n")
 expect(r.returncode == 0 and r.stdout == want, "graph_test on the pack says: " + r.stdout + r.stderr)
 
 for change, why in [(("image c r16f", "image c r17f"), "an unknown format"),

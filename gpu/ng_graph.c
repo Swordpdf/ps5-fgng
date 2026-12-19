@@ -133,10 +133,12 @@ int ng_graph_check(const void *file, uint64_t bytes)
                     if (b->image >= h->image_count || (b->kind == NGP_WRITE && (b->edge || b->nearest)))
                         return -18;
                     const uint32_t role = images[b->image].role;
-                    /* the game's frame is never written, the added frame never read, and only an added frame's
-                     * list has one to write */
-                    if ((role == NGP_NEWER && b->kind != NGP_READ) || (role == NGP_ADDED && b->kind != NGP_WRITE) ||
-                        (role == NGP_ADDED && l->kind != NGP_ADDED_LIST))
+                    /* the game's frames are never written, the added frame and the scratch never read; only an
+                     * added frame's list has an added frame to write, and the scratch is a frame's list's (it may be
+                     * the first added frame's memory) */
+                    if (((role == NGP_NEWER || role == NGP_OLDER) && b->kind != NGP_READ) ||
+                        ((role == NGP_ADDED || role == NGP_SCRATCH) && b->kind != NGP_WRITE) ||
+                        (role == NGP_ADDED && l->kind != NGP_ADDED_LIST) || (role == NGP_SCRATCH && l->kind != NGP_REAL))
                         return -19;
                     for (uint32_t j = 0; j < i; j++) {
                         const struct ngp_bind *o = &binds[pass->first_bind + j];
@@ -265,8 +267,11 @@ int ng_graph_open(struct ng_graph *g, const void *file, uint64_t bytes, uint32_t
     at = up(g->fixed_bytes, image_align);
     g->work_images = 0;
     g->work_bytes = 0;
+    for (uint32_t i = 0; i < NGP_ROLES; i++)
+        g->uses[i] = 0;
     for (uint32_t i = 0; i < h->image_count; i++) {
         g->image_at[i] = 0;
+        g->uses[g->images[i].role] = 1;
         if (g->images[i].role != NGP_WORK)
             continue;
         struct ng_image image;
@@ -311,10 +316,10 @@ static void bytes_to(uint8_t *to, const void *from, uint64_t count)
         to[i] = src[i];
 }
 
-/* The table of pass `p` at `table`: every binding its shader kept. `block` is the block's GPU address; `newer` and
+/* The table of pass `p` at `table`: every binding its shader kept. `block` is the block's GPU address; `io` and
  * `added` stand for the images that are not the pack's own (a table that never changes has neither) */
 static void write_table(const struct ng_graph *g, uint8_t *table, uint32_t p, uint64_t gpu, uint64_t block,
-                        const struct ng_image *newer, const struct ng_image *added)
+                        const struct ng_graph_io *io, const struct ng_image *added)
 {
     const struct ngp_pass *pass = &g->passes[p];
     const struct ngs_header *sh = shader_at(g->file, &g->shaders[pass->shader]);
@@ -331,12 +336,12 @@ static void write_table(const struct ng_graph *g, uint8_t *table, uint32_t p, ui
             struct ng_image own;
             const struct ng_image *image = &own;
             const uint32_t role = g->images[b->image].role;
-            if (role == NGP_NEWER)
-                image = newer;
-            else if (role == NGP_ADDED)
-                image = added;
-            else
+            if (role == NGP_WORK)
                 ng_graph_image(g, b->image, gpu, &own);
+            else if (!io)
+                image = 0;
+            else
+                image = role == NGP_NEWER ? io->newer : role == NGP_OLDER ? io->older : role == NGP_SCRATCH ? io->scratch : added;
             if (!image)
                 continue; /* never: such a pass's table is one that changes */
             if (b->kind == NGP_READ) {
@@ -382,14 +387,15 @@ static int frame_sized(const struct ng_graph *g, const struct ng_image *image)
     return image && image->width == g->pack->frame_w && image->height == g->pack->frame_h;
 }
 
-uint32_t ng_graph_frame(struct ng_graph *g, uint8_t *cpu, uint64_t gpu, const struct ng_image *newer,
-                        const struct ng_image *added, const float *phase, uint32_t count)
+uint32_t ng_graph_frame(struct ng_graph *g, uint8_t *cpu, uint64_t gpu, const struct ng_graph_io *io)
 {
     const struct ngp_header *h = g->pack;
-    if (!frame_sized(g, newer) || count > g->slots)
+    const uint32_t count = io->count;
+    if (!frame_sized(g, io->newer) || count > g->slots || (g->uses[NGP_OLDER] && !frame_sized(g, io->older)) ||
+        (g->uses[NGP_SCRATCH] && !frame_sized(g, io->scratch)))
         return 0;
     for (uint32_t k = 0; k < count; k++)
-        if (!frame_sized(g, &added[k]))
+        if (!frame_sized(g, &io->added[k]))
             return 0;
     g->state = (g->state + h->states - 1) % h->states;
     g->place = (g->place + 1) % g->ring;
@@ -398,7 +404,7 @@ uint32_t ng_graph_frame(struct ng_graph *g, uint8_t *cpu, uint64_t gpu, const st
     const struct ngp_list *add = &g->lists[g->list_of[NGP_ADDED_LIST][g->state]];
     for (uint32_t p = real->first_pass; p < real->first_pass + real->pass_count; p++)
         if (g->pass_flags[p] & NG_GRAPH_CHANGES)
-            write_table(g, cpu + place + g->ring_blocks + g->table_at[p], p, gpu, gpu + g->block_at, newer, 0);
+            write_table(g, cpu + place + g->ring_blocks + g->table_at[p], p, gpu, gpu + g->block_at, io, 0);
     const uint32_t adds = g->frames == 0 ? 0 : count; /* a first frame has nothing before it */
     if (g->frames < 0xffffffffu)
         g->frames++;
@@ -407,11 +413,11 @@ uint32_t ng_graph_frame(struct ng_graph *g, uint8_t *cpu, uint64_t gpu, const st
         if (h->block_bytes) {
             bytes_to(cpu + block, g->file + h->block_at, h->block_bytes);
             if (h->phase_at != NGP_NONE)
-                bytes_to(cpu + block + h->phase_at, &phase[k], 4);
+                bytes_to(cpu + block + h->phase_at, &io->phase[k], 4);
         }
         const uint64_t tables = place + g->ring_blocks + g->ring_real + (uint64_t)k * g->added_step;
         for (uint32_t p = add->first_pass; p < add->first_pass + add->pass_count; p++)
-            write_table(g, cpu + tables + g->table_at[p], p, gpu, gpu + block, newer, &added[k]);
+            write_table(g, cpu + tables + g->table_at[p], p, gpu, gpu + block, io, &io->added[k]);
     }
     g->frame_real = real->pass_count;
     g->frame_added = add->pass_count;
