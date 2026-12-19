@@ -166,11 +166,24 @@ static void drawn_tsc_set(uint64_t step)
         prctl(PR_SET_TSC, PR_TSC_ENABLE);
     }
 }
+/* A screen with VRR at the display measure (core/tests.c display_measure: a wait to the next vblank, then two it times),
+ * over up to SIM_MEASURES measures in a row (a start measures again up to NG_VRR_MEASURES times while the VRR rule
+ * could take the waits and did not, core/tests.c display_measures; core/show.c change_step up to 4 times): the timed
+ * waits of measure n take sim_wait_ns[2n] and [2n + 1], as the console's did while the screen idled at its lowest rate;
+ * 0 = to the next vblank. sim_wait_at counts the measures' waits gone; 3 * SIM_MEASURES = none of these left, every
+ * wait goes to the next vblank of the display. A start's measures end where the core sets its flip rate (core/tests.c
+ * frame_time_measure): what is left of the waits then is not for the waits of the frames after (fake_set_flip_rate) */
+#define SIM_MEASURES 4u
+_Static_assert(NG_VRR_MEASURES <= SIM_MEASURES, "the measures of a start that the display in time can give waits for");
+static uint64_t sim_wait_ns[2 * SIM_MEASURES];
+static unsigned sim_wait_at = 3 * SIM_MEASURES;
 static int rate_refuse_above = -1; /* a system that takes no flip rate above this one; -1 = every rate */
 static int32_t fake_set_flip_rate(int32_t handle, int32_t rate)
 {
     (void)handle;
     rate_calls++;
+    if (sim_on && sim_wait_at && sim_wait_at < 3 * SIM_MEASURES)
+        sim_wait_at = 3 * SIM_MEASURES; /* the start's measures are over (sim_wait_ns) */
     if (rate_refuse_above >= 0 && rate > rate_refuse_above)
         return (int32_t)0x80290001;
     flip_rate = rate;
@@ -201,14 +214,6 @@ static uint64_t sim_delay_sum, sim_delay_n, sim_delay_min, sim_delay_max, sim_st
 /* the last flip shown: when the GPU was done with its frame and handed the flip to the display, and its buffer */
 static uint64_t sim_shown_ready, sim_shown_index;
 static int sim_clock_us; /* 1 = the flip status gives the time of the last flip in microseconds: not the processor's clock */
-/* A screen with VRR at the display measure (core/tests.c display_measure: a wait to the next vblank, then two it times),
- * over up to SIM_MEASURES measures in a row (core/show.c change_step measures again up to 4 times): the timed waits of
- * measure n take sim_wait_ns[2n] and [2n + 1], as the console's did while the screen idled at its lowest rate; 0 = to the
- * next vblank. sim_wait_at counts the measures' waits gone; 3 * SIM_MEASURES = none of these left, every wait goes to
- * the next vblank of the display */
-#define SIM_MEASURES 4u
-static uint64_t sim_wait_ns[2 * SIM_MEASURES];
-static unsigned sim_wait_at = 3 * SIM_MEASURES;
 /* A screen with VRR after the measure (sim_vrr, its shortest frame in ticks; 0 = the fixed raster above): no vblank
  * at fixed times; a flip goes up once the GPU is done with its frame and the flip before has been up sim_vrr, at once
  * (a PS5 with VRR on at 119.88 Hz), and a wait for a vblank ends when the next flip goes up, or after the screen's

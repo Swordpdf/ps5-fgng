@@ -788,6 +788,7 @@ static void screen_seen(const struct ng_shared *p)
     struct ng_screen_seen *v = &screen.seen;
     v->tsc_hz = p->tsc_hz, v->measured = p->vblank_measured, v->wait[0] = p->vblank_wait[0], v->wait[1] = p->vblank_wait[1];
     v->wait_rc = p->vblank_wait_rc, v->forced = p->vblank_forced != 0, v->hdr = p->hdr_on != 0;
+    v->measures = p->vblank_measures;
     v->flip_check = p->flip_check, v->flip_runs = p->flip_check_runs, v->flip_short = p->flip_check_short;
     v->flip_min = p->flip_check_min, v->flip_mode = p->flip_mode;
     v->mode_live = p->mode_live, v->added = p->added_per_frame;

@@ -1343,8 +1343,11 @@ static int change_step(uint64_t handle)
     if (ng_mode_asks_120hz(m))
         g->run_limit_back = ng_mode_change_back(m, launch, g->run_force, g->change_back_on > 0);
     if (change_asked && ng_display_120hz(g->vblank_ticks, g->tsc_hz) != 1) {
-        for (uint32_t i = 0; i < CHANGE_MEASURES && (!i || !refresh_known(g->vblank_ticks)); i++)
+        uint32_t i = 0;
+        /* ... and, as at a start, while the VRR rule could take the waits and did not (core/tests.c display_measures) */
+        for (; i < CHANGE_MEASURES && (!i || !refresh_known(g->vblank_ticks) || (i < NG_VRR_MEASURES && display_again())); i++)
             display_measure(handle);
+        g->vblank_measures = i;
         display_anew();
         g->change_did |= NG_CHANGE_DID_MEASURED;
     } else if (g->flip_check != 2) {

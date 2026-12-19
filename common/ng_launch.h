@@ -316,6 +316,30 @@ static inline int ng_display_vrr(uint64_t wait0, uint64_t wait1, int32_t rc, uin
            (ng_display_waits_vrr(wait0, wait1, rc, tsc_hz) || ng_display_waits_idle(wait0, wait1, rc, tsc_hz));
 }
 
+/* The display measure taken again (core/tests.c display_measures): 1 = a start whose measure the VRR rule could take
+ * (force_120hz=1, a 120 Hz mode on a granted 120 Hz output) gave two answered waits the rule did not take, so the core
+ * measures anew, up to NG_VRR_MEASURES measures in all, each judged alone by the rule as it is (no band of it is wider
+ * for this). Two waits are little to tell a screen with VRR by. A base PS5 (FW 13.60, 2026-12-19) measured 20.375 and
+ * 20.863 ms on a screen with VRR: the first wait 0.2 ms short of the band, 0.5 ms short of the screen's lowest rate (a
+ * flip the GPU was still on went up then, or the thread woke that late from the wait before it; with the GPU busy, as
+ * at a render size of 2560 x 1440 with a heavy generator, a flip can end a wait at any time from a 120 Hz frame to the
+ * lowest rate). Neither shape was there, the flip check passed, and the whole game put its flips up as on an output at
+ * a fixed 120 Hz: 344 of its 2155 frames took 1.5 times the mode's frame time or more, where its three other starts
+ * (waits of 8.313 and 20.860, 20.822 and 20.849, 20.853 and 20.867 ms) ran the pacer. And a start whose two waits each
+ * ended at a flip of the game's that still waited (two 120 Hz frames: a PS5 Pro, 2026-12-12, 3 starts of 4) has none
+ * left to wait at the next measure. The core measures inside the game's flip call, so no new flip comes meanwhile: a
+ * screen with VRR idles through the next measure, and an output at a fixed rate gives its own frame again. A flip
+ * ends one wait only, and those four starts had at most one flip waiting before the measure (status.txt
+ * queue_before=) beside the one the call is for: two measures at most lose a wait to a flip, the third has both its
+ * waits idle. A wait the system refused (`rc`) is not asked again */
+#define NG_VRR_MEASURES 3u
+static inline int ng_display_again(uint64_t wait0, uint64_t wait1, int32_t rc, uint64_t tsc_hz, const struct ng_launch *l,
+                                   int run, int force)
+{
+    return force == 1 && ng_mode_asks_120hz(run) && ng_launch_120hz(l) == 1 && rc == 0 && tsc_hz != 0 &&
+           !ng_display_vrr(wait0, wait1, rc, tsc_hz, l, run, force);
+}
+
 /* The display frame the core runs on at the measure (core/tests.c): the measure (`measured`, the mean of its waits
  * `wait0` and `wait1`, `rc` the last refusal of a wait), or 119.88 Hz in its place, only while the start runs a 120 Hz
  * mode (`run`): with force_120hz=1 by the VRR rule (ng_display_vrr), with force_120hz=2 when the measure says not 120

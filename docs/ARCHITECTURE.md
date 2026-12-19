@@ -121,7 +121,18 @@ GPU:
    (`ng_display_waits_idle`; seen 20.873 ms in ps5-mvfg's driver on two starts of five, 20.867 to 20.896 ms in NG's):
    no output at a fixed 60 or 120 Hz ends a wait there without a fault (at 60 Hz it takes two late wakes in one
    measure), 50 Hz gives 20.0 ms, and what the waits cannot tell, the mode of a screen with VRR, is the grant's, as
-   for the mode itself. The flip check is left with slow waits of no known shape. On a start the VRR rule took, the
+   for the mode itself. The flip check is left with slow waits of no known shape. A measure the rule could take and
+   did not (`ng_display_again`: force_120hz=1, a 120 Hz mode, 120 Hz granted, both waits answered) is taken again, up
+   to three measures at a start or a Frame Rates change (`NG_VRR_MEASURES`, `core/tests.c` `display_measures`), each
+   judged alone by the rule as it is, the last one kept. A base PS5 on a screen with VRR measured 20.375 and 20.863
+   ms on one start of four: the first wait 0.2 ms short of the band (a flip the GPU was still on went up in it, or
+   the thread woke late), the flip check passed, the look by flips below met 77 pairs of flips in 72 s, and so the
+   frames went up unpaced: 344 of 2155 frames of the game took 37.5 ms or more on the screen, beside ones of 30 ms.
+   While the core measures it holds the game's flip call, so no new flip comes: a screen with VRR runs out of flips
+   and idles through the next measure, and an output at a fixed rate gives its own frame again (two measures more,
+   about 50 ms at 120 Hz, once a start). No band of the rule is wider for it; what grows is the times a start asks
+   the rule, so the fault it carries (two late wakes in one measure) has three chances where it had one. status.txt
+   names the count (`the last of 2 measures`). On a start the VRR rule took, the
    time grid runs on 119.88 Hz from the measure on, with no fit (`core/show.c` `grid_measure`, struct ng_shared
    `grid_vrr`): such a screen shows a flip as soon as its top rate lets, so with the game slower than the mode the flip
    times lie on no raster and every fit was refused (a PS5 Pro, the game at about 32 FPS: fits 0, not_used 84). A

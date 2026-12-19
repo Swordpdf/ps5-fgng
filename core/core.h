@@ -289,6 +289,8 @@ void copy_test_check(struct cb_head *cb, uint32_t words, uint32_t done, uint32_t
 void tile_test_check(uint32_t words, uint32_t done, uint32_t now);
 void frame_time_measure(uint64_t handle, uint32_t now, int ours);
 void display_measure(uint64_t handle); /* the display measured (vblank_measured), display_take, rate_restore */
+void display_measures(uint64_t handle); /* ... at a start: again while the VRR rule could take the waits and did not */
+int display_again(void);               /* 1 = the measure just taken is one to take again for the VRR rule */
 void display_take(void); /* the display frame the core runs on and the flip check, by the measure and mode_run */
 
 /* counter.c */
