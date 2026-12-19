@@ -113,7 +113,7 @@ expect(open(f"{work}/good.ngp", "rb").read() == open(f"{work}/hand.ngp", "rb").r
 r = subprocess.run([test, f"{work}/good.ngp"], capture_output=True, text=True)
 want = ("pack ok: frame 64x36, states 2, images 8 (work 4, 21760 bytes), shaders 2, passes 10, binds 31, block 32\n"
         "state 0: a frame 4 dispatches (2 barriers), an added frame 1 (1 barriers); tables that change 6\n"
-        "memory with 3 added frames, 4 places, images at multiples of 65536: fixed 5632, all 327680 bytes\n")
+        "memory with 3 added frames, 4 places, images at multiples of 65536: fixed 5632, images 262144 bytes\n")
 expect(r.returncode == 0 and r.stdout == want, "graph_test on the pack says: " + r.stdout + r.stderr)
 
 for change, why in [(("image c r16f", "image c r17f"), "an unknown format"),

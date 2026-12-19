@@ -1,4 +1,4 @@
-/* ng_graph.h - the GPU layer, a graph pack (common/ng_pack.h) run: checked, laid out in one piece of memory, its
+/* ng_graph.h - the GPU layer, a graph pack (common/ng_pack.h) run: checked, laid out in two pieces of memory, its
  * resource tables written, its dispatches made.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
@@ -6,13 +6,15 @@
  * (tests/host/graph_test.c). The caller takes the memory, maps it for the GPU and puts the words into a command
  * buffer.
  *
- * The memory, from its start:
+ * The two pieces:
  *   fixed part   the fence of the barriers, the block, every shader's code, the tables that never change, then
  *                `ring` places: each holds the blocks of a frame's added frames and the tables that change with the
- *                frame (the game's newest frame, the added frame's own image). A frame takes the next place, so the
- *                GPU can still read the last frame's while this one's are written
- *   images       the pack's work images, one after the other, each at a multiple of `image_align`
- * The fixed part must lie where the shaders' 32-bit pointers reach (ng_graph_reach).
+ *                frame (the game's frames, the added frame's own image). A frame takes the next place, so the GPU
+ *                can still read the last frame's while this one's are written. It must lie where the shaders'
+ *                32-bit pointers reach (ng_graph_reach): on the console, in NG's GPU block
+ *   images       the pack's work images, one after the other, each at a multiple of `image_align` from the piece's
+ *                start. Anywhere the GPU sees: a table names an image by its whole address
+ * What ng_graph_frame writes lies in the frame's ring place: ring_at + place * ring_step, ring_step bytes.
  */
 #ifndef NG_GRAPH_H
 #define NG_GRAPH_H
@@ -40,13 +42,16 @@ struct ng_graph {
     uint32_t block_at, block_step;
     uint32_t ring_at, ring_step, ring_blocks, ring_real;
     uint32_t added_step;   /* the tables of one added frame */
-    uint64_t fixed_bytes, bytes;
+    uint64_t fixed_bytes;  /* the fixed part */
+    uint64_t images_bytes; /* the images' piece */
+    uint64_t images_gpu;   /* where the GPU sees the images' piece (ng_graph_place) */
     uint32_t work_images;
     uint64_t work_bytes;   /* the work images' own bytes, without what the alignment adds */
     uint32_t code_at[NG_GRAPH_SHADERS_MAX];
-    uint32_t image_at[NG_GRAPH_IMAGES_MAX]; /* a work image, in units of 256 bytes; 0 for the others */
-    uint32_t table_at[NG_GRAPH_PASSES_MAX]; /* a pass's table: from the memory's start, or (changing with the frame)
-                                               from the start of its list's tables in a ring place */
+    uint32_t image_at[NG_GRAPH_IMAGES_MAX]; /* a work image, in units of 256 bytes from the start of the images'
+                                               piece; 0 for the others */
+    uint32_t table_at[NG_GRAPH_PASSES_MAX]; /* a pass's table: from the fixed part's start, or (changing with the
+                                               frame) from the start of its list's tables in a ring place */
     uint8_t pass_flags[NG_GRAPH_PASSES_MAX];
     uint8_t uses[NGP_ROLES]; /* the pack has an image of that role */
     uint16_t list_of[NGP_LIST_KINDS][NGP_STATES_MAX];
@@ -70,15 +75,16 @@ int ng_graph_check(const void *file, uint64_t bytes);
 int ng_graph_open(struct ng_graph *g, const void *file, uint64_t bytes, uint32_t frame_w, uint32_t frame_h,
                   uint32_t slots, uint32_t ring, uint32_t image_align);
 
-/* Whether memory at GPU address `gpu` can hold the graph: the fixed part inside the shaders' reach */
+/* Whether memory at GPU address `gpu` can hold the fixed part: inside the shaders' reach */
 int ng_graph_reach(const struct ng_graph *g, uint64_t gpu);
 
-/* A work image as the GPU sees it (address = gpu + its place), or -1 for an image that is not the pack's own */
-int ng_graph_image(const struct ng_graph *g, uint32_t index, uint64_t gpu, struct ng_image *image);
+/* A work image as the GPU sees it (once placed), or -1 for an image that is not the pack's own */
+int ng_graph_image(const struct ng_graph *g, uint32_t index, struct ng_image *image);
 
-/* Write the fixed part: `cpu` is where the CPU sees the memory, `gpu` where the GPU does. The work images are the
- * caller's to zero. Starts the run anew (ng_graph_restart) */
-void ng_graph_place(struct ng_graph *g, uint8_t *cpu, uint64_t gpu);
+/* Write the fixed part: `cpu` is where the CPU sees it, `gpu` where the GPU does; `images_gpu` is where the GPU sees
+ * the images' piece (images_bytes of it, the caller's to zero). Starts the run anew (ng_graph_restart). 0, or -1 for
+ * a fixed part out of the shaders' reach or images off their alignment (nothing written then) */
+int ng_graph_place(struct ng_graph *g, uint8_t *cpu, uint64_t gpu, uint64_t images_gpu);
 
 /* The next frame is a first one again: after frames of the game the graph did not see */
 void ng_graph_restart(struct ng_graph *g);

@@ -181,6 +181,7 @@ static int same_words(const uint8_t *at, const uint32_t *want, uint32_t count)
 }
 
 #define GPU 0x240000000ull
+#define IMAGES_AT 0x5123450000ull /* the images' piece: out of the shaders' 32-bit reach, as on the console */
 #define ALIGN 0x10000u
 
 static void summary(const char *path)
@@ -224,8 +225,8 @@ static void summary(const char *path)
            h->shader_count, h->pass_count, h->bind_count, h->block_bytes);
     printf("state 0: a frame %u dispatches (%u barriers), an added frame %u (%u barriers); tables that change %u\n",
            real->pass_count, barriers[0], add->pass_count, barriers[1], changing);
-    printf("memory with 3 added frames, 4 places, images at multiples of %u: fixed %llu, all %llu bytes\n", ALIGN,
-           (unsigned long long)g.fixed_bytes, (unsigned long long)g.bytes);
+    printf("memory with 3 added frames, 4 places, images at multiples of %u: fixed %llu, images %llu bytes\n", ALIGN,
+           (unsigned long long)g.fixed_bytes, (unsigned long long)g.images_bytes);
 }
 
 int main(int argc, char **argv)
@@ -303,7 +304,8 @@ int main(int argc, char **argv)
      * never change, each to a multiple of 64: pass 1 (B, 128) 1024, pass 2 (A, 96 -> 128) 1152, pass 5 1280,
      * pass 6 1408; the ring from 1536. A place: 3 blocks of 64 = 192, a frame's changing tables 256 (passes 0 and 3,
      * or 4 and 7: 128 each), 3 added frames of 128 (pass 8 or 9) = 832 -> 1024. 4 places: 1536 + 4096 = 5632 bytes.
-     * images at multiples of 65536: A 65536, B 131072, C 196608, D 262144, the end 327680 */
+     * images, a piece of their own, at multiples of 65536 from its start: A 0, B 65536, C 131072, D 196608, the end
+     * 262144 */
     build();
     EXPECT(ng_graph_open(&g, pack, pack_bytes, 64, 32, 3, 4, ALIGN) == -100);
     EXPECT(ng_graph_open(&g, pack, pack_bytes, FRAME_W, FRAME_H, 3, 1, ALIGN) == -101);
@@ -314,7 +316,7 @@ int main(int argc, char **argv)
     EXPECT(g.table_at[1] == 1024 && g.table_at[2] == 1152 && g.table_at[5] == 1280 && g.table_at[6] == 1408);
     EXPECT(g.table_at[0] == 0 && g.table_at[3] == 128 && g.table_at[4] == 0 && g.table_at[7] == 128 && g.table_at[8] == 0 && g.table_at[9] == 0);
     EXPECT(g.ring_at == 1536 && g.block_step == 64 && g.ring_blocks == 192 && g.ring_real == 256 && g.added_step == 128);
-    EXPECT(g.ring_step == 1024 && g.fixed_bytes == 5632 && g.bytes == 327680);
+    EXPECT(g.ring_step == 1024 && g.fixed_bytes == 5632 && g.images_bytes == 262144);
     EXPECT(g.uses[NGP_WORK] && g.uses[NGP_NEWER] && g.uses[NGP_ADDED] && g.uses[NGP_OLDER] && g.uses[NGP_SCRATCH]);
     EXPECT(g.work_images == 4 && g.work_bytes == 64u * 4 * 36 * 2 + 256u * 9 + 512u * 2);
     /* pass 0 first of its list and the game's frame; pass 1 reads what pass 0 wrote; pass 2 touches nothing of pass 1;
@@ -326,17 +328,20 @@ int main(int argc, char **argv)
     EXPECT(ng_graph_reach(&g, 0x300000000ull - 5632) && !ng_graph_reach(&g, 0x300000000ull - 5632 + 256));
 
     struct ng_image a, b, c, d, none;
-    EXPECT(ng_graph_image(&g, IMG_A, GPU, &a) == 0 && a.address == GPU + 65536 && a.width == 64 && a.height == 36 &&
+    uint8_t *mem = malloc(5632 + 16);
+    memset(mem, 0xee, 5632 + 16);
+    /* not placed where the shaders cannot reach, nor with images off their alignment: nothing written */
+    EXPECT(ng_graph_place(&g, mem, 0x340000000ull, IMAGES_AT) == -1 && ng_graph_place(&g, mem, GPU, IMAGES_AT + 4096) == -1);
+    EXPECT(mem[0] == 0xee && mem[5631] == 0xee && g.images_gpu == 0);
+    EXPECT(ng_graph_place(&g, mem, GPU, IMAGES_AT) == 0);
+    EXPECT(ng_graph_image(&g, IMG_A, &a) == 0 && a.address == IMAGES_AT && a.width == 64 && a.height == 36 &&
            a.format == NG_FMT_RGBA8 && a.layout == NG_LINEAR);
-    EXPECT(ng_graph_image(&g, IMG_B, GPU, &b) == 0 && b.address == GPU + 131072);
-    EXPECT(ng_graph_image(&g, IMG_C, GPU, &c) == 0 && c.address == GPU + 196608 && c.format == NG_FMT_R16F && c.pitch == 128);
-    EXPECT(ng_graph_image(&g, IMG_D, GPU, &d) == 0 && d.address == GPU + 262144 && d.format == NG_FMT_R8 && d.pitch == 512);
-    EXPECT(ng_graph_image(&g, IMG_NEWER, GPU, &none) == -1 && ng_graph_image(&g, IMAGES, GPU, &none) == -1);
+    EXPECT(ng_graph_image(&g, IMG_B, &b) == 0 && b.address == IMAGES_AT + 65536);
+    EXPECT(ng_graph_image(&g, IMG_C, &c) == 0 && c.address == IMAGES_AT + 131072 && c.format == NG_FMT_R16F && c.pitch == 128);
+    EXPECT(ng_graph_image(&g, IMG_D, &d) == 0 && d.address == IMAGES_AT + 196608 && d.format == NG_FMT_R8 && d.pitch == 512);
+    EXPECT(ng_graph_image(&g, IMG_NEWER, &none) == -1 && ng_graph_image(&g, IMAGES, &none) == -1);
 
     /* --- the fixed part --- */
-    uint8_t *mem = malloc(g.bytes);
-    memset(mem, 0xee, g.bytes);
-    ng_graph_place(&g, mem, GPU);
     EXPECT(memcmp(mem + 256, block, 32) == 0 && memcmp(mem + 512, shader_a.code, 16) == 0 && memcmp(mem + 768, shader_b.code, 16) == 0);
     EXPECT(mem[0] == 0 && mem[7] == 0 && mem[528] == 0 && mem[5631] == 0 && mem[5632] == 0xee); /* zeroed to its end, no further */
     uint32_t want[12], want_block[4];

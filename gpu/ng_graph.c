@@ -263,8 +263,8 @@ int ng_graph_open(struct ng_graph *g, const void *file, uint64_t bytes, uint32_t
     if (g->fixed_bytes > 0x10000000u)
         return -103;
 
-    /* the work images */
-    at = up(g->fixed_bytes, image_align);
+    /* the work images, a piece of their own */
+    at = 0;
     g->work_images = 0;
     g->work_bytes = 0;
     for (uint32_t i = 0; i < NGP_ROLES; i++)
@@ -285,7 +285,8 @@ int ng_graph_open(struct ng_graph *g, const void *file, uint64_t bytes, uint32_t
         if (at > 0x4000000000ull)
             return -103;
     }
-    g->bytes = at;
+    g->images_bytes = at;
+    g->images_gpu = 0;
     ng_graph_restart(g);
     g->place = 0;
     g->barrier_no = 0;
@@ -298,14 +299,14 @@ int ng_graph_reach(const struct ng_graph *g, uint64_t gpu)
            (uint32_t)((gpu + g->fixed_bytes - 1) >> 32) == g->address32_hi;
 }
 
-int ng_graph_image(const struct ng_graph *g, uint32_t index, uint64_t gpu, struct ng_image *image)
+int ng_graph_image(const struct ng_graph *g, uint32_t index, struct ng_image *image)
 {
     if (index >= g->pack->image_count || g->images[index].role != NGP_WORK)
         return -1;
     if (ng_image_linear(image, (enum ng_format)format_of[g->images[index].format], g->images[index].width,
                         g->images[index].height) != 0)
         return -1;
-    image->address = gpu + ((uint64_t)g->image_at[index] << 8);
+    image->address = g->images_gpu + ((uint64_t)g->image_at[index] << 8);
     return 0;
 }
 
@@ -318,7 +319,7 @@ static void bytes_to(uint8_t *to, const void *from, uint64_t count)
 
 /* The table of pass `p` at `table`: every binding its shader kept. `block` is the block's GPU address; `io` and
  * `added` stand for the images that are not the pack's own (a table that never changes has neither) */
-static void write_table(const struct ng_graph *g, uint8_t *table, uint32_t p, uint64_t gpu, uint64_t block,
+static void write_table(const struct ng_graph *g, uint8_t *table, uint32_t p, uint64_t block,
                         const struct ng_graph_io *io, const struct ng_image *added)
 {
     const struct ngp_pass *pass = &g->passes[p];
@@ -337,7 +338,7 @@ static void write_table(const struct ng_graph *g, uint8_t *table, uint32_t p, ui
             const struct ng_image *image = &own;
             const uint32_t role = g->images[b->image].role;
             if (role == NGP_WORK)
-                ng_graph_image(g, b->image, gpu, &own);
+                ng_graph_image(g, b->image, &own);
             else if (!io)
                 image = 0;
             else
@@ -364,9 +365,12 @@ void ng_graph_restart(struct ng_graph *g)
     g->frame_real = g->frame_added = g->frame_count = 0;
 }
 
-void ng_graph_place(struct ng_graph *g, uint8_t *cpu, uint64_t gpu)
+int ng_graph_place(struct ng_graph *g, uint8_t *cpu, uint64_t gpu, uint64_t images_gpu)
 {
     const struct ngp_header *h = g->pack;
+    if (!ng_graph_reach(g, gpu) || (images_gpu & (g->image_align - 1u)) != 0)
+        return -1;
+    g->images_gpu = images_gpu;
     for (uint64_t i = 0; i < g->fixed_bytes; i++)
         cpu[i] = 0;
     if (h->block_bytes)
@@ -377,9 +381,10 @@ void ng_graph_place(struct ng_graph *g, uint8_t *cpu, uint64_t gpu)
     }
     for (uint32_t p = 0; p < h->pass_count; p++)
         if (!(g->pass_flags[p] & NG_GRAPH_CHANGES))
-            write_table(g, cpu + g->table_at[p], p, gpu, gpu + g->block_at, 0, 0);
+            write_table(g, cpu + g->table_at[p], p, gpu + g->block_at, 0, 0);
     ng_graph_restart(g);
     g->place = 0;
+    return 0;
 }
 
 static int frame_sized(const struct ng_graph *g, const struct ng_image *image)
@@ -404,7 +409,7 @@ uint32_t ng_graph_frame(struct ng_graph *g, uint8_t *cpu, uint64_t gpu, const st
     const struct ngp_list *add = &g->lists[g->list_of[NGP_ADDED_LIST][g->state]];
     for (uint32_t p = real->first_pass; p < real->first_pass + real->pass_count; p++)
         if (g->pass_flags[p] & NG_GRAPH_CHANGES)
-            write_table(g, cpu + place + g->ring_blocks + g->table_at[p], p, gpu, gpu + g->block_at, io, 0);
+            write_table(g, cpu + place + g->ring_blocks + g->table_at[p], p, gpu + g->block_at, io, 0);
     const uint32_t adds = g->frames == 0 ? 0 : count; /* a first frame has nothing before it */
     if (g->frames < 0xffffffffu)
         g->frames++;
@@ -417,7 +422,7 @@ uint32_t ng_graph_frame(struct ng_graph *g, uint8_t *cpu, uint64_t gpu, const st
         }
         const uint64_t tables = place + g->ring_blocks + g->ring_real + (uint64_t)k * g->added_step;
         for (uint32_t p = add->first_pass; p < add->first_pass + add->pass_count; p++)
-            write_table(g, cpu + tables + g->table_at[p], p, gpu, gpu + block, io, &io->added[k]);
+            write_table(g, cpu + tables + g->table_at[p], p, gpu + block, io, &io->added[k]);
     }
     g->frame_real = real->pass_count;
     g->frame_added = add->pass_count;
