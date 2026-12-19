@@ -72,7 +72,8 @@ Where the pack cannot run, MOTION runs as without the file, from the same frame 
 - Memory: FGNG's GPU block is 4 MiB with the file in place (2 MiB without), and the pack takes its work memory from
   the game's free memory, as FSR3 does: about 62 MiB at flow scale 50 %, 34 MiB at 33 %, 26 MiB at 25 %.
 - GPU time: 332 passes a frame of the game at flow scale 50 % (300 at 33 %), and one more for each added frame.
-  How long they take on the console is not known yet.
+  What the pack alone takes on the console is not measured; a base PS5 with it (50 %, two added frames) had the
+  GPU busy 40.9 ms a frame of the game at Launch Render Size 2560 x 1440 and 30.3 ms at 1920 x 1080 (below).
 - The frame size is fixed in the pack: the kit makes packs for 3840 x 2160.
 
 ## What it does not have
@@ -105,13 +106,37 @@ What test2 does:
    the pack starts again by itself once the buffer had the room in 240 frames of the game in a row (twice as many
    after each further stop, up to 3840; 240 again once it made 480 frames in a row).
 
+Seen with test2, in two reports of one tester (base PS5, the 50 % pack, 40 to 120 with two added frames, a screen
+with VRR, four starts of the game): state 3 in each, `no_room` 0 and `retries` 0, 22,072 words a frame and 23,692
+asked. The pack made the added frames of 19,323, 2,148, 2,309 and 3,611 frames of the game; the game was asked for a
+fresh chunk in 1,697, 344, 456 and 556 of them (9 to 16 %), and each fresh chunk had 32,700 words free. The fewest
+words free in a frame (`room_low`) were 1,857 to 12,006: without the fresh chunk those frames had gone without the
+pack. A second tester (PS5 Pro, HDR, the 50 % pack, 30 to 60) wrote of 8,084 frames with no stop, 59.6 FPS shown,
+and stutter now and then; no report of his was read.
+
+The GPU of that base PS5 was busy 40.9 ms a frame of the game at Launch Render Size 2560 x 1440 (24 to 26 FPS of
+the game, 3x of it shown) and 30.3 ms at 1920 x 1080 (31 to 35 FPS): the game waits for the GPU there, so its own
+frame rate is what the pack and the render size leave. The tester's words: smooth at 1920 x 1080 and 2240 x 1260,
+not at 2560 x 1440; the picture good, with a slight wobble of the heads of people on the street while the camera
+turns fast.
+
+One of the four starts (2560 x 1440) did not take the screen as one with VRR: the display measure gave waits of
+20.375 and 20.863 ms, the first 0.2 ms short of the band the VRR rule takes, so the frames went up unpaced for the
+whole start: `vrr_pace=1 screen=not seen as one with VRR thread=not started` in status.txt, and 344 of its 2,155
+frames of the game took 37.5 ms or more on the screen. That is FGNG's own display measure, not the pack. test3 takes
+such a measure again, up to three in all (`output_decision=` then says `the last of 2 measures`;
+docs/ARCHITECTURE.md). The other 2560 x 1440 starts were paced, so what the tester saw there may be more than this
+one start: the game's own frame time at 25 FPS moves more from frame to frame than at 33.
+
 Not known yet:
 
-- the fresh chunk at the flip on a console: nothing of test2 ran on one. `grown` and `chunk` say what happened;
-- GPU time, and with it the game's own frame rate (one report: 30 FPS kept with the 33 % pack on a base PS5);
-- the picture with HDR output (the pack's shaders are the SDR ones; one report with HDR on: nothing wrong);
-- the picture in general: the shaders are Lossless Scaling's, compiled for the PS5's GPU by `tools/ngsc`, compared
-  against the PC reference on a PC, and seen by one tester for 15 seconds.
+- what the pack alone takes of the GPU (no start of MOTION on the same console and scene to hold against it), and
+  the lighter packs (33 % and 25 %) at 2560 x 1440;
+- whether 2560 x 1440 is even on a screen with VRR once every start is paced: nothing of test3 ran on a console;
+- the heads of people on the street in fast camera turns: seen by one tester, not looked into;
+- the picture with HDR output (the pack's shaders are the SDR ones; two reports with HDR on: nothing wrong named);
+- the picture in menus and on the map: the pack has no UI masks and no scene cut handling (above), and testers
+  see it there.
 
 ## The parts
 
