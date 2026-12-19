@@ -8,7 +8,7 @@ Everything FGNG does, in detail: what is tested, the known issues, every feature
 repository held ps5-mvfg, the line FGNG follows: tag `v0.9`.)
 
 Frame generation for PS5 games, written again from an empty tree. It follows
-[ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg/tree/v0.9) by Sword, which stays the reference for what the picture must
+[ps5-mvfg](https://github.com/Swordpdf/ps5-fgng/tree/v0.9) by Sword, which stays the reference for what the picture must
 look like: NG ports his methods and his pass order, and adds only what was agreed on top. NG is not about more
 frames: it is about less memory, a smaller file, both consoles (PS5 and PS5 Pro) and more than one game.
 
@@ -561,7 +561,7 @@ make all             # everything
 
 FGNG is written by [bsk193](https://github.com/bsk193) and [Sword](https://github.com/Swordpdf).
 
-- [ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg/tree/v0.9) by Sword: the reference for every generator, the pass order, the
+- [ps5-mvfg](https://github.com/Swordpdf/ps5-fgng/tree/v0.9) by Sword: the reference for every generator, the pass order, the
   rules, the patch rules, the presets, the hitch recorder and the report bundle NG ports.
 - The game patches, as `patches.txt` credits them: Criminal (60 FPS, full refresh, 40 FPS, the PS5 preset with Raul),
   Raul (VI-Patch: the PS5 presets), NBT, Criminal, HSgod, ZiZc3, EizoVoid and leomars32012-cyber (PSSR 35 % and
@@ -581,7 +581,7 @@ FGNG is written by [bsk193](https://github.com/bsk193) and [Sword](https://githu
 - VibePorter: ps5-mvfg's exact UI masks from the game's own UI layer, and the UI that moves with the world.
 - Lossless Scaling: FGNG contains nothing of Lossless Scaling. The LSFG 4 build runs a pack each player makes from
   their own copy (`docs/LSFG4.md` on the branch `lsfg4`).
-- ps5-mvfg's contributors, whose work FGNG builds on: [its README at v0.9](https://github.com/Swordpdf/ps5-mvfg/tree/v0.9#contributors).
+- ps5-mvfg's contributors, whose work FGNG builds on: [its README at v0.9](https://github.com/Swordpdf/ps5-fgng/tree/v0.9#contributors).
 - Ubuntu Sans (Canonical, Ubuntu Font Licence 1.0): the letters of the settings card, as glyph pictures in
   `assets/card_glyphs.bin` (a Modified Version under that licence: `assets/card_glyphs.LICENCE.txt`).
 
