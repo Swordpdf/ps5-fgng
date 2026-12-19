@@ -67,6 +67,12 @@ Where the pack cannot run, MOTION runs as without the file, from the same frame 
   How long they take on the console is not known yet.
 - The frame size is fixed in the pack: the kit makes packs for 3840 x 2160.
 
+## What it does not have
+
+LSFG 4 sees the game's finished frames and nothing else, as it does on a PC. FGNG's own helpers for MOTION and FSR3
+do not reach it: no UI masks (the HUD and the minimap are part of the picture it moves), no scene cut handling (the
+frame across a cut is a blend), no use of the game's motion vectors or depth.
+
 ## Not known yet (nothing here ran on a console)
 
 - whether the game's command buffer has room for the passes (else: why 8, and MOTION runs);
