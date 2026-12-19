@@ -563,6 +563,10 @@ make all             # everything
   No criminal profile, Explosion dismemberment), ZiZc3 and HSgod (1080p, 720p), ZiZc3 and Kemerd (VIctory)
   (Ultrawide 21:9 and 32:9), OverkillLabs3 (No Dark Edges).
 - AMD FidelityFX SDK (MIT): FSR 3.1, through ps5-mvfg's shaders.
+- arctco: ps5-mvfg's FSR3 frame generation, which NG's FSR3 generator carries (`shaders/fsr3`: most of the resolve
+  `fi_resolve.comp` and the motion prep `fi_mv_prep.comp`), and ps5-mvfg's Anti-Lag pre-input pacer, which
+  `core/antilag.c` ports.
+- VibePorter: ps5-mvfg's exact UI masks from the game's own UI layer, and the UI that moves with the world.
 - Lossless Scaling: FGNG contains and uses nothing of Lossless Scaling.
 - Ubuntu Sans (Canonical, Ubuntu Font Licence 1.0): the letters of the settings card, as glyph pictures in
   `assets/card_glyphs.bin` (a Modified Version under that licence: `assets/card_glyphs.LICENCE.txt`).
