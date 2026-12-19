@@ -2348,6 +2348,22 @@ static void test_screen(void)
                         "force_120hz=1; frames added to each frame of the game: 2 (3x)\n"));
     if (fails)
         printf("  VRR idle: %s", line);
+    /* the same waits as a start's second measure (the first gave waits the rule did not take: core/tests.c
+     * display_measures): the line says they are the last of two; one measure, or none counted, says nothing; a refused
+     * wait is named in its place (it is not measured again) */
+    s.seen.measures = 2;
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 &&
+           strstr(line, "display: measured 20.873 ms (waits 20.870 and 20.876 ms, the last of 2 measures): not 120 Hz; run on "
+                        "8.342 ms (119.88 Hz) by the VRR rule (both waits a screen with VRR at its lowest rate); flip check: "
+                        "not timed;"));
+    s.seen.measures = 3, s.seen.wait_rc = (int32_t)0x80290001;
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 && strstr(line, "ms, a wait refused 0x80290001): ") &&
+           !strstr(line, "measures"));
+    s.seen.wait_rc = 0, s.seen.measures = 1;
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 && strstr(line, "(waits 20.870 and 20.876 ms): not 120 Hz") &&
+           !strstr(line, "measures"));
+    s.seen.measures = 0;
+    EXPECT(ng_screen_output(line, sizeof line, &s) > 0 && !strstr(line, "measures"));
     s.seen.forced = 0;
     /* force_120hz=2 on the same start: the display taken as 119.88 Hz at the measure */
     seen_ms(&s, 20.873, 20.87, 20.876);

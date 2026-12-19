@@ -363,6 +363,32 @@ int main(int argc, char **argv)
          * mode and the bare vblanks came 10 ms or more apart in no shape the VRR rule takes: an output at 60 Hz (16.68
          * ms) or waits of 11 ms; never with 0 or 2, a 120 Hz measure or a refusal, nor where both waits are a VRR
          * screen's lowest rate (20.873 ms: the VRR rule, no check) */
+        /* the measure taken again (ng_display_again): a start the VRR rule could take (force_120hz=1, a 120 Hz mode, 120
+         * Hz granted) whose two answered waits it did not take. A base PS5's start of 2026-12-19, 20.375 and 20.863 ms
+         * on a screen with VRR: not taken by either shape, so measured again; and so two 120 Hz frames (an output at a
+         * fixed 120 Hz, or a screen with VRR whose waits each ended at a flip), two 60 Hz frames, 50 Hz. Not again: waits
+         * the rule takes (both shapes); a wait refused; force_120hz 0 or 2; a mode that asks no 120 Hz; a "no" or no
+         * answer from the system; no launch block; no clock */
+        {
+            const uint64_t s0 = hz * 20375 / 1000000, s1 = hz * 20863 / 1000000;
+            const uint64_t w8 = hz * 8319 / 1000000, w20 = hz * 20884 / 1000000;
+            EXPECT(!ng_display_vrr(s0, s1, 0, hz, &a, 1, 1) && !ng_display_waits_idle(s0, s1, 0, hz) &&
+                   !ng_display_waits_vrr(s0, s1, 0, hz) && ng_display_again(s0, s1, 0, hz, &a, 1, 1) &&
+                   ng_display_again(s0, s1, 0, hz, &a, 2, 1) && ng_display_again(s1, s0, 0, hz, &a, 1, 1) &&
+                   ng_display_again(at120, at120, 0, hz, &a, 1, 1) && ng_display_again(at60, at60, 0, hz, &a, 1, 1) &&
+                   ng_display_again(hz / 50, hz / 50, 0, hz, &a, 1, 1));
+            EXPECT(!ng_display_again(w8, w20, 0, hz, &a, 1, 1) && !ng_display_again(w20, w8, 0, hz, &a, 1, 1) &&
+                   !ng_display_again(s1, w20, 0, hz, &a, 1, 1) && !ng_display_again(s0, s1, (int32_t)0x80290001, hz, &a, 1, 1) &&
+                   !ng_display_again(s0, s1, 0, hz, &a, 1, 0) && !ng_display_again(s0, s1, 0, hz, &a, 1, 2) &&
+                   !ng_display_again(s0, s1, 0, hz, &a, 0, 1) && !ng_display_again(s0, s1, 0, hz, &a, 3, 1) &&
+                   !ng_display_again(s0, s1, 0, hz, NULL, 1, 1) && !ng_display_again(s0, s1, 0, 0, &a, 1, 1));
+            a.hz_rc = (int32_t)0x8029000b;
+            EXPECT(!ng_display_again(s0, s1, 0, hz, &a, 1, 1));
+            a.hz_asked = 0;
+            EXPECT(!ng_display_again(s0, s1, 0, hz, &a, 1, 1));
+            a.hz_asked = 2, a.hz_rc = 0;
+            EXPECT(ng_display_again(s0, s1, 0, hz, &a, 1, 1) && NG_VRR_MEASURES == 3);
+        }
         EXPECT(ng_display_check(slow11, slow11, slow11, 0, hz, &a, 1, 1) && ng_display_check(at60, at60, at60, 0, hz, &a, 1, 1) &&
                ng_display_check(slow11, slow11, slow11, 0, hz, &a, 2, 1) && !ng_display_check(slow11, slow11, slow11, 0, hz, &a, 1, 0) &&
                !ng_display_check(slow11, slow11, slow11, 0, hz, &a, 1, 2) && !ng_display_check(at120, at120, at120, 0, hz, &a, 1, 1) &&

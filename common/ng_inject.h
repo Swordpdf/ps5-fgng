@@ -281,7 +281,12 @@ struct ng_shared {
     volatile uint64_t vblank_measured;
     volatile uint64_t vblank_wait[2];
     volatile int32_t vblank_wait_rc;
-    volatile uint32_t vblank_forced;
+    volatile uint8_t vblank_forced;
+    /* C  the measures the last display measure took (core/tests.c display_measures): 1, or more where the VRR rule
+     *    could take the waits and did not (common/ng_launch.h ng_display_again; at a Frame Rates change also until the
+     *    frame is a known rate). vblank_measured and vblank_wait are the last one's. 0 = not measured yet. Here: in
+     *    three of the four bytes vblank_forced (0 or 1) had, as the block has none to spare before struct ng_webqr */
+    volatile uint8_t vblank_measures;
     /* L  sceVideoOutGetResolutionStatus, looked up only with the switch output_read at 1 when the core goes in; 0 = not
      *    looked up, or not found. C  its answers (core/show.c output_look): [0] at the display measure, [1] the last; the system's code, the refresh id (3 = 59.94 Hz, 13 =
      *    119.88 Hz, as ps5-opengl reads them), the full size; reads made and reads whose refresh id differed from the one

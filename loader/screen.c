@@ -654,7 +654,7 @@ int ng_screen_output(char *out, size_t cap, const struct ng_screen_run *s)
     int why;
     const int run = screen_run(s, &why);
     const int plain = ng_display_120hz(v->measured, v->tsc_hz);
-    char buf[512], sys[128], disp[288], flips[200], added[64]; /* disp: its longest line is 240 characters */
+    char buf[512], sys[128], disp[320], flips[200], added[64]; /* disp: its longest line is 266 characters */
     const char *c = output_case(buf, sizeof buf, s, why, plain);
     if (s->launch < 0 || !l || l->magic != NG_LAUNCH_MAGIC)
         snprintf(sys, sizeof sys, "no launch block");
@@ -668,9 +668,11 @@ int ng_screen_output(char *out, size_t cap, const struct ng_screen_run *s)
     if (!v->measured) {
         snprintf(disp, sizeof disp, "not measured yet");
     } else {
-        char rc[40] = "";
-        if (v->wait_rc)
+        char rc[72] = "";
+        if (v->wait_rc) /* a refused wait is not measured again: one or the other */
             snprintf(rc, sizeof rc, ", a wait refused %#x", (unsigned)v->wait_rc);
+        else if (v->measures > 1) /* the VRR rule took none before it, or the frame was no known rate (ng_display_again) */
+            snprintf(rc, sizeof rc, ", the last of %u measures", v->measures);
         snprintf(disp, sizeof disp, "measured %.3f ms (waits %.3f and %.3f ms%s): %s%s", ms_of(v, v->measured),
                  ms_of(v, v->wait[0]), ms_of(v, v->wait[1]), rc,
                  plain == 1 ? "120 Hz" : plain == 0 ? "not 120 Hz" : "neither 60 nor 120 Hz",

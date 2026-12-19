@@ -135,7 +135,7 @@ void display_take(void)
 
 /* The display's frame over two of its own. Each wait and the measure kept, for mode_run (with force_120hz=1 a "no" is
  * overruled only by two answered waits of 120 Hz each), for display_take (the VRR rule takes one wait alone) and for
- * status.txt output_decision=; then display_take, the
+ * status.txt output_decision=; a start takes it up to NG_VRR_MEASURES times (display_measures); then display_take, the
  * game's own flip rate for the end (rate_restore: the game's own where the profile knows its place, else by the game's
  * frame time base_ticks, measured before), and the output's own status. At the start of frame generation, and after a
  * 120 Hz request while the game runs (core/show.c change_step): where the game's own is not known, an output that went
@@ -164,6 +164,27 @@ void display_measure(uint64_t handle)
     output_look(handle, 1);
 }
 
+/* 1 = the measure just taken is one to take again for the VRR rule (common/ng_launch.h ng_display_again) */
+int display_again(void)
+{
+    return ng_display_again(g->vblank_wait[0], g->vblank_wait[1], g->vblank_wait_rc, g->tsc_hz, launch, mode_run(),
+                            g->run_force);
+}
+
+/* The display measure of a start: display_measure, and again while the VRR rule could take its waits and did not, up
+ * to NG_VRR_MEASURES measures. The last measure is the one kept, whether the rule took it or not: each is the display
+ * as it measured, and the flip check decides after them as after one. On an output at a fixed rate that is two more
+ * measures of three of its frames each, once at the start of frame generation; on a screen with VRR whose first measure
+ * the rule takes, none */
+void display_measures(uint64_t handle)
+{
+    uint32_t n = 1;
+    display_measure(handle);
+    while (n < NG_VRR_MEASURES && display_again())
+        display_measure(handle), n++;
+    g->vblank_measures = n;
+}
+
 /* NG_COPY_MEASURE */
 void frame_time_measure(uint64_t handle, uint32_t now, int ours)
 {
@@ -181,7 +202,7 @@ void frame_time_measure(uint64_t handle, uint32_t now, int ours)
     if (measured <= MEASURE_FLIPS)
         return;
     g->base_ticks = (t - show_t0) / MEASURE_FLIPS;
-    display_measure(handle); /* and rate_restore, by base_ticks */
+    display_measures(handle); /* and rate_restore, by base_ticks */
     g->rate_rc = rate_ours(handle, show_first_rate(handle)); /* the game's own rate taken first (rate_own_take) */
     if (g->rate_rc != 0) {
         g->copy_detail = -111;

@@ -15,6 +15,7 @@ static uint64_t grid_rel[64]; /* the release of each of the game's own flips (it
 static unsigned grid_rel_n;
 static int32_t grid_force, grid_wide; /* the start's force_120hz, flip_wide (struct ng_shared run_force, run_flip_wide) */
 static uint64_t grid_waits[2]; /* the next start's two timed waits of the display measure (sim_wait_ns); 0 = as the display runs */
+static unsigned grid_waits_n;  /* ... the measures of the start that give them, then as the display runs; 0 = each one */
 static uint64_t grid_vrr_ns;   /* the next start's screen with VRR (sim_vrr: its shortest frame); 0 = a fixed raster */
 static uint64_t grid_own_at;   /* the next start's place of the game's own flip interval (struct ng_shared rate_own_at) */
 static int32_t grid_pace;      /* the next start's vrr_pace, with the pacer's block and the system's stand-ins; 0 = none */
@@ -29,7 +30,9 @@ static void grid_begin(uint64_t v_ns, uint64_t gpu_ns)
     sim_delay_sum = sim_delay_n = sim_delay_min = sim_delay_max = 0;
     grid_rel_n = 0;
     memset(sim_wait_ns, 0, sizeof sim_wait_ns);
-    sim_wait_ns[0] = grid_waits[0], sim_wait_ns[1] = grid_waits[1], sim_wait_at = grid_waits[0] ? 0 : 3 * SIM_MEASURES;
+    for (unsigned n = 0; n < (grid_waits_n ? grid_waits_n : NG_VRR_MEASURES); n++)
+        sim_wait_ns[2 * n] = grid_waits[0], sim_wait_ns[2 * n + 1] = grid_waits[1];
+    sim_wait_at = grid_waits[0] ? 0 : 3 * SIM_MEASURES;
     sim_vrr = grid_vrr_ns, sim_real_n = 0;
     sim_on = 1;
 }
@@ -1490,6 +1493,67 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
             EXPECT(pace_joined == pace && pace_steps == steps && b->report == 0);
         }
 
+        /* The display measure taken again (core/tests.c display_measures, common/ng_launch.h ng_display_again). A
+         * base PS5's start (2026-12-19) measured 20.375 and 20.863 ms on its screen with VRR: neither shape of the
+         * rule, so no pacer for that whole game. The next measure finds the screen idle (no new flip comes while the
+         * core measures), the rule takes it, and the start runs as one the first measure saw: 119.88 Hz, the pacer,
+         * even flips. The same where both waits of the first measure were 120 Hz frames (flips of the game's still
+         * waited: a PS5 Pro, 3 starts of 4). Where every measure gives such waits the start is as before this (three
+         * measures, the flips decide); vrr_pace 0 measures again all the same (the rule is the frame the core runs on
+         * too); an output at a fixed 120 Hz measures three times and is none; force_120hz 0 and 2 and a start the
+         * system gave no 120 Hz measure once */
+        {
+            static const struct { uint64_t w0, w1; unsigned n; int vrr, force, pace, granted; uint32_t measures, seen; } starts[] = {
+                { 20375000, 20863000, 1, 1, 1, 1, 1, 2, 1 }, /* the tester's start: the second measure takes it */
+                { 8341000, 8342000, 1, 1, 1, 1, 1, 2, 1 },   /* the PS5 Pro's: the same */
+                { 20375000, 20863000, 2, 1, 1, 1, 1, 3, 1 }, /* twice such waits: the third measure */
+                { 20375000, 20863000, 0, 1, 1, 1, 1, 3, 0 }, /* each measure such waits: not seen at the start */
+                { 20375000, 20863000, 1, 1, 1, 0, 1, 2, 1 }, /* vrr_pace 0: measured again, the grid's screen with VRR */
+                { 8341000, 8342000, 1, 0, 1, 1, 1, 3, 0 },   /* an output at a fixed 120 Hz: three measures, none */
+                { 20375000, 20863000, 1, 1, 0, 1, 1, 1, 0 }, /* force_120hz 0: the rule is not asked, one measure */
+                { 20375000, 20863000, 1, 1, 2, 1, 1, 1, 0 }, /* force_120hz 2: the same */
+                { 8341000, 8342000, 1, 1, 1, 1, 0, 1, 0 },   /* no 120 Hz from the system: the same */
+            };
+            for (unsigned c = 0; c < sizeof starts / sizeof starts[0]; c++) {
+                const struct ng_launch granted = *l;
+                if (!starts[c].granted)
+                    l->hz_want = 1, l->hz_asked = 2, l->hz_supported = 0, l->hz_rc = -1;
+                grid_force = starts[c].force, grid_vrr_ns = starts[c].vrr ? slot : 0, grid_pace = starts[c].pace;
+                grid_waits[0] = starts[c].w0, grid_waits[1] = starts[c].w1, grid_waits_n = starts[c].n;
+                grid_start(t, stub, core, l, &r, 1, slot, 1, 15000000, 0);
+                grid_force = 0, grid_vrr_ns = 0, grid_waits[0] = grid_waits[1] = 0, grid_waits_n = 0, grid_pace = 0;
+                const struct ng_shared *p = t->s;
+                const uint32_t measures = p->vblank_measures, seen = p->grid_vrr, forced = p->vblank_forced;
+                const int by_rule = ng_display_vrr(p->vblank_wait[0], p->vblank_wait[1], p->vblank_wait_rc, p->tsc_hz, l, 1,
+                                                   starts[c].force);
+                *l = granted;
+                const double w0 = (double)p->vblank_wait[0] / 1e6, w1 = (double)p->vblank_wait[1] / 1e6;
+                EXPECT(measures == starts[c].measures && seen == starts[c].seen && (seen == 1) == (by_rule == 1));
+                if (starts[c].seen) /* as a start the first measure saw: 119.88 Hz in the measure's place, two added */
+                    EXPECT(forced == 1 && p->vblank_ticks == ng_vblank_119hz(p->tsc_hz) && p->flip_check == 0 &&
+                           p->added_per_frame == 2 && w0 > 20.6 && w0 < 21.2 && w1 > 20.6 && w1 < 21.2);
+                if (starts[c].seen && starts[c].pace) {
+                    const struct ng_pace_report *const k = pace_rep(p);
+                    for (int i = 0; i < 300; i++)
+                        grid_step(&r, 33300000);
+                    double lo, hi;
+                    const int order = pace_shown(240, &lo, &hi);
+                    EXPECT(k->vrr == NG_VRR_START && k->state == NG_PACE_RUNNING && order == 0 && lo > 10.6 && hi < 11.6 &&
+                           k->refused == 0 && k->behind == 0 && sim_older == 0);
+                    if (fails)
+                        printf("  measured again: pacer state %u vrr %u, flips %.2f to %.2f ms apart, %d out of order\n",
+                               k->state, k->vrr, lo, hi, order);
+                }
+                printf("  a start whose first measure gave %.3f and %.3f ms (%s, force_120hz %d, vrr_pace %d%s; such waits at "
+                       "%s): %u measures, the last %.3f and %.3f ms, %s\n", (double)starts[c].w0 / 1e6,
+                       (double)starts[c].w1 / 1e6, starts[c].vrr ? "a screen with VRR" : "an output at a fixed 120 Hz",
+                       starts[c].force, starts[c].pace, starts[c].granted ? "" : ", no 120 Hz from the system",
+                       starts[c].n == 0 ? "each measure" : starts[c].n == 1 ? "the first only" : "the first two", measures, w0,
+                       w1, seen ? "a screen with VRR by the rule" : "not one by the rule");
+                grid_stop(t, core);
+            }
+        }
+
         /* From here to the end of the look's tests the game flips "at the next vblank", as it does on the consoles
          * (status.txt "the game's flip mode 1"): the look counts only frames of that mode */
         scene_flip_mode = NG_FLIP_MODE_VSYNC;
@@ -1977,7 +2041,7 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         }
         const uint64_t measured = t->s->vblank_measured;
         EXPECT(t->s->change_done == seq && t->s->change_why == NG_CHANGE_APPLIED && grid_at_answer == 0 &&
-               measured + 2 >= v120 && measured <= v120 + 2 && t->s->rate_restore == 2);
+               measured + 2 >= v120 && measured <= v120 + 2 && t->s->rate_restore == 2 && t->s->vblank_measures == 1);
         for (int i = 0; i < 300; i++)
             grid_step(&r, 15000000);
         EXPECT(t->s->grid_vblank + 2 >= v120 && t->s->grid_vblank <= v120 + 2 && t->s->added_per_frame == 2 && flip_rate == 0 &&
@@ -1993,8 +2057,17 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
      * Hz frame beside the screen's lowest rate (8.319 and 20.884 ms, the console's), and a measure after it, with the
      * game's flip held all the while, finds only the lowest rate (20.884 ms twice). The VRR rule takes 119.88 Hz at the
      * first, which is a known rate, so the core measures no more (change_step stops on the display frame it runs on, not
-     * on the measure alone): two added frames, no flip check, the grid fitted to 120 Hz */
-    {
+     * on the measure alone): two added frames, no flip check, the grid fitted to 120 Hz. And again (1) with a first
+     * measure of two 120 Hz frames (8.341 and 8.342 ms: flips of the game's still waited), a known rate too: the core
+     * measures once more, as a start does (core/tests.c display_measures), and the rule takes the lowest rate twice;
+     * (2) with such waits at each measure, an output at a fixed 120 Hz: NG_VRR_MEASURES measures, not the 4 of a frame
+     * that is no known rate, and the measure is the frame the core runs on */
+    for (int again = 0; again < 3; again++) {
+        static const struct { uint64_t first[2], then[2]; uint32_t w0, w1, measures, forced; } way[3] = {
+            { { 8319000, 20884000 }, { 20884000, 20884000 }, 832, 2088, 1, 1 },
+            { { 8341000, 8342000 }, { 20870000, 20876000 }, 2087, 2087, 2, 1 },
+            { { 8341000, 8342000 }, { 8341000, 8342000 }, 834, 834, NG_VRR_MEASURES, 0 },
+        };
         const struct ng_launch keep = *l;
         l->fn_output_supported = (uint64_t)(uintptr_t)fake_output_supported;
         l->fn_configure_output = (uint64_t)(uintptr_t)fake_configure_output;
@@ -2005,8 +2078,8 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         grid_force = 0;
         for (int i = 0; i < 100; i++)
             grid_step(&r, 20000000);
-        for (unsigned i = 0; i < 2 * SIM_MEASURES; i++)
-            sim_wait_ns[i] = i == 0 ? 8319000 : 20884000;
+        for (unsigned i = 0; i < 2 * SIM_MEASURES; i++) /* (2): the measures it takes, the waits after them as the display runs */
+            sim_wait_ns[i] = again == 2 && i >= 2 * NG_VRR_MEASURES ? 0 : i < 2 ? way[again].first[i] : way[again].then[i & 1u];
         sim_wait_at = 0; /* the next measure's waits are the VRR screen's (no wait of the core's comes before it) */
         t->s->change_mode = 1, t->s->change_hz = 1, t->s->change_back_on = 0;
         const uint32_t seq = t->s->change_done + 1;
@@ -2014,18 +2087,21 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         for (int i = 0; i < 2000 && t->s->change_done != seq; i++)
             grid_step(&r, 15000000);
         const struct ng_shared *p = t->s;
-        const int took = p->change_done == seq && p->change_why == NG_CHANGE_APPLIED && p->vblank_wait[0] / 10000 == 832 &&
-                         p->vblank_wait[1] / 10000 == 2088 && p->vblank_ticks == ng_vblank_119hz(p->tsc_hz) &&
-                         p->vblank_forced == 1 && p->flip_check == 0;
+        const int took = p->change_done == seq && p->change_why == NG_CHANGE_APPLIED &&
+                         p->vblank_wait[0] / 10000 == way[again].w0 && p->vblank_wait[1] / 10000 == way[again].w1 &&
+                         p->vblank_measures == way[again].measures && p->vblank_forced == way[again].forced &&
+                         p->vblank_ticks == (way[again].forced ? ng_vblank_119hz(p->tsc_hz) : p->vblank_measured) &&
+                         p->flip_check == 0 && p->grid_vrr == way[again].forced;
         for (int i = 0; i < 300; i++)
             grid_step(&r, 15000000);
         const uint64_t v120 = ng_vblank_119hz(p->tsc_hz);
         EXPECT(took && p->added_per_frame == 2 && flip_rate == 0 && p->copy == NG_COPY_SHOWING && p->grid_fits >= 1 &&
                p->grid_vblank + v120 / 500 >= v120 && p->grid_vblank <= v120 + v120 / 500);
         if (fails || !took)
-            printf("  grid, Frame Rates changed on a screen with VRR: waits %.3f and %.3f ms, runs on %.3f ms, forced %u, "
-                   "check %u, added %u, grid %.3f ms\n", p->vblank_wait[0] / 1e6, p->vblank_wait[1] / 1e6,
-                   p->vblank_ticks / 1e6, p->vblank_forced, p->flip_check, p->added_per_frame, p->grid_vblank / 1e6);
+            printf("  grid, Frame Rates changed on a screen with VRR (%d): %u measures, waits %.3f and %.3f ms, runs on %.3f ms, "
+                   "forced %u, check %u, added %u, grid %.3f ms\n", again, p->vblank_measures, p->vblank_wait[0] / 1e6,
+                   p->vblank_wait[1] / 1e6, p->vblank_ticks / 1e6, p->vblank_forced, p->flip_check, p->added_per_frame,
+                   p->grid_vblank / 1e6);
         grid_stop(t, core);
         sim_wait_at = 3 * SIM_MEASURES;
         *l = keep;

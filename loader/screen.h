@@ -31,6 +31,7 @@ struct ng_screen_seen {
     uint64_t tsc_hz;            /* ticks a second; 0 = the core's block not read yet */
     uint64_t measured;          /* the display measure (vblank_measured); 0 = not yet */
     uint64_t wait[2];           /* its two vblank waits */
+    uint32_t measures;          /* the measures it took (vblank_measures): `measured` and `wait` are the last one's */
     int32_t wait_rc;            /* the last refusal of a wait, 0 = none */
     int forced;                 /* 1 = the core runs on 119.88 Hz in the measure's place (common/ng_launch.h
                                  * ng_display_taken: force_120hz=2, or the VRR rule of force_120hz=1) */
