@@ -1,4 +1,85 @@
-# FrameGen NextGeneration (PS5 FGNG)
+<p align="center">
+  <a href="https://github.com/Swordpdf/ps5-mvfg/releases/latest"><img src="https://img.shields.io/github/v/release/Swordpdf/ps5-mvfg?style=flat-square&color=ff2fd6&label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-965aff?style=flat-square" alt="License: GPL-3.0"></a>
+  <img src="https://img.shields.io/badge/PS5%20%C2%B7%20PS5%20Pro-jailbroken-2ee6ff?style=flat-square" alt="PS5 and PS5 Pro, jailbroken">
+</p>
+
+# FGNG: FrameGen NextGeneration
+
+**FGNG** adds frame generation to a PS5 game on a jailbroken PS5 or PS5 Pro: **40 → 120** or **60 → 120** on a
+120 Hz screen, **30 → 60** on a 60 Hz one. Its own generator, **MOTION**, builds the added frames from the game's own
+motion vectors and depth; AMD's **FSR 3.1** frame interpolation is one row away. A second build runs **Lossless
+Scaling's LSFG 4.0** from a file you make on your PC from your own copy of Lossless Scaling.
+
+FGNG is the next generation of **ps5-mvfg**, which this repository held up to v0.9: written again from an empty tree
+by bsk193 and Sword, for less memory and a smaller file. Its settings are in the game's own Settings menu and on a web
+page for your phone. Open source under the GPL-3.0.
+
+## Download
+
+From the **[latest release](https://github.com/Swordpdf/ps5-mvfg/releases/latest)**:
+
+| File | What it is |
+|---|---|
+| **ps5-fg-ng-1.0.0.elf** | **FGNG**, with MOTION and FSR3, for PS5 and PS5 Pro. |
+| **ps5-fg-ng-1.0.0-lsfg4.elf** | FGNG with Lossless Scaling's LSFG 4.0 in MOTION's place, once you have made its pack ([below](#lossless-scaling-lsfg-40)). Without the pack it is the file above. |
+| **fgng-lsfg4-kit-2.tar.xz** | The kit that makes the LSFG 4 pack on your PC. It holds no part of Lossless Scaling. |
+
+Send one of the two ELF files, not both. ps5-mvfg's last files are in its release [v0.9](https://github.com/Swordpdf/ps5-mvfg/releases/tag/v0.9).
+
+## Highlights
+
+| Feature | What you get |
+|---|---|
+| ⚡ **Two generators, switched live** | **MOTION** (the game's motion vectors and depth) and **FSR3** (AMD FidelityFX FSR 3.1 optical flow and frame interpolation); **LSFG 4.0** in its own build. |
+| ✦ **A clean HUD** | The HUD and menus come from the real frame, through masks of the game's own UI layer. UI that moves with the world (prompts, markers) moves in the added frames too. |
+| ☰ **In the game's own menu** | Pause menu > Settings > **FGNG Settings**: presets, frame rates, generator, upscaler, overlay, game patches. A second tab, **FGNG Graphics**, opens the game's hidden Graphics page and keeps your changes over restarts. |
+| ▣ **Settings on your phone** | A web page at `http://<the console's address>:8111/`, with a QR code card in the game's menus. |
+| ↻ **Send once** | The loader stays in the background: every start of the game gets FGNG, until the console restarts. |
+| ▦ **Upscaling** | On a Pro: PSSR 35 % or 50 %, PSSR as the game ships it, or the game's TAA. A launch render size on both consoles. |
+| ⚙ **Game patches built in** | Frame limit lifted and 120 Hz output; motion blur, vignette, dark edges, depth of field and lens flare off by default; lighter shadows, weather, field of view, skip intro, VI-Patch's patches and your own XML patches. |
+| ≋ **Even frames on a VRR screen** | The frames of each game frame are spread evenly over its time when the screen runs VRR. |
+| ▤ **Overlay and reports** | FPS counter, stats and a frame-time graph; `report.zip`, one file with what a bug report needs and no personal data. |
+
+## Getting started
+
+**You need:** a jailbroken PS5 or PS5 Pro with an ELF loader on port 9021, and the game at version 01.002.001
+(PPSA38500). The 120 Hz modes need a 120 Hz screen; on a 60 Hz one FGNG runs 30 → 60.
+
+1. Close the game, then send the `.elf` to port 9021 (or put it in your payload manager's autoload). A notification
+   says FGNG is ready.
+2. Start the game. FGNG goes in at every start; its logo shows after the game's loading screens.
+3. Pause the game: Settings > **FGNG Settings**. A new install starts on the **AUTO** preset: 40 → 120 on a Pro with
+   a 120 Hz screen, 30 → 60 on a base PS5. A row marked `*` takes effect at the next game start.
+
+**Coming from ps5-mvfg:** FGNG and ps5-mvfg do not run together (FGNG leaves a game start alone while ps5-mvfg runs,
+and an older ps5-mvfg moves FGNG's folder). Take ps5-mvfg out of your autoload, restart the console, then send FGNG.
+FGNG keeps its own settings, in `/data/ps5-fg-ng/settings.txt`.
+
+**Updating FGNG:** close the game and send the new file: it replaces the one that runs. Your settings are kept.
+
+## Lossless Scaling (LSFG 4.0)
+
+`ps5-fg-ng-1.0.0-lsfg4.elf` can make the added frames with Lossless Scaling's frame generation, LSFG 4.0, in MOTION's
+place. FGNG carries nothing of Lossless Scaling: you make a file, the pack, on a Windows PC with WSL from your own copy
+of Lossless Scaling (Steam) with the kit from the release, and put it on the console as `/data/ps5-fg-ng/lsfg4.ngp`.
+The steps are in [docs/LSFG4.md](https://github.com/Swordpdf/ps5-mvfg/blob/lsfg4/docs/LSFG4.md) on the branch `lsfg4`.
+
+- The pack is for a 4K output (3840 x 2160) only.
+- It costs the game frames: on a PS5 Pro at PSSR 35 % the game ran at 34 to 38 FPS, so 102 to 114 shown in 40 → 120.
+- It has no UI masks and no scene cut handling: the HUD moves with the picture, as on a PC.
+- There is no Lossless Scaling upscaling in it: the game's own upscaler makes the picture.
+- Do not share `Lossless.dll` or the pack: they are parts of Lossless Scaling.
+
+## Problems and reports
+
+FGNG writes `/data/ps5-fg-ng/report.zip` at the end of every game start: the one file to add to a
+[report](https://github.com/Swordpdf/ps5-mvfg/issues/new/choose). It holds no account or user name, IP address or console id. While the game runs,
+`/data/ps5-fg-ng/status.txt` says what FGNG found and does. The known issues are [further down](#known-issues).
+
+---
+
+## How FGNG works
 
 (In code and file names the project is "NG"; on screen and in the game's menu it is "FGNG". Up to v0.9 this
 repository held ps5-mvfg, the line FGNG follows: tag `v0.9`.)
@@ -14,16 +95,6 @@ the game patches the settings ask for and adds FGNG's tab to the game's own Sett
 puts the core into the game. The core shows one or two added frames for each frame of the game, made by one of two
 generators (MOTION, FSR3).
 
-## The files of a release (1.0.0)
-
-| file | what |
-| --- | --- |
-| `ps5-fg-ng-1.0.0.elf` | FGNG with MOTION and FSR3 |
-| `ps5-fg-ng-1.0.0-lsfg4.elf` | the same, and Lossless Scaling's frame generation (LSFG 4.0) in MOTION's place where a pack made from your own copy of Lossless Scaling is on the console (branch `lsfg4`; its `docs/LSFG4.md` has the steps) |
-| `fgng-lsfg4-kit-2.tar.xz` | the kit that makes that pack on a PC; it holds no part of Lossless Scaling |
-
-Send one of the two ELF files, not both.
-
 ## What is tested on a console
 
 Tested on a PS5 Pro, 4K output at 120 Hz, SDR (firmware 11.60, GTA VI 01.002.001):
@@ -36,13 +107,16 @@ Tested on a PS5 Pro, 4K output at 120 Hz, SDR (firmware 11.60, GTA VI 01.002.001
 - the UI masks from the game's own UI layer, scene changes (menus, pauses, loading screens, camera cuts);
 - the resident loader over several game starts;
 - the pause-menu tab FGNG (21 rows, one section) with two-way sync: a row changed in the menu is written to
-  `settings.txt`, an edit of `settings.txt` shows in the row. The tab "FGNG Settings" with its sections and the rows
-  in NG's menu block is new and not yet run on a console;
+  `settings.txt`, an edit of `settings.txt` shows in the row; since then the tab "FGNG Settings" with its sections and
+  the rows in NG's menu block;
 - the second tab "FGNG Graphics" (2026-12-09: 76 rows, a pool of 240 rows, no crash).
 
-Not yet tested on a console: HDR (10-bit output), the text layer (FPS counter, stats, graph, banners, intro), the
-hitch log, the report bundle, the presets, the single patches such as field of view, weather and lighter shadows,
-other output resolutions than 4K, 60 Hz output, and the base PS5. Each of these passes its PC tests (`make all`); none of them has been seen working on the console yet.
+Since then, in the betas 1.0.0-beta1 to beta7 and their test builds (2026-12-10 to 12-19), testers' consoles and ours
+ran: the base PS5, HDR (10-bit output), 60 Hz output (30 to 60), 1440p and 1080p output, screens with VRR, the text
+layer (FPS counter and stats), the hitch log and the report bundle, the settings page and its QR card, and the field
+of view at 140 % (third person, first person and scopes on a PS5 Pro). Most of these come from testers' reports: they
+show that a part ran, not that each case of it is right. Not looked at one by one on a console that we know of: the
+single game patches such as weather and lighter shadows, and the presets other than AUTO.
 
 ## Known issues
 
@@ -562,7 +636,9 @@ make all             # everything
 
 ## Credits
 
-- [ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg) by Sword: the reference for every generator, the pass order, the
+FGNG is written by [bsk193](https://github.com/bsk193) and [Sword](https://github.com/Swordpdf).
+
+- [ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg/tree/v0.9) by Sword: the reference for every generator, the pass order, the
   rules, the patch rules, the presets, the hitch recorder and the report bundle NG ports.
 - The game patches, as `patches.txt` credits them: Criminal (60 FPS, full refresh, 40 FPS, the PS5 preset with Raul),
   Raul (VI-Patch: the PS5 presets), NBT, Criminal, HSgod, ZiZc3, EizoVoid and leomars32012-cyber (PSSR 35 % and
@@ -580,7 +656,9 @@ make all             # everything
   `fi_resolve.comp` and the motion prep `fi_mv_prep.comp`), and ps5-mvfg's Anti-Lag pre-input pacer, which
   `core/antilag.c` ports.
 - VibePorter: ps5-mvfg's exact UI masks from the game's own UI layer, and the UI that moves with the world.
-- Lossless Scaling: FGNG contains and uses nothing of Lossless Scaling.
+- Lossless Scaling: FGNG contains nothing of Lossless Scaling. The LSFG 4 build runs a pack each player makes from
+  their own copy (`docs/LSFG4.md` on the branch `lsfg4`).
+- ps5-mvfg's contributors, whose work FGNG builds on: [its README at v0.9](https://github.com/Swordpdf/ps5-mvfg/tree/v0.9#contributors).
 - Ubuntu Sans (Canonical, Ubuntu Font Licence 1.0): the letters of the settings card, as glyph pictures in
   `assets/card_glyphs.bin` (a Modified Version under that licence: `assets/card_glyphs.LICENCE.txt`).
 
