@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#160830">
+<title>FGNG LSFG 4 pack builder</title>
+<style>
+/* FGNG's sunset colours (web/index.html, tools/gen_sunset.py) */
+:root {
+  --night: #0c0518; --violet: #220a48; --plum: #68147a; --pink: #d62680; --coral: #ff6252; --orange: #ffa046;
+  --gold: #ffd66e; --sun: #fff3d6; --mark: #ff83b9; --ink: #f4ecff; --dim: #b9a8d6; --card: rgba(34, 10, 72, .62);
+  --line: rgba(255, 131, 185, .28); --sunset: linear-gradient(90deg, #d62680, #ff6252 45%, #ffa046 75%, #ffd66e);
+  --ok: #7ee2a8; --bad: #ff7a7a; --warn: #ffd66e;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { background: var(--night); }
+body {
+  margin: 0; min-height: 100vh; color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: linear-gradient(180deg, #220a48 0, #3a1060 22rem, #160830 46rem, #0c0518 70rem) no-repeat #0c0518;
+}
+main { max-width: 46rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+header { text-align: center; margin-bottom: 1.4rem; }
+.mark { font-weight: 800; font-size: 2.6rem; letter-spacing: .06em; line-height: 1; background: var(--sunset);
+  -webkit-background-clip: text; background-clip: text; color: transparent; }
+h1 { font-size: 1.35rem; margin: .35rem 0 .5rem; font-weight: 650; }
+header p { color: var(--dim); margin: 0 auto; max-width: 36rem; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 1.1rem 1.25rem; margin: 1rem 0; }
+h2 { font-size: 1.08rem; margin: 0 0 .6rem; }
+h2 .n { display: inline-block; width: 1.6rem; height: 1.6rem; border-radius: 50%; background: var(--sunset); color: #1a0730;
+  text-align: center; line-height: 1.6rem; font-size: .9rem; margin-right: .45rem; font-weight: 800; }
+ul, ol { margin: .2rem 0; padding-left: 1.3rem; }
+li { margin: .3rem 0; }
+code { background: rgba(12, 5, 24, .7); border: 1px solid rgba(255, 131, 185, .18); border-radius: 6px; padding: .05rem .35rem;
+  font: .88em ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
+pre { background: rgba(12, 5, 24, .7); border: 1px solid rgba(255, 131, 185, .18); border-radius: 8px; padding: .55rem .7rem;
+  font: .85em ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-x: auto; margin: .4rem 0; }
+a { color: var(--mark); }
+#drop { border: 2px dashed var(--line); border-radius: 14px; padding: 1.4rem 1rem; text-align: center; cursor: pointer;
+  transition: border-color .15s, background .15s; }
+#drop:hover, #drop.over { border-color: var(--mark); background: rgba(214, 38, 128, .08); }
+#drop b { display: block; font-size: 1.05rem; }
+#drop span { color: var(--dim); font-size: .92rem; }
+#file { display: none; }
+.flows { display: flex; flex-wrap: wrap; gap: .5rem; margin: .9rem 0 .2rem; }
+.flows label { flex: 1 1 11rem; border: 1px solid var(--line); border-radius: 10px; padding: .45rem .65rem; cursor: pointer; }
+.flows label:has(input:checked) { border-color: var(--mark); background: rgba(214, 38, 128, .12); }
+.flows input { accent-color: var(--pink); margin-right: .35rem; }
+.flows small { display: block; color: var(--dim); margin-left: 1.45rem; }
+#status { margin: .9rem 0 .35rem; min-height: 1.5em; }
+#status.ok { color: var(--ok); } #status.bad { color: var(--bad); } #status.warn { color: var(--warn); }
+#bar { height: 8px; background: rgba(12, 5, 24, .8); border-radius: 4px; overflow: hidden; }
+#bar > div { height: 100%; width: 0; background: var(--sunset); transition: width .2s; }
+details { margin-top: .7rem; color: var(--dim); font-size: .9rem; }
+#log { white-space: pre-wrap; max-height: 12rem; overflow-y: auto; margin: .4rem 0 0; }
+button { font: inherit; font-weight: 650; border: 0; border-radius: 12px; padding: .7rem 1.2rem; cursor: pointer; color: #1a0730;
+  background: var(--sunset); }
+button:disabled { cursor: default; background: #3b2a55; color: #8f80a8; }
+#packinfo { color: var(--dim); font-size: .92rem; margin-top: .5rem; word-break: break-all; }
+.note { color: var(--dim); font-size: .92rem; }
+footer { color: var(--dim); font-size: .85rem; text-align: center; margin-top: 2rem; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="mark">FGNG</div>
+  <h1>LSFG 4 pack builder</h1>
+  <p>Makes <code>lsfg4.ngp</code>, the file FGNG's LSFG 4 build needs, from your own copy of Lossless Scaling.
+     Everything happens in this browser tab: <b>your file is not uploaded anywhere</b>.</p>
+</header>
+
+<section class="card">
+  <h2>Before you start</h2>
+  <ul>
+    <li>You need <b>Lossless Scaling</b> from Steam, updated to the version with LSFG 4.0 (<code>Lossless.dll</code> file
+        version 3.3.0.0). Its file is <code>Steam\steamapps\common\Lossless Scaling\Lossless.dll</code>
+        (in Steam: right-click Lossless Scaling &gt; Manage &gt; Browse local files).</li>
+    <li>You need FGNG's LSFG 4 build, <code>ps5-fg-ng-1.0.0-lsfg4.elf</code>, from the
+        <a href="https://github.com/Swordpdf/ps5-fgng/releases/tag/v1.0.0">FGNG 1.0.0 release</a>.</li>
+    <li>The pack is for an output of 3840 x 2160 (4K) only.</li>
+    <li>Do not share <code>Lossless.dll</code> or the pack: they are parts of Lossless Scaling.</li>
+  </ul>
+</section>
+
+<section class="card">
+  <h2><span class="n">1</span>Choose your Lossless.dll</h2>
+  <div id="drop" tabindex="0" role="button" aria-label="Choose Lossless.dll">
+    <b>Drop Lossless.dll here</b>
+    <span>or click to choose the file</span>
+  </div>
+  <input type="file" id="file" accept=".dll">
+  <div class="flows" role="radiogroup" aria-label="Flow scale">
+    <label><input type="radio" name="flow" value="50" checked>Flow scale 50 %<small>the default: about 62 MiB of the game's free memory</small></label>
+    <label><input type="radio" name="flow" value="33">Flow scale 33 %<small>lighter: about 34 MiB</small></label>
+    <label><input type="radio" name="flow" value="25">Flow scale 25 %<small>lightest: about 26 MiB</small></label>
+  </div>
+  <p class="note">Flow scale is Lossless Scaling's own: lower is cheaper and less exact. You can switch it after the build;
+     the pack is made again at once.</p>
+  <div id="status">Loading the builder…</div>
+  <div id="bar"><div></div></div>
+  <details><summary>Details</summary><div id="log"></div></details>
+</section>
+
+<section class="card">
+  <h2><span class="n">2</span>Save the pack</h2>
+  <button id="save" disabled>Download lsfg4.ngp</button>
+  <div id="packinfo"></div>
+</section>
+
+<section class="card">
+  <h2><span class="n">3</span>Put it on the console</h2>
+  <ol>
+    <li>Close the game if it runs.</li>
+    <li>Copy <code>lsfg4.ngp</code> to <code>/data/ps5-fg-ng/lsfg4.ngp</code> on the console with your FTP program
+        (the folder of FGNG's <code>settings.txt</code> and <code>status.txt</code>). With curl:
+        <pre>curl -T lsfg4.ngp "ftp://&lt;PS5 address&gt;:2121/data/ps5-fg-ng/lsfg4.ngp"</pre></li>
+    <li>Send <code>ps5-fg-ng-1.0.0-lsfg4.elf</code> as you send any payload, then start the game. The pack is looked for
+        once, when FGNG starts in the game, so it must be there first.</li>
+    <li>In the game: Settings &gt; FGNG Settings &gt; <b>Generator = MOTION</b>. LSFG 4 now makes the added frames
+        wherever MOTION would; Generator = FSR3 is FSR3 as always.</li>
+    <li>Is it on? <code>/data/ps5-fg-ng/status.txt</code> says <code>lsfg4=state 3 (on, in MOTION's place)</code>.
+        Back to normal: delete the file and start the game again.</li>
+  </ol>
+</section>
+
+<footer>
+  Part of <a href="https://github.com/Swordpdf/ps5-fgng">FGNG</a> (GPL-3.0); this page's source is the repository's
+  <code>docs/builder</code>. <span id="tools">Shader compilers: not in this copy yet.</span><br>
+  Lossless Scaling belongs to its developer; nothing of it is in this page.
+  <div id="ver"></div>
+</footer>
+</main>
+
+<script src="lsfg4-data.js"></script>
+<script src="ngbuilder.js"></script>
+<script src="dxbc2glsl.js"></script>
+<script src="compilers/ngcompilers.js" onerror="window.NGCompilersMissing = true"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const data = window.NGLsfg4Data;
+let compilers = null, bootError = "";
+let ngs = null, built = null, busy = false;
+
+function say(text, cls) {
+  $("status").className = cls || "";
+  $("status").textContent = text;
+}
+function bar(p) {
+  $("bar").firstElementChild.style.width = Math.round(p * 100) + "%";
+}
+function log(text) {
+  $("log").textContent += text + "\n";
+  $("log").scrollTop = 1e9;
+}
+function flow() {
+  return document.querySelector("input[name=flow]:checked").value;
+}
+
+async function boot() {
+  try {
+    if (!data || !window.NGBuilder || !window.NGDxbc)
+      throw new Error("a part of the page did not load");
+    $("ver").textContent = "Pack kit data: " + data.kit + ".";
+    if (window.NGCompilersMissing || !window.NGCompilers) {
+      bootError = "This copy of the builder has no shader compilers yet: it can check your Lossless.dll and translate " +
+        "its shaders, but cannot make the pack.";
+      say("Ready to check a Lossless.dll (no compilers in this copy).", "warn");
+      return;
+    }
+    say("Loading the shader compilers…");
+    compilers = await window.NGCompilers.load();
+    $("tools").textContent = "Shader compilers in this page: " + (compilers.credits ||
+      "glslang and SPIRV-Tools (Khronos), opengnm-psbc and Mesa (MIT), compiled to WebAssembly") + ".";
+    say("Ready. Choose your Lossless.dll.");
+  } catch (e) {
+    bootError = "The builder did not load (" + (e && e.message || e) + "). Reload the page; if it keeps failing, use Chrome, " +
+      "Edge or Firefox on a computer, turn off script blockers for this page, and close other tabs (it needs memory).";
+    say(bootError, "bad");
+  }
+}
+
+async function makePack() {
+  built = null;
+  $("save").disabled = true;
+  $("packinfo").textContent = "";
+  const f = flow();
+  const r = await NGBuilder.packFor(ngs, data, f);
+  built = { pack: r.pack, flow: f, sha256: r.sha256 };
+  log("Pack for flow scale " + f + " %: " + r.pack.length + " bytes, sha256 " + r.sha256 + " (the checked one).");
+  $("packinfo").textContent = "lsfg4.ngp · flow scale " + f + " % · " + r.pack.length.toLocaleString("en") +
+    " bytes · byte for byte the pack that was checked (sha256 " + r.sha256.slice(0, 16) + "…)";
+  $("save").disabled = false;
+}
+
+async function build(file) {
+  if (busy)
+    return;
+  busy = true;
+  ngs = null;
+  built = null;
+  $("save").disabled = true;
+  $("packinfo").textContent = "";
+  $("log").textContent = "";
+  bar(0);
+  try {
+    say("Reading " + file.name + "…");
+    const dll = new Uint8Array(await file.arrayBuffer());
+    log(file.name + ": " + dll.length.toLocaleString("en") + " bytes, file version " + (NGBuilder.fileVersion(dll) || "unknown") + ".");
+    say("Checking its frame generation shaders…");
+    const shaders = await NGBuilder.shadersOfDll(dll, data);
+    log("Its " + shaders.size + " frame generation shaders are the ones the builder knows.");
+    bar(0.05);
+    if (!compilers) {
+      // what this copy can do: translate every shader, as a check
+      let k = 0;
+      for (const [name, id, formats] of data.shaders) {
+        NGDxbc.translate(NGDxbc.asmOfDxbc(shaders.get(Number(id))), { input: "RCDATA_" + id + ".dxbc.asm", output: name + ".comp", uavFormat: formats });
+        bar(0.05 + 0.25 * (++k) / data.shaders.length);
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      log("All " + k + " shaders translated to GLSL.");
+      say("Your Lossless.dll is the right one, and its " + k + " shaders translate. " + bootError, "warn");
+      return;
+    }
+    ngs = await NGBuilder.compileShaders(shaders, data, NGDxbc, compilers, (stage, k, n) => {
+      say("Compiling shader " + Math.min(k + 1, n) + " of " + n + " for the PS5…");
+      bar(0.05 + 0.85 * k / n);
+    });
+    log("All " + ngs.size + " shaders compiled for the PS5.");
+    say("Writing the pack…");
+    await makePack();
+    bar(1);
+    say("Done. Your pack is ready.", "ok");
+  } catch (e) {
+    bar(0);
+    say(String(e && e.message || e), "bad");
+    log("Stopped: " + (e && e.code ? e.code + ": " : "") + (e && e.message || e));
+  } finally {
+    busy = false;
+  }
+}
+
+document.querySelectorAll("input[name=flow]").forEach((r) => r.addEventListener("change", async () => {
+  if (!ngs || busy)
+    return;
+  try {
+    await makePack();
+    say("Done. Your pack is ready (flow scale " + flow() + " %).", "ok");
+  } catch (e) {
+    say(String(e && e.message || e), "bad");
+  }
+}));
+$("save").onclick = () => {
+  if (!built)
+    return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([built.pack], { type: "application/octet-stream" }));
+  a.download = "lsfg4.ngp";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+};
+const drop = $("drop");
+drop.onclick = () => $("file").click();
+drop.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file").click(); } };
+$("file").onchange = (e) => { if (e.target.files[0]) build(e.target.files[0]); e.target.value = ""; };
+drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) build(e.dataTransfer.files[0]); };
+boot();
+</script>
+</body>
+</html>
