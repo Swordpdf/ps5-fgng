@@ -481,11 +481,11 @@
     }
 
     /* The kit's step 4: the pack for flow scale `flow` (50, 33, 25), checked against the pack that was checked. */
-    async function packFor(ngs, data, flow) {
-        const p = data.packs[flow];
+    async function packFor(ngs, data, size, flow) {
+        const p = data.packs[size] && data.packs[size][flow];
         if (!p)
-            throw new BuildError("No pack for flow scale " + flow + ".", "flow");
-        const pack = buildPack(parsePackText(p.text, "pack_3840x2160_f" + flow + ".txt"), (f) => ngs.get(f));
+            throw new BuildError("No pack for " + size + " at flow scale " + flow + ".", "flow");
+        const pack = buildPack(parsePackText(p.text, "pack_" + size + "_f" + flow + ".txt"), (f) => ngs.get(f));
         const sum = await sha256hex(pack);
         if (sum !== p.sha256)
             throw new BuildError("The pack came out DIFFERENT from the one that was checked (sha256 " + sum + "). Do not put " +

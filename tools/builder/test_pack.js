@@ -1,33 +1,25 @@
-// test_pack.js <kit data folder> <.ngs folder> [Lossless.dll] - the builder's pack writer and DLL reader against the kit's own
-// check sums: the three packs from the .ngs files of a kit run, and the 32 shaders out of the DLL. Local check only:
-// the .ngs files and the DLL are Lossless Scaling's (they stay on this PC).
+// test_pack.js <lsfg4-data.js> <.ngs folder> [Lossless.dll] - the builder's pack writer and DLL reader against the check
+// sums in the page's data: every pack (each size, each flow scale) from the .ngs files of a kit run, and the 32 shaders
+// out of the DLL. Local check only: the .ngs files and the DLL are Lossless Scaling's (they stay on this PC).
 "use strict";
 const fs = require("fs");
 const path = require("path");
 const NG = require("../../docs/builder/ngbuilder.js");
 (async () => {
-    const [dataDir, ngsDir, dll] = process.argv.slice(2);
+    const [dataFile, ngsDir, dll] = process.argv.slice(2);
+    const data = require(path.resolve(dataFile));
     let bad = 0;
-    const want = {};
-    for (const line of fs.readFileSync(path.join(dataDir, "packs.sha256"), "utf8").trim().split("\n")) {
-        const [sum, flow] = line.trim().split(/\s+/);
-        want[flow] = sum;
-    }
-    for (const flow of ["f50", "f33", "f25"]) {
-        const name = "pack_3840x2160_" + flow + ".txt";
-        const g = NG.parsePackText(fs.readFileSync(path.join(dataDir, name), "utf8"), name);
-        const out = NG.buildPack(g, (f) => new Uint8Array(fs.readFileSync(path.join(ngsDir, f))));
-        const got = await NG.sha256hex(out);
-        const ok = got === want[flow];
-        bad += !ok;
-        console.log(`${flow}: ${out.length} bytes ${got} ${ok ? "= the checked pack" : "DIFFERENT (want " + want[flow] + ")"}`);
-    }
-    if (dll) {
-        const resources = {};
-        for (const line of fs.readFileSync(path.join(dataDir, "resources.sha256"), "utf8").trim().split("\n")) {
-            const [sum, file] = line.trim().split(/\s+/);
-            resources[Number(/RCDATA_(\d+)\.bin/.exec(file)[1])] = sum;
+    for (const size of Object.keys(data.packs))
+        for (const flow of ["50", "33", "25"]) {
+            const p = data.packs[size][flow], name = `pack_${size}_f${flow}.txt`;
+            const out = NG.buildPack(NG.parsePackText(p.text, name), (f) => new Uint8Array(fs.readFileSync(path.join(ngsDir, f))));
+            const got = await NG.sha256hex(out);
+            const ok = got === p.sha256;
+            bad += !ok;
+            console.log(`${size} f${flow}: ${out.length} bytes ${got} ${ok ? "= the checked pack" : "DIFFERENT (want " + p.sha256 + ")"}`);
         }
+    if (dll) {
+        const resources = data.resources;
         const shaders = await NG.shadersOfDll(new Uint8Array(fs.readFileSync(dll)), { resources, dllBuild: "test" });
         console.log(`DLL: ${shaders.size} shaders, every one the kit's`);
         bad += shaders.size !== 32;

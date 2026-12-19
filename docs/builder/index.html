@@ -3,135 +3,297 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#160830">
-<title>FGNG LSFG 4 pack builder</title>
+<meta name="theme-color" content="#120626">
+<meta name="description" content="Make lsfg4.ngp for FGNG's LSFG 4 build from your own Lossless Scaling, in your browser.">
+<title>FGNG · LSFG 4 pack builder</title>
 <style>
-/* FGNG's sunset colours (web/index.html, tools/gen_sunset.py) */
+/* FGNG's sunset colours (web/index.html, docs/readme/banner.png) */
 :root {
-  --night: #0c0518; --violet: #220a48; --plum: #68147a; --pink: #d62680; --coral: #ff6252; --orange: #ffa046;
-  --gold: #ffd66e; --sun: #fff3d6; --mark: #ff83b9; --ink: #f4ecff; --dim: #b9a8d6; --card: rgba(34, 10, 72, .62);
-  --line: rgba(255, 131, 185, .28); --sunset: linear-gradient(90deg, #d62680, #ff6252 45%, #ffa046 75%, #ffd66e);
-  --ok: #7ee2a8; --bad: #ff7a7a; --warn: #ffd66e;
+  --night: #0b0416; --deep: #120626; --violet: #220a48; --plum: #68147a; --pink: #d62680; --coral: #ff6252;
+  --orange: #ffa046; --gold: #ffd66e; --sun: #fff3d6; --mark: #ff83b9; --cyan: #4fe3ff; --ink: #f6efff;
+  --dim: #b9a8d6; --faint: rgba(185, 168, 214, .62); --card: rgba(30, 9, 62, .66); --line: rgba(255, 131, 185, .22);
+  --sunset: linear-gradient(90deg, #d62680, #ff6252 45%, #ffa046 75%, #ffd66e);
+  --ok: #7ee2a8; --bad: #ff8a8a; --warn: #ffd66e;
+  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
 html { background: var(--night); }
 body {
-  margin: 0; min-height: 100vh; color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  background: linear-gradient(180deg, #220a48 0, #3a1060 22rem, #160830 46rem, #0c0518 70rem) no-repeat #0c0518;
+  margin: 0; min-height: 100vh; color: var(--ink); overflow-x: hidden;
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background:
+    radial-gradient(60rem 30rem at 50% -6rem, rgba(214, 38, 128, .32), transparent 70%),
+    radial-gradient(40rem 24rem at 85% 30rem, rgba(104, 20, 122, .35), transparent 70%),
+    linear-gradient(180deg, #1d0840 0, #160631 28rem, #0e0420 60rem, var(--night) 90rem) no-repeat var(--night);
 }
-main { max-width: 46rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
-header { text-align: center; margin-bottom: 1.4rem; }
-.mark { font-weight: 800; font-size: 2.6rem; letter-spacing: .06em; line-height: 1; background: var(--sunset);
-  -webkit-background-clip: text; background-clip: text; color: transparent; }
-h1 { font-size: 1.35rem; margin: .35rem 0 .5rem; font-weight: 650; }
-header p { color: var(--dim); margin: 0 auto; max-width: 36rem; }
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 1.1rem 1.25rem; margin: 1rem 0; }
-h2 { font-size: 1.08rem; margin: 0 0 .6rem; }
-h2 .n { display: inline-block; width: 1.6rem; height: 1.6rem; border-radius: 50%; background: var(--sunset); color: #1a0730;
-  text-align: center; line-height: 1.6rem; font-size: .9rem; margin-right: .45rem; font-weight: 800; }
-ul, ol { margin: .2rem 0; padding-left: 1.3rem; }
-li { margin: .3rem 0; }
-code { background: rgba(12, 5, 24, .7); border: 1px solid rgba(255, 131, 185, .18); border-radius: 6px; padding: .05rem .35rem;
-  font: .88em ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
-pre { background: rgba(12, 5, 24, .7); border: 1px solid rgba(255, 131, 185, .18); border-radius: 8px; padding: .55rem .7rem;
-  font: .85em ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-x: auto; margin: .4rem 0; }
-a { color: var(--mark); }
-#drop { border: 2px dashed var(--line); border-radius: 14px; padding: 1.4rem 1rem; text-align: center; cursor: pointer;
-  transition: border-color .15s, background .15s; }
-#drop:hover, #drop.over { border-color: var(--mark); background: rgba(214, 38, 128, .08); }
-#drop b { display: block; font-size: 1.05rem; }
-#drop span { color: var(--dim); font-size: .92rem; }
+/* stars */
+body::before {
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: -1; opacity: .55;
+  background-image:
+    radial-gradient(1px 1px at 12% 18%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 72% 9%, #fff 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 88% 34%, #ffd6ea 50%, transparent 51%), radial-gradient(1px 1px at 33% 42%, #fff 50%, transparent 51%),
+    radial-gradient(1px 1px at 55% 26%, #fff 50%, transparent 51%), radial-gradient(1.5px 1.5px at 6% 61%, #fff 50%, transparent 51%),
+    radial-gradient(1px 1px at 93% 72%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 44% 83%, #ffd6ea 50%, transparent 51%),
+    radial-gradient(1px 1px at 22% 92%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 64% 58%, #fff 50%, transparent 51%);
+}
+main { position: relative; max-width: 48rem; margin: 0 auto; padding: 1rem 1.1rem 2rem; }
+a { color: var(--mark); text-underline-offset: 2px; }
+code { background: rgba(11, 4, 22, .72); border: 1px solid rgba(255, 131, 185, .18); border-radius: 6px; padding: .04rem .36rem;
+  font: .86em var(--mono); overflow-wrap: anywhere; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* header */
+header { text-align: center; padding-top: .4rem; }
+.logo { width: min(100%, 42rem); margin: 0 auto; aspect-ratio: 1280 / 278; overflow: hidden; mix-blend-mode: lighten;
+  -webkit-mask-image: radial-gradient(ellipse 50% 62% at 50% 46%, #000 72%, transparent 100%);
+  mask-image: radial-gradient(ellipse 50% 62% at 50% 46%, #000 72%, transparent 100%); }
+.logo img { width: 100%; display: block; }
+.word { display: none; font: 900 4.4rem/1 system-ui, sans-serif; letter-spacing: .05em; background: var(--sunset);
+  -webkit-background-clip: text; background-clip: text; color: transparent; filter: drop-shadow(0 0 18px rgba(214, 38, 128, .5)); }
+.no-logo .logo { display: none; } .no-logo .word { display: block; }
+h1 { margin: .5rem 0 .3rem; font-size: clamp(1.7rem, 4.6vw, 2.35rem); line-height: 1.15; font-weight: 800; letter-spacing: .01em;
+  text-shadow: 0 0 24px rgba(255, 98, 82, .35); }
+h1 span { background: var(--sunset); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.lead { color: var(--dim); max-width: 34rem; margin: 0 auto; font-size: 1.04rem; }
+.pills { display: flex; flex-wrap: wrap; justify-content: center; gap: .55rem; margin: 1.1rem 0 .4rem; }
+.pill { display: inline-flex; align-items: center; gap: .4rem; padding: .34rem .85rem; border-radius: 999px; font-size: .86rem;
+  font-weight: 650; border: 1.5px solid var(--cyan); color: var(--ink); background: rgba(11, 4, 22, .6);
+  box-shadow: 0 0 12px rgba(79, 227, 255, .28), inset 0 0 10px rgba(79, 227, 255, .12); }
+.pill svg { width: 1rem; height: 1rem; color: var(--cyan); flex: none; }
+
+/* what you need */
+.needs { display: grid; grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr)); gap: .7rem; margin: 1.6rem 0 .4rem; }
+.need { background: rgba(30, 9, 62, .5); border: 1px solid var(--line); border-radius: 14px; padding: .8rem .95rem;
+  font-size: .9rem; color: var(--dim); }
+.need b { display: block; color: var(--ink); font-size: .95rem; margin-bottom: .15rem; }
+.need.warn { border-color: rgba(255, 214, 110, .35); }
+.need.warn b { color: var(--gold); }
+.kicker { font-size: .74rem; letter-spacing: .2em; text-transform: uppercase; color: var(--mark); font-weight: 700;
+  margin: 1.7rem 0 .2rem .2rem; }
+
+/* steps */
+.steps { list-style: none; margin: .4rem 0 0; padding: 0; position: relative; }
+.step { position: relative; padding-left: 3.4rem; margin: 0 0 1.1rem; }
+.step::before { content: ""; position: absolute; left: 1.15rem; top: 2.6rem; bottom: -1.3rem; width: 2px;
+  background: linear-gradient(180deg, rgba(255, 131, 185, .5), rgba(255, 131, 185, .08)); }
+.step:last-child::before { display: none; }
+.dot { position: absolute; left: 0; top: .9rem; width: 2.35rem; height: 2.35rem; border-radius: 50%; display: grid; place-items: center;
+  font-weight: 800; color: var(--dim); background: var(--deep); border: 2px solid rgba(255, 131, 185, .35); transition: all .25s; }
+.step.now .dot { color: #230a2e; background: var(--sunset); border-color: transparent; box-shadow: 0 0 18px rgba(255, 98, 82, .6); }
+.step.done .dot { color: #0b2a1a; background: var(--ok); border-color: transparent; }
+.step.done .dot b { display: none; } .dot i { display: none; font-style: normal; } .step.done .dot i { display: block; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 1.15rem 1.25rem 1.25rem;
+  backdrop-filter: blur(6px); box-shadow: 0 10px 40px rgba(0, 0, 0, .25); transition: border-color .25s, box-shadow .25s; }
+.step.now .card { border-color: rgba(255, 131, 185, .45); box-shadow: 0 10px 40px rgba(0, 0, 0, .3), 0 0 0 1px rgba(255, 131, 185, .12); }
+h2 { font-size: 1.15rem; margin: 0 0 .15rem; }
+.card > p.sub { margin: 0 0 .9rem; color: var(--dim); font-size: .92rem; }
+h3 { font-size: .78rem; letter-spacing: .16em; text-transform: uppercase; color: var(--faint); margin: 1rem 0 .45rem; font-weight: 700; }
+
+/* choices */
+.choices { display: grid; gap: .55rem; }
+.choices.size { grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); }
+.choices.flow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.choice { position: relative; display: block; cursor: pointer; border: 1.5px solid var(--line); border-radius: 13px;
+  padding: .6rem .75rem .65rem; background: rgba(11, 4, 22, .45); transition: border-color .15s, background .15s, box-shadow .15s; }
+.choice:hover { border-color: rgba(255, 131, 185, .5); }
+.choice input { position: absolute; opacity: 0; pointer-events: none; }
+.choice:has(input:checked) { border-color: var(--mark); background: rgba(214, 38, 128, .14); box-shadow: 0 0 14px rgba(214, 38, 128, .25); }
+.choice:has(input:focus-visible) { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.choice .big { display: block; font-weight: 800; font-size: 1.12rem; }
+.choice .px { display: block; font: .78rem var(--mono); color: var(--faint); }
+.choice .tag { display: inline-block; margin-top: .4rem; font-size: .66rem; white-space: nowrap; font-weight: 700; letter-spacing: .06em;
+  text-transform: uppercase; padding: .08rem .45rem; border-radius: 6px; }
+.tag.tested { color: var(--ok); border: 1px solid rgba(126, 226, 168, .45); }
+.tag.new { color: var(--orange); border: 1px solid rgba(255, 160, 70, .5); }
+.choice .mem { display: block; font-size: .8rem; color: var(--dim); }
+.hint { color: var(--faint); font-size: .84rem; margin: .45rem 0 0; }
+
+/* drop zone */
+#drop { margin-top: 1rem; border: 2px dashed rgba(255, 131, 185, .4); border-radius: 16px; padding: 1.3rem 1rem; text-align: center;
+  cursor: pointer; transition: border-color .15s, background .15s, transform .15s; background: rgba(11, 4, 22, .35); }
+#drop:hover, #drop.over { border-color: var(--mark); background: rgba(214, 38, 128, .1); }
+#drop.over { transform: scale(1.01); }
+#drop:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+#drop svg { width: 2.2rem; height: 2.2rem; color: var(--mark); display: block; margin: 0 auto .35rem; }
+#drop b { display: block; font-size: 1.08rem; }
+#drop span { color: var(--dim); font-size: .9rem; }
+#drop.has { border-style: solid; border-color: rgba(126, 226, 168, .5); }
 #file { display: none; }
-.flows { display: flex; flex-wrap: wrap; gap: .5rem; margin: .9rem 0 .2rem; }
-.flows label { flex: 1 1 11rem; border: 1px solid var(--line); border-radius: 10px; padding: .45rem .65rem; cursor: pointer; }
-.flows label:has(input:checked) { border-color: var(--mark); background: rgba(214, 38, 128, .12); }
-.flows input { accent-color: var(--pink); margin-right: .35rem; }
-.flows small { display: block; color: var(--dim); margin-left: 1.45rem; }
-#status { margin: .9rem 0 .35rem; min-height: 1.5em; }
+
+/* progress */
+.work { margin-top: 1rem; }
+.stages { display: flex; gap: .4rem; flex-wrap: wrap; margin-bottom: .6rem; }
+.stage { font-size: .78rem; font-weight: 650; padding: .2rem .6rem; border-radius: 999px; color: var(--faint);
+  border: 1px solid rgba(185, 168, 214, .25); transition: all .2s; }
+.stage.now { color: var(--ink); border-color: var(--mark); box-shadow: 0 0 10px rgba(255, 131, 185, .35); }
+.stage.done { color: #0b2a1a; background: var(--ok); border-color: transparent; }
+.grid { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 4px; }
+.cell { height: 14px; border-radius: 4px; background: rgba(185, 168, 214, .12); transition: background .2s, box-shadow .2s; }
+.cell.go { box-shadow: inset 0 0 0 1.5px var(--mark); animation: pulse 1s ease-in-out infinite; }
+.cell.on { background: var(--sunset); background-size: 1600% 100%; background-position: calc(var(--i) * 100% / 15) 0; }
+@keyframes pulse { 50% { box-shadow: inset 0 0 0 1.5px var(--gold); } }
+#status { margin: .75rem 0 0; min-height: 1.5em; font-weight: 600; }
 #status.ok { color: var(--ok); } #status.bad { color: var(--bad); } #status.warn { color: var(--warn); }
-#bar { height: 8px; background: rgba(12, 5, 24, .8); border-radius: 4px; overflow: hidden; }
-#bar > div { height: 100%; width: 0; background: var(--sunset); transition: width .2s; }
-details { margin-top: .7rem; color: var(--dim); font-size: .9rem; }
-#log { white-space: pre-wrap; max-height: 12rem; overflow-y: auto; margin: .4rem 0 0; }
-button { font: inherit; font-weight: 650; border: 0; border-radius: 12px; padding: .7rem 1.2rem; cursor: pointer; color: #1a0730;
-  background: var(--sunset); }
-button:disabled { cursor: default; background: #3b2a55; color: #8f80a8; }
-#packinfo { color: var(--dim); font-size: .92rem; margin-top: .5rem; word-break: break-all; }
-.note { color: var(--dim); font-size: .92rem; }
-footer { color: var(--dim); font-size: .85rem; text-align: center; margin-top: 2rem; }
+details { margin-top: .6rem; color: var(--dim); font-size: .86rem; }
+summary { cursor: pointer; color: var(--faint); }
+#log { white-space: pre-wrap; max-height: 12rem; overflow-y: auto; margin: .4rem 0 0; font: .8rem/1.5 var(--mono);
+  background: rgba(11, 4, 22, .6); border-radius: 10px; padding: .55rem .7rem; }
+#log:empty { display: none; }
+
+/* save */
+.save { display: flex; flex-wrap: wrap; align-items: center; gap: .9rem 1.2rem; }
+button { font: inherit; cursor: pointer; }
+#save { display: inline-flex; align-items: center; gap: .55rem; font-weight: 800; font-size: 1.05rem; border: 0; border-radius: 14px;
+  padding: .85rem 1.5rem; color: #230a2e; background: var(--sunset); box-shadow: 0 0 22px rgba(255, 98, 82, .45);
+  transition: transform .12s, box-shadow .2s; }
+#save:not(:disabled):hover { transform: translateY(-1px); box-shadow: 0 0 30px rgba(255, 98, 82, .65); }
+#save:disabled { cursor: default; background: #2c1d46; color: #8a7aa6; box-shadow: none; }
+#save svg { width: 1.2rem; height: 1.2rem; }
+.facts { display: flex; flex-wrap: wrap; gap: .4rem; }
+.fact { font-size: .8rem; padding: .18rem .6rem; border-radius: 8px; background: rgba(11, 4, 22, .6); border: 1px solid var(--line); color: var(--dim); }
+.fact b { color: var(--ink); font-weight: 650; }
+.fact.ok { border-color: rgba(126, 226, 168, .4); color: var(--ok); }
+#packinfo { color: var(--faint); font: .78rem var(--mono); margin-top: .7rem; overflow-wrap: anywhere; }
+
+/* console */
+.how { counter-reset: how; list-style: none; padding: 0; margin: .3rem 0 0; }
+.how li { counter-increment: how; position: relative; padding-left: 2rem; margin: .7rem 0; }
+.how li::before { content: counter(how); position: absolute; left: 0; top: .1rem; width: 1.35rem; height: 1.35rem; border-radius: 50%;
+  font-size: .75rem; font-weight: 800; display: grid; place-items: center; color: var(--mark); border: 1.5px solid rgba(255, 131, 185, .5); }
+.cmd { display: flex; align-items: stretch; margin: .45rem 0 .2rem; border: 1px solid rgba(255, 131, 185, .22); border-radius: 10px;
+  background: rgba(11, 4, 22, .75); overflow: hidden; }
+.cmd pre { margin: 0; padding: .55rem .7rem; font: .82rem/1.45 var(--mono); overflow-x: auto; flex: 1; color: var(--sun); }
+.cmd button { border: 0; border-left: 1px solid rgba(255, 131, 185, .22); background: rgba(214, 38, 128, .12); color: var(--mark);
+  font-size: .78rem; font-weight: 700; padding: 0 .8rem; min-width: 4.4rem; }
+.cmd button:hover { background: rgba(214, 38, 128, .24); }
+.note { color: var(--dim); font-size: .88rem; }
+
+/* footer with the grid floor */
+footer { position: relative; text-align: center; color: var(--faint); font-size: .8rem; padding: 1rem 1rem 3.2rem; }
+footer p { margin: .25rem auto; max-width: 40rem; }
+.floor { position: relative; height: 9rem; margin-top: -1rem; overflow: hidden; pointer-events: none; perspective: 16rem; }
+.floor::before { content: ""; position: absolute; left: -50%; right: -50%; top: 0; height: 240%; transform-origin: top; transform: rotateX(62deg);
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 98, 160, .55) 0 2px, transparent 2px 4.5rem),
+    repeating-linear-gradient(0deg, rgba(255, 98, 160, .45) 0 2px, transparent 2px 3.5rem);
+  -webkit-mask-image: linear-gradient(180deg, #000 0, transparent 70%); mask-image: linear-gradient(180deg, #000 0, transparent 70%); }
+.floor::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--sunset);
+  box-shadow: 0 0 18px 3px rgba(255, 98, 160, .6); }
+@media (max-width: 520px) {
+  .step { padding-left: 0; } .step::before, .dot { display: none; }
+  .choices.flow { grid-template-columns: 1fr; }
+  .grid { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+  .cell.on { background-position: calc(var(--i) * 100% / 7) 0; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
 <main>
 <header>
-  <div class="mark">FGNG</div>
-  <h1>LSFG 4 pack builder</h1>
-  <p>Makes <code>lsfg4.ngp</code>, the file FGNG's LSFG 4 build needs, from your own copy of Lossless Scaling.
-     Everything happens in this browser tab: <b>your file is not uploaded anywhere</b>.</p>
+  <div class="logo"><img src="../readme/banner.png" alt="FGNG · Framegen Nextgeneration" onerror="document.body.classList.add('no-logo')"></div>
+  <div class="word" aria-hidden="true">FGNG</div>
+  <h1>LSFG 4 <span>pack builder</span></h1>
+  <p class="lead">Turns your own copy of Lossless Scaling into <code>lsfg4.ngp</code>, the file FGNG's LSFG 4 build reads on the console.</p>
+  <div class="pills">
+    <span class="pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Stays in this tab: nothing uploaded</span>
+    <span class="pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Checked byte for byte</span>
+    <span class="pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>About 10 seconds</span>
+  </div>
 </header>
 
-<section class="card">
-  <h2>Before you start</h2>
-  <ul>
-    <li>You need <b>Lossless Scaling</b> from Steam, updated to the version with LSFG 4.0 (<code>Lossless.dll</code> file
-        version 3.3.0.0). Its file is <code>Steam\steamapps\common\Lossless Scaling\Lossless.dll</code>
-        (in Steam: right-click Lossless Scaling &gt; Manage &gt; Browse local files).</li>
-    <li>You need FGNG's LSFG 4 build, <code>ps5-fg-ng-1.0.0-lsfg4.elf</code>, from the
-        <a href="https://github.com/Swordpdf/ps5-fgng/releases/tag/v1.0.0">FGNG 1.0.0 release</a>.</li>
-    <li>The pack is for an output of 3840 x 2160 (4K) only.</li>
-    <li>Do not share <code>Lossless.dll</code> or the pack: they are parts of Lossless Scaling.</li>
-  </ul>
-</section>
+<div class="kicker">What you need</div>
+<div class="needs">
+  <div class="need"><b>Lossless Scaling 3.3.0.0</b>From Steam, with LSFG 4.0. Its <code>Lossless.dll</code> is in
+    <code>steamapps\common\Lossless Scaling</code> (Steam: Manage &gt; Browse local files).</div>
+  <div class="need"><b>FGNG's LSFG 4 build</b><code>ps5-fg-ng-1.0.0-lsfg4.elf</code> from the
+    <a href="https://github.com/Swordpdf/ps5-fgng/releases/tag/v1.0.0">FGNG 1.0.0 release</a>.</div>
+  <div class="need warn"><b>Keep them to yourself</b><code>Lossless.dll</code> and the pack are parts of Lossless Scaling:
+    do not share either.</div>
+</div>
 
-<section class="card">
-  <h2><span class="n">1</span>Choose your Lossless.dll</h2>
-  <div id="drop" tabindex="0" role="button" aria-label="Choose Lossless.dll">
-    <b>Drop Lossless.dll here</b>
-    <span>or click to choose the file</span>
-  </div>
-  <input type="file" id="file" accept=".dll">
-  <div class="flows" role="radiogroup" aria-label="Flow scale">
-    <label><input type="radio" name="flow" value="50" checked>Flow scale 50 %<small>the default: about 62 MiB of the game's free memory</small></label>
-    <label><input type="radio" name="flow" value="33">Flow scale 33 %<small>lighter: about 34 MiB</small></label>
-    <label><input type="radio" name="flow" value="25">Flow scale 25 %<small>lightest: about 26 MiB</small></label>
-  </div>
-  <p class="note">Flow scale is Lossless Scaling's own: lower is cheaper and less exact. You can switch it after the build;
-     the pack is made again at once.</p>
-  <div id="status">Loading the builder…</div>
-  <div id="bar"><div></div></div>
-  <details><summary>Details</summary><div id="log"></div></details>
-</section>
+<ol class="steps">
+  <li class="step now" id="step1">
+    <div class="dot"><b>1</b><i>✓</i></div>
+    <section class="card">
+      <h2>Build the pack</h2>
+      <p class="sub">Choose your console's output and the flow scale, then give the builder your <code>Lossless.dll</code>.</p>
 
-<section class="card">
-  <h2><span class="n">2</span>Save the pack</h2>
-  <button id="save" disabled>Download lsfg4.ngp</button>
-  <div id="packinfo"></div>
-</section>
+      <h3>Output resolution</h3>
+      <div class="choices size" id="sizes" role="radiogroup" aria-label="Output resolution"></div>
+      <p class="hint">The resolution your PS5 sends to the screen: Settings &gt; Screen and Video &gt; Video Output &gt; Resolution.
+        A pack runs only at its own size.</p>
 
-<section class="card">
-  <h2><span class="n">3</span>Put it on the console</h2>
-  <ol>
-    <li>Close the game if it runs.</li>
-    <li>Copy <code>lsfg4.ngp</code> to <code>/data/ps5-fg-ng/lsfg4.ngp</code> on the console with your FTP program
-        (the folder of FGNG's <code>settings.txt</code> and <code>status.txt</code>). With curl:
-        <pre>curl -T lsfg4.ngp "ftp://&lt;PS5 address&gt;:2121/data/ps5-fg-ng/lsfg4.ngp"</pre></li>
-    <li>Send <code>ps5-fg-ng-1.0.0-lsfg4.elf</code> as you send any payload, then start the game. The pack is looked for
-        once, when FGNG starts in the game, so it must be there first.</li>
-    <li>In the game: Settings &gt; FGNG Settings &gt; <b>Generator = MOTION</b>. LSFG 4 now makes the added frames
-        wherever MOTION would; Generator = FSR3 is FSR3 as always.</li>
-    <li>Is it on? <code>/data/ps5-fg-ng/status.txt</code> says <code>lsfg4=state 3 (on, in MOTION's place)</code>.
-        Back to normal: delete the file and start the game again.</li>
-  </ol>
-</section>
+      <h3>Flow scale</h3>
+      <div class="choices flow" id="flows" role="radiogroup" aria-label="Flow scale"></div>
+      <p class="hint">Lossless Scaling's own setting: lower is cheaper and less exact. Both choices can be changed after the
+        build; the pack is made again at once.</p>
+
+      <div id="drop" tabindex="0" role="button" aria-label="Choose Lossless.dll">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 18v-6"/><path d="m9 15 3-3 3 3"/></svg>
+        <b id="dropTitle">Drop Lossless.dll here</b>
+        <span id="dropSub">or click to choose the file</span>
+      </div>
+      <input type="file" id="file" accept=".dll">
+
+      <div class="work">
+        <div class="stages" aria-hidden="true">
+          <span class="stage" data-s="check">Check the DLL</span>
+          <span class="stage" data-s="compile">Translate and compile 32 shaders</span>
+          <span class="stage" data-s="pack">Write and check the pack</span>
+        </div>
+        <div class="grid" id="grid" role="progressbar" aria-label="Shaders compiled" aria-valuemin="0" aria-valuemax="32" aria-valuenow="0"></div>
+        <div id="status" aria-live="polite">Loading the builder…</div>
+        <details><summary>Details</summary><div id="log"></div></details>
+      </div>
+    </section>
+  </li>
+
+  <li class="step" id="step2">
+    <div class="dot"><b>2</b><i>✓</i></div>
+    <section class="card">
+      <h2>Save it</h2>
+      <p class="sub">The file is always called <code>lsfg4.ngp</code>.</p>
+      <div class="save">
+        <button id="save" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>Download lsfg4.ngp</button>
+        <div class="facts" id="facts"><span class="fact">Waiting for step 1</span></div>
+      </div>
+      <div id="packinfo"></div>
+    </section>
+  </li>
+
+  <li class="step" id="step3">
+    <div class="dot"><b>3</b><i>✓</i></div>
+    <section class="card">
+      <h2>Put it on the console</h2>
+      <ol class="how">
+        <li>Close the game if it runs.</li>
+        <li>Copy <code>lsfg4.ngp</code> to the folder of FGNG's <code>settings.txt</code>, with your FTP program:
+          <div class="cmd"><pre id="c1">/data/ps5-fg-ng/lsfg4.ngp</pre><button data-copy="c1">Copy</button></div>
+          or with curl (put your PS5's address in):
+          <div class="cmd"><pre id="c2">curl -T lsfg4.ngp "ftp://PS5-ADDRESS:2121/data/ps5-fg-ng/lsfg4.ngp"</pre><button data-copy="c2">Copy</button></div></li>
+        <li>Send <code>ps5-fg-ng-1.0.0-lsfg4.elf</code> as you send any payload, then start the game. FGNG looks for the pack
+          once, when it starts in the game.</li>
+        <li>In the game: Settings &gt; FGNG Settings &gt; <b>Generator = MOTION</b>. LSFG 4 now makes the added frames
+          wherever MOTION would; Generator = FSR3 stays FSR3.</li>
+        <li>Is it on? <code>/data/ps5-fg-ng/status.txt</code> says <code>lsfg4=state 3</code>. If it says
+          <code>why 6</code>, the pack is for another resolution than your output: build the one for yours.
+          Back to normal: delete the file and start the game again.</li>
+      </ol>
+    </section>
+  </li>
+</ol>
+</main>
 
 <footer>
-  Part of <a href="https://github.com/Swordpdf/ps5-fgng">FGNG</a> (GPL-3.0); this page's source is the repository's
-  <code>docs/builder</code>. <span id="tools">Shader compilers: not in this copy yet.</span><br>
-  Lossless Scaling belongs to its developer; nothing of it is in this page.
-  <div id="ver"></div>
+  <div class="floor" aria-hidden="true"></div>
+  <p>Part of <a href="https://github.com/Swordpdf/ps5-fgng">FGNG</a> (GPL-3.0). This page's source is the repository's
+    <code>docs/builder</code>.</p>
+  <p id="tools">Shader compilers: not in this copy.</p>
+  <p>Lossless Scaling belongs to its developer; nothing of it is in this page.</p>
+  <p id="ver"></p>
 </footer>
-</main>
 
 <script src="lsfg4-data.js"></script>
 <script src="ngbuilder.js"></script>
@@ -143,37 +305,105 @@ const $ = (id) => document.getElementById(id);
 const data = window.NGLsfg4Data;
 let compilers = null, bootError = "";
 let ngs = null, built = null, busy = false;
+const NAMES = { "3840x2160": "4K", "2560x1440": "1440p", "1920x1080": "1080p" };
 
 function say(text, cls) {
   $("status").className = cls || "";
   $("status").textContent = text;
 }
-function bar(p) {
-  $("bar").firstElementChild.style.width = Math.round(p * 100) + "%";
-}
 function log(text) {
   $("log").textContent += text + "\n";
   $("log").scrollTop = 1e9;
 }
-function flow() {
-  return document.querySelector("input[name=flow]:checked").value;
+function picked(name) {
+  const r = document.querySelector("input[name=" + name + "]:checked");
+  return r ? r.value : null;
+}
+function stage(name, state) {
+  const order = ["check", "compile", "pack"];
+  document.querySelectorAll(".stage").forEach((s) => {
+    const i = order.indexOf(s.dataset.s), k = order.indexOf(name);
+    s.className = "stage" + (name === null ? "" : state === "done" && i <= k ? " done" : i < k ? " done" : i === k ? " now" : "");
+  });
+}
+function cells(done, going) {
+  const g = $("grid");
+  [...g.children].forEach((c, i) => { c.className = "cell" + (i < done ? " on" : i === done && going ? " go" : ""); });
+  g.setAttribute("aria-valuenow", String(done));
+}
+function stepState(n, state) {
+  $("step" + n).className = "step" + (state ? " " + state : "");
+}
+function facts(list) {
+  $("facts").replaceChildren(...list.map(([text, cls]) => {
+    const s = document.createElement("span");
+    s.className = "fact" + (cls ? " " + cls : "");
+    s.innerHTML = text;
+    return s;
+  }));
+}
+
+function sizes() {
+  return Object.keys(data.packs);
+}
+function drawChoices() {
+  const size = $("sizes"), flow = $("flows");
+  size.replaceChildren();
+  for (const s of sizes()) {
+    const [w, h] = s.split("x");
+    const tested = data.consoleRun && data.consoleRun[s];
+    const l = document.createElement("label");
+    l.className = "choice";
+    l.innerHTML = '<input type="radio" name="size" value="' + s + '"><span class="big">' + (NAMES[s] || s) + "</span>" +
+      '<span class="px">' + w + " × " + h + "</span>" +
+      '<span class="tag ' + (tested ? "tested" : "new") + '">' + (tested ? "Run on PS5 and Pro" : "New · no console run yet") + "</span>";
+    size.appendChild(l);
+  }
+  size.querySelector("input").checked = true;
+  flow.replaceChildren();
+  for (const f of ["50", "33", "25"]) {
+    const l = document.createElement("label");
+    l.className = "choice";
+    l.innerHTML = '<input type="radio" name="flow" value="' + f + '"><span class="big">' + f + " %</span>" +
+      '<span class="mem" data-mem="' + f + '"></span>';
+    flow.appendChild(l);
+  }
+  flow.querySelector("input").checked = true;
+  document.querySelectorAll("input[name=size], input[name=flow]").forEach((r) => r.addEventListener("change", changed));
+  drawMemory();
+}
+function drawMemory() {
+  const s = picked("size");
+  const mem = (data.memoryMiB && data.memoryMiB[s]) || {};
+  const word = { 50: "default", 33: "lighter", 25: "lightest" };
+  document.querySelectorAll("[data-mem]").forEach((e) => {
+    const f = e.dataset.mem;
+    e.textContent = word[f] + (mem[f] ? " · about " + mem[f] + " MiB" : "");
+  });
 }
 
 async function boot() {
+  const g = $("grid");
+  for (let i = 0; i < 32; i++) {
+    const c = document.createElement("div");
+    c.className = "cell";
+    c.style.setProperty("--i", i % 16);
+    g.appendChild(c);
+  }
   try {
     if (!data || !window.NGBuilder || !window.NGDxbc)
       throw new Error("a part of the page did not load");
-    $("ver").textContent = "Pack kit data: " + data.kit + ".";
+    drawChoices();
+    $("ver").textContent = "Pack data: " + data.kit + ".";
     if (window.NGCompilersMissing || !window.NGCompilers) {
-      bootError = "This copy of the builder has no shader compilers yet: it can check your Lossless.dll and translate " +
+      bootError = "This copy of the builder has no shader compilers: it can check your Lossless.dll and translate " +
         "its shaders, but cannot make the pack.";
       say("Ready to check a Lossless.dll (no compilers in this copy).", "warn");
       return;
     }
     say("Loading the shader compilers…");
     compilers = await window.NGCompilers.load();
-    $("tools").textContent = "Shader compilers in this page: " + (compilers.credits ||
-      "glslang and SPIRV-Tools (Khronos), opengnm-psbc and Mesa (MIT), compiled to WebAssembly") + ".";
+    $("tools").textContent = "Shader compilers in this page: " + compilers.credits + ".";
     say("Ready. Choose your Lossless.dll.");
   } catch (e) {
     bootError = "The builder did not load (" + (e && e.message || e) + "). Reload the page; if it keeps failing, use Chrome, " +
@@ -186,13 +416,17 @@ async function makePack() {
   built = null;
   $("save").disabled = true;
   $("packinfo").textContent = "";
-  const f = flow();
-  const r = await NGBuilder.packFor(ngs, data, f);
-  built = { pack: r.pack, flow: f, sha256: r.sha256 };
-  log("Pack for flow scale " + f + " %: " + r.pack.length + " bytes, sha256 " + r.sha256 + " (the checked one).");
-  $("packinfo").textContent = "lsfg4.ngp · flow scale " + f + " % · " + r.pack.length.toLocaleString("en") +
-    " bytes · byte for byte the pack that was checked (sha256 " + r.sha256.slice(0, 16) + "…)";
+  const s = picked("size"), f = picked("flow");
+  const r = await NGBuilder.packFor(ngs, data, s, f);
+  built = { pack: r.pack, size: s, flow: f, sha256: r.sha256 };
+  log("Pack " + s + ", flow scale " + f + " %: " + r.pack.length + " bytes, sha256 " + r.sha256 + " (the checked one).");
+  const tested = data.consoleRun && data.consoleRun[s];
+  facts([["<b>" + (NAMES[s] || s) + "</b> " + s.replace("x", " × ")], ["flow <b>" + f + " %</b>"],
+         ["<b>" + (r.pack.length / 1024).toFixed(0) + "</b> KiB"], ["✓ the checked pack, byte for byte", "ok"]]
+    .concat(tested ? [] : [["new size: not yet run on a console"]]));
+  $("packinfo").textContent = "sha256 " + r.sha256;
   $("save").disabled = false;
+  stepState(2, "now");
 }
 
 async function build(file) {
@@ -204,38 +438,48 @@ async function build(file) {
   $("save").disabled = true;
   $("packinfo").textContent = "";
   $("log").textContent = "";
-  bar(0);
+  facts([["Waiting for step 1"]]);
+  stepState(1, "now");
+  stepState(2, "");
+  cells(0, false);
+  $("drop").classList.add("has");
+  $("dropTitle").textContent = file.name;
+  $("dropSub").textContent = (file.size / 1048576).toFixed(1) + " MB · drop another file to start again";
   try {
+    stage("check");
     say("Reading " + file.name + "…");
     const dll = new Uint8Array(await file.arrayBuffer());
     log(file.name + ": " + dll.length.toLocaleString("en") + " bytes, file version " + (NGBuilder.fileVersion(dll) || "unknown") + ".");
     say("Checking its frame generation shaders…");
     const shaders = await NGBuilder.shadersOfDll(dll, data);
     log("Its " + shaders.size + " frame generation shaders are the ones the builder knows.");
-    bar(0.05);
+    stage("compile");
     if (!compilers) {
-      // what this copy can do: translate every shader, as a check
       let k = 0;
       for (const [name, id, formats] of data.shaders) {
         NGDxbc.translate(NGDxbc.asmOfDxbc(shaders.get(Number(id))), { input: "RCDATA_" + id + ".dxbc.asm", output: name + ".comp", uavFormat: formats });
-        bar(0.05 + 0.25 * (++k) / data.shaders.length);
+        cells(++k, k < data.shaders.length);
         await new Promise((r) => setTimeout(r, 0));
       }
       log("All " + k + " shaders translated to GLSL.");
       say("Your Lossless.dll is the right one, and its " + k + " shaders translate. " + bootError, "warn");
       return;
     }
-    ngs = await NGBuilder.compileShaders(shaders, data, NGDxbc, compilers, (stage, k, n) => {
+    ngs = await NGBuilder.compileShaders(shaders, data, NGDxbc, compilers, (st, k, n) => {
       say("Compiling shader " + Math.min(k + 1, n) + " of " + n + " for the PS5…");
-      bar(0.05 + 0.85 * k / n);
+      cells(k, k < n);
     });
+    cells(32, false);
     log("All " + ngs.size + " shaders compiled for the PS5.");
+    stage("pack");
     say("Writing the pack…");
     await makePack();
-    bar(1);
+    stage("pack", "done");
+    stepState(1, "done");
     say("Done. Your pack is ready.", "ok");
   } catch (e) {
-    bar(0);
+    stage(null);
+    stepState(1, "now");
     say(String(e && e.message || e), "bad");
     log("Stopped: " + (e && e.code ? e.code + ": " : "") + (e && e.message || e));
   } finally {
@@ -243,16 +487,17 @@ async function build(file) {
   }
 }
 
-document.querySelectorAll("input[name=flow]").forEach((r) => r.addEventListener("change", async () => {
+async function changed() {
+  drawMemory();
   if (!ngs || busy)
     return;
   try {
     await makePack();
-    say("Done. Your pack is ready (flow scale " + flow() + " %).", "ok");
+    say("Done. Your pack is ready (" + (NAMES[picked("size")] || picked("size")) + ", flow scale " + picked("flow") + " %).", "ok");
   } catch (e) {
     say(String(e && e.message || e), "bad");
   }
-}));
+}
 $("save").onclick = () => {
   if (!built)
     return;
@@ -263,7 +508,18 @@ $("save").onclick = () => {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  stepState(2, "done");
+  stepState(3, "now");
 };
+document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($(b.dataset.copy).textContent);
+    b.textContent = "Copied";
+  } catch (e) {
+    b.textContent = "Select it";
+  }
+  setTimeout(() => (b.textContent = "Copy"), 1600);
+}));
 const drop = $("drop");
 drop.onclick = () => $("file").click();
 drop.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file").click(); } };
