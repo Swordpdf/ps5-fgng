@@ -192,6 +192,23 @@ static void grid_fg_off(struct session *t, struct scene_run *r, uint64_t work_ns
         grid_step_queued(r, work_ns);
 }
 
+/* a game on a screen with VRR that the display measure does not see (both of its waits 120 Hz frames), vrr_pace 1,
+ * the GPU 9 ms behind the game's flip call; `measured` as grid_start's */
+static void grid_start_vrr(struct session *t, const char *stub, const char *core, struct ng_launch *l,
+                           struct scene_run *r, int32_t mode, uint64_t slot, uint64_t measured)
+{
+    grid_force = 1, grid_vrr_ns = slot, grid_pace = 1;
+    grid_waits[0] = 8341000, grid_waits[1] = 8342000;
+    grid_start(t, stub, core, l, r, mode, slot, 1, 9000000, measured);
+    grid_force = 0, grid_vrr_ns = 0, grid_waits[0] = grid_waits[1] = 0, grid_pace = 0;
+}
+
+/* the screen of the running game is an output at a fixed rate from now on (VRR turned off at the screen) */
+static void grid_fixed_now(void)
+{
+    sim_vrr = 0, sim_vblank = drawn_tsc / sim_v * sim_v, sim_since = 8;
+}
+
 static void grid_tests(struct session *t, const char *stub, const char *core, struct ng_launch *l)
 {
     struct scene_run r;
@@ -889,23 +906,29 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
      * the console's reports (0 drains in up to 358,747 frames). One frame whose GPU work takes 75 ms misses its
      * vblanks: from then on each frame's first flip waits that many display frames more for the screen after the GPU
      * handed it over, which the flip status tells (first_flip_wait_ms).
-     *   a. pace_grid 2, the grid as up to 1.0.0-beta7: the pile stays over 25 s with a camera cut in them.
-     *   b. Frame Queue 4 keeps two display frames more than the margin: nothing is drained.
-     *   c. pace_grid 1, Frame Queue 2: no drain before SPARE_RUN frames or without a cut; at a camera cut one display
-     *      frame goes, the next once the run is full again and DRAIN_LATE_S passed with nothing to hide it, until the
+     *   a. pace_grid 1, the default: measured and told, never drained. The pile stays over 25 s with a camera cut in
+     *      them.
+     *   b. pace_grid 2 with Frame Queue 4, which keeps two flips' times more than the margin: nothing is drained.
+     *   c. pace_grid 2, Frame Queue 2: no drain before SPARE_RUN frames or without a cut; at a camera cut one display
+     *      frame goes, the next once that drain's gap is over and DRAIN_LATE_S more passed with nothing to hide it, until the
      *      first flip waits less than a display frame and a half, and no less than half of one. No display frame goes
      *      without a new flip by it, the pile does not come back, and the delay falls by what the wait fell.
      *   d. Still frames (a menu) are no evidence: with a new pile and an empty run, 700 of them drain nothing; frames
      *      in motion fill the run, and the next still frame hides the drain.
-     *   e. A pile back within SPARE_WATCH_S of a drain (a second heavy frame) makes the next one wait twice as long.
-     *   f. 40 to 120 with the same GPU and the same pile: nothing of this runs */
+     *   e. A pile back within SPARE_WATCH_S of a drain (a second heavy frame) makes the next one wait twice as long,
+     *      and that one too waits for a camera cut once its gap is over (before the review it went at once there).
+     *   f. 40 to 120 with the same GPU and the same pile: nothing of this runs.
+     *   g. What the flip's time to spare is for, and why 1 is the default: on the console's flip queue (sim_idle_now) a
+     *      frame the GPU hands over 13 ms late is not seen while a flip's time is kept (Frame Queue 3: the first flip
+     *      waits about 27 ms, as on every console so far), and is seen once it is drained (Frame Queue 2: about 11 ms
+     *      left): a flip is lost or a display frame goes without a new one, at every such frame */
     {
         const uint64_t v = 1000000000ull / 60, work = 20000000;
         const uint32_t slot_us = (uint32_t)(v / 1000u), need_us = slot_us * 3 / 2;
         grid_start(t, stub, core, l, &r, 0, v, 1, 20000000, 0);
         const struct ng_shared *p = t->s;
         sim_g = 36000000;
-        t->s->cfg.pace_grid = 2;
+        t->s->cfg.pace_grid = 1;
         const double before = grid_delay_behind(t, &r, work, 200, 100);
         const uint32_t wait0 = p->spare_wait_us, gpu0 = (uint32_t)p->flip_status[6];
         sim_timing = 1;
@@ -925,7 +948,7 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         EXPECT(p->queue_drains == 0 && p->spare_drains == 0 && p->spare_wait_us + 300 > wait1 &&
                p->spare_wait_us < wait1 + 300 && stays > piled - 0.5 && stays < piled + 0.5);
         /* b. Frame Queue 4 */
-        t->s->cfg.pace_grid = 1, t->s->cfg.queue = 4;
+        t->s->cfg.pace_grid = 2, t->s->cfg.queue = 4;
         for (int i = 0; i < 750; i++)
             grid_step_behind(t, &r, work, i == 100);
         const double kept = grid_delay_behind(t, &r, work, 0, 100);
@@ -959,11 +982,12 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         EXPECT(wait2 + 300 > wait_b - drained * slot_us && wait2 < wait_b - drained * slot_us + 300 && wait2 < need_us &&
                wait2 + 50 >= slot_us / 2 && after > before + back_to - 0.5 && after < before + back_to + 0.5 &&
                after < kept - fell + 0.5 && after > kept - fell - 0.5);
-        /* SPARE_RUN frames fill the run again, then DRAIN_LATE_S with nothing to hide it */
-        EXPECT(drained < 2 || (frames_to_next >= 355 && frames_to_next <= 375));
+        /* the gap of the drain before (DRAIN_GAP_S, 300 frames), then DRAIN_LATE_S (300) with nothing to hide it:
+         * before the review the second went 364 frames on, the run full again and 10 s from then */
+        EXPECT(drained < 2 || (frames_to_next >= 592 && frames_to_next <= 608));
         printf("  30 to 60, the GPU a frame behind when the flip comes in: release to its flip %.1f ms, the first flip "
-               "waits %.1f ms for the screen; after a heavy frame %.1f ms and %.1f ms, and so it stays with pace_grid 2 "
-               "(%.1f ms after 25 s) and with Frame Queue 4 (%.1f ms and %.1f ms); pace_grid 1, Frame Queue 2: %u display frame(s) "
+               "waits %.1f ms for the screen; after a heavy frame %.1f ms and %.1f ms, and so it stays with pace_grid 1 "
+               "(%.1f ms after 25 s) and with 2 and Frame Queue 4 (%.1f ms and %.1f ms); pace_grid 2, Frame Queue 2: %u display frame(s) "
                "drained (the first at a camera cut, the next %d frames on), %.1f ms and %.1f ms, %llu display frames "
                "without a new flip by it\n",
                before, wait0 / 1000.0, piled, wait1 / 1000.0, stays, kept, wait_b / 1000.0, drained, frames_to_next, after,
@@ -998,13 +1022,15 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         grid_step_behind(t, &r, work, 0);
         sim_g = 36000000;
         int next_at = -1;
-        for (int i = 0; i < 1200; i++) { /* a camera cut every 50 frames */
+        for (int i = 0; i < 1100; i++) { /* a camera cut every 50 frames */
             grid_step_behind(t, &r, work, i % 50 == 49);
             if (next_at < 0 && p->spare_drains != d1)
                 next_at = i;
         }
-        /* 2 x DRAIN_GAP_S from the drain: 600 frames less the 31 before the heavy frame, at the next cut */
-        EXPECT(p->spare_back == back_start + 1 && next_at >= 560 && next_at <= 620);
+        /* 2 x DRAIN_GAP_S from the drain: 600 frames less the 31 before the heavy frame is frame 569, and the drain
+         * is at the first camera cut from there, frame 599, hidden */
+        EXPECT(p->spare_back == back_start + 1 && next_at >= 597 && next_at <= 601 && p->spare_drains == d1 + 1 &&
+               p->spare_drains_late == late1);
         if (fails)
             printf("  spare: wanted %u, early %u unhidden %u at_cut %u; stills: wait %.1f ms, drains %u -> %u -> %u, %d "
                    "stills to the drain; back %u -> %u, the next drain %d frames after the second heavy frame, wait %.1f ms\n",
@@ -1023,8 +1049,45 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
         for (int i = 0; i < 750; i++)
             grid_step_behind(t, &r, 15000000, i % 100 == 99);
         EXPECT((uint32_t)(p->flip_status[6] >> 32) > pending_f && p->spare_drains == 0 && p->queue_drains == 0 &&
-               p->spare_back == 0);
+               p->spare_back == 0 && p->spare_wait_us == 0xffffffffu); /* and no wait is told outside 30 to 60 */
         grid_stop(t, core);
+        /* g. the flip's time to spare and a late frame */
+        {
+            uint64_t lost[2], starved[2];
+            uint32_t wait_g[2], drains_g[2];
+            for (int with = 0; with < 2; with++) {
+                grid_start(t, stub, core, l, &r, 0, v, 1, 20000000, 0);
+                p = t->s;
+                sim_g = 26000000;
+                t->s->cfg.pace_grid = 2, t->s->cfg.queue = with ? 2 : 3;
+                (void)grid_delay_behind(t, &r, work, 200, 100);
+                sim_g = 75000000; /* a heavy frame: flips pile up behind the screen */
+                grid_step_behind(t, &r, work, 0);
+                sim_g = 26000000;
+                for (int i = 0; i < 2400; i++) /* 80 s with a camera cut every 100 frames: what is to be drained is */
+                    grid_step_behind(t, &r, work, i % 100 == 99);
+                wait_g[with] = p->spare_wait_us, drains_g[with] = p->spare_drains;
+                sim_idle_now = 1;
+                for (int i = 0; i < 100; i++)
+                    grid_step_behind(t, &r, work, 0);
+                const uint64_t lost0 = sim_lost, starved0 = sim_starved;
+                for (int i = 0; i < 2000; i++) { /* 20 frames whose GPU work takes 13 ms longer, 100 frames apart */
+                    sim_g = i % 100 == 50 ? 39000000 : 26000000;
+                    grid_step_behind(t, &r, work, 0);
+                }
+                sim_g = 26000000;
+                lost[with] = sim_lost - lost0, starved[with] = sim_starved - starved0;
+                sim_idle_now = 0;
+                grid_stop(t, core);
+            }
+            printf("  30 to 60, 20 frames 13 ms late on the GPU: with a flip's time kept (the first flip waits %.1f ms, %u "
+                   "drained) %llu flips lost and %llu display frames without a new flip; with it drained (%.1f ms, %u "
+                   "drained) %llu and %llu\n", wait_g[0] / 1000.0, drains_g[0], (unsigned long long)lost[0],
+                   (unsigned long long)starved[0], wait_g[1] / 1000.0, drains_g[1], (unsigned long long)lost[1],
+                   (unsigned long long)starved[1]);
+            EXPECT(wait_g[0] >= slot_us + 9000 && wait_g[0] < slot_us * 2 && lost[0] == 0 && starved[0] == 0);
+            EXPECT(drains_g[1] > drains_g[0] && wait_g[1] < 13000 && wait_g[1] + 50 >= slot_us / 2 && lost[1] + starved[1] >= 20);
+        }
     }
 
     /* 6. the review's cases: the measure at the start reads the display frame 0.1 % off the other side of the snap
@@ -1367,6 +1430,59 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
                 for (int i = 0; i < 200; i++)
                     grid_step(&r, 33300000);
                 EXPECT(pace_shown(240, &lo, &hi) == 0 && lo > 10.6 && hi < 11.6);
+                /* the order check found nothing in all of it, and the display showed no older frame after a newer */
+                EXPECT(k->behind == 0 && k->state == NG_PACE_RUNNING && sim_older == 0);
+                /* Two things the order check must not take for a wrong order. A frame that comes fast after a slow
+                 * one (44.0 and 22.6 ms in turn): the flip status then shows the last flip this thread made for the
+                 * frame before, up in the last 2 ms, with the new frame's own flip waiting behind it for the screen's
+                 * top rate; that flip was made less than a slot and 2 ms ago, so nothing is judged. And the GPU more
+                 * than a frame behind (36 ms): the flip that waits then is the next frame's, which the GPU has yet to
+                 * reach, and no flip of this thread's */
+                for (int i = 0; i < 200; i++)
+                    grid_step(&r, i % 2 ? 22600000 : 44000000);
+                const uint32_t behind_alt = k->behind, older_alt = sim_older;
+                for (int i = 0; i < 100; i++)
+                    grid_step(&r, 33300000);
+                sim_g = 36000000;
+                for (int i = 0; i < 200; i++)
+                    grid_step(&r, 33300000);
+                const uint32_t behind_far = k->behind - behind_alt, older_far = sim_older - older_alt;
+                const int order_far = pace_shown(240, &lo, &hi);
+                sim_g = 15000000;
+                printf("  ... 44.0 and 22.6 ms in turn: behind %u, older after newer %u; the GPU 36 ms behind: %.2f to %.2f ms "
+                       "apart, behind %u, older after newer %u\n", behind_alt, older_alt, lo, hi, behind_far, older_far);
+                EXPECT(behind_alt == 0 && older_alt == 0 && behind_far == 0 && older_far == 0 && order_far == 0 &&
+                       k->state == NG_PACE_RUNNING && lo > 10.6 && hi < 11.6);
+                for (int i = 0; i < 200; i++) /* settled again for what follows */
+                    grid_step(&r, 33300000);
+                EXPECT(pace_shown(240, &lo, &hi) == 0 && lo > 10.6 && hi < 11.6 && k->behind == 0 && sim_older == 0);
+                /* vrr_pace 0 while it runs (the settings page): the flips as before at once, the frames in hand let
+                 * go (the flip that is not told to the pacer resets it), nothing out of order; 1 again: even again */
+                const uint32_t frames1 = k->frames, dropped1 = k->dropped;
+                t->s->cfg.vrr_pace = 0;
+                for (int i = 0; i < 3; i++)
+                    grid_step(&r, 33300000);
+                const uint32_t frames_off = k->frames;
+                for (int i = 0; i < 200; i++)
+                    grid_step(&r, 33300000);
+                const int order4 = pace_shown(240, &lo, &hi);
+                printf("  ... vrr_pace 0 while it runs: %.2f to %.2f ms apart, %u frames to the pacer after the change, %u "
+                       "flips of the frames in hand not made\n", lo, hi, k->frames - frames1, k->dropped - dropped1);
+                EXPECT(frames_off <= frames1 + 1 && k->frames == frames_off && k->dropped - dropped1 >= 1 &&
+                       k->dropped - dropped1 <= 4 && order4 == 0 &&
+                       sim_older == 0 && lo > 8.2 && lo < 8.5 && hi > 15.5 && k->state == NG_PACE_RUNNING &&
+                       k->refused == 0 && p->grid_vrr == 1);
+                t->s->cfg.vrr_pace = 1;
+                for (int i = 0; i < 200; i++)
+                    grid_step(&r, 33300000);
+                const int order5 = pace_shown(240, &lo, &hi);
+                printf("  ... vrr_pace 1 again: %.2f to %.2f ms apart, %u frames to the pacer, %d out of order\n", lo, hi,
+                       k->frames - frames_off, order5);
+                if (order5 || hi > 11.6)
+                    printf("  pacer: state %u behind %u older %u even %u not made %u gap %u us of %u us\n", k->state, k->behind,
+                           sim_older, k->even, k->dropped, k->gap_us, k->frame_us);
+                EXPECT(order5 == 0 && lo > 10.6 && hi < 11.6 && k->frames > frames_off + 150 && k->behind == 0 &&
+                       sim_older == 0);
             }
             const int steps = pace_steps;
             grid_stop(t, core);
@@ -1374,6 +1490,9 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
             EXPECT(pace_joined == pace && pace_steps == steps && b->report == 0);
         }
 
+        /* From here to the end of the look's tests the game flips "at the next vblank", as it does on the consoles
+         * (status.txt "the game's flip mode 1"): the look counts only frames of that mode */
+        scene_flip_mode = NG_FLIP_MODE_VSYNC;
         /* The same screen, not seen at the display measure (both of its waits 120 Hz frames: 3 starts of 4 on a PS5
          * Pro): vrr_pace 0 never sees it; vrr_pace 1 sees it by the times of its flips, within some seconds of play
          * below the mode's rate, and its flips are even from then on; vrr_pace 2 takes it as one from the start. An
@@ -1409,12 +1528,63 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
             else
                 EXPECT(p->grid_vrr == 1 && k->vrr == (pace == 2 ? NG_VRR_SET : NG_VRR_LIVE) && k->state == NG_PACE_RUNNING &&
                        (pace == 2 ? seen_at == 0 : seen_at > 100 && seen_at < 300) && lo > 10.6 && hi < 11.6 && order == 0 &&
-                       k->refused == 0);
+                       k->refused == 0 && k->behind == 0 && sim_older == 0);
             grid_stop(t, core);
         }
+        /* The same screen over how far the GPU is behind the game's flip call, with the game at 30.0 to 33.0 ms a
+         * frame and at 35.0 to 38.0 ms, and with first_twice 0 and 1 (1 is the consoles' default: a game with a
+         * display frame to spare flips its first added frame twice until the screen is seen, four flips a frame).
+         * The look takes a flip that followed another of its command buffer (core/show.c vrr_look): the next frame's
+         * read finds one on screen while the GPU is not too far behind, and the screen is seen within 7 s. Farther
+         * behind, each read finds the frame's first flip (or its copy, which has the same buffer), which tells
+         * nothing on any screen: it is not looked at, the screen is not seen, and the flips go as up to 1.0.0-beta7
+         * (vrr_pace 2 says it then). Printed for each case; the ends are held */
         {
             static const uint64_t work[8] = { 30000000, 33000000, 31500000, 32250000, 30750000, 32625000, 30375000, 31125000 };
+            static const uint64_t lag[] = { 3000000, 9000000, 15000000, 21000000, 27000000 };
+            for (int twice = 0; twice < 2; twice++)
+                for (int slow = 0; slow < 2; slow++)
+                    for (unsigned a = 0; a < 5; a++) {
+                        grid_force = 1, grid_vrr_ns = slot, grid_pace = 1;
+                        grid_waits[0] = 8341000, grid_waits[1] = 8342000;
+                        grid_start(t, stub, core, l, &r, 1, slot, 1, lag[a], 0);
+                        grid_force = 0, grid_vrr_ns = 0, grid_waits[0] = grid_waits[1] = 0, grid_pace = 0;
+                        t->s->cfg.first_twice = twice;
+                        const struct ng_shared *p = t->s;
+                        int seen_at = -1;
+                        for (int i = 0; i < 600; i++) {
+                            grid_step(&r, work[i % 8] + (slow ? 5000000 : 0));
+                            if (seen_at < 0 && p->grid_vrr)
+                                seen_at = i;
+                        }
+                        const struct ng_pace_report *const k = pace_rep(p);
+                        printf("  ... first_twice %d, frames from %d ms, the GPU %2u ms behind: %s (frame %d); %u pairs of "
+                               "flips looked at, %u of them off the display's frames, %u flips not looked at, %u copies\n",
+                               twice, slow ? 35 : 30, (unsigned)(lag[a] / 1000000), p->grid_vrr ? "seen" : "not seen", seen_at,
+                               k->looked, k->looked_off, k->looked_first, p->first_twice);
+                        if (lag[a] <= 15000000) /* every case, first_twice's copies too (191 of them until it is seen) */
+                            EXPECT(p->grid_vrr == 1 && k->vrr == NG_VRR_LIVE && seen_at > 100 && seen_at < 300 &&
+                                   k->looked_off * 2 > k->looked && sim_older == 0 &&
+                                   (p->first_twice > 100) == (twice && slow));
+                        /* nothing but first flips, or their copies: nothing looked at, nothing seen, nothing changed */
+                        if ((lag[a] >= 27000000 && !slow) || (lag[a] >= 21000000 && slow && twice))
+                            EXPECT(p->grid_vrr == 0 && k->looked < 10 && k->looked_first > 400 && k->state == NG_PACE_NONE);
+                        t->s->cfg.first_twice = 0;
+                        grid_stop(t, core);
+                    }
+        }
+        /* An output at a fixed 120 Hz, as the display's queue is drawn everywhere else here (idle 0) and as a console's
+         * is when it runs empty (idle 1, sim_idle_now: a flip that finds it empty goes up at once, between two
+         * vblanks). The game slower than the mode with frames added; then Frame Generation Off for 50 s with the game
+         * slower than the rate that holds it, where every time read is of such a flip and lies on no line (the rule
+         * of 1.0.0-beta7-test3 took that for a screen with VRR, for the game's life); then frames added again; then
+         * the game at 25 FPS with the GPU 36 ms behind, where every read with frames added finds a frame's first flip
+         * (that rule, and the first review's, took this one too). Never a screen with VRR, no thread, no pair of the
+         * flips looked at off the display's frames, and the fits go on after the stretch */
+        for (int idle = 0; idle < 2; idle++) {
+            static const uint64_t work[8] = { 30000000, 33000000, 31500000, 32250000, 30750000, 32625000, 30375000, 31125000 };
             grid_force = 1, grid_pace = 1;
+            sim_idle_now = idle;
             grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 15000000, 0);
             grid_force = 0, grid_pace = 0;
             const struct ng_shared *p = t->s;
@@ -1423,11 +1593,265 @@ static void grid_tests(struct session *t, const char *stub, const char *core, st
                 grid_step(&r, i < 600 ? work[i % 8] : i % 20 == 7 ? 45000000 : 26000000 + (uint64_t)(i % 7) * 1000000);
             const struct ng_pace_report *const k = pace_rep(p);
             (void)b;
+            const uint32_t fits_on = p->grid_fits, vrr_on = p->grid_vrr;
+            t->s->cfg.enabled = 0;
+            for (int i = 0; i < 200 && p->copy != NG_COPY_PAUSED; i++)
+                grid_step(&r, 33300000);
+            EXPECT(p->copy == NG_COPY_PAUSED);
+            const uint32_t refused_off0 = p->grid_fit_refused;
+            for (int i = 0; i < 1500; i++) /* 33.3 to 37.8 ms: the flips' times drift over the display frame */
+                grid_step(&r, 33300000 + (uint64_t)(i % 10) * 500000);
+            const uint32_t vrr_off = p->grid_vrr, refused_off = p->grid_fit_refused - refused_off0;
+            t->s->cfg.enabled = 1;
+            for (int i = 0; i < 200 && p->copy != NG_COPY_SHOWING; i++)
+                grid_step(&r, 33300000);
+            const uint32_t fits_back0 = p->grid_fits;
+            for (int i = 0; i < 600; i++)
+                grid_step(&r, work[i % 8]);
+            /* the game at 25 FPS with the GPU 36 ms behind its flip call: each frame's first flip comes into an empty
+             * queue 4 ms before the next frame's call, which reads the flip status */
+            const uint32_t refused_gpu0 = p->grid_fit_refused, fits_gpu0 = p->grid_fits;
+            sim_g = 36000000;
+            for (int i = 0; i < 1500; i++)
+                grid_step(&r, 40000000 + (uint64_t)(i % 5) * 300000);
+            sim_g = 15000000;
+            const uint32_t vrr_gpu = p->grid_vrr, refused_gpu = p->grid_fit_refused - refused_gpu0, fits_gpu = p->grid_fits - fits_gpu0;
+            printf("  ... the game at 25 FPS, the GPU 36 ms behind: %u fits, %u sets on no line, a screen with VRR %s; in "
+                   "all %u pairs of flips looked at, %u off the display's frames, %u first flips not looked at\n",
+                   fits_gpu, refused_gpu, vrr_gpu ? "SEEN" : "not seen", k->looked, k->looked_off, k->looked_first);
+            EXPECT(vrr_gpu == 0 && k->looked > 500 && k->looked_off == 0 && k->looked_sets == 0);
+            if (idle) /* the stretch did show what must not pass: sets on no line, and first flips on screen at the reads */
+                EXPECT(refused_gpu >= 4 && k->looked_first > 300);
+            printf("  a fixed 120 Hz, the display's queue %s: %u fits with frames added; Frame Generation Off for 50 s: %u "
+                   "sets of flip times on no line, a screen with VRR %s; %u fits after it\n",
+                   idle ? "as a console's when it runs empty" : "as drawn before", fits_on, refused_off,
+                   vrr_off || p->grid_vrr ? "SEEN" : "not seen", p->grid_fits - fits_back0);
             if (fails)
                 printf("  fixed 120 Hz: vrr %u fits %u refused %u state %u\n", p->grid_vrr, p->grid_fits, p->grid_fit_refused, k->state);
-            EXPECT(p->grid_vrr == 0 && k->vrr == NG_VRR_NO && k->state == NG_PACE_NONE && pace_made == 0 && p->grid_fits > 0);
+            EXPECT(vrr_on == 0 && vrr_off == 0 && p->grid_vrr == 0 && k->vrr == NG_VRR_NO && k->state == NG_PACE_NONE &&
+                   pace_made == 0 && fits_on > 0 && p->grid_fits > fits_back0);
+            if (idle) /* the stretch did show what must not pass for a screen with VRR: sets on no line, four and more */
+                EXPECT(refused_off >= 4);
             grid_stop(t, core);
+            sim_idle_now = 0;
             EXPECT(pace_joined == 0);
+        }
+
+        /* An output at a fixed 120 Hz over the GPU's lag (3 to 39 ms) and the game's frame time (27 to 43 ms), both
+         * ways of the display's queue, without and with first_twice and pair_drop (the copy of a frame's first flip,
+         * and a frame shown without its added frames): 84 games of 10 s. In none of them is one pair of the flips
+         * looked at off the display's frames, so nothing ever counts towards a screen with VRR there; and pairs were
+         * looked at (the look is not idle on such a screen) */
+        for (int idle = 0; idle < 2; idle++) {
+            static const uint64_t lag[] = { 3000000, 9000000, 15000000, 21000000, 27000000, 33000000, 39000000 };
+            static const uint64_t base[] = { 27000000, 33300000, 41000000 };
+            uint32_t looked = 0, off = 0, first = 0, seen = 0, copies = 0, drops = 0;
+            for (unsigned a = 0; a < 7; a++)
+                for (unsigned f = 0; f < 6; f++) {
+                    grid_force = 1, grid_pace = 1;
+                    sim_idle_now = idle;
+                    grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, lag[a], 0);
+                    grid_force = 0, grid_pace = 0;
+                    t->s->cfg.first_twice = f >= 3, t->s->cfg.pair_drop = f >= 3;
+                    const struct ng_shared *p = t->s;
+                    for (int i = 0; i < 300; i++)
+                        grid_step(&r, base[f % 3] + (uint64_t)(i % 7) * 400000);
+                    const struct ng_pace_report *const k = pace_rep(p);
+                    if (p->grid_vrr || k->looked_off)
+                        printf("  fixed 120 Hz, idle %d, the GPU %u ms behind, frames from %u ms: vrr %u, %u of %u pairs off\n",
+                               idle, (unsigned)(lag[a] / 1000000), (unsigned)(base[f % 3] / 1000000), p->grid_vrr, k->looked_off,
+                               k->looked);
+                    EXPECT(p->grid_vrr == 0 && k->looked_off == 0 && k->looked_sets == 0 && k->vrr == NG_VRR_NO &&
+                           k->state == NG_PACE_NONE);
+                    looked += k->looked, off += k->looked_off, first += k->looked_first, seen += p->grid_vrr;
+                    copies += p->first_twice, drops += p->pair_drops;
+                    t->s->cfg.first_twice = 0, t->s->cfg.pair_drop = 0;
+                    grid_stop(t, core);
+                    sim_idle_now = 0;
+                }
+            printf("  a fixed 120 Hz, the GPU 3 to 39 ms behind, the game at 27 to 43 ms a frame, the display's queue %s: %u "
+                   "pairs of flips looked at, %u off the display's frames, %u flips not looked at, %u copies of a first "
+                   "flip, %u frames without their added frames, a screen with VRR %s\n",
+                   idle ? "as a console's when it runs empty" : "as drawn before", looked, off, first, copies, drops,
+                   seen ? "SEEN" : "never seen");
+            EXPECT(looked > 4000 && off == 0 && seen == 0 && copies > 100);
+            EXPECT(pace_joined == 0);
+        }
+
+        /* pair_drop on such an output, the console's queue: the GPU 90 ms behind for 6 frames of every 60, so flips
+         * pile up, the hold runs out and frames go up without their added frames. Such a frame's one flip is alone
+         * in its command buffer: a first flip. It is not a full frame, so neither it nor a flip of the VRR_BACK
+         * frames after it is looked at; no pair is off the display's frames */
+        {
+            grid_force = 1, grid_pace = 1;
+            sim_idle_now = 1;
+            grid_start(t, stub, core, l, &r, 1, 1000000000ull / 120, 1, 15000000, 0);
+            grid_force = 0, grid_pace = 0;
+            t->s->cfg.pair_drop = 1;
+            const struct ng_shared *p = t->s;
+            for (int i = 0; i < 900; i++) {
+                sim_g = i % 60 < 6 ? 90000000 : 15000000;
+                grid_step(&r, 30000000 + (uint64_t)(i % 7) * 400000);
+            }
+            sim_g = 15000000;
+            const struct ng_pace_report *const k = pace_rep(p);
+            printf("  a fixed 120 Hz, pair_drop 1, the GPU 90 ms behind for 6 frames of every 60: %u frames without their "
+                   "added frames, %u pairs of flips looked at, %u off the display's frames, a screen with VRR %s\n",
+                   p->pair_drops, k->looked, k->looked_off, p->grid_vrr ? "SEEN" : "not seen");
+            EXPECT(p->pair_drops >= 4 && p->grid_vrr == 0 && k->looked > 300 && k->looked_off == 0 && k->looked_sets == 0);
+            t->s->cfg.pair_drop = 0;
+            grid_stop(t, core);
+            sim_idle_now = 0;
+        }
+        /* What the look counts is of one screen and one stretch of play (the second review of 2026-12-19). A screen
+         * with VRR for 170 frames: three sets that count and 12 pairs or more of the fourth, not yet seen. Then
+         *  a. vrr_pace 0 for 40 frames, during which VRR is turned off at the screen; vrr_pace 1 again on what is an
+         *     output at a fixed rate now: nothing of what was counted is left, never seen (before, the fourth set was
+         *     filled with pairs of the new screen and counted);
+         *  b. Frame Generation Off for more than VRR_STALE_S, VRR turned off at the screen in that time, On again:
+         *     the count starts anew, never seen */
+        for (int how = 0; how < 2; how++) {
+            static const uint64_t work[8] = { 30000000, 33000000, 31500000, 32250000, 30750000, 32625000, 30375000, 31125000 };
+            grid_start_vrr(t, stub, core, l, &r, 1, slot, 0);
+            const struct ng_shared *p = t->s;
+            for (int i = 0; i < 170; i++)
+                grid_step(&r, work[i % 8]);
+            const uint32_t looked0 = pace_rep(p)->looked, off0 = pace_rep(p)->looked_off, sets0 = pace_rep(p)->looked_sets;
+            uint32_t looked1, sets1;
+            if (!how) {
+                t->s->cfg.vrr_pace = 0;
+                for (int i = 0; i < 20; i++)
+                    grid_step(&r, work[i % 8]);
+                looked1 = pace_rep(p)->looked, sets1 = pace_rep(p)->looked_sets;
+                grid_fixed_now();
+                for (int i = 0; i < 20; i++)
+                    grid_step(&r, work[i % 8]);
+                t->s->cfg.vrr_pace = 1;
+            } else {
+                grid_fg_off(t, &r, 33300000, 50);
+                grid_fixed_now();
+                for (int i = 0; i < 50; i++)
+                    grid_step_queued(&r, 33300000);
+                looked1 = pace_rep(p)->looked, sets1 = pace_rep(p)->looked_sets;
+                t->s->cfg.enabled = 1;
+                for (int i = 0; i < 200 && p->copy != NG_COPY_SHOWING; i++)
+                    grid_step(&r, 33300000);
+                EXPECT(p->copy == NG_COPY_SHOWING);
+            }
+            for (int i = 0; i < 400; i++)
+                grid_step(&r, work[i % 8]);
+            const struct ng_pace_report *const k = pace_rep(p);
+            printf("  a screen with VRR for 170 frames (%u pairs, %u off, %u sets), then %s with VRR turned off at the "
+                   "screen meanwhile (%u sets in the count at its end); after it %u pairs more, %u of them off, %u sets, "
+                   "a screen with VRR %s\n", looked0, off0, sets0,
+                   how ? "Frame Generation Off for 3 s" : "vrr_pace 0 for 40 frames", sets1, k->looked - looked0,
+                   k->looked_off - off0, k->looked_sets, p->grid_vrr ? "SEEN" : "not seen");
+            EXPECT(sets0 == 3 && looked0 >= 156 && looked0 < 192 && off0 * 10 >= looked0 * 9 && looked1 == looked0);
+            if (!how)
+                EXPECT(sets1 == 0);
+            EXPECT(p->grid_vrr == 0 && k->looked > looked0 + 200 && k->looked_off <= off0 + 2 && k->looked_sets == 0 &&
+                   k->vrr == NG_VRR_NO);
+            grid_stop(t, core);
+        }
+        /* Where the look counts nothing, on the same screen with the game slower than the mode (each would be seen
+         * within 7 s otherwise): a start in 30 to 60, a start whose launch has no answer of the system's on 120 Hz,
+         * a game that flips in another mode than "at the next vblank", a game so slow that two flips looked at
+         * are more than VRR_BACK display frames apart (80 ms a frame), and a start whose display measure read a
+         * frame of 16.68 ms (the system granted 120 Hz, so the mode stays) */
+        for (int what = 0; what < 5; what++) {
+            static const uint64_t work[8] = { 30000000, 33000000, 31500000, 32250000, 30750000, 32625000, 30375000, 31125000 };
+            static const char *const name[] = { "a start in 30 to 60", "no answer on 120 Hz in the launch", "another flip mode",
+                                                "80 ms a frame", "a display frame of 16.68 ms measured" };
+            if (what == 1)
+                l->hz_asked = 0;
+            if (what == 2)
+                scene_flip_mode = 4;
+            grid_start_vrr(t, stub, core, l, &r, what == 0 ? 0 : 1, slot, what == 4 ? 16680000 : 0);
+            const struct ng_shared *p = t->s;
+            const uint32_t added = p->added_per_frame;
+            for (int i = 0; i < 300; i++)
+                grid_step(&r, what == 3 ? 80000000 + (uint64_t)(i % 7) * 1000000 : work[i % 8] + (what == 0 ? 5000000 : 0));
+            scene_flip_mode = NG_FLIP_MODE_VSYNC;
+            const struct ng_pace_report *const k = pace_rep(p);
+            printf("  a screen with VRR, %s (%u added frames a frame): %u pairs of flips looked at, %u flips not looked at, "
+                   "a screen with VRR %s\n", name[what], added, k->looked, k->looked_first, p->grid_vrr ? "SEEN" : "not seen");
+            /* the slow game's one pair is of the start's frames (40 ms); on a display frame of 16.68 ms the mode adds
+             * one frame */
+            EXPECT(p->grid_vrr == 0 && k->looked <= (what == 3 ? 2u : 0u) && k->vrr == NG_VRR_NO &&
+                   added == (what == 0 || what == 4 ? 1u : 2u));
+            grid_stop(t, core);
+            l->hz_asked = 2;
+        }
+        /* The look's two numbers. A game whose frames hold four display frames, one frame in 12 a millisecond longer:
+         * one pair in 12 is off, under the VRR_OFF_PAIRS of VRR_PAIRS a set needs: no set counts, not seen. And 90
+         * frames at any time apart, then 150 that hold four display frames, in turn: two sets count, the next does
+         * not and ends the row, over and over: never VRR_FITS in a row, not seen. (Both are screens with VRR that the
+         * look does not see: what it asks for is more than it could, by that much) */
+        for (int what = 0; what < 2; what++) {
+            static const uint64_t work[8] = { 30000000, 33000000, 31500000, 32250000, 30750000, 32625000, 30375000, 31125000 };
+            grid_start_vrr(t, stub, core, l, &r, 1, slot, 0);
+            const struct ng_shared *p = t->s;
+            uint32_t sets_most = 0;
+            for (int i = 0; i < 1200; i++) {
+                grid_step(&r, what ? i % 240 < 90 ? work[i % 8] : 4 * slot : 4 * slot + (i % 12 == 5 ? 1000000 : 0));
+                sets_most = pace_rep(p)->looked_sets > sets_most ? pace_rep(p)->looked_sets : sets_most;
+            }
+            const struct ng_pace_report *const k = pace_rep(p);
+            printf("  a screen with VRR, %s: %u pairs of flips looked at, %u of them off, at most %u sets in a row, a screen "
+                   "with VRR %s\n", what ? "90 frames at any time apart and 150 at four display frames in turn"
+                   : "frames of four display frames, one in 12 a millisecond longer", k->looked, k->looked_off, sets_most,
+                   p->grid_vrr ? "SEEN" : "not seen");
+            if (!what)
+                EXPECT(p->grid_vrr == 0 && k->looked > 1000 && k->looked_off > 60 && k->looked_off * 6 < k->looked && sets_most == 0);
+            else
+                EXPECT(p->grid_vrr == 0 && k->looked > 1000 && k->looked_off > 300 && sets_most >= 2 && sets_most <= 3);
+            grid_stop(t, core);
+        }
+        scene_flip_mode = 4;
+
+        /* The order the pacer rests on, the other way round (pace_strict: the system shows flips in the order they
+         * were asked for, so a flip the pacer makes waits behind the next frame's flip packet). Even flips first, as
+         * above; from the change on an older frame comes after a newer one at every frame, the pacer finds its own
+         * flips still waiting when the next frame's first is up, and after NG_PACE_BEHIND such frames in a row it
+         * takes no more: the flips go as before, in order, and status.txt says why */
+        {
+            grid_force = 1, grid_vrr_ns = slot, grid_pace = 1;
+            grid_waits[0] = 8319000, grid_waits[1] = 20884000;
+            grid_start(t, stub, core, l, &r, 1, slot, 1, 15000000, 0);
+            grid_force = 0, grid_vrr_ns = 0, grid_waits[0] = grid_waits[1] = 0, grid_pace = 0;
+            const struct ng_shared *p = t->s;
+            for (int i = 0; i < 200; i++)
+                grid_step(&r, 33300000);
+            double lo, hi;
+            const struct ng_pace_report *const k = pace_rep(p);
+            EXPECT(pace_shown(240, &lo, &hi) == 0 && k->behind == 0 && k->state == NG_PACE_RUNNING && sim_older == 0);
+            pace_strict = 1;
+            for (int i = 0; i < 5; i++)
+                grid_step(&r, 33300000);
+            const unsigned older_early = sim_older;
+            const uint32_t behind_early = k->behind, state_early = k->state;
+            int off_at = -1;
+            for (int i = 0; i < 40; i++) {
+                grid_step(&r, 33300000);
+                if (off_at < 0 && k->state != NG_PACE_RUNNING)
+                    off_at = i + 5;
+            }
+            const uint32_t frames_off = k->frames;
+            const unsigned older_off = sim_older;
+            for (int i = 0; i < 300; i++)
+                grid_step(&r, 33300000);
+            const int order = pace_shown(240, &lo, &hi);
+            printf("  a system that shows flips in the order asked for: %u older frames after a newer one in the first 5 "
+                   "frames (the pacer found %u frames behind), %u in all until the pacer was off after %d frames; then "
+                   "%.2f to %.2f ms apart, in order\n", older_early, behind_early, older_off, off_at, lo, hi);
+            EXPECT(older_early >= 3 && behind_early >= 3 && behind_early < NG_PACE_BEHIND && state_early == NG_PACE_RUNNING);
+            EXPECT(k->state == NG_PACE_ORDER && k->behind == NG_PACE_BEHIND && off_at >= (int)NG_PACE_BEHIND - 2 &&
+                   off_at <= (int)NG_PACE_BEHIND + 3 && older_off <= NG_PACE_BEHIND + 2 && sim_older == older_off &&
+                   k->frames == frames_off && order == 0 && lo > 8.2 && lo < 8.5 && hi > 15.5 && k->refused == 0 &&
+                   p->grid_vrr == 1);
+            pace_strict = 0;
+            grid_stop(t, core);
+            EXPECT(pace_joined == 1);
         }
 
         /* The system's functions for the thread not found, or the thread refused: the flips as they were, and

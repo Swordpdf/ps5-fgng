@@ -33,6 +33,7 @@ static uint8_t table[256];
 static int image_there = 1, wr_fails;
 static int wr_refuse; /* n: the n'th write from now is refused, alone (loader/fence.h: the fence word not read) */
 static int empty_reads; /* a game whose memory is going: a read says done and leaves the buffer as it was */
+static int block_fails; /* the read of the whole block fails (the 4 bytes a tick reads still come) */
 static unsigned walks, writes, count_writes;
 
 static int in(uint64_t at, size_t n, uint64_t lo, size_t bytes)
@@ -47,6 +48,8 @@ static int rd(pid_t pid, uint64_t at, void *buf, size_t n)
         walks++; /* a walk reads its first piece from the start, in one read when it is all there */
     if (empty_reads)
         return 0;
+    if (block_fails && at == BLOCK && n == sizeof block)
+        return -1;
     if (in(at, n, BLOCK, sizeof block)) {
         memcpy(buf, (uint8_t *)&block + (at - BLOCK), n);
         return 0;
@@ -277,6 +280,63 @@ int main(void)
             printf("  quick polls: %d quick, walks %u, gen %u\n", quick, walks - w0, block.gen);
     }
 
+    /* A quick poll whose read of the block fails ends there, and the regular poll after it is a regular one (before
+     * the review it passed for the quick one: not counted, so every walk by the count came a poll late from then on).
+     * The layer known at poll 1; a drop, the tick's quick poll fails; poll 2 walks for the drop and finds the layer;
+     * the look at the known layer is due at poll NG_UI_LOOK_EVERY, not one later */
+    {
+        ng_ui_reset();
+        memset(&block, 0, sizeof block);
+        image_there = 1;
+        EXPECT(ng_ui_begin(&game, 1, BLOCK, wr) == 1);
+        note(CMD_UI, 1);
+        polls(&game, 1, 1, &w, &c);
+        EXPECT(block.gen == 1);
+        core_seen = 0, core_frame();
+        core_forget();
+        note(CMD_UI, 4);
+        EXPECT(ng_ui_quick(1, BLOCK, rd) == 1);
+        block_fails = 1;
+        ng_ui_poll(&game, 1, BLOCK, rd, wr, NULL, NULL);
+        block_fails = 0;
+        EXPECT(block.gen == 1);
+        polls(&game, 2, 2, &w, &c);
+        EXPECT(w == 1 && block.gen == 2 && block.gen_want == block.want);
+        core_frame();
+        polls(&game, 3, NG_UI_LOOK_EVERY - 1, &w, &c);
+        EXPECT(w == 0);
+        polls(&game, NG_UI_LOOK_EVERY, NG_UI_LOOK_EVERY, &w, &c);
+        EXPECT(w == 1);
+        if (fails)
+            printf("  a quick poll's read failed: walks %u at poll %u, gen %u\n", w, (unsigned)NG_UI_LOOK_EVERY, block.gen);
+    }
+
+    /* The walk counters (status only) are written at the regular polls: a quick poll whose walk read other tables
+     * than the last written ones (the layer gone after a drop) writes none of them, where before the review each of
+     * up to 25 ticks a second could; the next regular poll does */
+    {
+        ng_ui_reset();
+        memset(&block, 0, sizeof block);
+        image_there = 1;
+        EXPECT(ng_ui_begin(&game, 1, BLOCK, wr) == 1);
+        note(CMD_UI, 1);
+        polls(&game, 1, 1, &w, &c);
+        EXPECT(block.gen == 1 && c == 1 && block.tables == 1);
+        core_seen = 0, core_frame();
+        core_forget();
+        note(CMD_EMPTY, 4);
+        const unsigned c0 = count_writes, w0 = walks;
+        EXPECT(ng_ui_quick(1, BLOCK, rd) == 1);
+        ng_ui_poll(&game, 1, BLOCK, rd, wr, NULL, NULL);
+        const unsigned at_quick = count_writes - c0;
+        EXPECT(walks == w0 + 1 && at_quick == 0 && block.tables == 1); /* walked; the game still holds the old counters */
+        polls(&game, 2, 2, &w, &c);
+        EXPECT(c == 1 && block.tables == 0 && block.scans >= 2);
+        if (fails)
+            printf("  counters at a quick poll: %u writes at it, %u at the poll after, scans %u tables %u\n", at_quick, c,
+                   block.scans, block.tables);
+    }
+
     /* a game that has the layer: found at the first walk and published, then looked at every NG_UI_LOOK_EVERY polls
      * (the counters written with it); nothing else is written while it stays */
     ng_ui_reset();
@@ -463,7 +523,7 @@ int main(void)
         EXPECT(ng_ui_turn(&u, line, sizeof line) == 0);
         EXPECT(ng_ui_status(out, sizeof out, &u) > 0 && strstr(out, " too_little=6 unsure=7 disagree=4 turns=200\n") &&
                strstr(out, "\nui_last_check=50 points in B's opaque mask, 12 of them the game's UI mark; r -0.120\n") &&
-               strstr(out, "\nui_drops=remade 3, menu 9, rested 255, unsure 1 (layers in use dropped, 255 at most)\n"));
+               strstr(out, "\nui_drops=remade 3, menu 9, rested 255, looked again 1 (layers in use dropped, 255 at most)\n"));
         /* a new game starts over; a line cut to its buffer */
         ng_ui_reset();
         u.on = 1;

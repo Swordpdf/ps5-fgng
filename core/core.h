@@ -247,6 +247,7 @@ int pace_give(uint32_t mark, uint64_t handle, const uint32_t *index, uint32_t n,
               uint64_t arg, uint64_t slot);
 void pace_reset(void);
 void pace_vrr(uint32_t why);
+void pace_looked(uint32_t pairs, uint32_t off, uint32_t sets, uint32_t first);
 /* The mode this start runs (common/ng_launch.h ng_mode_run_why, every case there): a 120 Hz mode runs as 30 to 60 when
  * the launch's answer says the output is not 120 Hz (with force_120hz=1, unless the display measures 120 Hz: both
  * waits answered, each 120 Hz alone), or, with no answer, while the display measures a frame of 10 ms or more; the

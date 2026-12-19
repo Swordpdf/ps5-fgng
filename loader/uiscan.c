@@ -321,15 +321,17 @@ void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_
                 struct ng_ui *copy)
 {
     struct ng_ui u;
+    /* a quick poll (ng_ui_quick) is no poll of the twice-a-second count: the walks that go by that count, and the
+     * walks that found nothing before the search slows down, stay as they are in time. Taken before the read below:
+     * a poll whose read fails ends there, and the next regular poll must not pass for a quick one */
+    const int quick = st.quick_now;
+    st.quick_now = 0;
     /* zeroed first: a game whose memory is going answers with an empty copy that leaves the buffer as it was, and the
      * last poll's block (NG's magic and all) must not pass for this one */
     memset(&u, 0, sizeof u);
     if (!game || !game->ui_bytes || rd(pid, block_at, &u, sizeof u) != 0 || u.magic != NG_UI_MAGIC)
         return;
-    /* a quick poll (ng_ui_quick) is no poll of the twice-a-second count: the walks that go by that count, and the
-     * walks that found nothing before the search slows down, stay as they are in time */
-    const int quick = st.quick_now;
-    st.quick_now = 0, st.walked = 0;
+    st.walked = 0;
     if (!quick)
         st.polls++;
     /* The words the core says it reads (the last ones published): proven readable on every poll, whatever the walk
@@ -399,7 +401,7 @@ void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_
     /* the walk counters (status only) go into the game when the last walk read other pieces or tables, or now and
      * then for the number of walks: most polls write nothing. A write that fails is dropped, not tried again on the
      * next polls: they are for status.txt only, and a game whose writes fail may be closing */
-    if (ng_ui_counts_due(st.polls, &st.counts, &st.written)) {
+    if (!quick && ng_ui_counts_due(st.polls, &st.counts, &st.written)) { /* at the regular polls only */
         wr(pid, block_at + offsetof(struct ng_ui, scans), &st.counts, sizeof st.counts);
         st.written = st.counts;
     }
@@ -469,7 +471,7 @@ int ng_ui_status(char *out, size_t cap, const struct ng_ui *u)
                     "ui_words=%08x %08x %08x %08x %08x %08x %08x %08x\n"
                     "ui_masks=%s checks=%u agree=%u too_little=%u unsure=%u disagree=%u turns=%u\n"
                     "ui_last_check=%u points in B's opaque mask, %u of them the game's UI mark; r %.3f\n"
-                    "ui_drops=remade %u, menu %u, rested %u, unsure %u (layers in use dropped, 255 at most)\n"
+                    "ui_drops=remade %u, menu %u, rested %u, looked again %u (layers in use dropped, 255 at most)\n"
                     "ui_frames=masks %u, UI motion %u; layers without room for their buffer %u\n"
                     "ui_tiles=with UI %u moving %u unsure %u list_full %u\n"
                     "hud_check=%s%s (size: hold %u, last look %s, points panel %u Large %u guard %u)\n"

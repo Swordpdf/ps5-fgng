@@ -527,17 +527,52 @@ static uint64_t refresh_known(uint64_t vblank)
  * 133r57e). Its period follows the game's own frame time (grid_follow) */
 #define FIT_N 48u
 /* A screen with VRR the rule at the display measure did not see (a PS5 Pro, 2026-12-12: 3 starts of 4, both waits of
- * the measure 120 Hz frames; testers' beta7 reports with VRR on and grid_vrr 0), seen by its flips: on an output at a
- * fixed rate every flip goes up at a vblank, so FIT_N of their times lie on one line within a few microseconds; on a
- * screen with VRR and a game slower than the mode each frame's first flip goes up when it comes, at any time, and the
- * times lie on no line (off by more than 1/32 of a display frame: the fit is not used). VRR_FITS such sets in a row
- * with none on a line between, while the start runs a 120 Hz mode the system granted on a 120 Hz frame (what the rule
- * asks too): a screen with VRR from then on, for this game's life (vrr_seen). A set that is on a line but at no known
- * rate, or at another rate than the one in use, is not such a set. With the game as fast as the mode the flips of a
- * screen with VRR lie on a line too (8.3 ms apart): nothing is seen then, and nothing needs to be (the flips are even
- * as they are) */
+ * the measure 120 Hz frames; testers' beta7 reports with VRR on and grid_vrr 0), seen by its flips. What tells the two
+ * kinds of screen apart is a flip that follows another flip of the same command buffer (a frame's second added frame,
+ * the game's own frame after its added frames): the GPU hands a frame's flips over together, so such a flip finds the
+ * one before it just up. An output at a fixed rate shows it at a vblank, always, so the times of two such flips are a
+ * whole number of display frames apart within microseconds. A screen with VRR shows it one frame of its top rate
+ * after the flip before, which went up when the GPU was done, at any time: with the game slower than the mode two
+ * such times are any time apart (but for a game whose frames hold a whole number of display frames to 1/32 of one:
+ * its screen is not seen while they do).
+ * A frame's first flip tells nothing and is not looked at. Where the flip queue has run empty an output at a fixed
+ * rate puts it up at once, between two vblanks (a register probe on a PS5 Pro, 2026-12-13; tests/host sim_idle_now),
+ * as a screen with VRR does: with the game slower than the mode that is every frame's first flip, and with the GPU
+ * far behind the game's flip call it is the flip each read finds on screen. The rule before this one looked at every
+ * time read, and took the host's fixed 120 Hz for a screen with VRR so (the review of 2026-12-19: the GPU 36 ms
+ * behind at 25 FPS; and Frame Generation Off, where a frame's only flip is such a one).
+ * So, at a frame of the game, the flip on screen is looked at when the VRR_BACK frames before all put their added
+ * frames and the game's own into one command buffer (full_run: no flip on screen or waiting is of another kind of
+ * frame), no more than VRR_BACK flips wait, and the flip is the game's own frame (the last of its command buffer)
+ * or an added frame whose buffer was no frame's first flip in that time (first_at). Its time and the time of the one
+ * looked at before it, no more than VRR_BACK display frames earlier, are a pair: off when the two are more than 1/32
+ * of a display frame from a whole number of display frames apart (counted at 119.88 Hz, at 120 Hz and in the grid's
+ * fit: the nearest). VRR_PAIRS pairs are a set, a set with VRR_OFF_PAIRS of them off counts, and VRR_FITS such sets
+ * in a row are a screen with VRR from then on, for this game's life (vrr_seen).
+ * What is counted is of one screen and one stretch of play (the second review of 2026-12-19: sets counted with
+ * vrr_pace 0 were acted on at the first pair after it was 1, on whatever screen was there by then). Pairs are
+ * counted only while vrr_pace is on and the start runs a 120 Hz mode the system granted on a 120 Hz frame (what the
+ * rule asks too), and what was counted is dropped when that ends; a pair that comes more than VRR_STALE_S after
+ * the pair before starts the count anew (Frame Generation Off between, a long menu); and only frames whose flips
+ * wait for a vblank on an output at a fixed rate count as full (the game's flip mode NG_FLIP_MODE_VSYNC, as for the
+ * flip check: in another mode such an output shows a flip at any time too).
+ * With the game as fast as the mode the flips of a screen with VRR are a display frame apart too: nothing is seen
+ * then, and nothing needs to be (the flips are even as they are). What was looked at is told (status.txt vrr_pace=
+ * looked=) */
 #define VRR_FITS 4u
+#define VRR_PAIRS 48u
+#define VRR_OFF_PAIRS (VRR_PAIRS / 4u)
+#define VRR_BACK 8u
+#define VRR_STALE_S 2u
 static uint32_t off_line, vrr_seen;
+static uint32_t vrr_pairs, vrr_off;    /* the set in hand: its pairs, and those of them that are off */
+static uint64_t vrr_at, vrr_count;     /* the last flip looked at: its time (0 = none to pair with); the last flip count read */
+static uint64_t vrr_pair_at;           /* the last pair counted: its later flip's time */
+static uint32_t vrr_all, vrr_all_off, vrr_first; /* for status.txt: every pair, those off, the first flips not looked at */
+static int flips_full;       /* the game's frame before put its added frames and its own into one command buffer */
+static uint32_t full_run;    /* ... and so many frames in a row up to it did */
+static uint32_t frame_no;    /* the game's flips of its display, counted */
+static uint32_t first_at[4]; /* by NG's buffer: the frame (frame_no) it last was a frame's first flip */
 static uint64_t fit_t[FIT_N + 1];
 static uint32_t fit_n;              /* times in fit_t after fit_t[0]; fit_t[0] 0 = none yet */
 static uint64_t fit_count, fit_next; /* the flip count of the last time taken; when the next fit may start (ticks) */
@@ -584,6 +619,75 @@ static uint64_t fit_slope(uint32_t n, uint64_t unit, uint64_t *off)
     return slope;
 }
 
+/* 1 = the flip on screen followed another flip of its own command buffer (above) */
+static int flip_later(void)
+{
+    const uint32_t on = (uint32_t)g->flip_status[7], waiting = (uint32_t)(g->flip_status[6] >> 32);
+    if (waiting > VRR_BACK)
+        return 0;
+    if (on < launch->first_index)
+        return 1; /* the game's own frame */
+    return on - launch->first_index < 4 && frame_no - first_at[on - launch->first_index] >= VRR_BACK;
+}
+
+/* how far `gap` is from a whole number of `frame`s */
+static uint64_t frames_off(uint64_t gap, uint64_t frame)
+{
+    const uint64_t rest = frame ? gap % frame : 0;
+    return rest < frame - rest ? rest : frame - rest;
+}
+
+/* at a frame of the game that adds frames, with the flip status just read (before `now`): the look for a screen with
+ * VRR (above) */
+static void vrr_look(uint64_t now)
+{
+    if (vrr_seen || g->grid_vrr || !g->tsc_hz)
+        return;
+    if (!NG_SW(&cfg, vrr_pace) || !ng_mode_asks_120hz(mode_run()) || ng_launch_120hz(launch) != 1 ||
+        ng_display_120hz(g->vblank_ticks, g->tsc_hz) != 1) { /* nothing is counted here, and nothing counted is kept */
+        if (off_line || vrr_pairs)
+            pace_looked(vrr_all, vrr_all_off, 0, vrr_first);
+        off_line = 0, vrr_pairs = 0, vrr_off = 0, vrr_at = 0;
+        return;
+    }
+    if (full_run < VRR_BACK) { /* a flip of another kind of frame may be on screen: nothing is looked at, or paired with */
+        vrr_at = 0;
+        return;
+    }
+    const uint64_t count = g->flip_status[0], at = g->flip_status[2], last = vrr_at;
+    if (g->flip_status_rc != 0 || count == vrr_count || !ng_flip_time_ok(at, now, g->tsc_hz))
+        return;
+    vrr_count = count;
+    if (!flip_later()) {
+        pace_looked(vrr_all, vrr_all_off, off_line, ++vrr_first);
+        return;
+    }
+    vrr_at = at;
+    const uint64_t frame = ng_vblank_119hz(g->tsc_hz);
+    if (!last || at <= last || at - last > VRR_BACK * frame)
+        return;
+    if (vrr_pair_at && at - vrr_pair_at > VRR_STALE_S * g->tsc_hz)
+        off_line = 0, vrr_pairs = 0, vrr_off = 0; /* what was counted is of another stretch of play */
+    vrr_pair_at = at;
+    uint64_t off = frames_off(at - last, frame);
+    const uint64_t off_120 = frames_off(at - last, g->tsc_hz / 120u);
+    const uint64_t off_fit = grid_vblank ? frames_off(at - last, grid_vblank) : off;
+    off = off_120 < off ? off_120 : off;
+    off = off_fit < off ? off_fit : off;
+    const uint32_t is_off = off > frame / 32;
+    vrr_pairs++, vrr_off += is_off, vrr_all++, vrr_all_off += is_off;
+    if (vrr_pairs == VRR_PAIRS) {
+        off_line = vrr_off >= VRR_OFF_PAIRS ? off_line + 1 : 0;
+        vrr_pairs = 0, vrr_off = 0;
+    }
+    pace_looked(vrr_all, vrr_all_off, off_line, vrr_first);
+    if (off_line >= VRR_FITS) {
+        vrr_seen = 1;
+        g->grid_vrr = show_vrr(0);
+        display_anew(); /* the grid on a screen with VRR: its display frame anew, as at a Frame Rates change */
+    }
+}
+
 /* the flip status as read at a frame of the game, just before `now`: one more time for the fit, and a fit when FIT_N are
  * in and the display frame is measured */
 static void grid_measure(uint64_t now)
@@ -623,18 +727,10 @@ static void grid_measure(uint64_t now)
     const uint64_t p1 = fit_slope(FIT_N, unit, &off), p2 = p1 > unit / 2 ? fit_slope(FIT_N, p1, &off2) : 0;
     fit_n = 0, fit_t[0] = 0, fit_count = 0;
     const uint64_t known = refresh_known(p2), mhz = p2 ? g->tsc_hz * 1000u / p2 : 0;
-    if (!p2 || off2 > p2 / 32 || !known) {
+    if (!p2 || off2 > p2 / 32 || !known) { /* on no line (a screen with VRR is seen by vrr_look, not here) */
         g->grid_fit_refused++;
-        off_line = p2 && off2 > p2 / 32 ? off_line + 1 : 0;
-        if (off_line >= VRR_FITS && !vrr_seen && NG_SW(&cfg, vrr_pace) && ng_mode_asks_120hz(mode_run()) &&
-            ng_launch_120hz(launch) == 1 && ng_display_120hz(g->vblank_ticks, g->tsc_hz) == 1) {
-            vrr_seen = 1;
-            g->grid_vrr = show_vrr(0);
-            display_anew(); /* the grid on a screen with VRR: its display frame anew, as at a Frame Rates change */
-        }
         return;
     }
-    off_line = 0;
     if (grid_vblank) {
         const uint64_t cur = grid_vblank, khz = refresh_known(cur);
         if (p2 > cur + cur / 100 || p2 + cur / 100 < cur || (khz && (mhz * 1000u < khz * 998u || mhz * 1000u > khz * 1002u))) {
@@ -671,9 +767,9 @@ static uint64_t grid_base(uint32_t flips)
  * present thread spreads the frames of a block over the game's own frame interval, measured (the time from one of the
  * game's flip calls to the next, smoothed by 1/8; a time under half the mode's frame time or over three of them is no
  * sample) and held between the mode's frame time and three of them; each block's first flip goes on a grid of that
- * interval. NG has no thread of its own, and its flips go to the system together in the game's flip, so the screen
- * shows a frame's flips one frame of its top rate apart and holds the last until the next frame's: what NG can keep
- * even is the frame of the game itself. So on such a screen the grid's period is his interval: with the game at 30 FPS
+ * interval. Up to 1.0.0-beta7 NG had no thread of its own, and its flips went to the system together in the game's
+ * flip, so the screen showed a frame's flips one frame of its top rate apart and held the last until the next
+ * frame's (core/pace.c spreads them now): what the grid keeps even is the frame of the game itself. So on such a screen the grid's period is his interval: with the game at 30 FPS
  * in 40 to 120 every frame of the game is about 33.4 ms on the grid, not 25.0 ms (the mode's) with every frame late and
  * the grid started anew at about every other one (a PS5 Pro with VRR on, one start, whose waits were both 120 Hz
  * frames, so no rule here knew the screen: 1834 new grids, 1985 late frames kept, 7 waits), which shows each frame's
@@ -796,37 +892,39 @@ static int grid_hold(uint64_t handle, uint64_t period)
 static uint32_t pile_run;              /* frames in a row with a pile over queue_base, as above */
 static uint64_t pile_since, drain_last; /* the first of them; the last drain (ticks; 0 = none yet) */
 
-/* --- a display frame to spare in 30 to 60 ---
- * queue_drain takes a pile back only where NG's frame before is done on the GPU as the game's next flip comes in. In
- * 30 to 60 with the game's heaviest graphics (the Quality preset on a PS5 Pro, a base PS5) it is not: the game's flip
- * comes in while the GPU is still on the frame before (every such report, 2026-12-12 to 12-18: lag_max=1 and 0 drains
- * in up to 358,747 frames, where the 40 to 120 reports beside them count 5 to 115). A pile from the hitches of a start
- * so stayed for the whole session, each flip of it a display frame, 16.7 ms, between the controller and the screen (a
- * tester of 1.0.0-beta7-test3: "huge input delay").
- * The count of flips waiting cannot say whether one of them waits for nothing: it counts the GPU's too. The system
- * says it: its flip status holds for the last flip shown when the GPU handed it to the display and when it went up
- * (words 4 and 2). Between the two the finished frame did nothing but wait for the screen. Taken for a frame's first
- * flip, its added frame (the game's own is handed over with it and goes up one flip later, so its wait less one flip's
- * time is the same): a frame whose first flip waited a whole flip's time and a margin more had a display frame to
- * spare. It could have been released that much later, and its first flip had still been ready the margin before its
- * vblank.
- * The evidence is SPARE_RUN frames of the game in a row, each in motion and each at a flip of its own, that all had
- * it: a frame of a menu or a still picture is light on the GPU and says nothing of the game's, so it neither counts
- * nor ends the run, and a frame with less ends it. Then NG drains one flip's time as queue_drain does (the frame waits
- * once and the grid moves on with it, so the game and Anti-Lag's read of the controller come that much later for
- * good): at a frame nobody sees (a camera cut, a still frame), or once DRAIN_LATE_S passed with none, and DRAIN_GAP_S
- * after any drain. One at a time: it ends where the first flip waits less than a flip's time and the margin, and by
- * what was measured never less than the margin. Where the frames wait for the GPU instead (the game sends them sooner
- * than the GPU takes them), a drain takes that wait first: the GPU's own times do not move, so the first flip's wait
- * stays and the next drain follows.
+/* --- a flip's time to spare in 30 to 60: measured always, drained with pace_grid 2 only ---
+ * The system's flip status holds for the last flip shown when the GPU handed it to the display and when it went up
+ * (words 4 and 2; a 40 to 120 status has a flip up 9 microseconds after word 4, which no time of the CPU's submit can
+ * be). Between the two the finished frame did nothing but wait for the screen. Taken for a frame's first flip, its
+ * added frame (the game's own is handed over with it and goes up one flip later, so its wait less one flip's time is
+ * the same).
+ * What the consoles show (the review of d3b7397, 2026-12-19: every 30 to 60 status file here, 20 sessions on base
+ * PS5s and PS5 Pros, 1.0.0-beta4 to 1.0.0-beta7-test3, all at 60 Hz): that wait is 22.8 to 31.1 ms, a whole flip's
+ * time (16.7 ms) and a part of the next, in every one, with a pile of flips over queue_base or without. queue_drain
+ * does not take it: nothing is over queue_base, and its gpu_done is read at the flip's entry, before the grid's
+ * wait, so it reads "not done" for a frame the GPU ends during that wait (0 drains in up to 358,747 frames).
+ * That flip's time is 16.7 ms between the controller and the screen, and it is also what covers a late frame. With it
+ * a frame that the GPU hands over up to that much later still makes its vblank and nobody sees it. Without it such a
+ * frame finds the flip queue empty, and by the console's flip queue as the host has it (tests/host sim_idle_now: a
+ * flip into an empty queue goes up at once and the next covers it at the next vblank) its added frame is lost: the
+ * game's frame before stays up two flips' times, once, every time. So with the default, pace_grid 1, nothing is
+ * drained; the wait is measured and told (status.txt first_flip_wait_ms=) for the reports to show how late the
+ * game's frames come on the consoles. pace_grid 2 drains it: less delay, less cover, for a tester to set and tell.
+ * The drain, with pace_grid 2. The evidence is SPARE_RUN frames of the game in a row, each in motion and each at a
+ * flip of its own, whose first flip waited a whole flip's time and a margin more: a frame of a menu or a still
+ * picture is light on the GPU and says nothing of the game's, so it neither counts nor ends the run, and a frame
+ * with less ends it. Then NG drains one flip's time as queue_drain does (the frame waits once and the grid moves on
+ * with it, so the game and Anti-Lag's read of the controller come that much later for good): DRAIN_GAP_S after any
+ * drain, at a frame nobody sees (a camera cut, a still frame), or once DRAIN_LATE_S passed with none since the run
+ * was full and that gap was over. One at a time: it ends where the first flip waits less than a flip's time and
+ * the margin, and by what was measured never less than the margin.
  * The setting `queue` says how much stays: 2, the default, half a flip's time as the margin; 1 a quarter; 3 and 4 keep
  * one and two whole flips more, so they change next to nothing. A frame with first_twice's copy has one flip more and
  * starts the run anew.
- * A drain whose display frame was needed after all shows as the pile back where it was (a flip missed its vblank,
- * seen once as a frame shown twice). That within SPARE_WATCH_S doubles the time to the next such drain, up to
- * SPARE_GAP_MOST times DRAIN_GAP_S; a drain that held halves it again. The wait is told (status.txt
- * first_flip_wait_ms=) wherever 30 to 60 runs at a fixed rate; nothing is drained outside it, on a screen with VRR,
- * or with pace_grid 2 (the grid as up to 1.0.0-beta7) */
+ * A drain whose flip's time was needed after all can show as the pile back where it was. That within SPARE_WATCH_S
+ * doubles the time to the next such drain, up to SPARE_GAP_MOST times DRAIN_GAP_S; a drain that held halves it
+ * again (a hitch of the game's in that time reads the same: the count is of both). Nothing is measured or drained
+ * outside 30 to 60 at a fixed rate (a slot is a flip's time: one display frame at 60 Hz, two at 120 Hz) */
 #define SPARE_RUN 64u
 #define SPARE_WATCH_S 60u
 #define SPARE_GAP_MOST 64u
@@ -868,6 +966,7 @@ static uint32_t spare_drain(uint64_t handle, uint32_t waiting, int placed)
     }
     if (show_mode != 0 || g->added_per_frame != 1 || g->grid_vrr || !slot || !g->tsc_hz) {
         spare_run = 0;
+        g->spare_wait_us = 0xffffffffu; /* not measured here: the last 30 to 60 number is not this mode's */
         return waiting;
     }
     const int unseen = scene_unseen();
@@ -883,9 +982,13 @@ static uint32_t spare_drain(uint64_t handle, uint32_t waiting, int placed)
                 spare_since = now;
         }
     }
-    if (NG_SW(&cfg, pace_grid) != 1 || !placed || spare_run < SPARE_RUN ||
-        (drain_last && now - drain_last < (uint64_t)DRAIN_GAP_S * spare_gap * g->tsc_hz) ||
-        (!unseen && now - spare_since < (uint64_t)DRAIN_LATE_S * g->tsc_hz))
+    /* the gap after the drain before; then a frame nobody sees, or DRAIN_LATE_S without one since the run was full
+     * and the gap was over (before, since the run was full alone: a drain whose gap ran out later went at once, in
+     * plain sight). Never on a flip status that was not read at this frame */
+    const uint64_t free_at = drain_last ? drain_last + (uint64_t)DRAIN_GAP_S * spare_gap * g->tsc_hz : 0;
+    const uint64_t from = spare_since > free_at ? spare_since : free_at;
+    if (NG_SW(&cfg, pace_grid) != 2 || !placed || g->flip_status_rc != 0 || spare_run < SPARE_RUN || now < free_at ||
+        (!unseen && now - from < (uint64_t)DRAIN_LATE_S * g->tsc_hz))
         return waiting;
     grid_wait(now, now + slot);
     grid_last += slot;
@@ -902,7 +1005,7 @@ static uint32_t queue_drain(uint64_t handle, uint32_t waiting, int placed, int g
 {
     if (!placed || !gpu_done || g->grid_vrr || waiting <= g->queue_base) {
         pile_run = 0;
-        return spare_drain(handle, waiting, placed); /* 30 to 60: a display frame to spare all the same? */
+        return spare_drain(handle, waiting, placed); /* 30 to 60: the first flip's wait (drained with pace_grid 2) */
     }
     const uint64_t now = ticks();
     if (!pile_run++)
@@ -1411,7 +1514,30 @@ uint64_t show_place(void)
     return p;
 }
 
+static int pace_told; /* this flip was given to the pacer (pace_give) */
+static void show_flip(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, uint64_t f, uint32_t now);
+
+/* The game's flip (the stub's call). show_flip leaves at many places; two things hold whatever way it left:
+ *  - the pacer (core/pace.c) knows of every flip of the game's display. One it was not given (the stage ends, pauses
+ *    or waits, the frame is skipped or shown as it is, the pacer is not in use) goes up when the GPU is done with it,
+ *    and nothing tells the pacer when: every frame it still holds goes unflipped, so that none of an older frame's
+ *    flips comes after it (the review of 5c6231a, 2026-12-19: before, only a frame given to it did that);
+ *  - flips_full says so only of a frame that went all the way, and full_run counts those in a row (vrr_look) */
 void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, uint64_t f, uint32_t now)
+{
+    const int display = handle == launch->handle;
+    pace_told = 0;
+    if (display)
+        flips_full = 0;
+    show_flip(a, handle, index, d, e, f, now);
+    if (!display)
+        return;
+    full_run = flips_full ? full_run + 1 : 0, frame_no++;
+    if (!pace_told)
+        pace_reset();
+}
+
+static void show_flip(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, uint64_t f, uint32_t now)
 {
     struct cb_head *const cb = (struct cb_head *)(uintptr_t)a;
     place = 0;
@@ -1669,6 +1795,7 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
     rate_look((int32_t)show_hold - 1);
     output_look(handle, 0);
     grid_measure(released);
+    vrr_look(released);
     /* The hold ran out: PACE_MAX display frames, and still more flips wait than `queue` lets (pace_full). ps5-mvfg's
      * queued-pair drop (m3b3/loop_label_inline.inc present_now, on unless his nodrop): a frame that finds more queued
      * behind the screen than the display should still hold shows the game's frame only, once, so the pile goes down
@@ -1749,7 +1876,9 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
      * one and one the pacer does not take go as before; the pacer is told of each (no flips for it), so that no flip
      * of the frame before comes after this one's */
     int even = 0;
+    first_at[k & 3] = frame_no; /* this frame's first flip is NG's buffer k, whoever makes it (vrr_look) */
     if (g->grid_vrr && NG_SW(&cfg, vrr_pace) && handle == launch->handle && pace_ready()) {
+        pace_told = 1;
         const uint32_t ours = motion ? added : 1, mark = sent + 1 + mix_base;
         const uint64_t slot = (uint64_t)show_hold * g->vblank_ticks;
         uint32_t rest[3], n = 0;
@@ -1782,6 +1911,8 @@ void show(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, uint64_t e, u
             refused = 1; /* the passes still run; the stage ends when their marker is back */
     }
     g->pair_drops += (uint32_t)drop;
+    /* its flips in one command buffer, each at the next vblank: on an output at a fixed rate the last is at a vblank */
+    flips_full = !drop && !even && !refused && (uint32_t)d == NG_FLIP_MODE_VSYNC;
     g->added_per_frame = motion ? added : 1;
     /* Anti-Lag: the next frame may go one frame time of the mode after this one. Where the time grid ran at this frame
      * (grid_last) that is the grid's: its place for this frame and its period for the next, as ps5-mvfg's Anti-Lag aims

@@ -571,7 +571,7 @@ static int write_status(const char *state, int code)
                       p->al_margin_us, r.pad_hooked ? "hooked" : "not hooked", (unsigned long long)r.pad.calls,
                       r.pad_why[0] ? ": " : "", r.pad_why);
     }
-    if (n > 0 && (size_t)n < sizeof text - 1536) { /* the flip rate and the time grid while frames are added (core/show.c): about 1400 bytes at most */
+    if (n > 0 && (size_t)n < sizeof text - 2304) { /* the flip rate and the time grid while frames are added (core/show.c): about 1400 bytes at most, and queue_spare='s line, up to 600 */
         static const char *const modes[] = { "none", "30 to 60", "40 to 120", "60 to 120" };
         /* what runs: a second of the display, by its frame (the grid's fit, else the measure at the start), over the
          * display frames each flip is held (the rate found, common/ng_inject.h ng_rate_live), and over the flips of each
@@ -613,7 +613,8 @@ static int write_status(const char *state, int code)
                       (double)p->grid_period * to_ms, p->grid_floor_fps, p->grid_waits,
                       (double)p->grid_wait_ticks * to_ms, p->grid_late, p->grid_anchors, p->grid_drains,
                       p->queue_drains, p->queue_drains_late, (double)p->grid_vblank * to_ms, grid_how, p->grid_fits, p->grid_fit_refused, p->grid_fit_breaks);
-        /* 30 to 60: the display frame to spare (core/show.c spare_drain) */
+        /* 30 to 60: the first flip's wait, and the drain of a flip's time of it with pace_grid 2 (core/show.c
+         * spare_drain) */
         char first_wait[48] = "not known";
         if (p->spare_wait_us != 0xffffffffu)
             snprintf(first_wait, sizeof first_wait, "%.1f", (double)p->spare_wait_us / 1000.0);
@@ -621,29 +622,42 @@ static int write_status(const char *state, int code)
                       "queue_spare=%s drained=%u (%u of them with no camera cut or still frame to hide it; the pile came "
                       "back after %u) first_flip_wait_ms=%s (30 to 60 on a fixed rate: what the first flip of the last "
                       "frame shown waited for the screen once the GPU had handed it over, at the core's last look, told with "
-                      "the drain off too; 0.0 before the first look)\n",
-                      p->cfg.pace_grid == 1 ? "on" : p->cfg.pace_grid ? "off (pace_grid=2)" : "off (pace_grid=0)",
+                      "the drain off too; 0.0 before the first look; not known outside 30 to 60 and on a screen with "
+                      "VRR)\n",
+                      p->cfg.pace_grid == 2 ? "on (pace_grid=2)"
+                      : p->cfg.pace_grid    ? "off: measured only (pace_grid=1; 2 drains a flip's time to spare)"
+                                            : "off (pace_grid=0)",
                       (unsigned)p->spare_drains, (unsigned)p->spare_drains_late, (unsigned)p->spare_back, first_wait);
     }
-    if (n > 0 && (size_t)n < sizeof text - 640) { /* even flips on a screen with VRR (core/pace.c, common/ng_pace.h) */
+    if (n > 0 && (size_t)n < sizeof text - 1536) { /* even flips on a screen with VRR (core/pace.c, common/ng_pace.h) */
         static const char *const screen[] = { "not seen as one with VRR", "with VRR by the display measure",
                                               "with VRR by the times of its flips", "taken as one with VRR (vrr_pace=2)" };
         static const char *const thread[] = { "not started (no screen with VRR yet, or vrr_pace=0)", "running",
                                               "none: a system function was not found", "none: the system refused it",
-                                              "idle: the system refused its flips, the flips go at once as before" };
+                                              "idle: the system refused its flips, the flips go at once as before",
+                                              ("idle: the system showed its flips after a newer frame's, the flips "
+                                               "go at once as before") };
         const struct ng_pace *const b = &r.pace;
         const struct ng_pace_report *const k = &r.pace_report; /* all 0 until the core has looked at the block */
         if (b->magic == NG_PACE_MAGIC)
             n += snprintf(text + n, sizeof text - (size_t)n,
                           "vrr_pace=%d screen=%s thread=%s (functions: flip %d, thread %d, join %d; the core's report %s; "
                           "create said %#x; beats %u) frames=%u flips: even %u, at once %u, not made (the next frame came "
-                          "first) %u, refused %u (last %#x) gap_ms=%.3f of frame_ms=%.3f late_max_ms=%.3f\n",
-                          (int)p->cfg.vrr_pace, k->vrr < 4 ? screen[k->vrr] : "?", k->state < 5 ? thread[k->state] : "?",
+                          "first, the stage changed, or the frame never ended on the GPU) %u, refused %u (last %#x) "
+                          "gap_ms=%.3f of frame_ms=%.3f late_max_ms=%.3f behind=%u (frames that found the flips made for "
+                          "the frame before still waiting when their own first flip was up: %u in a row end the pacing) "
+                          "looked=%u pairs of flips, %u of them off the display's frames, %u sets in a row of the 4 that "
+                          "make a screen with VRR, %u flips not looked at: a frame's first, or with over 8 waiting (the "
+                          "look for a screen with VRR by its flips, where the display measure saw none)\n",
+                          (int)p->cfg.vrr_pace, k->vrr < 4 ? screen[k->vrr] : "?", k->state < 6 ? thread[k->state] : "?",
                           b->fn_submit_flip != 0, b->fn_thread_create != 0, b->fn_thread_join != 0,
-                          !b->report ? "not there yet" : ng_pace_report_at(b, p->region, p->region_bytes) ? "read" : "not in the core's memory",
+                          !b->report ? "not there yet"
+                          : !ng_pace_report_at(b, p->region, p->region_bytes) ? "not in the core's memory"
+                          : r.pace_report_read ? "read" : "not read at the last poll (an older read's numbers)",
                           (unsigned)k->create_rc,
                           k->beats, k->frames, k->even, k->burst, k->dropped, k->refused, (unsigned)k->last_rc,
-                          k->gap_us / 1000.0, k->frame_us / 1000.0, k->late_max_us / 1000.0);
+                          k->gap_us / 1000.0, k->frame_us / 1000.0, k->late_max_us / 1000.0, k->behind,
+                          (unsigned)NG_PACE_BEHIND, k->looked, k->looked_off, k->looked_sets, k->looked_first);
         else
             n += snprintf(text + n, sizeof text - (size_t)n, "vrr_pace=%d (no pacer's block in this game: flips at once)\n",
                           (int)p->cfg.vrr_pace);

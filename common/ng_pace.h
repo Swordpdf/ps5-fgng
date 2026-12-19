@@ -1,5 +1,5 @@
 /* ng_pace.h - even flips on a screen with VRR (core/pace.c): the block the loader, the stub and the core share, and
- * the pacer's rules, which the host test shares (tests/host/pace_test.c).
+ * the pacer's rules, which the host test shares (tests/host/inject_grid.h, case 6b).
  *
  * What was wrong (1.0.0-beta7 and before). NG has no thread of its own: the flips of a frame of the game (its added
  * frames, then the game's own) go into the game's command buffer together, so the GPU hands them to the system in one
@@ -22,6 +22,16 @@
  * before (his even_gap). A flip whose time has not come when the next frame of the game is done on the GPU is not
  * made: no older frame after a newer one. Without the pacer (the system's functions not found, the thread not made,
  * a screen at a fixed rate, the setting vrr_pace 0) everything is as before.
+ *
+ * What it rests on, and how it checks that. The next frame's flip packet is with the system before this frame's last
+ * flips are made (the game's processor is a frame ahead of the GPU in heavy scenes), and the design needs the system
+ * to show a flip the pacer makes ahead of that packet, which the GPU has not reached yet: the PS4's order, and what
+ * the flip status' two counts say (flips pending, and of those the ones still waiting for the GPU). No host test can
+ * show it, and a system that queued flips in the order they were asked for would show two older frames after a
+ * newer one at every frame. So the pacer looks: when the next frame's first flip has just gone up, none of the flips
+ * it made for the frame before (each at least a slot and 2 ms ago) may still be waiting. NG_PACE_BEHIND frames in a
+ * row that find one waiting: the pacer takes no frame from then on (NG_PACE_ORDER), the flips go as before, and
+ * status.txt vrr_pace= says so (the review of 5c6231a, 2026-12-19).
  *
  * The thread runs the core's code, so it must be gone before the core's memory is: it ends when it sees `stop`, and
  * the stub joins it (scePthreadJoin) before it gives the core's memory back.
@@ -47,16 +57,19 @@ enum ng_pace_state {
     NG_PACE_RUNNING,  /* the thread is there */
     NG_PACE_NO_FN,    /* one of the system's three functions was not found: flips at once, as before */
     NG_PACE_NO_THREAD, /* the system refused the thread (create_rc): flips at once, as before */
-    NG_PACE_REFUSED   /* the system refused NG_PACE_REFUSALS of the thread's flips in a row (last_rc): from then on no
+    NG_PACE_REFUSED,  /* the system refused NG_PACE_REFUSALS of the thread's flips in a row (last_rc): from then on no
                        * frame goes to it, flips at once as before, for this game's life. The thread idles to the stop */
+    NG_PACE_ORDER     /* NG_PACE_BEHIND frames in a row found the flips the thread made for the frame before still
+                       * waiting when the next frame's first flip was up (above): the same end as NG_PACE_REFUSED */
 };
 #define NG_PACE_REFUSALS 4u
+#define NG_PACE_BEHIND 8u
 
 /* why the screen counts as one with VRR (struct ng_pace_report vrr) */
 enum ng_pace_vrr {
     NG_VRR_NO,    /* a fixed rate, or not known */
     NG_VRR_START, /* the VRR rule at the display measure (common/ng_launch.h ng_display_vrr) */
-    NG_VRR_LIVE,  /* the times of the flips shown lie on no raster (core/show.c grid_measure) */
+    NG_VRR_LIVE,  /* the times of the flips shown lie on no raster (core/show.c vrr_look) */
     NG_VRR_SET    /* the setting vrr_pace 2 */
 };
 
@@ -87,7 +100,12 @@ struct ng_pace_report {
     volatile uint32_t frame_us; /* T  the game's frame time the gap is from */
     volatile uint32_t late_max_us; /* T  the latest a flip was made after its time */
     volatile uint32_t beats;   /* T  the thread's loop: it lives */
-    uint32_t pad;
+    volatile uint32_t behind;  /* T  frames that found the frame before's flips still waiting (NG_PACE_ORDER) */
+    volatile uint32_t looked;  /* C  the look for a screen with VRR by its flips (core/show.c vrr_look): pairs of flips */
+    volatile uint32_t looked_off; /* C  ... of them not a whole number of display frames apart */
+    volatile uint32_t looked_sets; /* C  ... sets in a row that count now (4 make a screen with VRR) */
+    volatile uint32_t looked_first; /* C  ... reads that found a frame's first flip on screen, or more than 8 flips
+                                     *    waiting: not looked at */
 };
 
 _Static_assert(sizeof(struct ng_pace) == 40, "struct ng_pace is the 40 bytes between struct ng_live and struct ng_ui");

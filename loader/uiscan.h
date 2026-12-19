@@ -71,8 +71,9 @@ void ng_ui_poll(const struct ng_game *game, pid_t pid, uint64_t block_at, ng_ui_
 #define NG_UI_QUICK_WALKS 50u
 int ng_ui_quick(pid_t pid, uint64_t block_at, ng_ui_rw rd);
 
-/* The masks on or off (struct ng_ui on, the core's self-check: off after a few disagreeing checks in a row, on after a
- * few agreeing, and off while new words wait for their first check) since the last call: one line for blackbox.txt in
+/* The masks on or off (struct ng_ui on, the core's self-check: off after disagreeing checks with no agreeing one
+ * between, on after two agreeing, on at once for a remembered layer, and off while other new words wait for their
+ * checks; core/ui.c DISAGREE_OFF) since the last call: one line for blackbox.txt in
  * out, with the self-check's answers since the turn before, the last check and the layer's words in use, so a report
  * shows why the masks went off in a game (the status file keeps only the last check). u: the last poll's copy. Returns
  * its length, 0 = no turn, or a turn past NG_UI_TURN_LINES that is not every NG_UI_TURN_EVERY'th (blackbox.txt stays

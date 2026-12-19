@@ -179,8 +179,20 @@ static int32_t fake_set_flip_rate(int32_t handle, int32_t rate)
  * the GPU is done with its frame (sim_g after the call) and the flip before has been up (flip rate + 1) vblanks. The
  * game's own flips (index 0 and 1) are timed: from the call (the frame's release) to the vblank it went up */
 static uint64_t sim_v, sim_g, sim_vblank, sim_since, sim_shown, sim_shown_at;
-static struct { uint64_t ready, called; int real; uint64_t index; } sim_q[64];
+static struct { uint64_t ready, called; int real; uint64_t index; int made; } sim_q[64]; /* made: by the pacer's thread */
 static unsigned sim_head, sim_tail;
+/* An older frame shown after a newer one (sim_older counts them): a flip the pacer's thread made that goes up after a
+ * flip packet the GPU reached only after that flip was made. The pacer makes a frame's flips after its own packet's
+ * end, so such a packet is a newer frame's. The kinds of the flips in a row (pace_shown) cannot tell this */
+static uint64_t sim_packet_ready;
+static unsigned sim_older;
+static void sim_order_note(unsigned h)
+{
+    if (!sim_q[h].made)
+        sim_packet_ready = sim_q[h].ready;
+    else
+        sim_older += sim_packet_ready > sim_q[h].ready;
+}
 static int sim_timing; /* 1 = the delays below are summed, and the vblanks the display had no flip for counted */
 static uint64_t sim_delay_sum, sim_delay_n, sim_delay_min, sim_delay_max, sim_starved;
 /* the last flip shown: when the GPU was done with its frame and handed the flip to the display, and its buffer */
@@ -235,6 +247,7 @@ static void sim_run(uint64_t now)
         if (!at || at > now)
             return;
         const unsigned h = sim_head++ % 64;
+        sim_order_note(h);
         sim_shown++, sim_shown_at = at;
         sim_shown_ready = sim_q[h].ready, sim_shown_index = sim_q[h].index;
         sim_any_real[sim_any_n % 512] = (uint8_t)sim_q[h].real, sim_any_at[sim_any_n++ % 512] = at;
@@ -248,6 +261,7 @@ static void sim_run(uint64_t now)
         if (sim_idle_now && ready > sim_vblank && ready < sim_vblank + sim_v && ready <= now &&
             sim_since >= (uint64_t)flip_rate + 1 && !sim_now_at) {
             const unsigned h = sim_head++ % 64;
+            sim_order_note(h);
             sim_shown++, sim_shown_at = ready, sim_since = 0;
             sim_shown_ready = sim_q[h].ready, sim_shown_index = sim_q[h].index;
             sim_now_at = ready, sim_now_index = sim_q[h].index;
@@ -264,6 +278,7 @@ static void sim_run(uint64_t now)
             sim_starved++; /* the flip on screen stays a vblank longer than its rate: the frame is seen twice */
         if (sim_head != sim_tail && sim_q[sim_head % 64].ready <= sim_vblank && due) {
             const unsigned h = sim_head++ % 64;
+            sim_order_note(h);
             sim_lost += sim_now_at && sim_q[h].index != sim_now_index;
             sim_shown++, sim_shown_at = sim_vblank, sim_since = 0;
             sim_shown_ready = sim_q[h].ready, sim_shown_index = sim_q[h].index;
@@ -285,6 +300,7 @@ static void sim_flip(uint64_t c)
     if (sim_tail - sim_head < 64) {
         const unsigned t = sim_tail++ % 64;
         sim_q[t].ready = drawn_tsc + sim_g, sim_q[t].called = drawn_tsc, sim_q[t].real = c < 2, sim_q[t].index = c;
+        sim_q[t].made = 0;
     }
 }
 
@@ -304,6 +320,9 @@ static uint32_t pace_seen;
 static int pace_made, pace_joined, pace_steps;
 static uint64_t pace_calls;
 static int pace_no; /* 1 = the system's function for the thread is not found; 2 = it refuses the thread; 3 = its flips */
+/* 1 = a system that shows flips in the order they were asked for: a flip the pacer makes waits behind a newer frame's
+ * flip packet the GPU has not reached (0: ahead of it, the order the pacer rests on; common/ng_pace.h NG_PACE_ORDER) */
+static int pace_strict;
 /* the core's report of a session's pacer: in the core's memory, named by the block once the core has looked at the
  * block (all 0 until then, and for a session with no block). Not to be read after the session's stop: the core's memory
  * is gone then, and the stub has cleared the block's `report` */
@@ -337,10 +356,10 @@ static int32_t fake_submit_flip(int32_t handle, int32_t index, int32_t mode, int
     sim_run(drawn_tsc);
     if (sim_tail - sim_head < 64) {
         unsigned t = sim_tail++;
-        for (; t != sim_head && sim_q[(t - 1) % 64].ready > drawn_tsc; t--) /* a packet the GPU has not reached */
+        for (; !pace_strict && t != sim_head && sim_q[(t - 1) % 64].ready > drawn_tsc; t--) /* a packet the GPU has not reached */
             sim_q[t % 64] = sim_q[(t - 1) % 64];
         sim_q[t % 64].ready = drawn_tsc, sim_q[t % 64].called = drawn_tsc, sim_q[t % 64].real = index < 2;
-        sim_q[t % 64].index = (uint64_t)index;
+        sim_q[t % 64].index = (uint64_t)index, sim_q[t % 64].made = 1;
     }
     return 0;
 }
@@ -360,7 +379,9 @@ static void pace_mark_note(uint64_t called)
 static void pace_run(uint64_t until)
 {
     volatile uint32_t *const marker = pace_marker();
-    if (!pace_sim || !pace_rep(pace_shared)->fn_step || pace_rep(pace_shared)->state != NG_PACE_RUNNING || !marker || pace_in)
+    /* the thread steps while it runs, and on after it ended the pacing for the order (it lets go what it holds) */
+    const uint32_t state = pace_rep(pace_shared)->state;
+    if (!pace_sim || !pace_rep(pace_shared)->fn_step || (state != NG_PACE_RUNNING && state != NG_PACE_ORDER) || !marker || pace_in)
         return;
     pace_in = 1;
     for (int i = 0; i < 4096; i++) {
@@ -413,6 +434,7 @@ static void pace_sim_set(struct ng_shared *s)
 {
     pace_shared = s, pace_sim = s ? (struct ng_pace *)((uint8_t *)s + NG_PACE_OFFSET) : NULL;
     pace_next = 0, pace_marks_n = 0, pace_seen = 0, pace_made = pace_joined = pace_steps = 0, pace_calls = 0, pace_in = 0;
+    sim_older = 0, sim_packet_ready = 0;
     if (!s)
         return;
     memset(pace_sim, 0, sizeof *pace_sim);
@@ -2834,6 +2856,101 @@ int main(int argc, char **argv)
                     printf("  ui, unsure answers: on/unsure/few %u/%u/%u %u/%u/%u %u/%u/%u, off at %d, on while unsure %d, "
                            "drops %08x, on %u\n", got[0][0], got[0][1], got[0][2], got[1][0], got[1][1], got[1][2],
                            got[2][0], got[2][1], got[2][2], off_at, on_frames, u->drops, u->on);
+            }
+            /* The reading of a disagreement on a dozen points (core/ui.c WEAK_OFF: the review's case of a wrong image
+             * in a remembered layer's words, on for a whole session). The layer above was turned off by disagreeing
+             * checks, so it has lost its proof, and 60 agreeing checks since have proven it again:
+             *   - proven: such checks turn it off after WEAK_OFF_PROVEN of them (600), not before;
+             *   - it lost its proof by that. On again by a few agreeing checks (not PROVEN_AT of them), the same
+             *     checks turn it off after WEAK_OFF (150), and three with no correlation on 128 points do at once;
+             *   - r 0.87 on 128 points, the testers' right layer, never does: 1000 such checks change nothing, and
+             *     neither do 1000 checks of which every other one is such a one and the rest read no correlation on a
+             *     dozen points (the count leaks: only more of the one kind than of the other turns the masks off) */
+            {
+                EXPECT(u->on == 1);
+                ui_check_mode = 2;
+                int weak_off = -1;
+                for (int i = 0; i < 800 && weak_off < 0; i++) {
+                    ui_game_frame(&ug, i, 1, 1);
+                    if (!u->on)
+                        weak_off = i;
+                }
+                ui_check_mode = 0;
+                for (int i = 0; i < 400 && !u->on; i++) /* on again: the first agreeing checks */
+                    ui_game_frame(&ug, i, 1, 1);
+                const uint32_t on_again = u->on, agree0 = u->agree;
+                ui_check_mode = 2;
+                int weak_off2 = -1;
+                for (int i = 0; i < 400 && weak_off2 < 0; i++) {
+                    ui_game_frame(&ug, i, 1, 1);
+                    if (!u->on)
+                        weak_off2 = i;
+                }
+                const uint32_t agreed = u->agree - agree0;
+                ui_check_mode = 0;
+                for (int i = 0; i < 400 && !u->on; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                const uint32_t on_third = u->on;
+                ui_check_bad = 1;
+                int bad_off = -1;
+                for (int i = 0; i < 100 && bad_off < 0; i++) {
+                    ui_game_frame(&ug, i, 1, 1);
+                    if (!u->on)
+                        bad_off = i;
+                }
+                ui_check_bad = 0;
+                for (int i = 0; i < 400 && !u->on; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                const uint32_t on_fourth = u->on;
+                ui_check_mode = 1;
+                int on_frames = 0;
+                for (int i = 0; i < 1000; i++) {
+                    ui_game_frame(&ug, i, 1, 1);
+                    on_frames += u->on != 0;
+                }
+                int on_mixed = 0;
+                for (int i = 0; i < 1000; i++) {
+                    ui_check_mode = i % 2 ? 1 : 2;
+                    ui_game_frame(&ug, i, 1, 1);
+                    on_mixed += u->on != 0;
+                }
+                ui_check_mode = 0;
+                /* the checks answer a few frames late: the frame counts are the check counts and those few */
+                EXPECT(weak_off >= 595 && weak_off <= 615 && on_again == 1 && agreed < 8 && weak_off2 >= 145 &&
+                       weak_off2 <= 165 && on_third == 1 && bad_off >= 2 && bad_off <= 12 && on_fourth == 1 &&
+                       on_frames == 1000 && on_mixed == 1000);
+                if (fails)
+                    printf("  ui, weak answers: off at %d (proven), on %u, off at %d with %u agreeing since, on %u, off at "
+                           "%d by 128 points, on %u, on %d of 1000 at r 0.87, on %d of 1000 mixed\n", weak_off, on_again,
+                           weak_off2, agreed, on_third, bad_off, on_fourth, on_frames, on_mixed);
+                for (int i = 0; i < 60; i++) /* as the cases below expect it: on, and proven */
+                    ui_game_frame(&ug, i, 1, 1);
+                EXPECT(u->on == 1 && u->used_gen == u->gen);
+            }
+            /* ... and a check that agrees starts that count anew: 400 such weak checks, a few frames that agree, 400
+             * more leave the proven layer on (600 in a row turn it off, above) */
+            {
+                int on_a = 0, on_b = 0;
+                ui_check_mode = 2;
+                for (int i = 0; i < 400; i++) {
+                    ui_game_frame(&ug, i, 1, 1);
+                    on_a += u->on != 0;
+                }
+                ui_check_mode = 0;
+                for (int i = 0; i < 20; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                ui_check_mode = 2;
+                for (int i = 0; i < 400; i++) {
+                    ui_game_frame(&ug, i, 1, 1);
+                    on_b += u->on != 0;
+                }
+                ui_check_mode = 0;
+                EXPECT(on_a == 400 && on_b == 400);
+                if (fails)
+                    printf("  ui, weak answers with agreeing ones between: on %d of 400, then %d of 400\n", on_a, on_b);
+                for (int i = 0; i < 60; i++)
+                    ui_game_frame(&ug, i, 1, 1);
+                EXPECT(u->on == 1 && u->used_gen == u->gen);
             }
             /* A known layer and a menu that closes between two polls of the loader. The core's drop marks where the
              * render thread's notes were (drop_note, drop_want, then want); the first poll after the menu walks the

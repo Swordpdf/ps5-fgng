@@ -72,6 +72,7 @@ struct ng_inject_result {
     struct ng_hitch hitch;      /* the last copy read from the game (loader/hitch.c) */
     struct ng_pace pace;        /* ... (core/pace.c: even flips on a screen with VRR): the block in the spare data */
     struct ng_pace_report pace_report; /* ... and the core's report, read from the core's memory (all 0: not read yet) */
+    int pace_report_read;              /* ... 1 = the last read of it went through (0: what is here is an older read's) */
 };
 
 struct ng_launch_result {

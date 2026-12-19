@@ -15,7 +15,8 @@
  * finds the thread to join).
  *
  * Nothing here is called while `stop` is set: the thread ends at it, and the stub joins the thread before the core's
- * memory goes (core/stub.c pace_out) */
+ * memory goes (core/stub.c pace_out). A take-out the stub did not answer (the game was not flipping) ends without
+ * that join: the loader clears the shared block, and the thread ends when it finds the block's magic gone (over) */
 #include "core.h"
 #include "../common/ng_pace.h"
 #include "../common/ng_spare.h" /* every block of the game's spare data, in one chain */
@@ -47,6 +48,12 @@ static uint64_t t0, wait_from;  /* the time its marker was seen; since when the 
 static uint64_t last_t0;        /* the frame before's (0 = no sample from it) */
 static volatile uint64_t interval; /* the game's frame time, marker to marker (show reads it: pace_even) */
 static uint32_t last_job;
+/* the order check (common/ng_pace.h NG_PACE_ORDER) */
+static uint32_t cur_made;       /* flips of the job in hand the system took */
+static uint64_t cur_at;         /* ... when the last of them was made */
+static uint32_t made_n, made_job; /* the same of the job before: how many, and which job it was */
+static uint64_t made_at;
+static uint32_t behind_run;     /* frames in a row that found such flips still waiting */
 
 static struct ng_pace_report report;
 static submit_fn submit; /* the block's, taken when the thread is made: the pacer reads nothing of the spare data */
@@ -79,11 +86,26 @@ static uint32_t marker(void)
     return *(volatile uint32_t *)(gpu + OFF_DONE2);
 }
 
+/* the job in hand is over: what was made of it is the order check's for the next */
+static void job_done(void)
+{
+    made_n = cur_made, made_at = cur_at, made_job = taken;
+    cur_made = 0;
+    at_flip = 0, marked = 0, tries = 0, wait_from = 0;
+    taken = taken + 1;
+}
+
 static void let_go(struct ng_pace_report *p, const struct job *j)
 {
     p->dropped += j->n - at_flip;
-    at_flip = 0, marked = 0, tries = 0, wait_from = 0;
-    taken = taken + 1;
+    job_done();
+}
+
+/* the stop, or the shared block is no longer NG's (the loader cleared it after a take-out the stub did not answer):
+ * the thread ends. The magic is read anew each time: nothing else in the core writes or rereads it */
+static int over(void)
+{
+    return g->stop || *(const volatile uint64_t *)&g->magic != NG_SHARED_MAGIC;
 }
 
 /* One step at `now`. Returns when it wants the next: the low bit set = at that very time (a flip's), else about then */
@@ -94,7 +116,9 @@ static uint64_t pace_step(uint64_t now)
     if (taken == given) /* nothing in hand (the frame time's samples are of frames in a row: last_job) */
         return (now + poll * 4) & ~1ull;
     const struct job *const j = &jobs[taken % JOBS];
-    if (j->epoch != epoch) { /* of a stage that ended or started anew: its marker never comes */
+    /* of a stage that ended or started anew: its marker never comes. Or the order check ended the pacing: a flip
+     * made now would be the next older frame after a newer one */
+    if (j->epoch != epoch || p->state == NG_PACE_ORDER) {
         let_go(p, j);
         last_t0 = 0;
         return now & ~1ull;
@@ -113,13 +137,29 @@ static uint64_t pace_step(uint64_t now)
          * screen where the flip status has it (a flip that went up in the last 2 ms, by the processor's clock): the
          * marker is seen up to a poll late, and a sleep of the system's can be longer than asked */
         marked = 1, t0 = now;
-        if (g->fn_flip_status) {
-            uint64_t st[16];
-            for (uint32_t i = 0; i < 16; i++)
-                st[i] = 0;
-            if (((flip_status_fn)g->fn_flip_status)((int32_t)j->handle, st) == 0 && st[2] > last_t0 &&
-                ng_flip_time_ok(st[2], now, g->tsc_hz) && now - st[2] <= g->tsc_hz / 500u)
-                t0 = st[2];
+        uint64_t st[16];
+        int fresh = 0; /* the flip status shows a flip that went up in the last 2 ms: this frame's first */
+        for (uint32_t i = 0; i < 16; i++)
+            st[i] = 0;
+        if (g->fn_flip_status && ((flip_status_fn)g->fn_flip_status)((int32_t)j->handle, st) == 0 && st[2] > last_t0 &&
+            ng_flip_time_ok(st[2], now, g->tsc_hz) && now - st[2] <= g->tsc_hz / 500u)
+            t0 = st[2], fresh = 1;
+        /* The order check (common/ng_pace.h). This frame's first flip is up, and its command buffer held no other
+         * (j->n: its others are this thread's to make): a flip still waiting that is not one the GPU has yet to
+         * reach (the status' word 6: flips pending, and of them those) can only be one this thread made for the
+         * frame before. Each of those was made a slot and 2 ms ago or longer, so a system that shows them ahead of
+         * the newer packet has shown them */
+        if (fresh && j->n && made_n && taken == made_job + 1 && now - made_at > j->slot + g->tsc_hz / 500u) {
+            if ((uint32_t)(st[6] >> 32) > (uint32_t)st[6]) {
+                p->behind++;
+                if (++behind_run >= NG_PACE_BEHIND && p->state == NG_PACE_RUNNING) {
+                    p->state = NG_PACE_ORDER; /* show gives no frame from here on (pace_ready) */
+                    let_go(p, j);
+                    last_t0 = 0;
+                    return now & ~1ull;
+                }
+            } else
+                behind_run = 0;
         }
         const uint64_t base = j->slot * j->flips;
         if (last_t0 && taken == last_job + 1)
@@ -129,8 +169,7 @@ static uint64_t pace_step(uint64_t now)
         p->frame_us = us(held), p->gap_us = us(ng_pace_gap(held, j->flips, j->slot));
     }
     if (!j->n) { /* its flips went with the frame: only its time was wanted */
-        marked = 0, wait_from = 0;
-        taken = taken + 1;
+        job_done();
         return (now + poll) & ~1ull;
     }
     const uint64_t gap = ng_pace_gap(ng_pace_held(interval, j->slot * j->flips), j->flips, j->slot);
@@ -158,18 +197,19 @@ static uint64_t pace_step(uint64_t now)
             p->state = NG_PACE_REFUSED; /* show gives no frame from here on (pace_ready) */
     } else if (gap) {
         refusals = 0;
+        cur_made++, cur_at = now;
         const uint32_t late = now > due ? us(now - due) : 0;
         p->even++;
         if (late > p->late_max_us)
             p->late_max_us = late;
     } else {
         refusals = 0;
+        cur_made++, cur_at = now;
         p->burst++;
     }
     if (++at_flip < j->n)
         return gap ? (t0 + gap * (at_flip + 1)) | 1 : now & ~1ull;
-    at_flip = 0, marked = 0, wait_from = 0;
-    taken = taken + 1;
+    job_done();
     return (now + poll) & ~1ull;
 }
 
@@ -177,13 +217,13 @@ static void *thread(void *arg)
 {
     struct ng_pace_report *const p = arg;
     const usleep_fn nap = (usleep_fn)g->fn_usleep;
-    while (!g->stop) {
+    while (!over()) {
         const uint64_t next = pace_step(ticks());
         p->beats++;
         /* his wait, with half his spin (this thread shares the game's cores): a sleep while more than 0.7 ms is left,
          * to 0.5 ms before the time, then the processor's pause. A sleep is 2 ms at most, so the stop is seen within
          * that; a time that is not a flip's is slept to, not spun to. status.txt late_max_ms= is what it gave */
-        for (uint64_t t = ticks(); t < (next & ~1ull) && !g->stop; t = ticks()) {
+        for (uint64_t t = ticks(); t < (next & ~1ull) && !over(); t = ticks()) {
             const uint64_t left = us((next & ~1ull) - t);
             if (left > 700)
                 nap(left - 500 > 2000 ? 2000 : (uint32_t)left - 500);
@@ -260,6 +300,12 @@ int pace_give(uint32_t mark, uint64_t handle, const uint32_t *index, uint32_t n,
 void pace_reset(void)
 {
     epoch = epoch + 1;
+}
+
+/* show: the look for a screen with VRR by its flips so far (core/show.c vrr_look), for status.txt */
+void pace_looked(uint32_t pairs, uint32_t off, uint32_t sets, uint32_t first)
+{
+    report.looked = pairs, report.looked_off = off, report.looked_sets = sets, report.looked_first = first;
 }
 
 /* show: the screen counts as one with VRR, and why (enum ng_pace_vrr), for status.txt */

@@ -36,12 +36,37 @@ other output resolutions than 4K, 60 Hz output, and the base PS5. Each of these 
 
 ## Known issues
 
-- **UI masks in a gunfight.** While fighting and aiming, the masks can disagree with the picture and switch off
-  (`status.txt` `ui_masks=off`, `disagree=` counting up); they can stay off until the next game start, and the HUD
-  is then held only by the HUD rules (next point). Seen on a PS5 Pro with 1.0.0-beta4, beta5 and beta6. Open: why the
-  check disagrees there is not known. Each turn of the masks on or off is now a line in `blackbox.txt` (`ui_masks: on`
-  or `off`, with the check's answers since the turn before and the last check; the first 16 turns of a game, then
-  every 64th) and `status.txt` `ui_masks=` counts them (`turns=`): send `report.zip` after such a fight.
+- **UI masks that switch off while playing.** Up to 1.0.0-beta7 the masks could switch off in a fight or at random
+  times and stay off for seconds or until the next game start (the HUD is then held only by the HUD rules, next
+  point). Testers' reports of beta7 showed two causes: the self-check took a weak reading of the right layer (most on a
+  dozen points) for a wrong layer, and a layer dropped at a menu was named again only at the loader's next poll, 0.6 to
+  2.9 s later. This build's check has three answers (agree, disagree only on 32 points or more with a clearly wrong
+  reading, unsure: nothing changes), a layer that agreed 8 times goes off only after about a second of disagreement,
+  a dropped layer is looked for again within 40 ms, and a layer whose weak readings keep disagreeing still goes off
+  (after 150 of them over the other unsure ones, 600 for a proven layer). One tester's report of a test build with the
+  first three (base PS5, HDR, 40 to 120): the game's own masks on 8300 of 8338 added frames, every turn off at a
+  menu. Not yet run on our consoles, and not yet seen in a long gunfight: each turn is a line in `blackbox.txt`
+  (`ui_masks: on` or `off`, with the check's answers since the turn before; the first 16 turns of a game, then every
+  64th), `status.txt` `ui_masks=` counts them and `ui_drops=` says why layers were dropped: send `report.zip` if the
+  HUD breaks up in added frames.
+- **A screen with VRR.** Up to 1.0.0-beta7 the frames of one frame of the game went to the system together, so with
+  the game below the mode's rate (30 FPS in 40 to 120) they were shown 8.3, 8.3 and 16.7 ms apart. This build spreads
+  them evenly with a thread of its own (`vrr_pace`, `status.txt` `vrr_pace=`), and sees such a screen by its flips
+  where the display measure does not: within some seconds of play below the mode's rate, but not while the GPU is so
+  far behind the game that only each frame's first flip is up when NG looks (`vrr_pace=` `looked=` counts what it
+  looked at). If `vrr_pace=` says `not seen as one with VRR` on a screen with VRR on, the line `vrr_pace=2` in
+  `/data/ps5-fg-ng/settings.txt` tells NG. Testers' reports show the thread running and its flips made on time;
+  no report can show the order the system puts them on the screen in, and nobody has yet said what the picture looks
+  like. NG checks that order itself and goes back to the flips as before, for that game, if it is not the one it
+  needs (`vrr_pace=` then says `idle: the system showed its flips after a newer frame's`). If the picture on a VRR
+  screen judders or steps back and forth: the line `vrr_pace=0` in `/data/ps5-fg-ng/settings.txt` is the build as before;
+  send `report.zip` either way.
+- **Input delay in 30 to 60** (the Quality preset on a PS5 Pro, a base PS5). Every 30 to 60 report so far shows each
+  frame's first flip waiting a whole flip's time and a part of the next behind the screen (`status.txt`
+  `first_flip_wait_ms=`, 23 to 31 ms at 60 Hz): about 17 ms of delay that also covers a frame of the game that comes
+  late. NG leaves it by default. The line `pace_grid=2` in `settings.txt` takes one flip's time out (`queue_spare=` counts
+  it): less delay, and a frame later than what is left is seen as a short stutter. A trial, PC-tested only; without
+  it, Frame Queue 1 and 40 to 120 are the settings with less delay.
 - **The HUD without the UI masks** (UI Masks Off, or after they switched off). MOTION and FSR3 then hold the HUD by
   their HUD rules (HUD Rules). Up to beta6 FSR3 had no HUD check (ps5-mvfg's pass 7): it held the minimap and the
   compass only with HUD Rules Always (the presets' choice with HDR), and never the phone, the money, the status bars

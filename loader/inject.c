@@ -2039,8 +2039,14 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             ng_bb_nosync("probe: the place for the upscaler's and the controller's blobs at %#llx could not be held",
                          (unsigned long long)apply_stub_at);
     }
-    if (!ok) /* the slot was not changed: the text block goes again, the spare data stays as a later attach takes it */
+    if (!ok) { /* the slot was not changed: the text block goes again, and the pacer's block with it (both lie in the
+                * half of the spare data a later attach without a launch block wants empty, or it takes them for
+                * another payload's); the rest stays as a later attach takes it */
+        static const struct ng_pace no_pace;
         ng_text_clear(pid, shared_at, game->shared_bytes, wr);
+        if (NG_PACE_OFFSET + sizeof no_pace <= game->shared_bytes)
+            wr(pid, shared_at + NG_PACE_OFFSET, &no_pace, sizeof no_pace);
+    }
     ng_bb_nosync("probe: about to resume pid %d (writes %s)", (int)pid,
                  ok ? "all in" : slot_kept ? "failed, the flip slot may point at the stub" : "failed, the flip slot unchanged");
     resume(pid);
@@ -2225,10 +2231,11 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                     ng_bb("%s", said);
             }
             rd(pid, shared_at + NG_HITCH_OFFSET, &r->hitch, sizeof r->hitch); /* loader/hitch.c */
+            r->pace_report_read = 0;
             if (rd(pid, shared_at + NG_PACE_OFFSET, &r->pace, sizeof r->pace) == 0) { /* core/pace.c, for status.txt */
                 const uint64_t at = ng_pace_report_at(&r->pace, s.region, s.region_bytes); /* in the core's memory */
                 if (at)
-                    rd(pid, at, &r->pace_report, sizeof r->pace_report);
+                    r->pace_report_read = rd(pid, at, &r->pace_report, sizeof r->pace_report) == 0;
             }
             if (change.seq && s.change_done == change.seq) { /* the core answered: with the launch block as it is now */
                 if (rd(pid, s.launch_at, &change.launch, sizeof change.launch) == 0)
@@ -2520,7 +2527,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 wr(pid, pad_at, zero, sizeof(struct ng_pad));
             wr(pid, shared_at + NG_UI_OFFSET, zero, sizeof(struct ng_ui));
             wr(pid, shared_at + NG_HITCH_OFFSET, zero, sizeof(struct ng_hitch));
-            /* the pacer's block, its own 40 bytes: the stub joined its thread at the stop */
+            /* the pacer's block, its own 40 bytes. The stub joined its thread at a stop it answered; after one it
+             * did not answer the thread ends by itself, at the shared block's magic gone below (core/pace.c over) */
             wr(pid, shared_at + NG_PACE_OFFSET, zero, sizeof(struct ng_pace));
             wr(pid, shared_at + NG_FX_OFFSET, zero, sizeof(struct ng_fx_block));
             wr(pid, shared_at, zero, sizeof s);

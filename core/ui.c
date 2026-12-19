@@ -13,9 +13,11 @@
  *     memory is what it was without this file). When the game has no room for it, MOTION runs on without masks;
  *   - the masks: the mask pass keeps the newer game frame's in one of three slots; the resolves use them when the
  *     slots hold this game frame's and the one before's, and the self-check agrees;
- *   - the self-check: its counts come back through NG's own GPU memory three frames later. Two that agree in a row
- *     turn the masks on, three that disagree turn them off. Always in this session: a layer the loader remembers
- *     from an earlier one is checked like any other (the console cannot be restarted when a guess is wrong).
+ *   - the self-check: its counts come back through NG's own GPU memory three frames later. It has three answers
+ *     (DISAGREE_OFF below): AGREE_ON agreeing checks with no disagreeing one between turn the masks on, and
+ *     DISAGREE_OFF disagreeing ones with no agreeing one between turn them off (PROVEN_OFF for a layer proven in this
+ *     session). A layer the loader remembers (its words agreed once, in this session or an earlier one) is on at
+ *     once and checked all the same: the console cannot be restarted when a guess is wrong.
  * Without a layer, or with the setting ui_masks 0, no pass reads the game's layer; the resolves get a block saying so,
  * and with hud 0 their HUD rules run by the HUD check, with the minimap's rings by its place as well. With hud 2 no
  * HUD rule runs and the HUD check is not planned, but for its half 0 while a layer is in use: the minimap's size is
@@ -32,8 +34,8 @@
  * With 10-bit display buffers (core/hdr.c) as ps5-mvfg: the layer is RGBA8 either way, so the mask pass and UI motion
  * are the same; the game's frames are read with the 2_10_10_10 descriptors. The self-check then has no UI mark to
  * count (a 2-bit alpha): it agrees by the brightness alone, the layer's raised to 0.45 for the frame's PQ curve
- * (UI_HDR, shaders/motion/uihud.comp). A change between 8 and 10 bits turns the masks off until the check agrees in
- * the new one. The HUD check's tests by the game's 8-bit mark do not decide with 10-bit buffers (his 10-bit HUD
+ * (UI_HDR, shaders/motion/uihud.comp). A change between 8 and 10 bits forgets what the checks of the other format
+ * earned or cost (the runs and the distrust). The HUD check's tests by the game's 8-bit mark do not decide with 10-bit buffers (his 10-bit HUD
  * check, the rim tests, is not ported; the 10-bit resolve keeps the minimap by its place, shaders/motion/hdr.glsl).
  * Its half 0 runs there all the same: for the travel cue (ps5-mvfg's TEST 5V: the shadow hold only while the player
  * travels over the ground, shaders/common/ng_hud.glsl drive_next), for the element boxes' holds, and for the
@@ -99,25 +101,34 @@ _Static_assert(MOTION_UI_HUD == UI_HUD && MOTION_UI_EXACT == UI_EXACT && MOTION_
                MOTION_UI_MAP_HOLD == UI_MAP_HOLD && MOTION_UI_NEARHUD_SKIP == UI_NEARHUD_SKIP &&
                MOTION_UI_COMPASS_BOX == UI_COMPASS_BOX, "hud_fix's flags");
 #define HUD_GROUPS 128u /* uihud.comp half 1's work groups of 8 x 8 (shaders/common/ng_hud.glsl, tests/host/hud_test.c) */
-#define AGREE_ON  2u  /* checks in a row that agree: the masks on */
+#define AGREE_ON  2u  /* checks that agree, with no disagreeing one between: the masks on */
 #define GAP_DROP  8u  /* game frames MOTION did not plan (FSR3, a pause, its memory taken anew): the layer is dropped */
 /* The self-check's verdicts (check_read). Testers' reports of 1.0.0-beta7 (five base PS5s, all with 10-bit buffers,
  * 2026-12-14 to 12-16): the right layer, remembered and agreeing in 64 to 92 % of the checks, was turned off 82 times
  * by checks whose r was 0.62 to 0.92 (most 0.80 to 0.90, often on a dozen points: 12 of them at r 0.872 kept the masks
  * off for minutes in one room), and stayed off until two checks in a row reached 0.90 again: up to 9.9 % of the added
  * frames ran by the HUD rules instead, with subtitles and the HUD breaking up. No check of a right layer read under
- * 0.6. A wrong image gives r about 0 on many points. So there are three answers now, not two:
+ * 0.6 (R_WRONG is 0.5). A wrong image gives r about 0 on many points. So there are three answers now, not two:
  *   agree     r 0.90 or more (8-bit: and 4 of 5 points carry the game's UI mark), as before;
  *   disagree  STRONG_POINTS points or more, and r under R_WRONG (8-bit: or under half the points marked): the layer
  *             and the frame have nothing to do with each other;
- *   unsure    everything between: it changes nothing (as "too little UI").
- * Off after DISAGREE_OFF disagreeing checks with no agreeing one between, and for a layer this session has proven
- * (PROVEN_AT agreeing checks of these very words) only after PROVEN_OFF of them: a second of nothing but
- * disagreement, where a remake of the game's images (seen by motion.c, show.c and the loader's read test) is the only
- * way such a layer goes wrong */
+ *   unsure    everything between: it changes no run (as "too little UI").
+ * Off after DISAGREE_OFF disagreeing checks with no agreeing one between (unsure ones between do not count either
+ * way), and for a proven layer (PROVEN_AT agreeing checks since its words were taken) only after PROVEN_OFF of
+ * them: about a second of them. The proof is the layer's in use: it ends when the layer is dropped (a remake of the
+ * game's images, a menu, a rest: the same words may name another image after it) and when the checks turn it off.
+ * One kind of unsure check is kept count of (the review of this, 2026-12-19): the reading of a disagreement on fewer
+ * than STRONG_POINTS points (r under R_WRONG, or in 8-bit under half the points marked). A wrong image in a
+ * remembered layer's words, on at once, read so on a dozen points for a whole session and nothing turned it off.
+ * Each such check counts one up, each other unsure check (some correlation, and the marks not against it) one down,
+ * an agreeing one sets the count to 0: at WEAK_OFF the masks go off (WEAK_OFF_PROVEN for a proven layer), 5 and 20
+ * seconds of nothing else. The testers' right layers above read 0.62 and more on their dozen points: they count
+ * down. What is left as it is: a wrong image that reads between R_WRONG and R_AGREE check after check stays on */
 #define DISAGREE_OFF 3u
 #define PROVEN_OFF 30u
 #define PROVEN_AT 8u
+#define WEAK_OFF 150u
+#define WEAK_OFF_PROVEN 600u
 #define STRONG_POINTS 32u
 #define R_AGREE 0.90f
 #define R_WRONG 0.50f
@@ -149,13 +160,12 @@ static int have;
 static int layer_known;              /* the words in use were confirmed in an earlier session (the loader's list) */
 static int distrust;                 /* such a layer disagreed in this session: it waits for an agreeing check again
                                       * (ps5-mvfg's g_fg_uim_distrust) */
-static uint32_t proven_words[8];     /* the last words that earned PROVEN_AT agreeing checks in this session */
-static int proven_any;               /* proven_words holds such words */
-static int layer_proven;             /* the words in use are those */
+static int layer_proven;             /* the words in use earned PROVEN_AT agreeing checks since they were taken */
 static uint32_t agree_here;          /* agreeing checks of the words in use since they were taken */
 static uint32_t mask_of[3];          /* the game frame whose masks each slot holds (0 = none) */
 static uint32_t check_of[4];         /* the game frame whose self-check each result slot holds (0 = none) */
 static uint32_t agree_run, disagree_run, fail_run;
+static uint32_t weak_run;            /* weak disagreeing checks over the other unsure ones (WEAK_OFF) */
 static uint32_t last_frame;          /* the game frame ui_frame last ran in (0 = none) */
 static uint32_t idle_run;            /* flips in a row without a call of the game's upscaler */
 static uint32_t exact_before;        /* UI_EXACT in the last game frame with added frames (status: hud_frames=) */
@@ -376,7 +386,7 @@ static void drop(struct ng_ui *u)
     u->on = 0;
     mask_of[0] = mask_of[1] = mask_of[2] = 0;
     check_of[0] = check_of[1] = check_of[2] = check_of[3] = 0;
-    agree_run = disagree_run = fail_run = agree_here = 0;
+    agree_run = disagree_run = fail_run = agree_here = weak_run = 0;
 }
 
 /* The layer's words may name an image that is gone: dropped, and the words the loader has handed over so far are not
@@ -461,21 +471,31 @@ static void check_read(struct ng_ui *u, const uint32_t *res, int hdr)
         u->few++;
     } else if (r >= R_AGREE && marked) {
         u->agree++; /* the loader remembers these words (loader/uiscan.c) */
-        disagree_run = 0, fail_run = 0;
-        if (agree_here < PROVEN_AT && ++agree_here == PROVEN_AT) {
-            copy(proven_words, layer, sizeof proven_words);
-            proven_any = layer_proven = 1;
-        }
+        disagree_run = 0, fail_run = 0, weak_run = 0;
+        if (agree_here < PROVEN_AT && ++agree_here == PROVEN_AT)
+            layer_proven = 1;
         if (++agree_run >= AGREE_ON)
             u->on = 1, distrust = 0;
         return;
     } else if (nset >= STRONG_POINTS && (r < R_WRONG || unmarked)) {
         u->disagree++;
         agree_run = 0;
-        if (++disagree_run >= (layer_proven ? PROVEN_OFF : DISAGREE_OFF) && u->on)
+        if (++disagree_run >= (layer_proven ? PROVEN_OFF : DISAGREE_OFF) && u->on) {
             u->on = 0, distrust = 1; /* on again only after AGREE_ON agreeing checks */
+            layer_proven = 0, agree_here = 0; /* and proven only by PROVEN_AT new ones */
+        }
     } else {
         u->unsure++; /* as too little: no run changes */
+        /* but the reading of a disagreement, on too few points to be one, is not kept on for good */
+        if (!(r < R_WRONG || unmarked)) {
+            weak_run -= weak_run > 0;
+        } else if (++weak_run >= (layer_proven ? WEAK_OFF_PROVEN : WEAK_OFF)) {
+            weak_run = 0;
+            if (u->on) {
+                u->on = 0, distrust = 1;
+                layer_proven = 0, agree_here = 0;
+            }
+        }
     }
     if (++fail_run >= LOOK_AGAIN) {
         fail_run = 0;
@@ -535,9 +555,6 @@ void ui_frame(int is_real, int remade, int is_called, uint32_t added, uint32_t s
             else if (named) {
                 copy(layer, w, sizeof layer);
                 have = 1, layer_known = known == 1;
-                layer_proven = proven_any; /* these very words agreed PROVEN_AT times in this session */
-                for (uint32_t i = 0; i < 8; i++)
-                    layer_proven &= w[i] == proven_words[i];
                 u->used_gen = gen;
                 u->on = 0; /* until the check agrees in this session, or the next lines */
             }

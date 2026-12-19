@@ -124,7 +124,10 @@ GPU:
    for the mode itself. The flip check is left with slow waits of no known shape. On a start the VRR rule took, the
    time grid runs on 119.88 Hz from the measure on, with no fit (`core/show.c` `grid_measure`, struct ng_shared
    `grid_vrr`): such a screen shows a flip as soon as its top rate lets, so with the game slower than the mode the flip
-   times lie on no raster and every fit was refused (a PS5 Pro, the game at about 32 FPS: fits 0, not_used 84). Its
+   times lie on no raster and every fit was refused (a PS5 Pro, the game at about 32 FPS: fits 0, not_used 84). A
+   screen with VRR that the rule did not take is seen later by its flips (`core/show.c` `vrr_look`: only a flip that
+   followed another flip of its frame's command buffer is looked at, since a frame's first flip goes up between two
+   vblanks on an output at a fixed rate too, where the flip queue has run empty). Its
    period follows the game's own frame time where that is longer than the mode's, at most three of them
    (`grid_follow`; ps5-mvfg's even pacing, `vrr_ivl_ticks`: the time between the game's flip calls, less the grid's
    own wait at the frame before, since NG's grid holds the game where his holds only his present thread; where he
@@ -192,7 +195,7 @@ GPU:
    the flips the system showed (flip status) from the measure at the start on, with his `refresh_known` check and his
    `refresh_track` every 20 s; until a fit is in the grid waits. Then it holds the game's thread on the flip queue
    (`queue`), at most 4 display frames a frame; a frame whose hold ran out is counted (`pace_full`), and with the trial
-   switch `pair_drop` it shows the game's frame alone, ps5-mvfg's queued-pair drop. A flip that missed its vblank leaves one flip more waiting at every frame from then on; `queue_drain` takes such a pile back at a camera cut or a still frame where NG's frame before is done on the GPU at the release. In 30 to 60 with the game's heaviest graphics it never is, so there `spare_drain` judges by the system's flip status instead (the time from the GPU handing a flip to the display to the flip going up): a frame whose first flip waited a whole display frame and a margin had one to spare, and after 64 such frames of the game in motion in a row one display frame is drained the same way, one at a time, with a longer wait to the next try when the pile came back (`status.txt` `queue_spare=`; `pace_grid` 2 = the grid without it, as before). The timing is ps5-mvfg's EARLY one
+   switch `pair_drop` it shows the game's frame alone, ps5-mvfg's queued-pair drop. A flip that missed its vblank leaves one flip more waiting at every frame from then on; `queue_drain` takes such a pile back at a camera cut or a still frame where NG's frame before is done on the GPU at the release. It reads that at the flip's entry, before the grid's wait, so in 30 to 60 it does not act on what every 30 to 60 status of a console shows: each frame's first flip waits a whole flip's time and a part of the next for the screen after the GPU handed it over (the system's flip status, `status.txt` `first_flip_wait_ms=`). That flip's time is delay, and it is what covers a late frame, so NG only measures it by default; with `pace_grid` 2 `spare_drain` takes one flip's time out, after 64 such frames of the game in motion in a row, one at a time, with a longer wait to the next try when the wait came back (`status.txt` `queue_spare=`). The timing is ps5-mvfg's EARLY one
    (the added frames and the game's frame k flip at frame k's own flip); his LATE timing is not ported. NG's flip rate
    is set when the stage starts or comes back. With `rate_again=2`, the default, it is set again at the next frame once
    a measure of 16 frames finds another rate (the game sets its own 30 FPS rate once at each apply of its video
@@ -206,7 +209,8 @@ GPU:
    which calls the core before each read of the controller. While the stage shows, the read waits until just in time
    for the GPU's end of the frame in flight or for the next flip NG's pacing lets go (where the time grid runs, one
    period after the frame's place on the grid, as ps5-mvfg's Anti-Lag aims at his frame limit's; else one frame time
-   of the mode by the display measure after the frame went). NG has no thread that waits for the GPU: a frame's end
+   of the mode by the display measure after the frame went). No thread of NG's waits for the GPU for it (the one
+   thread NG has, the pacer of a screen with VRR, `core/pace.c`, waits for the frame's end to make its flips): a frame's end
    is taken at the last look at the stage's end marker that did not see it yet (at the flip, the queue's waits, the
    read and the wait's naps), so NG waits less than ps5-mvfg would, never more.
    `status.txt` `anti_lag=`, `game_pad=`. The hook goes in with the core whether Anti-Lag is on or not, since its row
@@ -256,12 +260,13 @@ GPU:
 | 0xa00 .. 0xb90 | `struct ng_hitch` (`common/ng_hitch.h`): the hitch ring, 48 entries | core; the loader reads it |
 | 0xc00 .. 0xc80 | `struct ng_text` (`common/ng_text.h`): the text layer's block | core and loader |
 | 0xc80 .. 0xcd8 | `struct ng_live` (`common/ng_live.h`): the live render's mode and what the size blob saw | loader; size blob |
+| 0xcd8 .. 0xd00 | `struct ng_pace` (`common/ng_pace.h`): the system's functions for the pacer's thread and where the core's report is | loader; the core writes the report's address |
 | 0xd00 .. 0xdd0 | `struct ng_ui` (`common/ng_ui.h`): the game's UI layer for the UI masks | loader names it, core reads |
 | 0xe00 .. 0xef8 | `struct ng_apply` (`common/ng_apply.h`): the upscaler hook's words, the LOD bias's | apply stub, core, loader |
 | 0xf00 .. 0xf90 | two game patches' own words (`NG_SPARE_PATCH_LO/HI`): nothing of NG's | the patched game |
 | 0xf90 .. 0xfd0 | `struct ng_fx_block` (`common/ng_fx.h`): the L3+R3 effect's places in the game, the core's record's address, NG's leave | loader; the core writes the record's address |
 
-Each header asserts at build time that its block ends before the next one. When the core leaves, the loader clears
+`common/ng_spare.h` asserts at build time, in one chain, that each block ends before the next one (`tests/host/spare_test.c` breaks each link it knows). When the core leaves, the loader clears
 its blocks (all but the launch block, which stays for the game's life: a later run of the loader finds NG's launch
 there and attaches to it). The live render's block and the upscaler's piece also stay when the game's size entry
 still points into that piece (below).

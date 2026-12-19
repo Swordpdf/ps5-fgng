@@ -17,7 +17,7 @@
  * in flight first. A flip that finds the GPU idle after a GPU-bound sleep is a bubble: extra grows 1 ms (up to 6 ms)
  * and comes back down slowly.
  *
- * NG's own (no thread of NG's waits for the GPU, as ps5-mvfg's worker does in wait_label): the end of a frame is seen
+ * NG's own (no thread of NG's waits for the GPU for it, as ps5-mvfg's worker does in wait_label): the end of a frame is seen
  * only when NG looks at its end marker: at the flip, at each display frame the stage holds the game, at the read of
  * the controller and at every nap of the sleep (ng_al_look). The end is taken at the last look that did not see it
  * yet: never later than it was, so the prediction is early, never late, and the pacer sleeps less than ps5-mvfg's
