@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Swordpdf/ps5-mvfg/releases/latest"><img src="https://img.shields.io/github/v/release/Swordpdf/ps5-mvfg?style=flat-square&color=ff4fb8&label=release" alt="Latest release"></a>
+  <a href="https://github.com/Swordpdf/ps5-fgng/releases/latest"><img src="https://img.shields.io/github/v/release/Swordpdf/ps5-fgng?style=flat-square&color=ff4fb8&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-965aff?style=flat-square" alt="License: GPL-3.0"></a>
   <img src="https://img.shields.io/badge/PS5%20%C2%B7%20PS5%20Pro-jailbroken-3fe0ff?style=flat-square" alt="PS5 and PS5 Pro, jailbroken">
 </p>
@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Swordpdf/ps5-mvfg/releases/latest"><b>Download</b></a> ·
+  <a href="https://github.com/Swordpdf/ps5-fgng/releases/latest"><b>Download</b></a> ·
   <a href="#getting-started"><b>Getting started</b></a> ·
   <a href="#lossless-scaling-lsfg-40"><b>LSFG 4.0</b></a> ·
   <a href="docs/REFERENCE.md"><b>Reference</b></a>
@@ -48,7 +48,7 @@
 | **ps5-fg-ng-1.0.0-lsfg4.elf** | FGNG with LSFG 4.0 in MOTION's place, once its pack is on the console ([below](#lossless-scaling-lsfg-40)). |
 | **fgng-lsfg4-kit-2.tar.xz** | Makes that pack on your PC. It holds no part of Lossless Scaling. |
 
-Send one of the two ELF files, not both. Get them from the **[latest release](https://github.com/Swordpdf/ps5-mvfg/releases/latest)**.
+Send one of the two ELF files, not both. Get them from the **[latest release](https://github.com/Swordpdf/ps5-fgng/releases/latest)**.
 
 ## Getting started
 
@@ -69,7 +69,7 @@ send FGNG.
 `ps5-fg-ng-1.0.0-lsfg4.elf` makes the added frames with Lossless Scaling's frame generation, in MOTION's place.
 FGNG ships none of it: you make a file, the pack, on a Windows PC with WSL from your own copy of Lossless Scaling, with
 the kit from the release, and put it on the console as `/data/ps5-fg-ng/lsfg4.ngp`. The steps:
-[docs/LSFG4.md](https://github.com/Swordpdf/ps5-mvfg/blob/lsfg4/docs/LSFG4.md).
+[docs/LSFG4.md](https://github.com/Swordpdf/ps5-fgng/blob/lsfg4/docs/LSFG4.md).
 
 - For a 4K output only. It costs the game frames: 34 to 38 FPS on a PS5 Pro at PSSR 35 %, so 102 to 114 shown.
 - No UI masks and no scene cut handling, as on a PC. No Lossless upscaling: the game's own upscaler stays.
@@ -78,7 +78,7 @@ the kit from the release, and put it on the console as `/data/ps5-fg-ng/lsfg4.ng
 ## Problems and reports
 
 FGNG writes `/data/ps5-fg-ng/report.zip` at the end of every game start: add it to a
-[report](https://github.com/Swordpdf/ps5-mvfg/issues/new/choose). It holds no account or user name, IP address or console id. Before you report, see
+[report](https://github.com/Swordpdf/ps5-fgng/issues/new/choose). It holds no account or user name, IP address or console id. Before you report, see
 the [known issues](docs/REFERENCE.md#known-issues).
 
 ## Building and the source
@@ -89,8 +89,8 @@ the [known issues](docs/REFERENCE.md#known-issues).
 ## Credits
 
 FGNG is written by [bsk193](https://github.com/bsk193) and [Sword](https://github.com/Swordpdf). It follows
-[ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg/tree/v0.9) (this repository up to v0.9) and its
-[contributors](https://github.com/Swordpdf/ps5-mvfg/tree/v0.9#contributors): arctco's FSR3 and Anti-Lag pacer and
+[ps5-mvfg](https://github.com/Swordpdf/ps5-fgng/tree/v0.9) (this repository, named ps5-mvfg, up to v0.9) and its
+[contributors](https://github.com/Swordpdf/ps5-fgng/tree/v0.9#contributors): arctco's FSR3 and Anti-Lag pacer and
 VibePorter's exact UI masks are carried here. FSR 3.1 comes from the AMD FidelityFX SDK (MIT). The game patches and
 their authors, and VI-Patch (ZiZc3), the method of the menu tab: [reference, Credits](docs/REFERENCE.md#credits).
 FGNG contains nothing of Lossless Scaling.
