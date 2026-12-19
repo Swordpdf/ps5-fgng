@@ -1,10 +1,10 @@
 # FrameGen NextGeneration (PS5 FGNG)
 
-(This repository: ps5-framegen-ng. In code and file names the project is "NG"; on screen and in the game's menu it
-is "FGNG".)
+(In code and file names the project is "NG"; on screen and in the game's menu it is "FGNG". Up to v0.9 this
+repository held ps5-mvfg, the line FGNG follows: tag `v0.9`.)
 
 Frame generation for PS5 games, first for GTA VI, written again from an empty tree. It follows
-[ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg) by Sword, which stays the reference for what the picture must
+[ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg/tree/v0.9) by Sword, which stays the reference for what the picture must
 look like: NG ports his methods and his pass order, and adds only what was agreed on top. NG is not about more
 frames: it is about less memory, a smaller file, both consoles (PS5 and PS5 Pro) and more than one game.
 
@@ -13,6 +13,16 @@ the game gets NG, until the stop file is made. At the game's launch it takes NG'
 the game patches the settings ask for and adds FGNG's tab to the game's own Settings menu. Once the game draws, it
 puts the core into the game. The core shows one or two added frames for each frame of the game, made by one of two
 generators (MOTION, FSR3).
+
+## The files of a release (1.0.0)
+
+| file | what |
+| --- | --- |
+| `ps5-fg-ng-1.0.0.elf` | FGNG with MOTION and FSR3 |
+| `ps5-fg-ng-1.0.0-lsfg4.elf` | the same, and Lossless Scaling's frame generation (LSFG 4.0) in MOTION's place where a pack made from your own copy of Lossless Scaling is on the console (branch `lsfg4`; its `docs/LSFG4.md` has the steps) |
+| `fgng-lsfg4-kit-2.tar.xz` | the kit that makes that pack on a PC; it holds no part of Lossless Scaling |
+
+Send one of the two ELF files, not both.
 
 ## What is tested on a console
 
@@ -54,10 +64,13 @@ other output resolutions than 4K, 60 Hz output, and the base PS5. Each of these 
   them evenly with a thread of its own (`vrr_pace`, `status.txt` `vrr_pace=`), and sees such a screen by its flips
   where the display measure does not: within some seconds of play below the mode's rate, but not while the GPU is so
   far behind the game that only each frame's first flip is up when NG looks (`vrr_pace=` `looked=` counts what it
-  looked at). If `vrr_pace=` says `not seen as one with VRR` on a screen with VRR on, the line `vrr_pace=2` in
-  `/data/ps5-fg-ng/settings.txt` tells NG. Testers' reports show the thread running and its flips made on time;
-  no report can show the order the system puts them on the screen in, and nobody has yet said what the picture looks
-  like. NG checks that order itself and goes back to the flips as before, for that game, if it is not the one it
+  looked at). Since 1.0.0 the display measure is taken again, up to three times, where its waits fit neither a
+  screen with VRR nor a fixed rate (`output_decision=` then says `the last of N measures`). On one PS5 Pro (firmware
+  13.00) it read a clean fixed 120 Hz on a screen with VRR in 3 game starts of 4, which a second measure does not
+  change: there the frames go up unpaced until the look by flips sees the screen, late or not at all. If `vrr_pace=` says `not seen as one with VRR` on a screen with VRR on, the line `vrr_pace=2` in
+  `/data/ps5-fg-ng/settings.txt` tells NG. Testers' reports show the thread running and its flips made on time,
+  and on that PS5 Pro, in a start that saw the screen, the screen ran at 105 to 110 Hz with the game at 36 FPS,
+  evenly. NG checks that order itself and goes back to the flips as before, for that game, if it is not the one it
   needs (`vrr_pace=` then says `idle: the system showed its flips after a newer frame's`). If the picture on a VRR
   screen judders or steps back and forth: the line `vrr_pace=0` in `/data/ps5-fg-ng/settings.txt` is the build as before;
   send `report.zip` either way.
