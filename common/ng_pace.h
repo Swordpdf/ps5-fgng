@@ -128,6 +128,11 @@ struct ng_pack_report {
     volatile uint32_t words;      /* command words of the last frame */
     volatile uint32_t room;       /* the command buffer's free words at the last frame */
     volatile uint32_t starts;     /* times it took work memory */
+    volatile uint32_t need;       /* the free words the last frame asked for: its passes to the word, and the rest of the frame */
+    volatile uint32_t room_low;   /* the fewest free words of any frame it looked at (0: none yet) */
+    volatile uint32_t grown;      /* frames it asked the game for a fresh chunk of the command buffer */
+    volatile uint32_t chunk;      /* the free words of the last such chunk */
+    volatile uint32_t retries;    /* times it started again after MOTION ran for the lack of room */
 };
 
 /* in the core's memory (core/pace.c) */

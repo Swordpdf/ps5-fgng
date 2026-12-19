@@ -376,7 +376,8 @@ void fsr3_unchosen(void);
 /* pack.c: the pack generator (a file of the user's, in MOTION's place). pack_ready: 1 = planned, 2 = a first frame (its passes fill
  * its history, the mix is shown), 0 = not; `cb`: the command buffer the passes will go into, for its room */
 int pack_file_there(void); /* core/entry.c: the pack's file can be opened */
-int pack_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle, const struct cb_head *cb);
+int pack_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle, struct cb_head *cb);
+void pack_watch(const struct cb_head *cb); /* each frame while Generator is MOTION: a pack stopped for the buffer's room tries again */
 int pack_emit(struct cb_head *cb);
 int pack_fallback(void);
 int pack_holds(void);

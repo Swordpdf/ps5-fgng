@@ -430,6 +430,21 @@ uint32_t ng_graph_frame(struct ng_graph *g, uint8_t *cpu, uint64_t gpu, const st
     return g->frame_real + adds * g->frame_added;
 }
 
+uint32_t ng_graph_list_words(const struct ng_graph *g, uint32_t list, int flush_each)
+{
+    if (list >= g->pack->list_count)
+        return 0;
+    const struct ngp_list *l = &g->lists[list];
+    uint32_t words = 0;
+    for (uint32_t n = 0; n < l->pass_count; n++) {
+        const uint32_t p = l->first_pass + n;
+        const struct ngs_header *sh = shader_at(g->file, &g->shaders[g->passes[p].shader]);
+        const int last = n + 1 == l->pass_count || (g->pass_flags[p + 1] & NG_GRAPH_BARRIER); /* as ng_graph_emit */
+        words += ((g->pass_flags[p] & NG_GRAPH_BARRIER) ? NG_BARRIER_WORDS : 0u) + NG_DISPATCH_WORDS(sh->user_words, flush_each || last);
+    }
+    return words;
+}
+
 int ng_graph_emit(struct ng_graph *g, uint64_t gpu, uint32_t i, struct ng_words *w, int flush_each)
 {
     const uint32_t total = g->frame_real + g->frame_count * g->frame_added;

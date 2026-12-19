@@ -598,11 +598,14 @@ static int fake_close(int fd) { return close(fd); }
 struct cb_head {
     uint32_t *bottom, *top, *up, *down;
 };
+static uint32_t nop_held; /* words the game keeps free at the buffer's end (tests/host/pack_test.h) */
 static int nop_extra; /* 1 = the space call takes one word more than asked, as the console's may */
+static int nop_over;  /* space calls that asked for more than the command buffer had free */
 static uint32_t *fake_cb_nop(void *cb, uint32_t words)
 {
     struct cb_head *c = cb;
     uint32_t *p = c->up;
+    nop_over += c->up > c->down || (uint64_t)(c->down - c->up) < (uint64_t)words + (uint32_t)nop_extra + nop_held;
     c->up += words + (uint32_t)nop_extra;
     for (uint32_t *q = p; q < c->up; q++)
         *q = 0xffff1000u; /* the space is a no-op until the core writes it, as the console's */

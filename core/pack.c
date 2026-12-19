@@ -30,6 +30,14 @@
  * When it cannot run (no file, a damaged one, another frame size, no memory, no room in the game's command buffer)
  * MOTION runs as without a file (core/show.c gen_pick), and status.txt's line lsfg4= says why (struct
  * ng_pack_report, common/ng_pace.h).
+ *
+ * The command buffer. A pack's passes are many words (a 4K LSFG 4 pack: 22,005 a frame), and they go into the game's
+ * own buffer, before its flip. GTA VI makes its flip in the render thread's buffer, in what the frame left of the
+ * current chunk: on consoles 16,690 to 30,280 words were seen free there, another number each frame. So the passes
+ * are counted to the word, and where the chunk has too little left the game is asked for a fresh one, with its own
+ * function, as it asks itself when a chunk is full (struct grow_cb). Where even that is too little the frame shows the
+ * mix; after NG_PACK_SHORT such frames in a row MOTION runs, and the pack comes back by itself once the buffer had
+ * the room for a while (pack_watch).
  */
 #include "core.h"
 
@@ -40,8 +48,36 @@
 #define PACK_FILE_MAX (OFF_PACK - OFF_PACK_FILE)
 #define WORK_ALIGN    0x10000u    /* as core/fsr3.c places its images */
 #define ZERO_STEP     (8u << 20)  /* bytes of work memory cleared in one frame of the game */
-#define ROOM_SPARE    4096u       /* command words left for the rest of NG's frame and the game's own flip */
-#define EMIT_BATCH    8u          /* dispatches put with one call of the game's space function */
+/* dispatches put with one call of the game's space function: at most 324 words a call (268 for LSFG 4's passes),
+ * the size of the calls NG's other parts make (core/util.c stage_emit_runs: up to 217 words, core/text.c: up to 490),
+ * not one call of thousands of words, which no console has seen from NG */
+#define EMIT_BATCH    4u
+/* Command words kept free behind the pack's passes, for what the same frame still puts into the game's buffer:
+ * core/post.c's two passes (2 x 81), the stage's barrier and three runs (209), the text layer's passes (490), the
+ * marker (8), a word more for each of those calls of the space function (core/util.c put), and the frame's flips
+ * (up to three of NG's and the game's own; the game's function writes them, so their size is the game's: 660 words
+ * kept for the four). The game's buffer is small beside a pack's passes (GTA VI: 16,690 to 30,280 words free at
+ * this point, a 4K LSFG 4 pack's passes 22,005), so this is what the rest can take at most, not a round number */
+#define ROOM_REST     1536u
+/* frames in a row with room in the command buffer after which a pack that was stopped for the lack of it starts again
+ * (8 seconds of a game at 30 FPS); twice as many after each time it had to stop again, up to RETRY_TWICE times, and
+ * from the start again once it ran for twice as long */
+#define RETRY_FIT     240u
+#define RETRY_TWICE   4u
+
+/* The game's command buffer past the four pointers of struct cb_head, as core/motion.c and core/fsr3.c read the render
+ * thread's (struct thread_cb there): its function for a fresh chunk, that function's argument, and the words the game
+ * keeps free at a chunk's end (its link to the next chunk goes there). The game makes its flip in the render thread's
+ * buffer: its flip function is handed the render context + CONTEXT_CB, and the buffer's function has the context as
+ * its argument. Where a buffer has both it is that one, and a fresh chunk may be asked for: what the game does when a
+ * chunk is full, and what core/motion.c and core/fsr3.c do on the render thread. The game's function gives a chunk
+ * of its own size whatever is asked (GTA VI: a multiple of 64 KiB), so what came is looked at again */
+struct grow_cb {
+    uint32_t *bottom, *top, *up, *down;
+    uint64_t grow, grow_arg;
+    uint32_t held;
+};
+#define CONTEXT_CB    0x12610u
 
 _Static_assert(OFF_PACK_FILE % 16u == 0 && OFF_PACK % 0x100u == 0 && OFF_PACK_FILE >= GPU_BYTES_WANT &&
                OFF_PACK_FILE < OFF_PACK && OFF_PACK < PACK_END && PACK_END <= GPU_BYTES_PACK,
@@ -55,15 +91,19 @@ typedef int (*close_fn)(int);
 
 static struct ng_graph graph;
 static uint32_t state;      /* enum ng_pack_state */
+static uint32_t state_why;  /* enum ng_pack_why, as said with the state */
 static int there;           /* the file could be opened when the core started */
 static int file_why = -1;   /* -1 not read yet, 0 read and whole (file_bytes), else why not (enum ng_pack_why) */
 static int32_t file_detail;
 static uint32_t file_bytes;
-static int stuck;           /* the command buffer had no room: not tried again while the pack stays chosen */
 static uint8_t *work;
 static uint64_t work_bytes, zeroed;
 static int64_t work_phys;
 static uint32_t gens_max, run_w, run_h, most_real, most_added;
+static uint32_t words_real, words_added; /* the command words of the longest list of each kind, as pack_emit puts them */
+static uint32_t need_last;  /* the free words the last frame asked for */
+static uint32_t chunk_room; /* the free words of the last fresh chunk the game gave (0: none asked yet) */
+static uint32_t fit_run, fit_need, sticks, good_run; /* pack_watch */
 static uint64_t last_flip;
 static int seen;            /* last_flip is a flip the pack's passes ran in */
 static uint32_t last_format;
@@ -77,8 +117,14 @@ static struct ng_pack_report *rep(void)
 static void say(uint32_t st, uint32_t why, int32_t detail)
 {
     struct ng_pack_report *const r = rep();
-    state = st;
+    state = st, state_why = why;
     r->state = st, r->why = why, r->detail = detail, r->there = (uint32_t)there;
+}
+
+/* the command buffer had no room, frame after frame: MOTION runs until pack_watch lets the pack try again */
+static int stopped_for_room(void)
+{
+    return state == NG_PACK_UNFIT && state_why == NG_PACK_CMD_ROOM;
 }
 
 /* core/entry.c, before NG's GPU block is asked: 1 = the pack's file can be opened */
@@ -210,12 +256,18 @@ static int start(uint32_t count)
         return 0;
     }
     most_real = most_added = 0;
+    words_real = words_added = 0;
     for (uint32_t i = 0; i < h->list_count; i++) {
         const struct ngp_list *const l = &graph.lists[i];
+        const uint32_t words = ng_graph_list_words(&graph, i, 1); /* every pass with its flush, as pack_emit puts them */
         if (l->kind == NGP_REAL && l->pass_count > most_real)
             most_real = l->pass_count;
+        if (l->kind == NGP_REAL && words > words_real)
+            words_real = words;
         if (l->kind == NGP_ADDED_LIST && l->pass_count > most_added)
             most_added = l->pass_count;
+        if (l->kind == NGP_ADDED_LIST && words > words_added)
+            words_added = words;
     }
     r->passes = most_real + most_added;
     const uint64_t bytes = ((graph.images_bytes ? graph.images_bytes : 1u) + GPU_ALIGN - 1) & ~(uint64_t)(GPU_ALIGN - 1);
@@ -267,23 +319,21 @@ int pack_fits(uint32_t count)
 }
 
 /* core/show.c: nothing of the pack is in flight. Its memory goes back; asked again, it starts anew (the file is not
- * read again). A pack the command buffer had no room for stays out while Generator stays MOTION */
+ * read again). A pack the command buffer had no room for stays out until pack_watch lets it try again */
 void pack_drop(void)
 {
     give_back();
     plan_count = 0, seen = 0;
-    if (stuck)
-        say(NG_PACK_UNFIT, NG_PACK_CMD_ROOM, 0);
-    else
+    if (!stopped_for_room())
         say(NG_PACK_OFF, 0, 0);
 }
 
 /* Generator is FSR3 (now): the pack rests unless it still holds memory (core/show.c gives that back first). A
- * refusal is kept only while Generator stays MOTION: set to MOTION again, the pack tries again */
+ * refusal is kept only while Generator stays MOTION: set to MOTION again, the pack tries again at once */
 void pack_unchosen(void)
 {
     if (!work && state > NG_PACK_OFF) {
-        stuck = 0;
+        sticks = 0, fit_run = 0;
         say(NG_PACK_OFF, 0, 0);
     }
 }
@@ -309,10 +359,42 @@ int pack_fallback(void)
     return 0;
 }
 
+/* The free words of the game's command buffer; *grows: it is the render thread's and a fresh chunk can be asked for
+ * (struct grow_cb), and the words the game keeps at the chunk's end are not counted */
+static uint64_t room_of(const struct cb_head *cb, int *grows)
+{
+    const struct grow_cb *const c = (const struct grow_cb *)cb;
+    *grows = 0;
+    if (!cb->bottom || cb->bottom > cb->up || cb->up > cb->down)
+        return 0;
+    const uint64_t room = (uint64_t)(cb->down - cb->up);
+    if (!c->grow || c->grow_arg + CONTEXT_CB != (uint64_t)(uintptr_t)cb)
+        return room;
+    *grows = 1;
+    return room > c->held ? room - c->held : 0;
+}
+
+/* core/show.c, each frame of the game while Generator is MOTION, before a generator is picked. A pack that was stopped
+ * because the command buffer had no room, whose memory went back and in whose place MOTION runs: once the buffer had
+ * the room in fit_need frames in a row it is asked for again, and core/show.c gen_pick takes MOTION's memory back
+ * and starts it as at a change of the setting */
+void pack_watch(const struct cb_head *cb)
+{
+    if (work || !stopped_for_room())
+        return;
+    int grows;
+    fit_run = room_of(cb, &grows) >= need_last ? fit_run + 1 : 0;
+    if (fit_run < fit_need)
+        return;
+    fit_run = 0;
+    rep()->retries++;
+    say(NG_PACK_OFF, 0, 0);
+}
+
 /* Can the pack make this frame's added frames (into NG's buffers `buffers`, the game's newer frame being its buffer
  * `index`)? 1: planned, pack_emit puts the passes. 2: a first frame: the passes fill the pack's history and the caller
  * shows the mix. 0: the caller shows something else, and nothing of the pack runs this frame. */
-int pack_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle, const struct cb_head *cb)
+int pack_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle, struct cb_head *cb)
 {
     (void)idle;
     struct ng_pack_report *const r = rep();
@@ -329,19 +411,41 @@ int pack_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
         return 0;
     if (hdr_pending()) /* the frames' encoding may change (core/hdr.c): none of them into the pack's history */
         return 0;
-    /* the room in the game's command buffer, before anything of this frame is written: its passes all go in, or none */
-    const uint32_t need = (most_real + count * most_added) * NG_GRAPH_EMIT_WORDS + ROOM_SPARE;
-    const uint64_t room = cb->bottom <= cb->up && cb->up <= cb->down ? (uint64_t)(cb->down - cb->up) : 0;
+    /* the room in the game's command buffer, before anything of this frame is written: its passes all go in, or none.
+     * The passes' words to the word, not the most a pass can take (a 4K LSFG 4 pack: 22,005 words, not 27,639): the
+     * longest list of each kind (the state moves after this, and a first frame runs less), a word more for each call
+     * of the game's space function (core/util.c put), and ROOM_REST */
+    const uint32_t passes = most_real + count * most_added;
+    const uint32_t need = words_real + count * words_added + (passes + EMIT_BATCH - 1) / EMIT_BATCH + ROOM_REST;
+    int grows;
+    uint64_t room = room_of(cb, &grows);
     r->room = room > 0xffffffffu ? 0xffffffffu : (uint32_t)room;
+    r->need = need_last = need;
+    if (!r->room_low || r->room < r->room_low)
+        r->room_low = r->room;
+    /* too little left of the game's chunk: a fresh one, from the game's own function (struct grow_cb). It ends the
+     * chunk as the game ends a full one, so what the frame put so far runs first, then what follows here. Not asked
+     * again where the last fresh chunk was too small itself: the next would be no larger */
+    if (room < need && grows && (!chunk_room || chunk_room >= need)) {
+        const struct grow_cb *const c = (const struct grow_cb *)cb;
+        ((void (*)(struct cb_head *, uint64_t, uint64_t))(uintptr_t)c->grow)(cb, (uint64_t)c->held + need, c->grow_arg);
+        room = room_of(cb, &grows);
+        chunk_room = room > 0xffffffffu ? 0xffffffffu : (uint32_t)room;
+        r->grown++, r->chunk = chunk_room;
+    }
     if (room < need) {
         r->no_room++;
-        if (++short_run >= NG_PACK_SHORT) { /* this game's buffer is too small for the pack: MOTION from here on */
-            stuck = 1;
+        good_run = 0;
+        if (++short_run >= NG_PACK_SHORT) { /* no room for the pack, frame after frame: MOTION, until pack_watch */
+            fit_run = 0, fit_need = RETRY_FIT << (sticks < RETRY_TWICE ? sticks : RETRY_TWICE);
+            sticks++;
             say(NG_PACK_UNFIT, NG_PACK_CMD_ROOM, (int32_t)r->room);
         }
         return 0;
     }
     short_run = 0;
+    if (good_run < 2 * RETRY_FIT && ++good_run == 2 * RETRY_FIT)
+        sticks = 0;
     /* a start, a pause, a frame of the game the pack did not see, or frames in the other encoding: a first frame */
     const uint64_t flip = g->flips;
     const uint32_t format = hdr_format();

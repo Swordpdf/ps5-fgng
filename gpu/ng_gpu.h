@@ -93,6 +93,10 @@ struct ng_words {
 
 #define NG_DISPATCH_MAX_WORDS 64u
 #define NG_BARRIER_WORDS      17u
+/* The words ng_emit_dispatch_ex writes for a shader with `user_words` user data words (<= 16):
+ * 5+5+4+4+3+3+(2+user)+4+4+6 registers, 5 the dispatch, 2 the flush when asked for */
+#define NG_DISPATCH_WORDS(user_words, partial_flush) \
+    (38u + ((user_words) ? 2u + (user_words) : 0u) + 5u + ((partial_flush) ? 2u : 0u))
 #define NG_WAIT_WORDS         9u
 #define NG_DONE_WORDS         8u
 #define NG_STAMP_WORDS        8u

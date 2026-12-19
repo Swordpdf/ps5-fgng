@@ -427,7 +427,8 @@ static int gen_holds(uint32_t gen)
 }
 
 /* Which generator's passes run this frame (GEN_MIX: none); *made: they make its added frames (else the mix is shown;
- * a pack's first frame only fills its history). `cb`: the command buffer the passes go into (the pack counts its room).
+ * a pack's first frame only fills its history). `cb`: the command buffer the passes go into (the pack counts its room,
+ * and asks the game for a fresh chunk where it has too little: core/pack.c).
  * In this order:
  *   wanted   the setting `generator` (live: show() copies the settings each frame). FSR3 runs with 10-bit frames too
  *            (core/fsr3.c). When FSR3 cannot run here: MOTION. In MOTION's place, while MOTION is the setting: the
@@ -442,7 +443,7 @@ static int gen_holds(uint32_t gen)
  *            wanted one starts
  *   asked    only the wanted one; MOTION also when FSR3 or the pack found right now that it cannot run */
 static uint32_t gen_pick(const uint32_t *blocks, uint32_t added, uint32_t index, uint32_t sent, uint32_t finished, int *made,
-                         const struct cb_head *cb)
+                         struct cb_head *cb)
 {
     const int idle = sent == finished;
     const int32_t setting = NG_SW(&cfg, generator);
@@ -451,6 +452,8 @@ static uint32_t gen_pick(const uint32_t *blocks, uint32_t added, uint32_t index,
     const int pack_on = setting != 1;
     if (!pack_on)
         pack_unchosen();
+    else
+        pack_watch(cb);
     /* FSR3 runs with 10-bit buffers (ps5-mvfg's hardware path, core/fsr3.c) */
     const uint32_t chosen = setting == 1 && !fsr3_fallback() ? GEN_FSR3 : GEN_MOTION;
     const uint32_t want = pack_on && !pack_fallback() ? GEN_PACK : chosen;

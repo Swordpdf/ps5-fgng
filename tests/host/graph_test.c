@@ -428,6 +428,18 @@ int main(int argc, char **argv)
     EXPECT(s.barrier == 0 && s.flush == 1 && s.words == 46 + 2 && s.user[0] == (uint32_t)(GPU + 2560 + 192 + 128) && s.gx == 4 && s.gy == 3);
     EMIT(1, 1); /* every dispatch flushed when asked */
     EXPECT(s.barrier == 1 && s.value == 3 && s.flush == 1 && s.words == 17 + 46 + 2);
+    /* a list's words, counted without writing them: what the four dispatches above came to, and with every flush */
+    {
+        const uint32_t real = g.list_of[NGP_REAL][g.state], add = g.list_of[NGP_ADDED_LIST][g.state];
+        EXPECT(ng_graph_list_words(&g, real, 0) == (17 + 48 + 2) + (17 + 46) + 48 + (46 + 2));
+        EXPECT(ng_graph_list_words(&g, real, 1) == (17 + 48 + 2) + (17 + 46 + 2) + (48 + 2) + (46 + 2));
+        EXPECT(ng_graph_list_words(&g, g.pack->list_count, 1) == 0);
+        /* every list, both ways: the count is the sum of what ng_graph_emit's pieces come to (barrier 17, dispatch
+         * 43 + its user words' 2 + n, flush 2) */
+        for (uint32_t li = 0; li < g.pack->list_count; li++)
+            EXPECT(ng_graph_list_words(&g, li, 1) >= ng_graph_list_words(&g, li, 0) && ng_graph_list_words(&g, li, 0) > 0);
+        (void)add;
+    }
     {
         struct ng_words w = { words, words + NG_GRAPH_EMIT_WORDS, 0 };
         EXPECT(ng_graph_emit(&g, GPU, 4, &w, 0) == -1 && w.at == words); /* past the frame */

@@ -115,6 +115,11 @@ static inline uint32_t ng_graph_adds(const struct ng_graph *g)
 /* The most words ng_graph_emit writes for one dispatch */
 #define NG_GRAPH_EMIT_WORDS (NG_BARRIER_WORDS + NG_DISPATCH_MAX_WORDS)
 
+/* The words ng_graph_emit writes for all of list `list` (0 .. the pack's list_count - 1): its dispatches with their
+ * barriers and flushes, to the word. A frame's passes are its state's real list, and its added list once for each
+ * added frame */
+uint32_t ng_graph_list_words(const struct ng_graph *g, uint32_t list, int flush_each);
+
 /* The words of dispatch `i` of the last frame: a barrier where one is due, then the dispatch. flush_each != 0: every
  * dispatch ends with its flush; 0: only the last one before a barrier and the last of all. 0, or a negative number */
 int ng_graph_emit(struct ng_graph *g, uint64_t gpu, uint32_t i, struct ng_words *w, int flush_each);

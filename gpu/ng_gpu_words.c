@@ -264,8 +264,7 @@ int ng_emit_dispatch_ex(struct ng_words *w, const struct ngs_header *s, uint64_t
             return -1;
         user[s->table_user_word] = (uint32_t)table;
     }
-    /* 5+5+4+4+3+3+(2+user)+4+4+6 registers, 5 dispatch, 2 flush (when asked for) */
-    const uint32_t count = 38u + (s->user_words ? 2u + s->user_words : 0u) + 5u + (partial_flush ? 2u : 0u);
+    const uint32_t count = NG_DISPATCH_WORDS(s->user_words, partial_flush);
     uint32_t *at = take(w, count);
     if (!at)
         return -2;
