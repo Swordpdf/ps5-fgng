@@ -69,7 +69,7 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/patch_test.ok) $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/gametab_test.ok) \
       $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/hold_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(BUILD)/host/budget_test.ok $(BUILD)/host/hud_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
       $(BUILD)/host/qr_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/web_test.ok) \
-      $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/spare_test.ok $(BUILD)/host/antilag_test.ok \
+      $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/graph_test.ok $(BUILD)/host/ngpack_test.ok $(BUILD)/host/spare_test.ok $(BUILD)/host/antilag_test.ok \
       $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok \
       $(BUILD)/host/fsr3_uimo_test.ok $(BUILD)/host/fsr3_shadow_test.ok $(BUILD)/host/sensors_test.ok \
       $(BUILD)/host/post_test.ok
@@ -273,6 +273,19 @@ $(BUILD)/host/gpu_test.ok: tests/host/gpu_test.c gpu/ng_gpu_words.c gpu/ng_gpu.h
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/gpu_test.c gpu/ng_gpu_words.c
 	$(@:.ok=)
+	@touch $@
+
+# a graph pack (common/ng_pack.h) checked, laid out and run: a small made-up pack, every place and word by hand
+$(BUILD)/host/graph_test.ok: tests/host/graph_test.c gpu/ng_graph.c gpu/ng_graph.h gpu/ng_gpu_words.c gpu/ng_gpu.h \
+                             common/ng_pack.h common/ng_shader_file.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/graph_test.c gpu/ng_graph.c gpu/ng_gpu_words.c
+	$(@:.ok=)
+	@touch $@
+
+# tools/ngpack.py: the same pack from a text, byte for byte, and texts with a mistake refused
+$(BUILD)/host/ngpack_test.ok: tests/host/ngpack_test.py tools/ngpack.py $(BUILD)/host/graph_test.ok
+	$(PY) tests/host/ngpack_test.py $(BUILD)/host/graph_test $(BUILD)/host/ngpack
 	@touch $@
 
 # MOTION's shaders run on the PC (tests/host/motion_test.cpp): each pass's .comp as C++ by tools/glsl2cpp.py, in
