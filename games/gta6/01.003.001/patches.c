@@ -1,6 +1,6 @@
-/* games/gta6/patches_ppsa01547.c - which of the game's patches a start wants, for PPSA01547 01.003.001: the rules of
- * games/gta6/patches.c (ps5-mvfg's, with NG's settings), over this version's table games/gta6/patches_gen_ppsa01547.c
- * (ported from games/gta6/patches_gen.c). SPDX-License-Identifier: GPL-3.0-or-later
+/* games/gta6/01.003.001/patches.c - which of the game's patches a start wants, for PPSA01547 01.003.001: the rules of
+ * games/gta6/01.002.001/patches.c (ps5-mvfg's, with NG's settings), over this version's table games/gta6/01.003.001/patches_gen.c
+ * (ported from games/gta6/01.002.001/patches_gen.c). SPDX-License-Identifier: GPL-3.0-or-later
  *
  * What differs from 01.002.001:
  *   - the close game fix and both weather patches are not in the table: Rockstar fixed both in 01.003.001. The setting
@@ -12,12 +12,12 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../../common/ng_patch.h"
-#include "../../common/ng_switch.h"
-#include "patches_gen_ppsa01547.h"
+#include "../../../common/ng_patch.h"
+#include "../../../common/ng_switch.h"
+#include "patches_gen.h"
 
-extern const struct ng_patch_def ng_gta6_ppsa01547_patch[];
-extern const unsigned ng_gta6_ppsa01547_patch_count;
+extern const struct ng_patch_def ng_gta6_01_003_001_patch[];
+extern const unsigned ng_gta6_01_003_001_patch_count;
 
 /* the PSSR availability check's import stub as the game ships it: jmp [slot]; push; jmp to the lazy binder */
 #define PSSR_CHECK 0x8ec7540u
@@ -107,7 +107,7 @@ static uint8_t taa_now[sizeof taa_stock], pssr_now[11];
 static struct ng_patch_line render_line[NG_PATCH_MADE];
 static struct ng_patch_def render_def[NG_PATCH_MADE];
 static char render_name[NG_PATCH_MADE][64];
-_Static_assert(NG_GTA6_PPSA01547_PATCH_COUNT + NG_PATCH_MADE <= NG_PATCH_MAX,
+_Static_assert(NG_GTA6_01_003_001_PATCH_COUNT + NG_PATCH_MADE <= NG_PATCH_MAX,
                "no room for the patches made at the start");
 _Static_assert(sizeof taa_tail + 5 == sizeof taa_stock, "mov eax, imm32 and the tail fill the function");
 
@@ -282,7 +282,7 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
 }
 
 /* The patches that go in and out while the game runs (loader/patch.c ng_patch_live): the field of view only, as in
- * 01.002.001 (games/gta6/patches.c has the reasoning). Its hook is at 0x4a5baee, the director update's way out
+ * 01.002.001 (games/gta6/01.002.001/patches.c has the reasoning). Its hook is at 0x4a5baee, the director update's way out
  * `add rsp, 0x120` (7 bytes), which becomes `jmp cave; int3; int3`; its pops and ret after it are the game's (one
  * register fewer than 01.002.001's). Nothing in the game jumps into those 7 bytes (every rel8 / rel32 in the code was
  * checked); the cave at 0x8eca270 ends with the add and a jmp to 0x4a5baf5. rbx holds the director from 0x4a5b229 to
@@ -330,11 +330,11 @@ static const struct ng_patch_keep print[] = {
 static const uint64_t print_sum[] = { 0xd19daa0cd2b6a234ull, 0x2d77be576413370cull, 0x8e9d2527a86f6b9cull,
                                       0xc161fcf7aaacbc37ull, 0x50fa445cca88cd3cull };
 
-const struct ng_patch_set ng_patch_set_gta6_ppsa01547 = {
+const struct ng_patch_set ng_patch_set_gta6_01_003_001 = {
     .title_id = "PPSA01547",
     .version = "01.003.001",
-    .patch = ng_gta6_ppsa01547_patch,
-    .count = NG_GTA6_PPSA01547_PATCH_COUNT,
+    .patch = ng_gta6_01_003_001_patch,
+    .count = NG_GTA6_01_003_001_PATCH_COUNT,
     .rules = rules,
     .xml_base = 0x400000,
     .xml_elf = "eboot.bin",

@@ -49,7 +49,7 @@ after one step down never again.
 
 ## How NG hides a row and gives one a range
 
-`games/gta6/graphics_titles.py` lists each row as shown (with its range) or hidden (with its reason), and how. From
+`games/gta6/01.002.001/graphics_titles.py` lists each row as shown (with its range) or hidden (with its reason), and how. From
 that, `tools/gen_gametab.py` makes 26 words of the game's own data (route `NG_GT_PRUNE`, `common/ng_gametab.h`). The
 loader writes them each time it turns the tab on, whole page or not, while the Settings menu is closed, and only where
 it reads the game's bytes or NG's (`loader/gametab.c`).
@@ -64,7 +64,7 @@ it reads the game's bytes or NG's (`loader/gametab.c`).
 - The 14 hidden rows of the `advancedGraphics` structure have no page word. Each member record holds at its first 8
   bytes the pointer to its attribute object (the member add reads it through the visit entry: [entry] -> [+8] ->
   [record]). NG points it at an attribute object of its own, one per row (code `ovr_has`, `ovr_get`, `ovr_count` in
-  `games/gta6/gametab_caves.S`). That object passes every question on to the game's own object for the row, with
+  `games/gta6/01.002.001/gametab_caves.S`). That object passes every question on to the game's own object for the row, with
   every argument as it came, except one: the member add's page question (the call at 0x52C00BD, which returns to
   0x52C00C0) gets the page id no page has. So the row leaves the page, and every other reader gets the game's own
   answers. This matters: the game's settings code asks these objects more than the page. The visitors at 0x8D4B090
@@ -276,7 +276,7 @@ whose effect NG does not know from the game says only "The game's own setting, a
 - Each row of the page holds its title key (row +0x1C, filled from the member's title attribute). The keys were read
   from the game's row pool on the console with the tab open; the names behind them were found by reversing their
   hashes against the game's own names (NG's own reading, not VI-Patch's; that +0x1C is the title follows VI-Patch's
-  field table in `games/gta6/gametab_vipatch.py`, and NG's own rows show their titles through it).
+  field table in `games/gta6/01.002.001/gametab_vipatch.py`, and NG's own rows show their titles through it).
 - `tools/gen_gametab.py` puts these titles into the same text data as FGNG's own texts, in the game's free image
   data. The text piece checks every key the game asks for before the game's own lookup, so NG answers only the
   keys of the table and passes every other key on, unchanged. The titles of the hidden rows stay in, so the DEBUG
@@ -329,7 +329,7 @@ once or after the page is built again.
 
 Some options on the page show no name: a row at such a value shows only its place, such as "4 / 4". The option lists
 map an option to a text key in heap data the game loads at run time. `GRAPHICS_OPTION_TEXTS` in
-`games/gta6/graphics_titles.py` takes {text key: name} from the console's read of the lists (work/reports/
+`games/gta6/01.002.001/graphics_titles.py` takes {text key: name} from the console's read of the lists (work/reports/
 listprobe.json), only for keys with no text of the game's; the text piece answers them as it answers the titles.
 
 - The level list 0xFF1C2A78 (45 rows of this page) has 6 options. Their keys, reversed by their hashes, are the

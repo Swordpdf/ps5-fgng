@@ -1,15 +1,10 @@
-"""games/gta6/ppsa01547/gametab_vipatch.py - how GTA VI PPSA01547 01.003.001 takes rows into its Settings menu and
-adds a tab, as tools/gen_gametab.py needs it.
-
-PORTED from games/gta6/gametab_vipatch.py (01.002.001), 2026-12-20: every game address found again in 01.003.001
-(functions by their callers or tables, data by the code that reads it, the sites by their instructions); the layouts
-and the hook forms are the same. VI-Patch has no version for 01.003.001: VIPATCH_SITES and VIPATCH_TAB are 01.002.001's
-(VI-Patch's bytes are never seen at these sites, and its tab is kept only for the checks of its page and orders).
+"""games/gta6/01.002.001/gametab_vipatch.py - how GTA VI 01.002.001 takes rows into its Settings menu and adds a tab, as
+tools/gen_gametab.py needs it.
 
 DERIVED FROM VI-Patch by ZiZc3 (public on GitHub, no licence file): the game addresses, the hook sites with their
 original bytes and hook forms, the record layouts and the field table below were read out of VI-Patch's
 src/patches.h, array g_names (its "Unlock hidden settings" group), and its src/vipatch.c. Nothing here may be
-published before its author agrees. This file, games/gta6/gametab_caves.S, the generated games/gta6/gametab_gen.c
+published before its author agrees. This file, games/gta6/01.002.001/gametab_caves.S, the generated games/gta6/01.002.001/gametab_gen.c
 and the part of tests/host/gametab_gen_test.py marked so are the only NG files that carry it; they can be replaced
 as a set.
 
@@ -18,26 +13,26 @@ All addresses are offsets from the game's base, as everywhere in NG (VI-Patch's 
 
 # --- the game's code the pieces call or jump back into (patches.h g_names, the caves at 0x8F6B880..0x8F6B992) ---
 GAME = {
-    "alloc": 0x15666C0,        # the game's allocator: rax = alloc(edi bytes); the tab piece asks it for 0x40, as the game
-    "tab_ctor": 0x0AF1FD0,     # a tab object's base constructor (rdi = object)
-    "tab_vtable": 0xA0392A0,   # a tab object's table of functions
-    "tab_append": 0x1F8E580,   # adds a tab (rsi) to the tab list (rdi)
-    "member_add": 0x519F100,   # adds a member (rsi = visit entry) to the page being built (rdi = context)
-    "member_vtable": 0xA1ED290,  # a plain member's table of functions (row block +0x18)
-    "attr_slot2": 0x14437D0,   # third entry of the attribute objects' table of functions (the game's own)
-    "settings_init": 0x8BADD50,  # what the call at the register site calls (the member visitor)
-    "text_back": 0x1E19C48,    # the text lookup after its first 8 bytes
-    "tab_def_ptr": 0xA0288E0,  # tab definition +0x00 (the game's own tabs have it too)
+    "alloc": 0x006B700,        # the game's allocator: rax = alloc(edi bytes); the tab piece asks it for 0x40, as the game
+    "tab_ctor": 0x0AB31A0,     # a tab object's base constructor (rdi = object)
+    "tab_vtable": 0xA0DD8C0,   # a tab object's table of functions
+    "tab_append": 0x21C6600,   # adds a tab (rsi) to the tab list (rdi)
+    "member_add": 0x52C0010,   # adds a member (rsi = visit entry) to the page being built (rdi = context)
+    "member_vtable": 0xA291370,  # a plain member's table of functions (row block +0x18)
+    "attr_slot2": 0x1A1C230,   # third entry of the attribute objects' table of functions (the game's own)
+    "settings_init": 0x8C42A40,  # what the call at the register site calls (the member visitor)
+    "text_back": 0x1F6B348,    # the text lookup after its first 8 bytes
+    "tab_def_ptr": 0xA0CCF00,  # tab definition +0x00 (the game's own tabs have it too)
 }
 
 # --- the three places NG hooks: the bytes the game ships there (g_names' original bytes) ---
 SITES = {
     # the game's text lookup by key (esi), at its entry: push rbp; mov rbp,rsp; push r15; push r14
-    "text": (0x1E19C40, bytes.fromhex("554889e541574156")),
+    "text": (0x1F6B340, bytes.fromhex("554889e541574156")),
     # where the Settings tab list is built: mov rax,[r13]; mov rdi,r13 (only with FGNG's own tab)
-    "tab": (0x50B18CD, bytes.fromhex("498b45004c89ef")),
+    "tab": (0x51D207E, bytes.fromhex("498b45004c89ef")),
     # where a settings page takes its members: call settings_init
-    "register": (0x519E170, bytes.fromhex("e8dbfba003")),
+    "register": (0x52BF070, bytes.fromhex("e8cb399803")),
 }
 # how each site is turned into NG's: the opcode before the rel32 to NG's piece, and what fills the rest
 HOOK_FORMS = {
@@ -64,12 +59,12 @@ KIND_TOGGLE, KIND_SLIDER = 0, 1
 # --- the attribute lookup: the game's attribute names are runtime hashes in these words; each maps to a field
 # offset of the row record (patches.h g_names, the 288-byte table at 0x9ECA090) ---
 FIELDS = [
-    (0xE6B5A80, 0x00), (0xE6B5A7C, 0x08), (0xE6B5AA0, 0x10), (0xE6B5AA4, 0x14), (0xE6B5A70, 0x18),
-    (0xE472F20, 0x20), (0xE6B5A78, 0x24), (0xE47CDE0, 0x28), (0xE47CDF0, 0x2C), (0xE47CE00, 0x30),
-    (0xE47CDC0, 0x34), (0xE47CDD0, 0x38), (0xE47CE10, 0x3C), (0xE676EF8, 0x40), (0xE676F08, 0x44),
-    (0xE6E0F28, 0x48), (0xE6B5AAC, 0x4C),
+    (0xE799360, 0x00), (0xE79935C, 0x08), (0xE799380, 0x10), (0xE799384, 0x14), (0xE799350, 0x18),
+    (0xE556850, 0x20), (0xE799358, 0x24), (0xE5606E8, 0x28), (0xE5606F8, 0x2C), (0xE560708, 0x30),
+    (0xE5606C8, 0x34), (0xE5606D8, 0x38), (0xE560718, 0x3C), (0xE75A7F0, 0x40), (0xE75A800, 0x44),
+    (0xE7C4668, 0x48), (0xE79938C, 0x4C),
 ]
-PAGE_WORD = 0xE6B5A80  # the field the page is (FIELDS); the game compares the page with both words at +0 and +4
+PAGE_WORD = 0xE799360  # the field the page is (FIELDS); the game compares the page with both words at +0 and +4
 
 # --- row block (104 bytes, writable: visit entry, member object, member data, attribute object) ---
 BLOCK_BYTES = 104
@@ -88,8 +83,6 @@ BLOCK = {
     "rowrec": 0x60,      # u64 -> the row record
 }
 TYPE_BOOL, TYPE_U32 = 0, 6
-# the words tools/gen_gametab.py checks the Stepper's fields against (01.002.001: 0xE799350, 0xE5606C8, 0xE5606D8)
-KIND_WORD, IMIN_WORD, IMAX_WORD = 0xE6B5A70, 0xE47CDC0, 0xE47CDD0
 
 # --- the registration context: +0 and +8 point at +0x20; the register piece writes +0x10 (u32 [r12 + 0x22c], the
 # page being built) and +0x18 (r12) ---

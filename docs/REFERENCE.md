@@ -411,7 +411,7 @@ settable in the release build only until the console has proven each of their bi
 NG does not have yet (the Pro sharpener, scaling filter, HUD saver, frame-pacing overlay, image-quality options) wait
 for those features. A row that names its choices is a number with the names in its description. The build can instead
 give such a row the game's own Stepper, which shows the names ("MOTION 1 / 2"): it borrows an option list of the game's
-that no screen shows, and NG's text hook answers that list's texts with FGNG's names (`games/gta6/gametab.py`
+that no screen shows, and NG's text hook answers that list's texts with FGNG's names (`games/gta6/01.002.001/gametab.py`
 `BORROWED_LISTS`, filled from the console probe `listprobe.py`; `BORROW_ROWS` gives 18 rows a list, Preset, Generator,
 Upscaler and Field of View among them; `status.txt` `game_menu_lists=` says which rows have one). Four rows stay
 numbers: Sharpening and Counter Background (0 to 100) and Queue (1 to 4) are amounts, and TAA Render names its values in
@@ -527,9 +527,9 @@ the game gives the core's memory back, and the loader waits for the next start.
 | Tool | Makes |
 |---|---|
 | `tools/gen_switches.py` | the shader switch block and `docs/SWITCHES.md` from `switches/switches.def` (`make gen`) |
-| `tools/gen_gametab.py` | `games/gta6/gametab_gen.c`: the pause-menu rows, their texts, code and data places, from `switches.def` (`make gen-gametab`; needs clang, ld.lld, llvm-objcopy, llvm-nm). It refuses more rows than the proven-free game memory holds |
-| `tools/gen_patches.py` | `games/gta6/patches_gen.c`: the patch table from ps5-mvfg's tree (`make gen-patches SWORD_DIR=...`) |
-| `tools/gen_vipatch.py` | `games/gta6/patches_vipatch.c`: VI-Patch's patches NG's table does not have, each line checked against a dump of the game (`make gen-vipatch VIPATCH_SRC=... DUMP_DIR=...`) |
+| `tools/gen_gametab.py` | `games/gta6/01.002.001/gametab_gen.c`: the pause-menu rows, their texts, code and data places, from `switches.def` (`make gen-gametab`; needs clang, ld.lld, llvm-objcopy, llvm-nm). It refuses more rows than the proven-free game memory holds |
+| `tools/gen_patches.py` | `games/gta6/01.002.001/patches_gen.c`: the patch table from ps5-mvfg's tree (`make gen-patches SWORD_DIR=...`) |
+| `tools/gen_vipatch.py` | `games/gta6/01.002.001/patches_vipatch.c`: VI-Patch's patches NG's table does not have, each line checked against a dump of the game (`make gen-vipatch VIPATCH_SRC=... DUMP_DIR=...`) |
 | `tools/ngsc`, `tools/build_shaders.sh` | every `.comp` to SPIR-V to PS5 GPU code (`make shaders`) |
 | `tools/gen_font.py` | the text layer's font, drawn at build time |
 | `tools/gen_card.py` | `assets/card_glyphs.bin`: the settings card's letters, from Ubuntu Sans (`make gen-card`; needs Pillow and the font). Kept in the tree, so a build needs neither |
@@ -577,7 +577,7 @@ FGNG is written by [bsk193](https://github.com/bsk193) and [Sword](https://githu
   (field of view), LPZ Framegen by Lilpez (lighter shadows), leomars32012-cyber / LPZ Framegen (motion blur off),
   ps5-mvfg (PSSR check, GPU memory cut, built-in FPS counter).
 - VI-Patch (ZiZc3): the method of adding a tab and rows to the game's Settings menu, and the optional game patches
-  (`games/gta6/patches_vipatch.c`, credited there per patch): ZiZc3 (No Motion Blur, No Bloom, No lens flare, No
+  (`games/gta6/01.002.001/patches_vipatch.c`, credited there per patch): ZiZc3 (No Motion Blur, No Bloom, No lens flare, No
   Camera Shake, No Vignette, No depth of field, Weather fix Classic, Uncensored, Gore dead bodies, Dismemberment,
   No criminal profile, Explosion dismemberment), ZiZc3 and HSgod (1080p, 720p), ZiZc3 and Kemerd (VIctory)
   (Ultrawide 21:9 and 32:9), OverkillLabs3 (No Dark Edges).

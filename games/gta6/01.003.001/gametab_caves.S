@@ -1,9 +1,9 @@
-/* games/gta6/gametab_caves.S - NG's code for FGNG's rows in GTA VI's Settings menu (01.002.001).
+/* games/gta6/01.002.001/gametab_caves.S - NG's code for FGNG's rows in GTA VI's Settings menu (01.002.001).
  *
  * DERIVED FROM VI-Patch by ZiZc3 (no licence file): what these pieces do, and the game functions and registers they
  * use, follow VI-Patch's caves at 0x8F6B880, 0x8F6B8D0, 0x8F6B954 and 0x8F6954C (src/patches.h, array g_names).
  * Written again for NG; not published before VI-Patch's author agrees. tools/gen_gametab.py puts the numbers in front
- * of this file (.set lines), links it with the addresses, and writes the bytes into games/gta6/gametab_gen.c. The
+ * of this file (.set lines), links it with the addresses, and writes the bytes into games/gta6/01.002.001/gametab_gen.c. The
  * loader moves the bytes to the place it finds in the game's code padding: every address outside this file is
  * reached rip-relative or by rel32, so only those fields change (the generator lists them and proves it).
  *
@@ -27,7 +27,7 @@
  * pause_image = 1 or 2; qm_hook only by a hook at the game's quad maker, written with img_hook's only with
  * pause_image = 2 and the scale armed (200 % in a release build; pause_image_scale above 100 in the debug build).
   *
- * games/gta6/ppsa01547: the same pieces for PPSA01547 01.003.001. They reach the game only through the GAME_* symbols
+ * games/gta6/01.003.001: the same pieces for PPSA01547 01.003.001. They reach the game only through the GAME_* symbols
  * tools/gen_gametab.py makes from this directory's gametab.py and gametab_vipatch.py; the addresses in the comments are
  * 01.002.001's.
  */

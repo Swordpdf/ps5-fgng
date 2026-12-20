@@ -1,7 +1,7 @@
-"""games/gta6/ppsa01547/gametab.py - where FGNG's rows of the game's Settings menu live in GTA VI PPSA01547 01.003.001
+"""games/gta6/01.003.001/gametab.py - where FGNG's rows of the game's Settings menu live in GTA VI PPSA01547 01.003.001
 (tools/gen_gametab.py).
 
-PORTED from games/gta6/gametab.py (01.002.001), 2026-12-20: the values are 01.003.001's; the explanations are the
+PORTED from games/gta6/01.002.001/gametab.py (01.002.001), 2026-12-20: the values are 01.003.001's; the explanations are the
 01.002.001 file's and name 01.002.001's addresses. Each place was found again by
 the code that uses it (data), its callers (functions), or the same instructions (code), and every byte proof
 (IMG_QUAD_BYTES, IMG_MAKER_BYTES, the sites) is the new game's, equal to the old one but for RIP / rel32 fields.
@@ -35,7 +35,7 @@ DATA = [(0xA349B50, 0xA34C000)]
 # VI-Patch's places (0xE7C5500..0xE7C5518, 0xE7C5600..0xE7C56D0), not ps5-mvfg's block (0xE7C6000..), not NG's
 # shared block (0xE7C7000..)
 # 01.003.001: the .bss ends at 0xE6E1DA8 (zero after it in the dump, no instruction names it). The page 0xE6E2000 is
-# where 01.002.001 kept ps5-mvfg's block free: no ps5-mvfg for 01.003.001 (game_ppsa01547.c other_fg_bytes = 0)
+# where 01.002.001 kept ps5-mvfg's block free: no ps5-mvfg for 01.003.001 (game.c other_fg_bytes = 0)
 BSS = [(0xE6E1DB0, 0xE6E3000)]
 
 # code: anywhere in the game's code padding (game.c pad_lo..pad_hi); this is only where the generator makes the

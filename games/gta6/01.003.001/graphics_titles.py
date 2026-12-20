@@ -1,5 +1,14 @@
-"""games/gta6/graphics_titles.py - titles for the rows of the tab "FGNG Graphics" in GTA VI 01.002.001
-(tools/gen_gametab.py).
+"""games/gta6/01.003.001/graphics_titles.py - titles for the rows of the tab "FGNG Graphics" in GTA VI PPSA01547
+01.003.001 (tools/gen_gametab.py).
+
+PORTED from games/gta6/01.002.001/graphics_titles.py (01.002.001), 2026-12-20. The rows, titles, ranges and choices are
+01.002.001's; every game address in the tables is 01.003.001's (the comments keep 01.002.001's). Checked: each member record found by its content in the live dump (equal but for its
+pointers, the type and default the same), each record's attribute object through the record's own pointer, the
+17 rows without a reset have the getter with the reset word in both versions (the other 38 in neither), the settings
+manager's code (update, SetSettings, constructor, the deferred compare) instruction for instruction equal, its four
+proofs the same bytes but the holder's rel32, and the 119 title and description keys still in the game's data. On
+the console (PS5 Pro, 2026-12-20) the game's row pool with the tab open held the 55 shown rows in this order, each
+with its title key and the description key NG gives it.
 
 The tab shows the game's own Graphics page, which has no tab on PS5. On the console (2026-12-09) all 76 rows came
 up with a blank title: the game's PS5 text data has no text under their title keys. NG's text hook answers those
@@ -9,7 +18,7 @@ that equals any other key NG answers (its own, a borrowed list's, the menu block
 NG's own reading, not VI-Patch's: the row pool read on the console with the tab open (240 rows of 0x90 bytes, 77 in
 use), the game's member records and attribute getters in the dump, and joaat reversal of the names
 (work/reports/graphics-titles.md, with its verification). One fact comes from VI-Patch's field table
-(games/gta6/gametab_vipatch.py FIELDS, derived from VI-Patch by ZiZc3): the row word at +0x1C is filled from the
+(games/gta6/01.002.001/gametab_vipatch.py FIELDS, derived from VI-Patch by ZiZc3): the row word at +0x1C is filled from the
 attribute word 0xE799380, which that table names the title. NG's own rows use that word as their title and show it.
 
 Columns: the row on screen (1 = the top row; None = the row the game hides), the row's slot in the game's row pool,
@@ -225,10 +234,10 @@ GRAPHICS_HIDDEN = {
 NOBODY_PAGE_KEY = "fgng_no_page"
 # The page word of a whole structure of the page: [(where, slots)]. 0xAB99520 is the "video" structure's (its
 # attribute getter 0x8B1923B reads it, nothing else does): adapter, output, triple buffering, V-Sync.
-GRAPHICS_STRUCT_PAGE = [(0xAB99520, (73, 74, 75, 76))]
+GRAPHICS_STRUCT_PAGE = [(0xAAF005C, (73, 74, 75, 76))]
 # A member's own page word (the rows of section 0x9A46CDB1, pool slots 0 to 18, each have one): {slot: where}. Each is
 # read only by its member's attribute getter (0x8B1650B, 0x8B1670B, 0x8B168DB).
-GRAPHICS_OWN_PAGE = {2: 0xAB98B34, 4: 0xAB98B8C, 6: 0xAB98BEC}
+GRAPHICS_OWN_PAGE = {2: 0xAAEF670, 4: 0xAAEF6C8, 6: 0xAAEF728}
 # The slots whose members have their own page word (only these may leave the page by GRAPHICS_OWN_PAGE)
 GRAPHICS_OWN_PAGE_SLOTS = range(0, 19)
 # A member record's pointer to its attribute object (8 bytes at the record, not aligned; the member add reads it
@@ -239,17 +248,21 @@ GRAPHICS_OWN_PAGE_SLOTS = range(0, 19)
 # menu's clamps) gets the game's own answers, so a hidden setting keeps the game's own value and reset. These rows have
 # no page word of their own (the "advancedGraphics" structure).
 GRAPHICS_ATTR = {
-    19: (0xAB7620B, 0xAB75C68), 25: (0xAB7636B, 0xAB75CA0), 26: (0xAB76397, 0xAB75CA8), 29: (0xAB76426, 0xAB75CC0),
-    32: (0xAB76754, 0xAB75D50), 33: (0xAB7678B, 0xAB75D58), 36: (0xAB76872, 0xAB75D80), 37: (0xAB768A9, 0xAB75D88),
-    43: (0xAB769DD, 0xAB75DB8), 46: (0xAB76A82, 0xAB75DD0), 51: (0xAB76B74, 0), 61: (0xAB76E29, 0xAB75E60),
-    63: (0xAB76E8C, 0xAB75E70), 64: (0xAB76EB8, 0xAB75E78),
+    19: (0xAACCD1B, 0xAACC778), 25: (0xAACCE7B, 0xAACC7B0), 26: (0xAACCEA7, 0xAACC7B8), 29: (0xAACCF36, 0xAACC7D0),
+    32: (0xAACD264, 0xAACC860), 33: (0xAACD29B, 0xAACC868), 36: (0xAACD382, 0xAACC890), 37: (0xAACD3B9, 0xAACC898),
+    43: (0xAACD4ED, 0xAACC8C8), 46: (0xAACD592, 0xAACC8E0), 51: (0xAACD684, 0), 61: (0xAACD939, 0xAACC970),
+    63: (0xAACD99C, 0xAACC980), 64: (0xAACD9C8, 0xAACC988),
 }
 # Where the member add's call for a member's page returns (call qword ptr [rax + 8] at 0x52C00BD, after mov esi, the
 # page word 0xE799360): the only call that gets NG's page answer of a hidden row
-GRAPHICS_PAGE_ASK_RET = 0x52C00C0
+# 01.003.001: three of these records' pointers cross a 64-byte line (slots 25, 37, 61, all hidden rows). The pointers
+# (the game's attribute object, NG's object in its menu block) differ in their low bytes only: loader/gametab.c
+# words_set writes such a word only when the bytes past the line are the same in both
+GRAPHICS_LINE_CROSS = (0xAACCE7B, 0xAACD3B9, 0xAACD939)
+GRAPHICS_PAGE_ASK_RET = 0x519F1B0
 # The int bound of a level row (attribute word 0xE5606D8, read by the level row's init 0x52ED220): {slot: (where, the
 # game's value, NG's value)}
-GRAPHICS_IMAX = {17: (0xAB98DA0, 3, 4), 18: (0xAB98DC8, 2, 4)}
+GRAPHICS_IMAX = {17: (0xAAEF8DC, 3, 4), 18: (0xAAEF904, 2, 4)}
 # A member that gets NG's answers ahead of its own (its record's pointer, as GRAPHICS_ATTR, to an object of NG's of the
 # same kind): the game's u32 row (init 0x52EAD30) reads its bound from the u32 words 0xE5606E8 / 0xE5606F8 / 0xE560708
 # and finds none for this member (its getter 0x8B163B0 answers only the int bound 4), so it steps without end. NG
@@ -257,12 +270,12 @@ GRAPHICS_IMAX = {17: (0xAB98DA0, 3, 4), 18: (0xAB98DC8, 2, 4)}
 # row keeps its page, section, title, list, int bound and the word 0xE799354 as the game ships them.
 # {slot: (record, the game's attribute object, {attribute: one u32})}
 GRAPHICS_ANSWERS = {
-    1: (0xAB75826, 0xAB754B0, {"umin": 0, "umax": 4, "ustep": 1}),
+    1: (0xAACC336, 0xAACBFC0, {"umin": 0, "umax": 4, "ustep": 1}),
 }
 # The attribute words NG may answer, by name (the game's words that hold the attributes' names)
 ATTRIBUTE_WORDS = {
-    "page": 0xE799360, "section": 0xE79935C, "title": 0xE799380, "desc": 0xE799384, "kind": 0xE799350,
-    "umin": 0xE5606E8, "umax": 0xE5606F8, "ustep": 0xE560708, "imin": 0xE5606C8, "imax": 0xE5606D8, "istep": 0xE560718,
+    "page": 0xE6B5A80, "section": 0xE6B5A7C, "title": 0xE6B5AA0, "desc": 0xE6B5AA4, "kind": 0xE6B5A70,
+    "umin": 0xE47CDE0, "umax": 0xE47CDF0, "ustep": 0xE47CE00, "imin": 0xE47CDC0, "imax": 0xE47CDD0, "istep": 0xE47CE10,
 }
 
 # --- FGNG Graphics over a restart (graphics_keep; work/reports/engine/02.md) ---
@@ -277,43 +290,43 @@ ATTRIBUTE_WORDS = {
 # the raw u32 at +0x24 (0x84464DE `8b 40 24`, through visitor slot +0x120 0x84464C0). The same value decides whether
 # Restore Default is lit (0x8C426B0, the compare visitor 0xA3C0150).
 GRAPHICS_KEEP = {
-    0: (0x40, 0xAB757EF, 14, "0100000000000000"), 1: (0x44, 0xAB75826, 6, "0000000000000000"),
-    3: (0x4C, 0xAB7587E, 14, "0000000000000000"), 5: (0x54, 0xAB758E1, 14, "0000000000000000"),
-    7: (0x5C, 0xAB75944, 14, "0000000000000000"), 8: (0x60, 0xAB7597B, 14, "0000000000000000"),
-    9: (0x64, 0xAB759B2, 14, "0000000000000000"), 10: (0x68, 0xAB759E9, 14, "0000000000000000"),
-    11: (0x6C, 0xAB75A20, 14, "0000000000000000"), 12: (0x70, 0xAB75A57, 14, "0000000000000000"),
-    13: (0x74, 0xAB75A8E, 14, "0100000000000000"), 14: (0x78, 0xAB75AC5, 14, "0100000000000000"),
-    15: (0x7C, 0xAB75AFC, 14, "0000000000000000"), 16: (0x80, 0xAB75B33, 14, "0000000000000000"),
-    17: (0x84, 0xAB75B6A, 14, "0000000000000000"), 18: (0x88, 0xAB75BA1, 14, "0000000000000000"),
-    20: (0xA0, 0xAB76237, 14, "0200000000000000"), 21: (0xA4, 0xAB7626E, 14, "0000000000000000"),
-    22: (0xA8, 0xAB762A5, 0, "000000000000f03f"), 23: (0xAC, 0xAB762D1, 14, "0200000000000000"),
-    24: (0xB4, 0xAB76334, 14, "0200000000000000"), 27: (0xC0, 0xAB763C3, 14, "0100000000000000"),
-    28: (0xC4, 0xAB763FA, 7, "000000000000f03f"), 30: (0xCC, 0xAB7645D, 14, "0000000000000000"),
-    31: (0xD0, 0xAB76494, 7, "000000000000f03f"), 34: (0x118, 0xAB767B7, 0, "000000000000f03f"),
-    35: (0x124, 0xAB7683B, 14, "0000000000000000"), 38: (0x130, 0xAB768E0, 14, "0100000000000000"),
-    39: (0x134, 0xAB76917, 14, "0000000000000000"), 40: (0x138, 0xAB7694E, 14, "0000000000000000"),
-    41: (0x13C, 0xAB76985, 0, "0000000000000000"), 42: (0x13D, 0xAB769B1, 0, "000000000000f03f"),
-    44: (0x144, 0xAB76A14, 14, "0100000000000000"), 45: (0x148, 0xAB76A4B, 14, "0000000000000000"),
-    47: (0x150, 0xAB76AAE, 14, "0100000000000000"), 48: (0x154, 0xAB76AE5, 0, "0000000000000000"),
-    49: (0x155, 0xAB76B11, 0, "0000000000000000"), 50: (0x158, 0xAB76B3D, 14, "0000000000000000"),
-    52: (0x160, 0xAB76BA0, 7, "000000000000f03f"), 53: (0x168, 0xAB76BF8, 14, "0000000000000000"),
-    54: (0x16C, 0xAB76C2F, 14, "0100000000000000"), 55: (0x174, 0xAB76C92, 14, "0000000000000000"),
-    56: (0x178, 0xAB76CC9, 0, "0000000000000000"), 58: (0x180, 0xAB76D2C, 7, "0000000000000000"),
-    59: (0x18C, 0xAB76DBB, 14, "0100000000000000"), 60: (0x190, 0xAB76DF2, 14, "0100000000000000"),
-    62: (0x198, 0xAB76E55, 14, "0000000000000000"), 65: (0x1A4, 0xAB76EE4, 0, "000000000000f03f"),
-    66: (0x1A8, 0xAB76F10, 14, "0100000000000000"), 67: (0x1AC, 0xAB76F47, 14, "0100000000000000"),
-    68: (0x1B0, 0xAB76F7E, 14, "0200000000000000"), 69: (0x1B4, 0xAB76FB5, 14, "0200000000000000"),
-    70: (0x1B8, 0xAB76FEC, 14, "0200000000000000"), 71: (0x1C0, 0xAB7705A, 7, "0000000000000000"),
-    72: (0x1C4, 0xAB77086, 0, "0000000000000000"),
+    0: (0x40, 0xAACC2FF, 14, "0100000000000000"), 1: (0x44, 0xAACC336, 6, "0000000000000000"),
+    3: (0x4C, 0xAACC38E, 14, "0000000000000000"), 5: (0x54, 0xAACC3F1, 14, "0000000000000000"),
+    7: (0x5C, 0xAACC454, 14, "0000000000000000"), 8: (0x60, 0xAACC48B, 14, "0000000000000000"),
+    9: (0x64, 0xAACC4C2, 14, "0000000000000000"), 10: (0x68, 0xAACC4F9, 14, "0000000000000000"),
+    11: (0x6C, 0xAACC530, 14, "0000000000000000"), 12: (0x70, 0xAACC567, 14, "0000000000000000"),
+    13: (0x74, 0xAACC59E, 14, "0100000000000000"), 14: (0x78, 0xAACC5D5, 14, "0100000000000000"),
+    15: (0x7C, 0xAACC60C, 14, "0000000000000000"), 16: (0x80, 0xAACC643, 14, "0000000000000000"),
+    17: (0x84, 0xAACC67A, 14, "0000000000000000"), 18: (0x88, 0xAACC6B1, 14, "0000000000000000"),
+    20: (0xA0, 0xAACCD47, 14, "0200000000000000"), 21: (0xA4, 0xAACCD7E, 14, "0000000000000000"),
+    22: (0xA8, 0xAACCDB5, 0, "000000000000f03f"), 23: (0xAC, 0xAACCDE1, 14, "0200000000000000"),
+    24: (0xB4, 0xAACCE44, 14, "0200000000000000"), 27: (0xC0, 0xAACCED3, 14, "0100000000000000"),
+    28: (0xC4, 0xAACCF0A, 7, "000000000000f03f"), 30: (0xCC, 0xAACCF6D, 14, "0000000000000000"),
+    31: (0xD0, 0xAACCFA4, 7, "000000000000f03f"), 34: (0x118, 0xAACD2C7, 0, "000000000000f03f"),
+    35: (0x124, 0xAACD34B, 14, "0000000000000000"), 38: (0x130, 0xAACD3F0, 14, "0100000000000000"),
+    39: (0x134, 0xAACD427, 14, "0000000000000000"), 40: (0x138, 0xAACD45E, 14, "0000000000000000"),
+    41: (0x13C, 0xAACD495, 0, "0000000000000000"), 42: (0x13D, 0xAACD4C1, 0, "000000000000f03f"),
+    44: (0x144, 0xAACD524, 14, "0100000000000000"), 45: (0x148, 0xAACD55B, 14, "0000000000000000"),
+    47: (0x150, 0xAACD5BE, 14, "0100000000000000"), 48: (0x154, 0xAACD5F5, 0, "0000000000000000"),
+    49: (0x155, 0xAACD621, 0, "0000000000000000"), 50: (0x158, 0xAACD64D, 14, "0000000000000000"),
+    52: (0x160, 0xAACD6B0, 7, "000000000000f03f"), 53: (0x168, 0xAACD708, 14, "0000000000000000"),
+    54: (0x16C, 0xAACD73F, 14, "0100000000000000"), 55: (0x174, 0xAACD7A2, 14, "0000000000000000"),
+    56: (0x178, 0xAACD7D9, 0, "0000000000000000"), 58: (0x180, 0xAACD83C, 7, "0000000000000000"),
+    59: (0x18C, 0xAACD8CB, 14, "0100000000000000"), 60: (0x190, 0xAACD902, 14, "0100000000000000"),
+    62: (0x198, 0xAACD965, 14, "0000000000000000"), 65: (0x1A4, 0xAACD9F4, 0, "000000000000f03f"),
+    66: (0x1A8, 0xAACDA20, 14, "0100000000000000"), 67: (0x1AC, 0xAACDA57, 14, "0100000000000000"),
+    68: (0x1B0, 0xAACDA8E, 14, "0200000000000000"), 69: (0x1B4, 0xAACDAC5, 14, "0200000000000000"),
+    70: (0x1B8, 0xAACDAFC, 14, "0200000000000000"), 71: (0x1C0, 0xAACDB6A, 7, "0000000000000000"),
+    72: (0x1C4, 0xAACDB96, 0, "0000000000000000"),
 }
 # The rows the game never resets and whose Restore Default stays grey: their member's attribute getter answers the
 # word 0xE79938C (the row fill asks it at 0x52CA0DD and lights Restore Default only on no answer; the reset 0x8D4B090
 # asks it, return 0x8D4B0BB, and writes nothing on an answer). {slot: the getter, its compare of 0xE79938C}. The other
 # shown rows' getters (0x8B17100 and on, the "advancedGraphics" structure) have no such compare.
 GRAPHICS_NO_RESET = {
-    0: 0x8B162B0, 1: 0x8B163B0, 3: 0x8B165D0, 5: 0x8B16790, 7: 0x8B16940, 8: 0x8B169D0, 9: 0x8B16A60,
-    10: 0x8B16AF0, 11: 0x8B16B80, 12: 0x8B16C10, 13: 0x8B16CA0, 14: 0x8B16D30, 15: 0x8B16DC0, 16: 0x8B16E50,
-    17: 0x8B16EE0, 18: 0x8B16F70, 20: 0x8B17070,
+    0: 0x8A828B0, 1: 0x8A829B0, 3: 0x8A82BD0, 5: 0x8A82D90, 7: 0x8A82F40, 8: 0x8A82FD0, 9: 0x8A83060,
+    10: 0x8A830F0, 11: 0x8A83180, 12: 0x8A83210, 13: 0x8A832A0, 14: 0x8A83330, 15: 0x8A833C0, 16: 0x8A83450,
+    17: 0x8A834E0, 18: 0x8A83570, 20: 0x8A83670,
 }
 # Root offsets the game applies only inside its device reset (SetSettings 0x6F771C0 -> 0x6F71E00 compares exactly
 # these; a change of one goes to the third container and the reset request 0xE3BDD40)
@@ -328,26 +341,26 @@ ENGINE_DEFERRED = (
 # state: d[M + 0x800] == 2 and b[M + 0x804] & 8 = loaded (slot 18, 0x6F79060). Console facts 14 to 17 and 21
 # (work/reports/persist/console-facts.md) read all of it on the console.
 ENGINE = dict(
-    holder=0xE76F510, holder_vt=0xA3D84B8, mgr_vt=0xA3D8378, container_vt=0xA3B20E8, root_vt=0xA3B2128,
+    holder=0xE68BC40, holder_vt=0xA3345A8, mgr_vt=0xA334468, container_vt=0xA30E1D8, root_vt=0xA30E218,
     c1=0x808, c2=0xEA8, c3=0x1548, root=0x410, container_bytes=0x6A0, compare_from=0x10,
     state=0x800, bits=0x804, apply=0x22F0, deferred=0x22F3,
     header=0x1C,             # a container word C1 and C2 may differ in after the menu's own apply (console fact 15)
     text_from=0x210, text_to=0x220,  # the root's string (assigned through 0x3B67E0, not copied)
 )
-# (the device reset's bytes 0xE3BDD40 / 0xE3BDD41 / 0xE38418C are games/gta6/game.c's live places: one owner)
+# (the device reset's bytes 0xE3BDD40 / 0xE3BDD41 / 0xE38418C are games/gta6/01.002.001/game.c's live places: one owner)
 # The game's bytes these rest on, checked before NG writes anything into the manager
 ENGINE_PROOFS = [
-    (0x17519DE, "80bbf022000001"),   # cmp byte [rbx + 0x22F0], 1: the update reads the request byte
-    (0x1751A1A, "488db3a80e0000"),   # lea rsi, [rbx + 0xEA8]: and applies C2
-    (0x6F772D5, "c683f022000001"),   # mov byte [rbx + 0x22F0], 1: SetSettings' immediate path
-    (0x41EC17C, "4889058d33580a"),   # mov [rip -> 0xE76F510], rax: the holder
+    (0x194DA9E, "80bbf022000001"),   # cmp byte [rbx + 0x22F0], 1: the update reads the request byte
+    (0x194DADA, "488db3a80e0000"),   # lea rsi, [rbx + 0xEA8]: and applies C2
+    (0x6E91505, "c683f022000001"),   # mov byte [rbx + 0x22F0], 1: SetSettings' immediate path
+    (0x409DBEC, "4889054de05e0a"),   # mov [rip -> 0xE76F510], rax: the holder
 ]
 # Which values the game starts with: its defaults fill 0x3F71D00 reads the console's Pro flag at 0x3F71EDE
 # (`8a 05 <rel32>`: mov al, [rip -> 0xE0E7650]), and the PS5 preset (VI-Patch's, built in as ps5-preset and
-# ps5-preset-taa, games/gta6/patches_gen.c) moves that read to the byte 0x9C96BD8. (where, the game's rel32, the
+# ps5-preset-taa, games/gta6/01.002.001/patches_gen.c) moves that read to the byte 0x9C96BD8. (where, the game's rel32, the
 # preset's). The lines kept carry the one their last start had (gfx__ps5preset): a start with the other keeps them and
 # applies them (a line is the player's value, which the game's apply takes the same either way)
-ENGINE_PRESET = (0x3F71EE0, "6c57170a", "f44cd205")
+ENGINE_PRESET = (0x3D1BD90, "3c7f2e0a", "a496ed05")
 
 # --- descriptions for the shown rows (docs/GRAPHICS_TITLES.md "Descriptions") ---
 # {slot: (the row's description key, 0 = the member has none, its text)}. Keys: the attribute word 0xE799384 of each
@@ -431,7 +444,7 @@ GRAPHICS_DESC_BY_HAND = "Undo: Forget Graphics Changes."
 # with NG's key; every other question goes on to the game's object. Record and object: the 8 bytes at the record in
 # the dump, less the dump's base 0x400000
 GRAPHICS_DESC_ATTR = {
-    20: (0xAB76237, 0xAB75C70), 39: (0xAB76917, 0xAB75D98), 40: (0xAB7694E, 0xAB75DA0), 41: (0xAB76985, 0xAB75DA8),
-    42: (0xAB769B1, 0xAB75DB0),
+    20: (0xAACCD47, 0xAACC780), 39: (0xAACD427, 0xAACC8A8), 40: (0xAACD45E, 0xAACC8B0), 41: (0xAACD495, 0xAACC8B8),
+    42: (0xAACD4C1, 0xAACC8C0),
 }
 GRAPHICS_DESC_KEY_SEED = "fgng_gdesc_"

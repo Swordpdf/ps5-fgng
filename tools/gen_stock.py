@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# gen_stock.py - bytes read from the running game, for the game patch table (games/gta6/patches_gen.c).
+# gen_stock.py - bytes read from the running game, for the game patch table (games/gta6/01.002.001/patches_gen.c).
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # A reading file has one line per place: "<hex offset> <hex bytes>", offsets as NG's (from the game's base), read
@@ -12,7 +12,7 @@
 #       for this copy, or another tool wrote there); exit 1 when any place holds something else
 #   gen_stock.py fill <readings.txt> <patch_sites.txt> <patch_stock.txt>
 #       the places tools/patch_sites.txt lists (shipped bytes not known) get their bytes from the readings, into
-#       games/gta6/patch_stock.txt; then `make gen-patches SWORD_DIR=<ps5-mvfg tree>` makes the table again with them
+#       games/gta6/01.002.001/patch_stock.txt; then `make gen-patches SWORD_DIR=<ps5-mvfg tree>` makes the table again with them
 import re
 import sys
 

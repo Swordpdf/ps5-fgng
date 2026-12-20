@@ -1,10 +1,10 @@
-/* ported from games/gta6/patches_gen.c (01.002.001), line by line; no generator of this tree makes it.
+/* ported from games/gta6/01.002.001/patches_gen.c (01.002.001), line by line; no generator of this tree makes it.
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Grand Theft Auto VI PPSA01547 01.003.001: 01.002.001's table (tools/gen_patches.py) with every line found again in
  * this version: the bytes it ships there and the patch's bytes, their RIP-relative and rel32 operands aimed at this
  * version's places. Not here, fixed by Rockstar in 01.003.001: closefix, weather, weather-story. Credits as in
  * 01.002.001's table; the field of view (fov-*) is NG's own (tools/gen_patches.py camera_fov). */
-#include "../../common/ng_patch.h"
+#include "../../../common/ng_patch.h"
 
 static const uint8_t b0[] = {0xc5, 0xfa, 0x11, 0x05, 0x37, 0x3d, 0xa6, 0x06};
 static const uint8_t b1[] = {0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
@@ -336,7 +336,7 @@ static const struct ng_patch_line l21[] = {
     {0x08ec7540, 3, b10, b9},
 };
 
-const struct ng_patch_def ng_gta6_ppsa01547_patch[] = {
+const struct ng_patch_def ng_gta6_01_003_001_patch[] = {
     {"fps-unlock", "60 FPS", "Criminal", 1, 1, 3, l0},
     {"fps-full", "Full refresh (60 Hz: 60 cap, 120 Hz: uncapped)", "Criminal + flip-rate edit", 1, 1, 6, l1},
     {"pssr-off", "PSSR off (frame generation on backports that keep PSSR)", "ps5-mvfg", 2, 1, 1, l2},
@@ -360,4 +360,4 @@ const struct ng_patch_def ng_gta6_ppsa01547_patch[] = {
     {"ps5-preset-taa-pro", "PS5 Pro graphics with TAA", "Criminal, Raul (VI-Patch)", 4, 1, 22, l20},
     {"pssr-on", "PSSR check put back", "ps5-mvfg", 2, 1, 1, l21},
 };
-const unsigned ng_gta6_ppsa01547_patch_count = 22;
+const unsigned ng_gta6_01_003_001_patch_count = 22;

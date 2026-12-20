@@ -4,7 +4,7 @@
  * Two parts of the loader ask the game for its device reset: the live render (loader/live.c, the upscaler's images
  * made again) and FGNG Graphics' kept rows (loader/gametab.c, a row the game applies only inside its reset). Both go
  * through here, so the byte has one owner and one rule: the game's own setter stores 1 only while the renderer is up
- * (0x3F712D5..0x3F712E4, games/gta6/game.c), and the reset clears it when it has run (0x852FDB0).
+ * (0x3F712D5..0x3F712E4, games/gta6/01.002.001/game.c), and the reset clears it when it has run (0x852FDB0).
  */
 #include "reset.h"
 

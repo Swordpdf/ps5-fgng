@@ -5,7 +5,7 @@
                      <sunset_x3.bin> [--preview <out.png>]
 
 The game's pause menu shows its VI mark from a texture of 260 x 256 texels in BC7, laid out in 4 KiB tiles
-(games/gta6/gametab.py IMG_*; work/reports/vi-replace/design-18.md 2.2). NG answers that texture with its own, in the
+(games/gta6/01.002.001/gametab.py IMG_*; work/reports/vi-replace/design-18.md 2.2). NG answers that texture with its own, in the
 same format and layout, so its texels need nothing but the game's own descriptor words with another address. NG's mark
 is the one-line FGNG, in two looks (the loader picks one by pause_image_style), each at the VI's own size and laid out
 for path D's quad grown 2 times (all four in every build: a release build grows the quad to 200 %), and in debug builds

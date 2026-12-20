@@ -2416,7 +2416,7 @@ static void test_screen(void)
  * store it, only over NG's bytes */
 static void test_step_back(void)
 {
-    static const uint8_t lifted[4] = { 0x3e, 0xc3, 0xae, 0x39 };  /* NG's tiny step (games/gta6/game.c unlock) */
+    static const uint8_t lifted[4] = { 0x3e, 0xc3, 0xae, 0x39 };  /* NG's tiny step (games/gta6/01.002.001/game.c unlock) */
     static const uint8_t shipped[4] = { 0x89, 0x88, 0x08, 0x3d }; /* 1/30 as the game ships it */
     uint8_t put[4];
     /* N = 30: the shipped bytes exactly, written over NG's */
@@ -2663,7 +2663,7 @@ static void test_change(void)
  * step goes in over the stock value or the game's own 1 / N, never over a value NG does not know */
 static void test_step_lift(void)
 {
-    static const uint8_t lifted[4] = { 0x3e, 0xc3, 0xae, 0x39 };  /* NG's tiny step (games/gta6/game.c unlock) */
+    static const uint8_t lifted[4] = { 0x3e, 0xc3, 0xae, 0x39 };  /* NG's tiny step (games/gta6/01.002.001/game.c unlock) */
     static const uint8_t shipped[4] = { 0x89, 0x88, 0x08, 0x3d }; /* 1/30 as the game ships it */
     static const uint8_t other[4] = { 1, 2, 3, 4 };
     const float sixty = 1.0f / 60.0f;

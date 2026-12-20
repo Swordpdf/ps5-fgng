@@ -802,7 +802,7 @@ def check_graphics(tool, table, gamedir, gt, want_texts, want_gtexts, want_rows,
     expect(len(tool["menu_texts_of"](want_rows, game, image)) == 2 * (len(want_rows) - game["BASE_ROWS"]),
            "graphics titles: the menu block's run meets none")
     # the docs name every guess
-    doc = os.path.join(gamedir, "../../docs/GRAPHICS_TITLES.md")
+    doc = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../docs/GRAPHICS_TITLES.md")
     text = open(doc).read() if os.path.exists(doc) else ""
     plan = tool["graphics_plan"](gt, game, runpy.run_path(os.path.join(gamedir, "gametab_vipatch.py")), joaat(game["PAGE_KEY"]))
     for r in G:
@@ -1907,7 +1907,7 @@ def refused(f):
     return False
 
 
-# The rows that show the game's Stepper with FGNG's names as shipped (games/gta6/gametab.py BORROW_ROWS): the list
+# The rows that show the game's Stepper with FGNG's names as shipped (games/gta6/01.002.001/gametab.py BORROW_ROWS): the list
 # each borrows and its option names (switches.def). The first eight passed the console's screen check of 2026-12-09;
 # the other ten are new and wait for it
 SHIPPED_STEPPERS = {

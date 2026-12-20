@@ -1,9 +1,9 @@
-/* games/gta6/gametab_caves.S - NG's code for FGNG's rows in GTA VI's Settings menu (01.002.001).
+/* games/gta6/01.002.001/gametab_caves.S - NG's code for FGNG's rows in GTA VI's Settings menu (01.002.001).
  *
  * DERIVED FROM VI-Patch by ZiZc3 (no licence file): what these pieces do, and the game functions and registers they
  * use, follow VI-Patch's caves at 0x8F6B880, 0x8F6B8D0, 0x8F6B954 and 0x8F6954C (src/patches.h, array g_names).
  * Written again for NG; not published before VI-Patch's author agrees. tools/gen_gametab.py puts the numbers in front
- * of this file (.set lines), links it with the addresses, and writes the bytes into games/gta6/gametab_gen.c. The
+ * of this file (.set lines), links it with the addresses, and writes the bytes into games/gta6/01.002.001/gametab_gen.c. The
  * loader moves the bytes to the place it finds in the game's code padding: every address outside this file is
  * reached rip-relative or by rel32, so only those fields change (the generator lists them and proves it).
  *

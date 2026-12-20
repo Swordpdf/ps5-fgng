@@ -65,10 +65,10 @@ GPU:
 1. **Launch** (`loader/inject.c` ng_inject_launch, `core/regstub.c`): the loader waits for the game's process and
    puts its blob on the game's display-buffer register import before the game registers. In that one call NG takes
    its work memory and adds its own scan-out buffers. In the same stop the loader applies the game patches
-   (`loader/patch.c`, `games/gta6/patches.c`; VI-Patch's optional ones, `games/gta6/patches_vipatch.c`, each by its
+   (`loader/patch.c`, `games/gta6/01.002.001/patches.c`; VI-Patch's optional ones, `games/gta6/01.002.001/patches_vipatch.c`, each by its
    `patch_<id>` line in `settings.txt`, docs/PATCHES.md; the players' XML patches through `loader/xml.c`, each entry
    on or off by its `xml_<id>` line) and adds FGNG's menu tab (`loader/gametab.c`, all or none).
-   `games/gta6/game.c` lifts the game's frame limit for the 120 Hz modes and Unlocked. The 120 Hz modes need a
+   `games/gta6/01.002.001/game.c` lifts the game's frame limit for the 120 Hz modes and Unlocked. The 120 Hz modes need a
    120 Hz screen, and the system says so only inside the game, at its first registration (`core/regstub.c` asks at
    every start, after the launch patches are in). The answer is kept for the next start (`loader/screen.c`,
    `state/screen.txt`): a 120 Hz mode on a screen known to have none starts as 30 to 60 (`ng_mode_launch`: no frame
@@ -358,7 +358,7 @@ the game's process, and the core can pick the moment in the frame with no hold o
 
 Nothing is done unless the live render's block says a mode below the start's size is in (`applied`, taken by a reset
 that went through NG's size blob) and the live render is usable (the loader names the places only then), so default
-settings never read a byte of the effect. The places are the profile's `live.fx` (games/gta6/game.c, each proved
+settings never read a byte of the effect. The places are the profile's `live.fx` (games/gta6/01.002.001/game.c, each proved
 against the game's code by the live render's proofs); `loader/live.c` copies them into `struct ng_fx_block` when the
 size entry goes in, and the system's `sceKernelVirtualQuery` is looked up only for a profile that names them.
 
@@ -477,8 +477,8 @@ network keeps its On (the loader notes "no QR code" only when the row is turned 
 ### The pause-menu tab
 
 `tools/gen_gametab.py` builds, at build time, the rows' records, texts and a small piece of code
-(`games/gta6/gametab_gen.c`), with the game's places taken from `games/gta6/gametab.py` (NG's own choices) and
-`games/gta6/gametab_vipatch.py` (facts learnt from VI-Patch, the method's source). The tab is "FGNG Settings"; its rows
+(`games/gta6/01.002.001/gametab_gen.c`), with the game's places taken from `games/gta6/01.002.001/gametab.py` (NG's own choices) and
+`games/gta6/01.002.001/gametab_vipatch.py` (facts learnt from VI-Patch, the method's source). The tab is "FGNG Settings"; its rows
 come in the order of the `NG_MENU` lines, each under the header of the `NG_SECTION` line above it (a section is the
 records' section key `ng_sec_<id>` with an order counting down from 0x7FFFFFFF in line order). The first `BASE_ROWS`
 (18, the sections Frame Generation to Overlay, whole) rows go in game memory proven zero on the console, as before;
@@ -519,7 +519,7 @@ rows show their option by name through an option list: a map from option index t
 in the row's kind attribute (`work/reports/lists-design.md`, route C4). A list that no screen of the game shows can be
 borrowed: the row gets kind 2 (Stepper), the list id and its range, and NG's text hook answers the list's text keys
 with FGNG's option names, as it answers NG's own keys. Nothing more is written into the game. The lists are the game's
-run-time data, so `games/gta6/gametab.py` `BORROWED_LISTS` (list id: the text keys of options 0, 1, ...) is filled
+run-time data, so `games/gta6/01.002.001/gametab.py` `BORROWED_LISTS` (list id: the text keys of options 0, 1, ...) is filled
 only from the read-only console probe `runs/listprobe.py` (the registry of lists, every tab's rows taken away), with
 lists of 2 to 15 options; empty, every row is as before. `BORROW_ROWS` gives a row its list ({row: list id}); the row
 uses the list's first options, so a list may be longer than the row's range, as the game's own Steppers do (rows of
@@ -555,15 +555,15 @@ while no row is in use (the Settings menu is closed): with the whole page when t
 without the game's first Graphics structure (80 rows), whose page word it sets to 0 first. After each build of the
 Graphics page it reads the pool again and turns the tab off for the game's life when more rows are in use than it
 counted. `status.txt` says which (`game_menu_graphics=`), and whether the pool was made before the launch stop
-(`game_menu_pool_start=`). The page ids, the pool's layout and the patch are in `games/gta6/gametab.py`.
+(`game_menu_pool_start=`). The page ids, the pool's layout and the patch are in `games/gta6/01.002.001/gametab.py`.
 
 The game's PS5 text data has no titles for the Graphics page's rows, so NG's text hook answers their title keys with
-English titles (`games/gta6/graphics_titles.py`, `docs/GRAPHICS_TITLES.md`). The tab shows only the 55 rows of use on
+English titles (`games/gta6/01.002.001/graphics_titles.py`, `docs/GRAPHICS_TITLES.md`). The tab shows only the 55 rows of use on
 a PS5, each with a range (the owner's decision of 2026-12-09): each time the loader turns the tab on it writes 26 words
 of the game's own data (route `NG_GT_PRUNE`): page words set to a page id no page has, member records pointed at an
 attribute object of NG's per row, two level bounds raised to the PS5's level 4, an object of NG's with a u32 bound
 for Anisotropic Filtering, and objects of NG's that give five rows a description key (below). NG's objects (code
-`ovr_get` in `games/gta6/gametab_caves.S`) pass every question on to the game's own object; a hidden row's object gives the page id no page has only to the member add's page question,
+`ovr_get` in `games/gta6/01.002.001/gametab_caves.S`) pass every question on to the game's own object; a hidden row's object gives the page id no page has only to the member add's page question,
 so the game's settings code sees the row as it ships. Each word is written only where the game's bytes or NG's are read; a write
 that fails puts the game's bytes back and refuses the tab. The DEBUG switch `menu_graphics_all` writes the game's
 bytes back (every row). The
@@ -633,7 +633,7 @@ loader puts the row's own line of `settings.txt` behind a `#` and takes the valu
 lights Square for a row whose value differs from that default (0x52CA0A9..0x52CA102: the compare 0x8C426B0, the record
 flag test 0x52CA0C8 `f6 40 1e 04`, the reset question 0x52CA0DD) and refreshes the row after its reset (the row class's
 table +0x78, 0x52E7CC0). The Preset, Auto-Launch, Web Settings Page, Phone Settings (QR Code), Write Report and Forget Graphics
-Changes carry record flag 0x4 (`games/gta6/gametab.py` RESTORE_KEEPS, struct ng_gametab_row keep): the game neither lights their
+Changes carry record flag 0x4 (`games/gta6/01.002.001/gametab.py` RESTORE_KEEPS, struct ng_gametab_row keep): the game neither lights their
 Square nor resets them, and a count on them is never a reset. Read from the game's code, not yet run on a console:
 on FGNG Settings, change Sharpening; Square must light, and pressing it must show the preset's value at once.
 
@@ -821,7 +821,7 @@ and goes back to 0x8CF0D19 with every register as it came.
   it writes the hook the loader checks the bytes of that end and of the maker's two slot checks. The quad the menu
   shows it on is grown to 200 % by a second hook (below, "The quad's size"), so the mark comes out twice the VI's size.
 
-NG's object is made from the table alone: `games/gta6/gametab.py` `IMG_OBJECT` (the object's template), `IMG_DESC`
+NG's object is made from the table alone: `games/gta6/01.002.001/gametab.py` `IMG_OBJECT` (the object's template), `IMG_DESC`
 (the game's 8 descriptor words) and `IMG_NAME` (the texture's name, whose joaat is the hash), with NG's texels. So the
 tick builds it as soon as NG's menu block is taken, before the pause menu's dictionary is loaded, and the first opening
 of the menu already shows NG's image. NG's texels, the descriptor with their address, NG's name entry (8 zero bytes

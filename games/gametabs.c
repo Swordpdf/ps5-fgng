@@ -3,7 +3,7 @@
 #include "../common/ng_gametab.h"
 
 extern const struct ng_gametab ng_gametab_gta6;
-extern const struct ng_gametab ng_gametab_gta6_ppsa01547;
+extern const struct ng_gametab ng_gametab_gta6_01_003_001;
 
-const struct ng_gametab *const ng_gametabs[] = { &ng_gametab_gta6, &ng_gametab_gta6_ppsa01547 };
+const struct ng_gametab *const ng_gametabs[] = { &ng_gametab_gta6, &ng_gametab_gta6_01_003_001 };
 const unsigned ng_gametab_count = sizeof ng_gametabs / sizeof ng_gametabs[0];

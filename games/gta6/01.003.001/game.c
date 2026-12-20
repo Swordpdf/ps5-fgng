@@ -1,7 +1,7 @@
-/* games/gta6/game_ppsa01547.c - game profile: Grand Theft Auto VI (PS5), PPSA01547 01.003.001.
+/* games/gta6/01.003.001/game.c - game profile: Grand Theft Auto VI (PS5), PPSA01547 01.003.001.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * The same places as games/gta6/game.c (PPSA38500 01.002.001), found again in 01.003.001's eboot and in a memory dump
+ * The same places as games/gta6/01.002.001/game.c (PPSA38500 01.002.001), found again in 01.003.001's eboot and in a memory dump
  * of it in the world (2026-12-20):
  *   - the imports by their symbol (NID), not by the stubs' order: the stubs moved by one entry here and there (the pad
  *     import's neighbour is another function). The PSSR availability check is a new import, tU5e3f9gSiU: every caller
@@ -12,9 +12,9 @@
  *     functions at 13, the size function at 10) read in the dump
  * NG checks each place before it writes, as with 01.002.001.
  */
-#include "../../common/ng_game.h"
+#include "../../../common/ng_game.h"
 
-const struct ng_game ng_game_gta6_ppsa01547 = {
+const struct ng_game ng_game_gta6_01_003_001 = {
     .name = "Grand Theft Auto VI",
     .title_id = "PPSA01547",
     .version = "01.003.001",
@@ -31,7 +31,7 @@ const struct ng_game ng_game_gta6_ppsa01547 = {
     .register_stub = 0x8ec78d0,
     .register_slot = 0xa346b20,
     .display_bytes = 33423360, /* 3840 x 2176 x 4 */
-    .pro_check = 0x8ec7540, /* tU5e3f9gSiU, PSSR's availability check (games/gta6/patches_ppsa01547.c PSSR_CHECK) */
+    .pro_check = 0x8ec7540, /* tU5e3f9gSiU, PSSR's availability check (games/gta6/01.003.001/patches.c PSSR_CHECK) */
 
     .upscaler_active = 0x0b32ed18,
     .upscaler_slot = 13,
@@ -115,7 +115,7 @@ const struct ng_game ng_game_gta6_ppsa01547 = {
 
     /* the .bss tail 0xe6e1da8 .. 0xe6e4000 holds less than 01.002.001's (0x2258 bytes against 0x2b18). NG's shared
      * block is its last page, as there. 01.002.001 kept the page before it free for ps5-mvfg's block (other_fg): there is
-     * no ps5-mvfg for 01.003.001, so that page holds the Settings tab's words (games/gta6/ppsa01547/gametab.py BSS) */
+     * no ps5-mvfg for 01.003.001, so that page holds the Settings tab's words (games/gta6/01.003.001/gametab.py BSS) */
     .shared_at = 0xe6e3000,
     .shared_bytes = 0x1000,
     .other_fg_at = 0xe6e2000,

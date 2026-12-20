@@ -38,7 +38,7 @@
  * the code's word GTAB, so the game's page build puts its own Graphics rows there; FGNG's rows stay in the tab "FGNG
  * Settings". Every row of a
  * page comes from the game's row pool, and a full pool stops the game when the page is built. The Settings screen
- * builds one page at a time and frees the rows of the one before (games/gta6/gametab.py), so the pool must hold the
+ * builds one page at a time and frees the rows of the one before (games/gta6/01.002.001/gametab.py), so the pool must hold the
  * largest page. At the launch stop, while the game has not made its pool yet, the loader puts in a patch that makes
  * it 3 times larger (80 rows on the console). While the game runs it reads the pool: when it holds the whole Graphics
  * page and a margin, the tab shows the whole page; when it holds only the page without the game's first Graphics
@@ -50,7 +50,7 @@
  *
  * Each time it turns the tab on, whole page or not, the loader first writes the game's words of route NG_GT_PRUNE: the
  * Graphics rows that are of no use on a PS5 (PC only, no title, a guessed name) leave the page, and the rows the game
- * gives no bound get one (games/gta6/graphics_titles.py). Every such word must hold the game's bytes or NG's, or the tab
+ * gives no bound get one (games/gta6/01.002.001/graphics_titles.py). Every such word must hold the game's bytes or NG's, or the tab
  * is refused; a write that fails puts the game's bytes back and refuses the tab. The DEBUG switch menu_graphics_all = 1
  * writes the game's bytes instead (every row, for console probes); a change of it is taken while the menu is closed.
  */

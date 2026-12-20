@@ -17,7 +17,7 @@
  * started at 1440p or 1080p, never above the size it started with. His output rows: 1440p, or the display's size (post
  * chain 1.0: 3840 x 2160, the game's display buffers; the console scales them to the TV) only when the game started at
  * its own 2/3 and 2/3; at the display's size the render is 1/2 of it at most. A render row lowers the render scale
- * only: the TAA upscales it to the post chain. The launch size (Launch Render Size, games/gta6/patches.c render_size)
+ * only: the TAA upscales it to the post chain. The launch size (Launch Render Size, games/gta6/01.002.001/patches.c render_size)
  * gives both scales its share, so its post chain is that size too: 1080p there is not TAA Render 1080p here (the reason
  * the two differ is in patches.c).
  *
@@ -55,7 +55,7 @@
  * without it).
  *
  * Writes into the game (the size entry, the reset byte, the haze's image) are made with the game held. Every place is
- * the profile's, used only when the profile's proofs hold (games/gta6/game.c).
+ * the profile's, used only when the profile's proofs hold (games/gta6/01.002.001/game.c).
  */
 #include <stdarg.h>
 #include <stdio.h>

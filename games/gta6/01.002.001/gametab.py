@@ -1,10 +1,12 @@
-"""games/gta6/gametab.py - where FGNG's rows of the game's Settings menu live in GTA VI 01.002.001 (tools/gen_gametab.py).
+"""games/gta6/01.002.001/gametab.py - where FGNG's rows of the game's Settings menu live in GTA VI 01.002.001 (tools/gen_gametab.py).
 
 NG's own choices, and what NG's own reading of the game's code (a memory dump of 01.002.001, read only) showed.
 Every place is checked all zero at each start before anything is written (loader/gametab.c); the code's place in
 the code padding is found at each start (loader/place.c), clear of NG's own pieces and of other mods' places.
 """
 
+# the table's symbol: ng_gametab_gta6 (tools/gen_gametab.py takes the directory's name when there is none)
+SYMBOL = "gta6"
 TITLE_ID = "PPSA38500"
 VERSION = "01.002.001"
 
