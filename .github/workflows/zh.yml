@@ -1,0 +1,59 @@
+name: FGNG Chinese ELF
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/zh.yml', 'switches/**', 'web/**', 'games/gta6/gametab.py', 'tools/**', 'loader/**']
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld llvm python3-mako python3-pil glslang-tools spirv-tools
+          curl -fsSL --retry 3 https://github.com/ps5-payload-dev/sdk/releases/download/v0.50/ps5-payload-sdk.zip -o "$RUNNER_TEMP/sdk.zip"
+          unzip -q "$RUNNER_TEMP/sdk.zip" -d "$RUNNER_TEMP/sdk"
+          cc=$(find "$RUNNER_TEMP/sdk" -path '*/bin/prospero-clang' | head -1)
+          test -f "$cc"
+          echo "PS5_PAYLOAD_SDK=$(dirname "$(dirname "$cc")")" >> "$GITHUB_ENV"
+      - name: Prepare menu
+        run: python3 -I tools/gen_gametab.py switches/switches.def games/gta6 games/gta6/gametab_gen.c
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: ~/fg-gl
+          key: fg-psbc-6b6bb203-ubuntu24-v1
+      - name: Shader compiler
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 https://github.com/darkxex/ps5-opengl.git ~/fg-gl
+          cd ~/fg-gl
+          test "$(git rev-parse HEAD)" = 6b6bb2039f741287ed7f1bc6bc4b2c589709a0ba
+          mkdir -p third_party
+          /usr/bin/python3 - <<'PY'
+          import runpy
+          mod = runpy.run_path('tools/fetch-sources.py')
+          for name in ['opengnm-psbc','opengnm','SPIRV-Headers','Vulkan-Headers']:
+              mod['fetch_repo'](name,mod['PINS']['repositories'][name])
+          PY
+          export PATH=/usr/bin:$PATH
+          bash toolchain/build-opengnm-psbc.sh
+      - name: Build
+        run: |
+          export PSBC_DIR="$HOME/fg-gl/third_party/opengnm-psbc"
+          make -j3 build/release/ps5-fg-ng.elf || { cat build/release/*.elf.log || true; exit 1; }
+          readelf -h build/release/ps5-fg-ng.elf
+          sha256sum build/release/ps5-fg-ng.elf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FGNG
+          path: |
+            build/release/ps5-fg-ng.elf
+            games/gta6/gametab_gen.c
