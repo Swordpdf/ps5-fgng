@@ -28,8 +28,8 @@ BSS = [(0xE7C5520, 0xE7C5600), (0xE7C56D0, 0xE7C6000)]
 # bytes, the loader moves them to the place it finds
 CODE_ORIGIN = 0x8F69300
 
-# --- the layout the owner chose: the tab "FGNG Settings", its rows under the section headers of switches.def ---
-TAB_TITLE = "FGNG Settings"
+# --- the layout the owner chose: the tab "FGNG 设置", its rows under the section headers of switches.def ---
+TAB_TITLE = "FGNG 设置"
 TAB_NAME = "fgng"                # its joaat is the tab's identity in the game's tab code: kept from the first build
 PAGE_KEY = "fgng_page"           # FGNG's own tab: a page id of its own (joaat), as VI-Patch's working tab has one
 ROW_ORDER_FIRST = 0x3C8          # counting down: rows show in table order (a section sorts its rows largest first)
@@ -53,7 +53,7 @@ RESET_ASK = dict(back=0x8D4B0BB, name=0xE79938C)
 # Restore All leaves them alone; struct ng_gametab_row keep): the Preset, which Restore All is to make the rows follow
 # again, not change (its default is the preset chosen, so the game would write it back and the loader would forget the
 # line); and the rows a change of mid-game is not what Restore All is for (a web page or a report turned on, a game
-# start without FGNG cancelled, the kept FGNG Graphics forgotten)
+# start without FGNG cancelled, the kept FGNG 画质 forgotten)
 RESTORE_KEEPS = ("preset", "auto_launch", "web", "web_qr", "report", "graphics_forget")
 # The first BASE_ROWS rows live in the game's own memory proven free (DATA, BSS above), as every row did before; the
 # rows after them live in NG's menu block (MENU_* below). The BSS alone held 21 rows and no more ("no room for values"
@@ -96,12 +96,12 @@ SECTION_ORDER_FIRST = 0x7FFFFFFF
 # writes nothing there; NG still keeps this much zero behind the context
 STACK_MIN = 0x90
 
-# --- the second tab "FGNG Graphics": the game's own Graphics page (always on: the DEBUG switch menu_graphics, 1) ---
+# --- the second tab "FGNG 画质": the game's own Graphics page (always on: the DEBUG switch menu_graphics, 1) ---
 # The game's "Graphics" settings page has no tab on PS5. The tab piece adds a second tab with this page id after
 # FGNG's own (loader/gametab.c turns it on while the game runs), so the game's page build puts its own Graphics rows
-# there. NG's rows stay in the tab "FGNG Settings": the register piece adds them only to FGNG's own page.
+# there. NG's rows stay in the tab "FGNG 设置": the register piece adds them only to FGNG's own page.
 GRAPHICS_PAGE = 0x7A62CA2D       # joaat("Graphics"), one of GAME_PAGES
-GRAPHICS_TAB_TITLE = "FGNG Graphics"
+GRAPHICS_TAB_TITLE = "FGNG 画质"
 GRAPHICS_TAB_NAME = "fgng_graphics"
 # Every page of the Settings menu is built into one page object of the Settings screen: the tab loop (0x51D280B,
 # 0x51D2895) into [r14 + 0xFD0] and the selected tab's build in 0x52BE3E0 (0x52BE744) into [rdi + 0xF58], where rdi is
@@ -230,7 +230,7 @@ BORROW_ROWS = {
 }
 # Lists the generator refuses to borrow: the game's rows show them. On/off (0x471B54F1) and the slider default
 # (0x0D2A5170), which the game gives rows without a list of their own (0x52CA198..); the two lists of the Graphics page,
-# shown by the second tab "FGNG Graphics" (0xA24F3F28, 0x5921450D); the Steppers of the tab with Aim Response Curve
+# shown by the second tab "FGNG 画质" (0xA24F3F28, 0x5921450D); the Steppers of the tab with Aim Response Curve
 # (console pool census of 2026-12-09, work/reports/menu-lists-probe.txt). Then every other list id the game's own row
 # attributes name (the dump's attribute getters, kinds 1..9; runs/listprobe.py STATIC, each id also found in the
 # dump's data). Then the member constructor's lists the getters do not name (LISTS_CTOR, Colour's excepted), and

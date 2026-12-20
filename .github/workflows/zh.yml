@@ -25,7 +25,7 @@ jobs:
           echo "PS5_PAYLOAD_SDK=$(dirname "$(dirname "$cc")")" >> "$GITHUB_ENV"
       - name: Prepare menu
         run: python3 -I tools/gen_gametab.py switches/switches.def games/gta6 games/gta6/gametab_gen.c
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: cache
         with:
           path: ~/fg-gl
@@ -45,6 +45,11 @@ jobs:
           PY
           export PATH=/usr/bin:$PATH
           bash toolchain/build-opengnm-psbc.sh
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/fg-gl
+          key: fg-psbc-6b6bb203-ubuntu24-v1
       - name: Build
         run: |
           export PSBC_DIR="$HOME/fg-gl/third_party/opengnm-psbc"
@@ -57,3 +62,4 @@ jobs:
           path: |
             build/release/ps5-fg-ng.elf
             games/gta6/gametab_gen.c
+
