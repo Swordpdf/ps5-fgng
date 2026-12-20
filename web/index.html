@@ -110,8 +110,8 @@ footer { text-align: center; color: rgba(185, 168, 214, .6); font-size: .76rem; 
   #list > section.all .card { columns: 2 25rem; column-gap: 0; }
   #list > section.all .row { break-inside: avoid; }
   .row { padding: .9rem 1.1rem; }
-  .desc.long { display: block; font-size: .8rem; color: rgba(185, 168, 214, .78); }
-  .more { display: none; }
+  .desc.long { display: none; font-size: .8rem; color: rgba(185, 168, 214, .78); }
+  .more { display: inline-block; }
   .num input[type=range] { height: 1.6rem; }
   .num input[type=number] { width: 6.5rem; }
 }
@@ -213,8 +213,10 @@ async function logo() {
 }
 
 /* --- the rows --- */
+const zh = {"intro_style": "启动标志样式", "pause_mark": "暂停标志", "game_menu": "游戏设置页", "web_port": "网页端口", "haze_fix": "热浪扭曲修正", "pair_drop": "超时帧处理", "hdr_rehold": "HDR 切换测试", "pan_fix": "快速转镜修正", "same_place": "同位置像素判定", "hold_fix": "阴影保持", "hud_fix": "界面修正", "fsr3_cost": "FSR3 性能调校", "debugger_wait": "调试器等待秒数", "limit_back": "帧率回退", "force_120hz": "120 Hz 判定", "flip_wide": "VRR 检测范围", "output_read": "读取输出状态", "closefix_left": "跳过启动时的修正", "pace_grid": "帧间隔对齐", "vrr_pace": "可变刷新率节奏", "first_twice": "首帧重复显示", "slow_test_us": "延迟测试（微秒）", "rate_again": "重新设置帧率", "off_lock": "关闭插帧后锁帧", "scope_cut": "瞄准镜切换阈值", "snap_once": "单次快照", "mode_now": "立即切换帧率", "graphics_keep": "保留画质设置"};
+const hints = {"intro_style": "0 为粉色轮廓，1 为日落填充。", "pause_mark": "控制暂停画面的额外标志，默认关闭。", "game_menu": "启动时在游戏设置里加入 FGNG 页面。", "web_port": "更改后网页将切换到新端口。", "haze_fix": "实时调整分辨率后修正热浪效果。", "pair_drop": "显示队列超时时仅显示游戏原始帧。", "hdr_rehold": "测试运行中开启 HDR 时的画面切换。", "pan_fix": "快速转动视角时减少残影，0 沿用旧规则。", "same_place": "处理画面静止但运动矢量发生变化的像素。", "hold_fix": "调整 MOTION 的阴影保留规则。", "hud_fix": "调整 MOTION 对小地图等界面元素的处理。", "fsr3_cost": "调整 FSR3 渲染阶段的调度与同步。", "debugger_wait": "调试器运行时的启动等待时间，单位为秒。", "limit_back": "屏幕不支持 120 Hz 时调整帧率上限。", "force_120hz": "决定是否根据实测刷新率调整系统判定。", "flip_wide": "放宽可变刷新率屏幕的 120 Hz 检测范围。", "output_read": "读取显示输出的刷新率和分辨率。", "closefix_left": "控制跳过帧生成时的退出处理。", "pace_grid": "按目标帧间隔安排画面显示。", "vrr_pace": "调整可变刷新率屏幕的帧显示节奏。", "first_twice": "时间充足时重复显示第一张生成帧。", "slow_test_us": "模拟游戏渲染耗时，单位为微秒。", "rate_again": "检测到帧率变化后重新应用帧率设置。", "off_lock": "关闭插帧后保持所选模式的基础帧率。", "scope_cut": "根据视野变化百分比识别瞄准镜切换。", "snap_once": "每个游戏帧只获取一次运动和深度数据。", "mode_now": "立即应用帧率模式并重新检测显示器。", "graphics_keep": "将画质页改动写入配置，下次启动时恢复。"};
 function control(s, row) {
-  const zh = {"intro_style": "启动标志样式", "pause_mark": "暂停标志", "game_menu": "游戏设置页", "web_port": "网页端口", "haze_fix": "热浪扭曲修正", "pair_drop": "超时帧处理", "hdr_rehold": "HDR 切换测试", "pan_fix": "快速转镜修正", "same_place": "同位置像素判定", "hold_fix": "阴影保持", "hud_fix": "界面修正", "fsr3_cost": "FSR3 性能调校", "debugger_wait": "调试器等待秒数", "limit_back": "帧率回退", "force_120hz": "120 Hz 判定", "flip_wide": "VRR 检测范围", "output_read": "读取输出状态", "closefix_left": "跳过启动时的修正", "pace_grid": "帧间隔对齐", "vrr_pace": "可变刷新率节奏", "first_twice": "首帧重复显示", "slow_test_us": "延迟测试（微秒）", "rate_again": "重新设置帧率", "off_lock": "关闭插帧后锁帧", "scope_cut": "瞄准镜切换阈值", "snap_once": "单次快照", "mode_now": "立即切换帧率", "graphics_keep": "保留画质设置"};
+
   const m = T.rows[s.name], opts = m && m.options;
   const top = el("div", "top"), name = el("div", "name", m ? m.label : (zh[s.name] || s.name));
   if (m || zh[s.name]) name.appendChild(el("small", "", s.name));
@@ -222,12 +224,12 @@ function control(s, row) {
   const pre = el("span", "tag p", "预设"); pre.title = "来自预设，手动修改优先。"; pre.hidden = true;
   name.insertBefore(pre, name.querySelector("small"));
   top.appendChild(name); row.appendChild(top);
-  const short = m && m.text ? m.text : "";
+  const short = m && m.text ? m.text : (hints[s.name] || "");
   if (short) row.appendChild(el("p", "desc", short));
   if (s.text && s.text !== short) {
     row.appendChild(el("p", "desc long", s.text));
-    const b = el("button", "more", "详情"); b.type = "button";
-    b.onclick = () => { b.textContent = row.classList.toggle("open") ? "收起" : "详情"; };
+    const b = el("button", "more", "英文技术说明"); b.type = "button";
+    b.onclick = () => { b.textContent = row.classList.toggle("open") ? "收起" : "英文技术说明"; };
     row.appendChild(b);
   }
   const set = (v) => change(s, v, row);

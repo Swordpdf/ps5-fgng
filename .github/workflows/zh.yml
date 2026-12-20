@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/zh.yml', 'switches/**', 'web/**', 'games/gta6/gametab.py', 'tools/**', 'loader/**']
+    paths: ['.github/workflows/zh.yml', 'switches/**', 'web/**', 'games/gta6/*.py', 'tools/**', 'loader/**']
 permissions:
   contents: read
 jobs:
@@ -62,4 +62,3 @@ jobs:
           path: |
             build/release/ps5-fg-ng.elf
             games/gta6/gametab_gen.c
-
