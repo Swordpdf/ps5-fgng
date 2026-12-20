@@ -1,4 +1,4 @@
-"""games/gta6/graphics_titles.py - titles for the rows of the tab "FGNG Graphics" in GTA VI 01.002.001
+"""games/gta6/01.002.001/graphics_titles.py - titles for the rows of the tab "FGNG Graphics" in GTA VI 01.002.001
 (tools/gen_gametab.py).
 
 The tab shows the game's own Graphics page, which has no tab on PS5. On the console (2026-12-09) all 76 rows came
@@ -9,7 +9,7 @@ that equals any other key NG answers (its own, a borrowed list's, the menu block
 NG's own reading, not VI-Patch's: the row pool read on the console with the tab open (240 rows of 0x90 bytes, 77 in
 use), the game's member records and attribute getters in the dump, and joaat reversal of the names
 (work/reports/graphics-titles.md, with its verification). One fact comes from VI-Patch's field table
-(games/gta6/gametab_vipatch.py FIELDS, derived from VI-Patch by ZiZc3): the row word at +0x1C is filled from the
+(games/gta6/01.002.001/gametab_vipatch.py FIELDS, derived from VI-Patch by ZiZc3): the row word at +0x1C is filled from the
 attribute word 0xE799380, which that table names the title. NG's own rows use that word as their title and show it.
 
 Columns: the row on screen (1 = the top row; None = the row the game hides), the row's slot in the game's row pool,
@@ -334,7 +334,7 @@ ENGINE = dict(
     header=0x1C,             # a container word C1 and C2 may differ in after the menu's own apply (console fact 15)
     text_from=0x210, text_to=0x220,  # the root's string (assigned through 0x3B67E0, not copied)
 )
-# (the device reset's bytes 0xE3BDD40 / 0xE3BDD41 / 0xE38418C are games/gta6/game.c's live places: one owner)
+# (the device reset's bytes 0xE3BDD40 / 0xE3BDD41 / 0xE38418C are games/gta6/01.002.001/game.c's live places: one owner)
 # The game's bytes these rest on, checked before NG writes anything into the manager
 ENGINE_PROOFS = [
     (0x17519DE, "80bbf022000001"),   # cmp byte [rbx + 0x22F0], 1: the update reads the request byte
@@ -344,7 +344,7 @@ ENGINE_PROOFS = [
 ]
 # Which values the game starts with: its defaults fill 0x3F71D00 reads the console's Pro flag at 0x3F71EDE
 # (`8a 05 <rel32>`: mov al, [rip -> 0xE0E7650]), and the PS5 preset (VI-Patch's, built in as ps5-preset and
-# ps5-preset-taa, games/gta6/patches_gen.c) moves that read to the byte 0x9C96BD8. (where, the game's rel32, the
+# ps5-preset-taa, games/gta6/01.002.001/patches_gen.c) moves that read to the byte 0x9C96BD8. (where, the game's rel32, the
 # preset's). The lines kept carry the one their last start had (gfx__ps5preset): a start with the other keeps them and
 # applies them (a line is the player's value, which the game's apply takes the same either way)
 ENGINE_PRESET = (0x3F71EE0, "6c57170a", "f44cd205")

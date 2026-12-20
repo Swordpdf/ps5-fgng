@@ -98,8 +98,10 @@ struct ng_patch_live {
     const char *apart;
 };
 
+struct ng_game;
+
 struct ng_patch_set {
-    const char *title_id, *version; /* the same as the game's struct ng_game */
+    const struct ng_game *game; /* the profile the table belongs to: its titles and its version */
     const struct ng_patch_def *patch;
     unsigned count;
     void (*rules)(const struct ng_patch_set *set, const struct ng_patch_env *env, struct ng_patch_plan *plan);

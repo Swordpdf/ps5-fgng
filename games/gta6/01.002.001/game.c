@@ -1,15 +1,15 @@
-/* games/gta6/game.c - game profile: Grand Theft Auto VI (PS5).
+/* games/gta6/01.002.001/game.c - game profile: Grand Theft Auto VI (PS5).
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * The addresses are those ps5-mvfg V0.10 uses for the same game version, and the padding pieces of other mods
  * are the ones it lists (VI-Patch). NG checks each place before it writes: the stub bytes, the slot the stub
  * jumps through, the padding and the data must look as expected, or the loader stops and says which did not.
  */
-#include "../../common/ng_game.h"
+#include "../../../common/ng_game.h"
 
 const struct ng_game ng_game_gta6 = {
     .name = "Grand Theft Auto VI",
-    .title_id = "PPSA38500",
+    .title_ids = { "PPSA38500" },
     .version = "01.002.001",
 
     .flip_stub = 0x8f69210,
@@ -25,7 +25,7 @@ const struct ng_game ng_game_gta6 = {
     .register_stub = 0x8f678e0,
     .register_slot = 0xa3eaa28,
     .display_bytes = 33423360, /* 3840 x 2176 x 4 */
-    .pro_check = 0x8f67550, /* PSSR's availability check (games/gta6/patches.c PSSR_CHECK) */
+    .pro_check = 0x8f67550, /* PSSR's availability check (games/gta6/01.002.001/patches.c PSSR_CHECK) */
 
     /* 6236 MiB, lowered by 1 GiB: the places and the value ps5-mvfg uses ("GPU memory -1 GiB"), proven there.
      * NG takes 128 MiB now; a smaller cut is to be tried once the rest runs */
@@ -172,7 +172,7 @@ const struct ng_game ng_game_gta6 = {
 
     /* ps5-mvfg: its launch hook's block and its module's block, by their magics (native/m2r/reg_shared.h REG_MAGIC
      * "PS5FmReg", native/m3b2/alloc_shared.h A_MAGIC "PS5FM32a"); VI-Patch: its settings tab's context and row table
-     * (games/gta6/gametab_vipatch.py VIPATCH_TAB ctx, rowtab), any value. ps5-mvfg first: its magics are exact */
+     * (games/gta6/01.002.001/gametab_vipatch.py VIPATCH_TAB ctx, rowtab), any value. ps5-mvfg first: its magics are exact */
     .marks = {
         { "ps5-mvfg (its launch hook)", 0xe7c6000, 0x6765526d46355350ull },
         { "ps5-mvfg (its frame generation)", 0xe7c7000, 0x6132334d46355350ull },

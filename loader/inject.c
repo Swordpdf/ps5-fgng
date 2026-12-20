@@ -502,6 +502,58 @@ static int hold(pid_t pid, long long start)
 }
 
 /* --- finding the game --- */
+/* the running game's title as the system names it (one of a profile's title_ids), empty while none was found */
+static char found_title[16];
+
+const char *ng_inject_title(void)
+{
+    return found_title;
+}
+
+/* 1 when the game's register import at `base` has the shape profile g's version gives it: the 6-byte jmp through its
+ * slot at g's place. Each version has its own place (01.002.001 0x8f678e0, 01.003.001 0x8ec78d0); the bytes are the
+ * game's code, there from the moment its program is mapped */
+static int register_shape(const struct ng_game *g, pid_t pid, uint64_t base)
+{
+    uint8_t jump[6];
+    int32_t rel;
+    if (!g->register_stub || rd(pid, base + g->register_stub, jump, 6) != 0)
+        return 0;
+    memcpy(&rel, jump + 2, 4);
+    return jump[0] == 0xff && jump[1] == 0x25 && base + g->register_stub + 6 + (int64_t)rel == base + g->register_slot;
+}
+
+/* Of the profiles that name `title`, the one whose version the running program is: the one whose register import has
+ * its shape (register_shape). NULL while the program is not mapped yet, or when it is no version NG knows */
+static const struct ng_game *version_of(const char *title, pid_t pid, uint64_t base)
+{
+    for (unsigned g = 0; base && g < ng_game_count; g++)
+        if (ng_game_has_title(ng_games[g], title) && register_shape(ng_games[g], pid, base))
+            return ng_games[g];
+    return NULL;
+}
+
+/* the first profile that names `title`: the game's profile until its version is known (the name and the texts are
+ * the same in all of them; every place in the game is read only with the version's own profile) */
+static const struct ng_game *first_of(const char *title)
+{
+    for (unsigned g = 0; g < ng_game_count; g++)
+        if (ng_game_has_title(ng_games[g], title))
+            return ng_games[g];
+    return NULL;
+}
+
+/* the versions NG knows for `title`, for a refusal: "01.002.001 or 01.003.001" */
+static const char *versions_of(const char *title)
+{
+    static char out[64];
+    out[0] = 0;
+    for (unsigned g = 0; g < ng_game_count; g++)
+        if (ng_game_has_title(ng_games[g], title) && strlen(out) + strlen(ng_games[g]->version) + 5 < sizeof out)
+            snprintf(out + strlen(out), sizeof out - strlen(out), "%s%s", out[0] ? " or " : "", ng_games[g]->version);
+    return out;
+}
+
 static pid_t find_game(const struct ng_game **game)
 {
     int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0 };
@@ -525,18 +577,25 @@ static pid_t find_game(const struct ng_game **game)
          * from it, and the loader does not take it for the next start */
         const int closing = ki->ki_stat == SZOMB || (ki->ki_flag & P_WEXIT) != 0;
         if (!closing && strstr(ki->ki_comm, "eboot") && sceKernelGetAppInfo(ki->ki_pid, &info) == 0)
-            for (unsigned g = 0; g < ng_game_count; g++) {
-                /* the title is looked for anywhere in the record: its layout differs between firmwares */
-                const size_t n = strlen(ng_games[g]->title_id);
-                for (size_t o = 0; o + n <= sizeof info; o++)
-                    if (!memcmp((const char *)&info + o, ng_games[g]->title_id, n)) {
-                        found = ki->ki_pid;
-                        *game = ng_games[g];
-                    }
-            }
+            for (unsigned g = 0; g < ng_game_count; g++)
+                for (unsigned k = 0; k < NG_GAME_TITLES && ng_games[g]->title_ids[k]; k++) {
+                    /* the title is looked for anywhere in the record: its layout differs between firmwares */
+                    const char *title = ng_games[g]->title_ids[k];
+                    const size_t n = strlen(title);
+                    for (size_t o = 0; o + n <= sizeof info; o++)
+                        if (!memcmp((const char *)&info + o, title, n)) {
+                            found = ki->ki_pid;
+                            snprintf(found_title, sizeof found_title, "%s", title);
+                        }
+                }
         p += ki->ki_structsize;
     }
     free(buf);
+    if (found) { /* the version's own profile once the program is mapped (version_of), the title's first until then */
+        const uint64_t base = proc_ok(found) ? (uint64_t)kernel_dynlib_mapbase_addr(found, 0) : 0;
+        const struct ng_game *v = version_of(found_title, found, base);
+        *game = v ? v : first_of(found_title);
+    }
     return found;
 }
 
@@ -1090,15 +1149,16 @@ look:
             STOP(NG_INJ_INTERNAL, NG_STALE_WHY);
         if (!base)
             continue;
-        uint8_t jump[6];
-        int32_t rel;
-        if (rd(pid, base + game->register_stub, jump, 6) != 0)
-            continue;
-        memcpy(&rel, jump + 2, 4);
-        shape_ok = jump[0] == 0xff && jump[1] == 0x25 &&
-                   base + game->register_stub + 6 + (int64_t)rel == base + game->register_slot;
+        /* the version: the profile of the game's title whose register import is there (find_game had the title's first
+         * while the program was not mapped yet) */
+        const struct ng_game *v = version_of(found_title, pid, base);
+        shape_ok = v != NULL;
         if (!shape_ok)
             continue; /* not there yet, or another version: the loop's end tells */
+        if (v != game) {
+            ng_bb_nosync("launch: the game is %s %s", found_title, v->version);
+            game = v, r->game = v;
+        }
         slot = base + game->register_slot;
         if (rd(pid, slot, &original, 8) != 0 || !original)
             continue;
@@ -1111,7 +1171,8 @@ look:
     r->waited_ms = t;
     if (!ready) {
         if (base && !shape_ok)
-            STOP(NG_INJ_OTHER_VERSION, "the register import is not where version %s has it", game->version);
+            STOP(NG_INJ_OTHER_VERSION, "%s is no version NG knows (its register import is not where %s has it)", found_title,
+                 versions_of(found_title));
         if (foreign) {
             const char *mod = ng_life_mark(game, pid, base, rd);
             STOP(NG_INJ_BUSY, "another mod hooked this game's start before NG (%s): NG and it cannot both take it. Start the "

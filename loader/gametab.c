@@ -38,7 +38,7 @@
  * the code's word GTAB, so the game's page build puts its own Graphics rows there; FGNG's rows stay in the tab "FGNG
  * Settings". Every row of a
  * page comes from the game's row pool, and a full pool stops the game when the page is built. The Settings screen
- * builds one page at a time and frees the rows of the one before (games/gta6/gametab.py), so the pool must hold the
+ * builds one page at a time and frees the rows of the one before (games/gta6/01.002.001/gametab.py), so the pool must hold the
  * largest page. At the launch stop, while the game has not made its pool yet, the loader puts in a patch that makes
  * it 3 times larger (80 rows on the console). While the game runs it reads the pool: when it holds the whole Graphics
  * page and a margin, the tab shows the whole page; when it holds only the page without the game's first Graphics
@@ -50,7 +50,7 @@
  *
  * Each time it turns the tab on, whole page or not, the loader first writes the game's words of route NG_GT_PRUNE: the
  * Graphics rows that are of no use on a PS5 (PC only, no title, a guessed name) leave the page, and the rows the game
- * gives no bound get one (games/gta6/graphics_titles.py). Every such word must hold the game's bytes or NG's, or the tab
+ * gives no bound get one (games/gta6/01.002.001/graphics_titles.py). Every such word must hold the game's bytes or NG's, or the tab
  * is refused; a write that fails puts the game's bytes back and refuses the tab. The DEBUG switch menu_graphics_all = 1
  * writes the game's bytes instead (every row, for console probes); a change of it is taken while the menu is closed.
  */
@@ -171,6 +171,13 @@ static struct {
     uint64_t dflt[NG_GT_ROWS];  /* each row's default as last written (a double's bits); 0 with dflt_set 0: not yet */
     uint8_t dflt_set[NG_GT_ROWS];
 } S;
+
+/* the second tab "FGNG Graphics": the setting menu_graphics, for a game version whose rows NG names (its table has the
+ * Graphics page's id; a version without graphics_titles.py has 0 there and no second tab) */
+static int menu_graphics_on(const struct ng_gametab *t)
+{
+    return t && t->page_graphics && NG_SW(&S.cfg, menu_graphics);
+}
 
 /* FGNG Graphics over a restart (graphics_keep, gfx_step): the game's settings manager M and its rows as NG reads them */
 #define NG_GT_KEEP 64
@@ -408,7 +415,7 @@ void ng_gametab_prepare(const struct ng_cfg *cfg, const char *settings_path)
 static const struct ng_gametab *tab_for(const struct ng_game *game)
 {
     for (unsigned i = 0; i < ng_gametab_count; i++)
-        if (!strcmp(ng_gametabs[i]->title_id, game->title_id) && !strcmp(ng_gametabs[i]->version, game->version))
+        if (ng_gametabs[i]->game == game) /* the tab of the game's profile: its version, every title it serves */
             return ng_gametabs[i];
     return NULL;
 }
@@ -825,7 +832,7 @@ void ng_gametab_launch(const struct ng_game *game, const struct ng_patch_io *io,
     const struct ng_gametab *t = tab_for(game);
     S.game = game;
     if (!t)
-        NO("NG has no rows for %s %s", game->title_id, game->version);
+        NO("NG has no rows for %s %s", game->title_ids[0], game->version);
     S.tab = t;
     if (!NG_SW(&S.cfg, game_menu))
         NO("setting game_menu = 0");
@@ -854,7 +861,7 @@ void ng_gametab_launch(const struct ng_game *game, const struct ng_patch_io *io,
     S.resets_known = 1; /* RESETS as the patch leaves them, zeros: a press before the first look counts (restores) */
     snprintf(S.why, sizeof S.why, "%s", r == 2 ? "already in this game" : "put in");
     menu_launch(game, t);
-    if (NG_SW(&S.cfg, menu_graphics)) {
+    if (menu_graphics_on(t)) {
         S.graphics = S.route ? NG_GR_REFUSED : NG_GR_WAIT;
         snprintf(S.graphics_why, sizeof S.graphics_why, "%s",
                  S.route ? "refused: menu_page=1 puts FGNG's rows on the Display tab with no tab hook, and it wins over "
@@ -1071,7 +1078,7 @@ void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io)
             S.graphics = NG_GR_TURNED_OFF;
             snprintf(S.graphics_why, sizeof S.graphics_why, "turned off by an earlier run of the loader (a build of the "
                      "Graphics page took more rows than counted): it stays off until the game starts again");
-        } else if (NG_SW(&S.cfg, menu_graphics)) {
+        } else if (menu_graphics_on(t)) {
             S.graphics = NG_GR_WAIT;
             snprintf(S.graphics_why, sizeof S.graphics_why, "waiting: the game's row pool was not read yet");
         }
@@ -1522,8 +1529,17 @@ static int words_set(const struct ng_gametab *t, int route, int ng, uint32_t *ba
             continue;
         game_word(c, ng, want);
         memset(now, 0, sizeof now);
-        if (S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) == 0 && !memcmp(now, want, c->bytes))
+        const int read = S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) == 0;
+        if (read && !memcmp(now, want, c->bytes))
             continue; /* already so */
+        /* a word across a cache line (a member record's unaligned pointer, 01.003.001): written only when the bytes
+         * past the line are the same in the game's word and NG's, so a read of the game's that meets the write sees
+         * one whole word, the game's or NG's (the pointers differ in their low bytes only) */
+        const uint32_t split = 64u - (uint32_t)((S.io.base + c->at) % 64u);
+        if (split < c->bytes && (!read || memcmp(now + split, want + split, c->bytes - split))) {
+            *bad = c->at;
+            return -1;
+        }
         memset(now, 0, sizeof now);
         if (S.io.wr(S.io.pid, S.io.base + c->at, want, c->bytes) != 0 ||
             S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) != 0 || memcmp(now, want, c->bytes)) {
@@ -1664,7 +1680,7 @@ static void graphics_step(const struct ng_gametab *t)
     gw = gw && gwords_read(t, w1) == 0 && !memcmp(w0, w1, sizeof w0) && hook_answers(t);
     if (gw)
         S.gcalls = w1[GW_CALLS], S.gtabs = w1[GW_TABS];
-    if (!NG_SW(&S.cfg, menu_graphics)) {
+    if (!menu_graphics_on(t)) {
         if (S.graphics == NG_GR_ON && gw && w1[GW_TAB] == GTAB_ON) {
             if (gtab_set(t, 0) == 0) {
                 S.graphics = NG_GR_OFF;

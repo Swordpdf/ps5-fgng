@@ -211,6 +211,8 @@ void ng_inject_image_out(pid_t pid, long long start);
  * none); when a process started (-1 =
  * no such process); other processes by name, their first 16 characters (ended with end_them); this loader's name */
 pid_t ng_inject_game(void);
+/* the running game's title as the system names it (one of its profile's title_ids), "" while no game was found */
+const char *ng_inject_title(void);
 /* 1 = this process is gone, or on its way out (a zombie, or exiting), as every access into the game asks it */
 int ng_inject_gone(pid_t pid);
 long long ng_inject_proc_start(pid_t pid);

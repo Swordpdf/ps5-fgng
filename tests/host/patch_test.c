@@ -1,4 +1,4 @@
-/* patch_test.c - host test of the game patches: the applier (loader/patch.c), the game's rules (games/gta6/patches.c),
+/* patch_test.c - host test of the game patches: the applier (loader/patch.c), the game's rules (games/gta6/01.002.001/patches.c),
  * the generated table and the XML reader (loader/xml.c), against a stand-in game in memory.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
@@ -369,7 +369,7 @@ static void built_in(void)
     EXPECT(ng_patch_status(status, 40) < 40);
 }
 
-/* --- the launch render size (setting render: ps5-mvfg's profiles, games/gta6/patches.c render_size) --- */
+/* --- the launch render size (setting render: ps5-mvfg's profiles, games/gta6/01.002.001/patches.c render_size) --- */
 
 /* TAA2U::Update as the game ships it: vbroadcastss xmm0, [rip + d32]; vmovups [rdi + 0x90], xmm0; ret */
 static const uint8_t taa_update[18] = { 0xc4, 0xe2, 0x79, 0x18, 0x05, 0x23, 0x0c, 0x99, 0x03,
@@ -477,7 +477,7 @@ static void render_size(void)
     EXPECT(taa_blocked && pssr_blocked);
 }
 
-/* --- the optional patches: VI-Patch's (games/gta6/patches_vipatch.c), each by its line patch_<id>=1 --- */
+/* --- the optional patches: VI-Patch's (games/gta6/01.002.001/patches_vipatch.c), each by its line patch_<id>=1 --- */
 static char dir[512], ngdir[600], psp[600], logf[600];
 
 static void put_file(const char *path, const char *text);
@@ -2263,7 +2263,7 @@ static void camera_fov(void)
 #endif
 }
 
-/* --- the live patches (games/gta6/patches.c live): in and out while the game runs, all of a patch or none --- */
+/* --- the live patches (games/gta6/01.002.001/patches.c live): in and out while the game runs, all of a patch or none --- */
 static void live_patches(void)
 {
     struct ng_cfg cfg;

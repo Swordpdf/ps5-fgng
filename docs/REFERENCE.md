@@ -20,6 +20,14 @@ generators (MOTION, FSR3).
 
 ## What is tested on a console
 
+PPSA01547 01.003.001 was tested on a PS5 Pro, 4K output at 120 Hz, HDR (firmware 13.00): MOTION in 30 to 60 and
+40 to 120; PSSR as shipped, 35 % and 50 %; game TAA with the PS5 and the PS5 Pro graphics presets, the L3+R3
+effect's fix, a launch render size and the live TAA sizes (720p and back while the game ran); lighter shadows, the
+game's FPS counter, field of view, skip intro, motion blur off; both tabs of the Settings menu. 01.003.001 has no
+close fix and no weather patches (Rockstar fixed both), and no VI-Patch rows. PPSA38500 at 01.003.001 runs the same
+profile (its program is PPSA01547's byte for byte; the loader tells the version by its register import, checked on
+both eboots) but was not run on a console.
+
 Tested on a PS5 Pro, 4K output at 120 Hz, SDR (firmware 11.60, game version 01.002.001):
 
 - MOTION in all three modes (30 to 60, 40 to 120, 60 to 120);
@@ -224,9 +232,10 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
   counter (`game_fps`), motion blur off (`no_blur`), skip intro (`skip_intro`), the close game fix, and on a base PS5
   the GPU memory cut. Each one is applied only where the game's bytes are as it ships them; `patches.txt` says what
   was applied or refused and why. Players' XML patches (`xml_patches`): every entry in `/data/ps5-fg-ng/patches/*.xml`,
-  and with 2 also every entry of the PS Patch System's `PPSA38500.xml` (not only the ones picked there); an entry
-  that would touch a place NG sets itself is refused, and so is one whose `AppVer` is not `01.002.001`, the version
-  this build is made for (an entry with no `AppVer` is taken; where a file lists one patch for several versions, the
+  and with 2 also every entry of the PS Patch System's file of the game's title (`PPSA38500.xml`, `PPSA01547.xml`; not
+  only the ones picked there); an entry
+  that would touch a place NG sets itself is refused, and so is one whose `AppVer` is not the running game's version
+  (an entry with no `AppVer` is taken; where a file lists one patch for several versions, the
   copy for this one counts). Text inside an XML comment is not read. The files and settings are read again while the loader waits
   for the game, so a file put there before the game starts counts. The start's notification says how many entries
   went in and why the first that did not (or that XML Patches is None with patches in the folder, or on with none).
@@ -405,7 +414,7 @@ settable in the release build only until the console has proven each of their bi
 NG does not have yet (the Pro sharpener, scaling filter, HUD saver, frame-pacing overlay, image-quality options) wait
 for those features. A row that names its choices is a number with the names in its description. The build can instead
 give such a row the game's own Stepper, which shows the names ("MOTION 1 / 2"): it borrows an option list of the game's
-that no screen shows, and NG's text hook answers that list's texts with FGNG's names (`games/gta6/gametab.py`
+that no screen shows, and NG's text hook answers that list's texts with FGNG's names (`games/gta6/01.002.001/gametab.py`
 `BORROWED_LISTS`, filled from the console probe `listprobe.py`; `BORROW_ROWS` gives 18 rows a list, Preset, Generator,
 Upscaler and Field of View among them; `status.txt` `game_menu_lists=` says which rows have one). Four rows stay
 numbers: Sharpening and Counter Background (0 to 100) and Queue (1 to 4) are amounts, and TAA Render names its values in
@@ -494,7 +503,8 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 | `blackbox.txt`, `blackbox-prev.txt` | the log that survives a console crash: loader start, each step of a game start and a game end, the stop file, the exits. Each line is on the disk before the step it names, with the milliseconds since the console started and the console's clock (UTC). While a game runs: the live render's steps, what the L3+R3 effect's fix did with the effect's image (memory lost or kept at once, other changes at most every 10 s), the game's count of its GPU memory when it grew by 256 MiB or its budget check refused a request (at most every 10 s), the kept FGNG Graphics rows applied at the start and changed in the menu, each turn of the UI masks. At 64 KiB the file becomes `blackbox-prev.txt` |
 | `debug.txt`, `capture.raw` | debug build only: the log, a captured working picture (`capture=1`) |
 
-Outside it NG reads only the PS Patch System's `/data/user/patches/xml_prospero/PPSA38500.xml` (`xml_patches=2`)
+Outside it NG reads only the PS Patch System's `/data/user/patches/xml_prospero/<title>.xml` for each title it knows
+(`xml_patches=2`; a file's entries go into the games its TitleID list names, each judged for the version that runs)
 and ps5-mvfg's lock files `/data/ps5-fg/state/auto.pid` and `armed.pid` (is ps5-mvfg running?).
 
 While it runs: `enabled=0` in `settings.txt` (or the row) pauses and `enabled=1` resumes within a second; closing
@@ -520,9 +530,9 @@ the game gives the core's memory back, and the loader waits for the next start.
 | Tool | Makes |
 |---|---|
 | `tools/gen_switches.py` | the shader switch block and `docs/SWITCHES.md` from `switches/switches.def` (`make gen`) |
-| `tools/gen_gametab.py` | `games/gta6/gametab_gen.c`: the pause-menu rows, their texts, code and data places, from `switches.def` (`make gen-gametab`; needs clang, ld.lld, llvm-objcopy, llvm-nm). It refuses more rows than the proven-free game memory holds |
-| `tools/gen_patches.py` | `games/gta6/patches_gen.c`: the patch table from ps5-mvfg's tree (`make gen-patches SWORD_DIR=...`) |
-| `tools/gen_vipatch.py` | `games/gta6/patches_vipatch.c`: VI-Patch's patches NG's table does not have, each line checked against a dump of the game (`make gen-vipatch VIPATCH_SRC=... DUMP_DIR=...`) |
+| `tools/gen_gametab.py` | `games/gta6/01.002.001/gametab_gen.c`: the pause-menu rows, their texts, code and data places, from `switches.def` (`make gen-gametab`; needs clang, ld.lld, llvm-objcopy, llvm-nm). It refuses more rows than the proven-free game memory holds |
+| `tools/gen_patches.py` | `games/gta6/01.002.001/patches_gen.c`: the patch table from ps5-mvfg's tree (`make gen-patches SWORD_DIR=...`) |
+| `tools/gen_vipatch.py` | `games/gta6/01.002.001/patches_vipatch.c`: VI-Patch's patches NG's table does not have, each line checked against a dump of the game (`make gen-vipatch VIPATCH_SRC=... DUMP_DIR=...`) |
 | `tools/ngsc`, `tools/build_shaders.sh` | every `.comp` to SPIR-V to PS5 GPU code (`make shaders`) |
 | `tools/gen_font.py` | the text layer's font, drawn at build time |
 | `tools/gen_card.py` | `assets/card_glyphs.bin`: the settings card's letters, from Ubuntu Sans (`make gen-card`; needs Pillow and the font). Kept in the tree, so a build needs neither |
@@ -570,7 +580,7 @@ FGNG is written by [bsk193](https://github.com/bsk193) and [Sword](https://githu
   (field of view), LPZ Framegen by Lilpez (lighter shadows), leomars32012-cyber / LPZ Framegen (motion blur off),
   ps5-mvfg (PSSR check, GPU memory cut, built-in FPS counter).
 - VI-Patch (ZiZc3): the method of adding a tab and rows to the game's Settings menu, and the optional game patches
-  (`games/gta6/patches_vipatch.c`, credited there per patch): ZiZc3 (No Motion Blur, No Bloom, No lens flare, No
+  (`games/gta6/01.002.001/patches_vipatch.c`, credited there per patch): ZiZc3 (No Motion Blur, No Bloom, No lens flare, No
   Camera Shake, No Vignette, No depth of field, Weather fix Classic, Uncensored, Gore dead bodies, Dismemberment,
   No criminal profile, Explosion dismemberment), ZiZc3 and HSgod (1080p, 720p), ZiZc3 and Kemerd (VIctory)
   (Ultrawide 21:9 and 32:9), OverkillLabs3 (No Dark Edges).

@@ -23,9 +23,9 @@ DEF_debug   := -DNG_DEBUG_BUILD
 
 SWITCH_SRC := switches/switches.def common/ng_switch.h common/ng_switch.c
 COMMON_C   := common/ng_switch.c
-PATCH_C    := loader/patch.c loader/xml.c games/patch_sets.c games/gta6/patches.c games/gta6/patches_gen.c \
-              games/gta6/patches_vipatch.c
-GAMETAB_C  := loader/gametab.c loader/reset.c games/gametabs.c games/gta6/gametab_gen.c
+PATCH_C    := loader/patch.c loader/xml.c games/patch_sets.c games/gta6/01.002.001/patches.c games/gta6/01.002.001/patches_gen.c \
+              games/gta6/01.002.001/patches_vipatch.c games/gta6/01.003.001/patches.c games/gta6/01.003.001/patches_gen.c
+GAMETAB_C  := loader/gametab.c loader/reset.c games/gametabs.c games/gta6/01.002.001/gametab_gen.c games/gta6/01.003.001/gametab_gen.c
 # NG's texels for the pause menu's image (pause_image = 2), made at build time: the one-line mark FGNG at the VI's top in
 # its two looks (pink outline, sunset), each laid out for path D's quad grown 2 times (the release's 200 %) and at the
 # VI's own size (a quad the scale was refused for), the pink ones in every build and the sunset ones (pause_image_style
@@ -44,7 +44,9 @@ CARD_GLYPHS  := assets/card_glyphs.bin
 CARD_LICENCE := assets/card_glyphs.LICENCE.txt
 WEB_SRC    := web/index.html tools/gen_webui.py switches/switches.def
 LIFE_C     := loader/life.c loader/blackbox.c
-LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/game.c $(COMMON_C) $(PATCH_C) \
+# the game profiles, one for each version: their patch tables and Settings tabs point at them
+GAME_C     := games/gta6/01.002.001/game.c games/gta6/01.003.001/game.c
+LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c $(GAME_C) $(COMMON_C) $(PATCH_C) \
               $(GAMETAB_C) loader/extras.c $(EXTRAS_C) loader/live.c loader/budget.c $(WEB_C)
 
 .PHONY: all test test-inject gen ngsc shaders core loader check-release clean gen-patches gen-gametab gen-vipatch gen-card
@@ -72,7 +74,7 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/spare_test.ok $(BUILD)/host/antilag_test.ok \
       $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok \
       $(BUILD)/host/fsr3_uimo_test.ok $(BUILD)/host/fsr3_shadow_test.ok $(BUILD)/host/sensors_test.ok \
-      $(BUILD)/host/post_test.ok
+      $(BUILD)/host/post_test.ok $(BUILD)/host/versions_test.ok
 
 # the pause image's texels (tools/gen_pause_image.py checks its own output), as C arrays for the loader
 $(PAUSE_BINS) &: tools/gen_pause_image.py tools/gen_sunset.py tools/gen_font.py
@@ -86,10 +88,10 @@ $(BUILD)/gen/pause_%_bin.c: $(BUILD)/pause_%.bin tools/bin2c.py
 # the texels decoded again by a decoder of the test's own: the format, the tiling, the art's place and size, its colour
 # and alpha (exact for the pink) or its error against the tool's source picture (the sunset), the padding; and the
 # tool run again for the same bytes
-$(BUILD)/host/pause_image_test.ok: tests/host/pause_image_test.py $(PAUSE_BINS) games/gta6/gametab.py tools/gen_pause_image.py \
+$(BUILD)/host/pause_image_test.ok: tests/host/pause_image_test.py $(PAUSE_BINS) games/gta6/01.002.001/gametab.py tools/gen_pause_image.py \
                                    tools/gen_sunset.py tools/gen_font.py
 	@mkdir -p $(@D)
-	$(PY) tests/host/pause_image_test.py $(PAUSE_BINS) games/gta6
+	$(PY) tests/host/pause_image_test.py $(PAUSE_BINS) games/gta6/01.002.001
 	@touch $@
 
 # common/ng_spare.h, the chain over NG's blocks in the game's spare data: every NG_..._OFFSET of common/ is in it (as a
@@ -193,9 +195,9 @@ $(BUILD)/host/uiscan_test.ok: tests/host/uiscan_test.c loader/uiscan.c loader/ui
 
 # the game's own count of its GPU memory (loader/budget.c) against a stand-in game: read only behind the profile's
 # proofs, a line when the most so far grew or the check's mark was seen
-$(BUILD)/host/budget_test.ok: tests/host/budget_test.c loader/budget.c loader/budget.h games/gta6/game.c common/ng_game.h
+$(BUILD)/host/budget_test.ok: tests/host/budget_test.c loader/budget.c loader/budget.h games/gta6/01.002.001/game.c common/ng_game.h
 	@mkdir -p $(@D)
-	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/budget_test.c loader/budget.c games/gta6/game.c
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/budget_test.c loader/budget.c games/gta6/01.002.001/game.c
 	$(@:.ok=)
 	@touch $@
 
@@ -263,9 +265,9 @@ $(BUILD)/text_sunset.bin: tools/gen_sunset.py tools/gen_font.py
 	@mkdir -p $(@D)
 	$(PY) tools/gen_sunset.py $@
 
-$(BUILD)/host/place_test.ok: tests/host/place_test.c loader/place.c loader/place.h games/gta6/game.c common/ng_game.h
+$(BUILD)/host/place_test.ok: tests/host/place_test.c loader/place.c loader/place.h games/gta6/01.002.001/game.c common/ng_game.h
 	@mkdir -p $(@D)
-	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/place_test.c loader/place.c games/gta6/game.c
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/place_test.c loader/place.c games/gta6/01.002.001/game.c
 	$(@:.ok=)
 	@touch $@
 
@@ -336,23 +338,32 @@ $(foreach f,$(FLAVOURS),$(eval $(call HOST_TEST,$(f))))
 
 # the game patches: the applier and the XML reader against a stand-in game in memory
 define PATCH_TEST
-$(BUILD)/$(1)/host/patch_test.ok: tests/host/patch_test.c $(PATCH_C) loader/place.c games/gta6/game.c $(SWITCH_SRC) \
-                                  $(wildcard loader/*.h common/*.h games/gta6/*.h)
+$(BUILD)/$(1)/host/patch_test.ok: tests/host/patch_test.c $(PATCH_C) loader/place.c $(GAME_C) $(SWITCH_SRC) \
+                                  $(wildcard loader/*.h common/*.h games/gta6/*/*.h)
 	@mkdir -p $$(@D)
 	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/patch_test.c $(filter-out games/patch_sets.c,$(PATCH_C)) \
-	    loader/place.c games/gta6/game.c $(COMMON_C)
+	    loader/place.c $(GAME_C) $(COMMON_C)
 	$$(@:.ok=) $$(@D)/patch_test.d
 	@touch $$@
 endef
 $(foreach f,$(FLAVOURS),$(eval $(call PATCH_TEST,$(f))))
 
+# one game at several versions and under several titles: the real profiles and patch tables, the players' XML entries
+# judged for the version that runs
+$(BUILD)/host/versions_test.ok: tests/host/versions_test.c $(PATCH_C) loader/place.c games/games.c $(GAME_C) $(SWITCH_SRC) \
+                                $(wildcard loader/*.h common/*.h games/gta6/*/*.h)
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/versions_test.c $(PATCH_C) loader/place.c games/games.c $(GAME_C) $(COMMON_C)
+	$(@:.ok=) $(@D)/versions_test.d
+	@touch $@
+
 # FGNG's rows in the game's Settings menu: the loader side against a stand-in game
 define GAMETAB_TEST
-$(BUILD)/$(1)/host/gametab_test.ok: tests/host/gametab_test.c $(GAMETAB_C) loader/preset.c $(PATCH_C) loader/place.c games/gta6/game.c $(SWITCH_SRC) \
+$(BUILD)/$(1)/host/gametab_test.ok: tests/host/gametab_test.c $(GAMETAB_C) loader/preset.c $(PATCH_C) loader/place.c $(GAME_C) $(SWITCH_SRC) \
                                     $(wildcard loader/*.h common/*.h) $(PAUSE_IMAGE_C)
 	@mkdir -p $$(@D)
 	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/gametab_test.c $(GAMETAB_C) loader/preset.c $(PATCH_C) loader/place.c \
-	    games/gta6/game.c $(COMMON_C) $(PAUSE_IMAGE_C)
+	    $(GAME_C) $(COMMON_C) $(PAUSE_IMAGE_C)
 	$$(@:.ok=) $$(@D)/gametab_test.d
 	@touch $$@
 endef
@@ -361,18 +372,20 @@ $(foreach f,$(FLAVOURS),$(eval $(call GAMETAB_TEST,$(f))))
 # the generated file decoded again: its records as the game reads them, and current with switches.def (made
 # again and compared when the generator's tools are on PATH)
 # (VIPATCH_DIR=<VI-Patch tree> also decodes VI-Patch's own tab with the same reader; GRAPHICS_TITLES_JSON=<the report's
-# graphics-titles.json> checks games/gta6/graphics_titles.py against it)
-$(BUILD)/host/gametab_gen_test.ok: tests/host/gametab_gen_test.py tools/gen_gametab.py games/gta6/gametab_gen.c \
-                                   games/gta6/gametab.py games/gta6/gametab_vipatch.py games/gta6/gametab_caves.S \
-                                   games/gta6/graphics_titles.py docs/GRAPHICS_TITLES.md \
-                                   games/gta6/patches_gen.c games/gta6/patches_vipatch.c switches/switches.def
+# graphics-titles.json> checks games/gta6/01.002.001/graphics_titles.py against it)
+$(BUILD)/host/gametab_gen_test.ok: tests/host/gametab_gen_test.py tools/gen_gametab.py games/gta6/01.002.001/gametab_gen.c \
+                                   games/gta6/01.002.001/gametab.py games/gta6/01.002.001/gametab_vipatch.py games/gta6/01.002.001/gametab_caves.S \
+                                   games/gta6/01.002.001/graphics_titles.py docs/GRAPHICS_TITLES.md \
+                                   games/gta6/01.002.001/patches_gen.c games/gta6/01.002.001/patches_vipatch.c switches/switches.def
 	@mkdir -p $(@D)
-	$(PY) tests/host/gametab_gen_test.py switches/switches.def games/gta6 games/gta6/gametab_gen.c
+	$(PY) tests/host/gametab_gen_test.py switches/switches.def games/gta6/01.002.001 games/gta6/01.002.001/gametab_gen.c
 	@touch $@
 
-# games/gta6/gametab_gen.c again (needs clang, ld.lld, llvm-objcopy, llvm-nm); the file is kept in this tree
+# games/gta6/<version>/gametab_gen.c again, for each version (needs clang, ld.lld, llvm-objcopy, llvm-nm); the files
+# are kept in this tree
 gen-gametab:
-	$(PY) tools/gen_gametab.py switches/switches.def games/gta6 games/gta6/gametab_gen.c
+	$(PY) tools/gen_gametab.py switches/switches.def games/gta6/01.002.001 games/gta6/01.002.001/gametab_gen.c
+	$(PY) tools/gen_gametab.py switches/switches.def games/gta6/01.003.001 games/gta6/01.003.001/gametab_gen.c
 
 # the loader's extras: hitches.txt, the presets, the report bundle (its zip checked again by Python's zipfile).
 # The test writes its files into $(BUILD)/<flavour>/host/extras and replaces them on each run
@@ -389,28 +402,28 @@ $(foreach f,$(FLAVOURS),$(eval $(call EXTRAS_TEST,$(f))))
 # the resident loader's life (loader/life.c): one loader, the starts left alone, the skip, the notifications, against a
 # stand-in system. The test writes its files into $(BUILD)/<flavour>/host/life and replaces them on each run
 define LIFE_TEST
-$(BUILD)/$(1)/host/life_test.ok: tests/host/life_test.c $(LIFE_C) loader/life.h loader/inject.h games/gta6/game.c \
+$(BUILD)/$(1)/host/life_test.ok: tests/host/life_test.c $(LIFE_C) loader/life.h loader/inject.h games/gta6/01.002.001/game.c \
                                  loader/preset.c loader/preset.h $(wildcard common/*.h) $(SWITCH_SRC)
 	@mkdir -p $$(@D)/life
-	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/life_test.c $(LIFE_C) loader/preset.c games/gta6/game.c \
+	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/life_test.c $(LIFE_C) loader/preset.c games/gta6/01.002.001/game.c \
 	    $(COMMON_C)
 	$$(@:.ok=) $$(@D)/life
 	@touch $$@
 endef
 $(foreach f,$(FLAVOURS),$(eval $(call LIFE_TEST,$(f))))
 
-# games/gta6/patches_gen.c again from ps5-mvfg's tree (SWORD_DIR = its main); the file is kept in this tree
+# games/gta6/01.002.001/patches_gen.c again from ps5-mvfg's tree (SWORD_DIR = its main); the file is kept in this tree
 gen-patches:
 	@test -n "$(SWORD_DIR)" || { echo "set SWORD_DIR (ps5-mvfg's tree)"; exit 1; }
 	$(PY) tools/gen_patches.py $(SWORD_DIR)/native/one/game_patches.h $(SWORD_DIR)/patches/PPSA38500.xml \
-	    games/gta6/patches_gen.c tools/patch_sites.txt $(if $(wildcard games/gta6/patch_stock.txt),--stock games/gta6/patch_stock.txt)
+	    games/gta6/01.002.001/patches_gen.c tools/patch_sites.txt $(if $(wildcard games/gta6/01.002.001/patch_stock.txt),--stock games/gta6/01.002.001/patch_stock.txt)
 
-# games/gta6/patches_vipatch.c again from VI-Patch's tree (VIPATCH_SRC = its src/) and a memory dump of the game
+# games/gta6/01.002.001/patches_vipatch.c again from VI-Patch's tree (VIPATCH_SRC = its src/) and a memory dump of the game
 # version (DUMP_DIR: code_0.bin, data_8f6c000.bin, bss_e7c5000.bin), which every line's shipped bytes are checked
 # against; the file is kept in this tree
 gen-vipatch:
 	@test -n "$(VIPATCH_SRC)" -a -n "$(DUMP_DIR)" || { echo "set VIPATCH_SRC (VI-Patch's src/) and DUMP_DIR"; exit 1; }
-	$(PY) tools/gen_vipatch.py $(VIPATCH_SRC) games/gta6/patches_gen.c $(DUMP_DIR) games/gta6/patches_vipatch.c
+	$(PY) tools/gen_vipatch.py $(VIPATCH_SRC) games/gta6/01.002.001/patches_gen.c $(DUMP_DIR) games/gta6/01.002.001/patches_vipatch.c
 
 # --- shaders ---
 # PSBC_DIR = the built opengnm-psbc tree (docs/TOOLCHAIN.md): it holds libpsbc.a and libpsbc/psbc_compile.h
@@ -536,9 +549,9 @@ $(BUILD)/$(1)/host/apply_test.ok: tests/host/apply_test.c $(BUILD)/$(1)/core/app
 # the live render and output (loader/live.c) against a stand-in game in memory, with the size blob (core/sizestub.c)
 # run from a page that can be executed but not read
 $(BUILD)/$(1)/host/live_test.ok: tests/host/live_test.c loader/live.c loader/live.h loader/reset.c loader/preset.c $(BUILD)/$(1)/core/sizestub.bin \
-                                 $(BUILD)/$(1)/core/applystub.bin games/gta6/game.c $(wildcard common/*.h) $(SWITCH_SRC)
+                                 $(BUILD)/$(1)/core/applystub.bin games/gta6/01.002.001/game.c $(wildcard common/*.h) $(SWITCH_SRC)
 	@mkdir -p $$(@D)/live
-	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/live_test.c loader/live.c loader/reset.c loader/preset.c games/gta6/game.c \
+	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/live_test.c loader/live.c loader/reset.c loader/preset.c games/gta6/01.002.001/game.c \
 	    $(COMMON_C)
 	$$(@:.ok=) $(BUILD)/$(1)/core/sizestub.bin $(BUILD)/$(1)/core/applystub.bin $$(@D)/live
 	@touch $$@
@@ -579,9 +592,9 @@ $(BUILD)/$(1)/core/core.img: $(CORE_C) core/blobs.S core/blobs_fsr3.S core/core.
 	    $(foreach p,$(FSR3_BLOBS),$(BUILD)/$(1)/shaders/fsr3/$(p).ngs)
 
 $(BUILD)/$(1)/host/inject_test.ok: tests/host/inject_test.c $(wildcard tests/host/*.h) $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/core.img loader/uiscan.c \
-                                   gpu/ng_gpu_words.c games/games.c games/gta6/game.c $(wildcard loader/*.h common/*.h gpu/*.h games/*.h)
+                                   gpu/ng_gpu_words.c games/games.c $(GAME_C) $(wildcard loader/*.h common/*.h gpu/*.h games/*.h)
 	@mkdir -p $$(@D)
-	$(HOSTCC) -O1 -g $(WARN) -o $$(@:.ok=) tests/host/inject_test.c gpu/ng_gpu_words.c loader/uiscan.c games/games.c games/gta6/game.c
+	$(HOSTCC) -O1 -g $(WARN) -o $$(@:.ok=) tests/host/inject_test.c gpu/ng_gpu_words.c loader/uiscan.c games/games.c $(GAME_C)
 	$$(@:.ok=) $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/core.img
 	@touch $$@
 endef

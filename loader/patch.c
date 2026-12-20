@@ -33,7 +33,7 @@ struct file {
     char *buf;
     size_t len;
     int psp;                        /* the PS Patch System's own file */
-    const struct ng_patch_set *set; /* the game its TitleID list names */
+    const struct ng_patch_set *set; /* the table its entries are judged for: of a game its TitleID list names */
 };
 
 struct entry {
@@ -55,7 +55,7 @@ static struct {
     char why[NG_PATCH_MAX][128];
     char with[NG_PATCH_MAX][NG_CFG_PATCH_ID + 8]; /* an optional patch another one needs: "with <id>" */
     char summary[256];
-    struct file file[NG_PATCH_FILES + 1]; /* the folder's, and the PS Patch System's one, read last */
+    struct file file[NG_PATCH_FILES + NG_PATCH_PSP]; /* the folder's, then the PS Patch System's (one per title) */
     int files;
     struct entry ent[NG_PATCH_ENTRIES];
     int ents;
@@ -70,6 +70,8 @@ static struct {
     size_t log_n;
     /* what ng_patch_prepare read, for ng_patch_inputs_changed: its paths ("" none) and their stamp */
     char in_dir[256], in_psp[256], in_settings[256];
+    /* the running game's profile once the launch knows its version: the XML files' entries are judged for its table */
+    const struct ng_game *want;
     uint64_t in_stamp;
     /* the live patches (ng_patch_live): the game of the launch, and for each patch the state (0 out, 1 in) a live write
      * or the launch (live_launch) was refused for, -1 none: it is not tried again until its setting asks for the other
@@ -156,12 +158,45 @@ static int overlaps(uint32_t a, uint32_t an, uint32_t b, uint32_t bn)
     return a < b + bn && b < a + an;
 }
 
-static const struct ng_patch_set *set_for(const char *title_id, const char *version)
+/* the patch table of the game's profile (one profile, one version, every title it serves) */
+static const struct ng_patch_set *set_for(const struct ng_game *game)
 {
-    for (unsigned i = 0; i < ng_patch_set_count; i++)
-        if (!strcmp(ng_patch_sets[i]->title_id, title_id) && (!version || !strcmp(ng_patch_sets[i]->version, version)))
+    for (unsigned i = 0; game && i < ng_patch_set_count; i++)
+        if (ng_patch_sets[i]->game == game)
             return ng_patch_sets[i];
     return NULL;
+}
+
+/* whether an XML file's TitleID list names one of the game's titles: 1 yes, 0 it names others, -1 it has no list */
+static int file_lists(const char *b, size_t len, const struct ng_game *game)
+{
+    int r = -1;
+    for (unsigned k = 0; k < NG_GAME_TITLES && game->title_ids[k]; k++) {
+        const int t = ng_xml_title(b, len, game->title_ids[k]);
+        if (t == 1)
+            return 1;
+        if (t == 0)
+            r = 0;
+    }
+    return r;
+}
+
+/* the table an XML file's entries are judged for: the running game's (P.want, once its version is known) when the file
+ * names one of its titles, else the first that the file names; a file with no TitleID list is the one table's when
+ * there is one. NULL: the file is for other games */
+static const struct ng_patch_set *set_of_file(const char *b, size_t len)
+{
+    const struct ng_patch_set *want = set_for(P.want);
+    if (want && file_lists(b, len, want->game) == 1)
+        return want;
+    int lists = 0;
+    for (unsigned i = 0; i < ng_patch_set_count; i++) {
+        const int t = file_lists(b, len, ng_patch_sets[i]->game);
+        lists |= t >= 0;
+        if (t == 1)
+            return ng_patch_sets[i];
+    }
+    return !lists && ng_patch_set_count == 1 ? ng_patch_sets[0] : NULL; /* no TitleID list: meant for the one game */
 }
 
 void ng_patch_reset(void)
@@ -214,8 +249,8 @@ static void entry_rules(struct entry *u, const struct ng_patch_set *set, int psp
         snprintf(u->why, sizeof u->why, "%s%s", e->unsupported ? "not supported here: " : "", e->why);
     else if (!e->lines)
         snprintf(u->why, sizeof u->why, "it has no lines");
-    else if (e->appver[0] && strcmp(e->appver, set->version))
-        snprintf(u->why, sizeof u->why, "made for version %s, not %s", e->appver, set->version);
+    else if (e->appver[0] && strcmp(e->appver, set->game->version))
+        snprintf(u->why, sizeof u->why, "made for version %s, not %s", e->appver, set->game->version);
     else if (e->appelf[0] && strcasecmp(e->appelf, set->xml_elf))
         snprintf(u->why, sizeof u->why, "it patches %s, not %s", e->appelf, set->xml_elf);
     else if (!unblock && each_line(u, hits_crash, (void *)set))
@@ -233,9 +268,11 @@ static void entry_rules(struct entry *u, const struct ng_patch_set *set, int psp
         u->state = u->chosen ? X_WANT : X_OFF;
 }
 
+static void file_entries(int fi);
+
 static void load_file(const char *path, const char *shown, int psp)
 {
-    if (P.files >= NG_PATCH_FILES + (psp ? 1 : 0)) { /* the system's file has a place of its own */
+    if (P.files >= NG_PATCH_FILES + (psp ? NG_PATCH_PSP : 0)) { /* the system's files have places of their own */
         say("xml: more than %d files, %s not read\n", NG_PATCH_FILES, shown);
         return;
     }
@@ -265,16 +302,7 @@ static void load_file(const char *path, const char *shown, int psp)
     }
     b[got] = 0;
     ng_xml_blank_comments(b, got); /* what its author put in a comment is not read */
-    const struct ng_patch_set *set = NULL;
-    int lists = 0;
-    for (unsigned i = 0; i < ng_patch_set_count && !set; i++) {
-        const int t = ng_xml_title(b, got, ng_patch_sets[i]->title_id);
-        lists |= t >= 0;
-        if (t == 1)
-            set = ng_patch_sets[i];
-    }
-    if (!set && !lists && ng_patch_set_count == 1) /* no TitleID list at all: taken as meant for the one game */
-        set = ng_patch_sets[0];
+    const struct ng_patch_set *set = set_of_file(b, got);
     if (!set) {
         say("xml: %s is for other games: skipped\n", shown);
         free(b);
@@ -284,7 +312,17 @@ static void load_file(const char *path, const char *shown, int psp)
     struct file *f = &P.file[fi];
     snprintf(f->shown, sizeof f->shown, "%s", shown);
     f->buf = b, f->len = got, f->psp = psp, f->set = set;
+    file_entries(fi);
+}
 
+/* file fi's entries into the list, judged for its table f->set (entry_rules) */
+static void file_entries(int fi)
+{
+    const struct file *f = &P.file[fi];
+    const struct ng_patch_set *set = f->set;
+    const char *b = f->buf, *shown = f->shown;
+    const size_t got = f->len;
+    const int psp = f->psp;
     size_t pos = 0;
     int listed = 0, twice = 0;
     while (P.ents < NG_PATCH_ENTRIES && ng_xml_next_entry(b, got, &pos, &P.ent[P.ents].e)) {
@@ -426,11 +464,68 @@ static uint64_t file_stamp(const char *path)
     return fnv64(fnv64(FNV64_START, path, strlen(path)), at, sizeof at);
 }
 
+/* The PS Patch System's files: `psp` itself, or with a "%s" in it one for each title of the games NG has tables for
+ * (xml_prospero/PPSA38500.xml, xml_prospero/PPSA01547.xml), each once. Returns how many paths went into out */
+static void file_entries(int fi);
+
+/* The launch knows the game's version: the entries of every file that names one of its titles are judged again for its
+ * table, in the files' order, from the files read before (nothing is read from the disk in the launch's stop). Entries
+ * were judged for the first table a file names (the same game at another version, say) */
+static int file_for_game(const struct file *f, const struct ng_game *game)
+{
+    const int t = file_lists(f->buf, f->len, game);
+    return t == 1 || (t < 0 && ng_patch_set_count == 1); /* no TitleID list: the one game's */
+}
+
+static void xml_for(const struct ng_game *game)
+{
+    const struct ng_patch_set *set = set_for(game);
+    int again = 0;
+    P.want = game;
+    for (int fi = 0; set && fi < P.files; fi++)
+        again |= P.file[fi].set != set;
+    if (!again)
+        return;
+    say("xml: the entries judged again for %s (its version is known now); another game's files left out\n",
+        game->version);
+    P.ents = 0;
+    for (int fi = 0; fi < P.files; fi++)
+        if (file_for_game(&P.file[fi], game)) {
+            P.file[fi].set = set;
+            file_entries(fi);
+        }
+}
+
+static int psp_paths(const char *psp, char (*out)[256], int max)
+{
+    int n = 0;
+    if (!psp || !psp[0])
+        return 0;
+    if (!strstr(psp, "%s")) {
+        snprintf(out[0], sizeof out[0], "%s", psp);
+        return 1;
+    }
+    for (unsigned i = 0; i < ng_patch_set_count; i++)
+        for (unsigned k = 0; k < NG_GAME_TITLES && ng_patch_sets[i]->game->title_ids[k] && n < max; k++) {
+            char path[256];
+            snprintf(path, sizeof path, psp, ng_patch_sets[i]->game->title_ids[k]);
+            int seen = 0;
+            for (int j = 0; j < n && !seen; j++)
+                seen = !strcmp(out[j], path);
+            if (!seen)
+                snprintf(out[n++], sizeof out[0], "%s", path);
+        }
+    return n;
+}
+
 /* everything ng_patch_prepare reads: settings.txt, the PS Patch System's file and every XML file of the folder (its
  * names in any order the folder lists them: a sum) */
 static uint64_t inputs_stamp(void)
 {
-    uint64_t sum = file_stamp(P.in_settings) * 3u + file_stamp(P.in_psp);
+    char psp[NG_PATCH_PSP][256];
+    uint64_t sum = file_stamp(P.in_settings) * 3u;
+    for (int k = 0, n = psp_paths(P.in_psp, psp, NG_PATCH_PSP); k < n; k++)
+        sum += file_stamp(psp[k]) * (5u + 2u * (unsigned)k);
     DIR *d = P.in_dir[0] ? opendir(P.in_dir) : NULL;
     if (d) {
         struct dirent *de;
@@ -496,11 +591,12 @@ void ng_patch_prepare(const struct ng_cfg *cfg, const char *xml_dir, const char 
         snprintf(shown, sizeof shown, "patches/%s", names[i]);
         load_file(path, shown, 0);
     }
-    if (psp_file) {
-        const char *slash = strrchr(psp_file, '/');
+    char psp[NG_PATCH_PSP][256];
+    for (int k = 0, np = psp_paths(psp_file, psp, NG_PATCH_PSP); k < np; k++) {
+        const char *slash = strrchr(psp[k], '/');
         char shown[80];
-        snprintf(shown, sizeof shown, "xml_prospero/%s", slash ? slash + 1 : psp_file);
-        load_file(psp_file, shown, 1);
+        snprintf(shown, sizeof shown, "xml_prospero/%s", slash ? slash + 1 : psp[k]);
+        load_file(psp[k], shown, 1);
     }
     write_log();
 }
@@ -561,7 +657,7 @@ static void mark_kind(const struct ng_game *game, const struct ng_patch_set *set
         if (kind == 1 && u->state != X_WANT)
             continue;
         /* the PS Patch System's entries for this version, whether NG applies them or not */
-        if (kind == 2 && (!f->psp || u->e.bad || (u->e.appver[0] && strcmp(u->e.appver, set->version)) ||
+        if (kind == 2 && (!f->psp || u->e.bad || (u->e.appver[0] && strcmp(u->e.appver, set->game->version)) ||
                           (u->e.appelf[0] && strcasecmp(u->e.appelf, set->xml_elf))))
             continue;
         each_line(u, mark_line, &m);
@@ -570,7 +666,7 @@ static void mark_kind(const struct ng_game *game, const struct ng_patch_set *set
 
 void ng_patch_mark_pad(const struct ng_game *game, uint8_t *pad, uint32_t bytes)
 {
-    const struct ng_patch_set *set = set_for(game->title_id, game->version);
+    const struct ng_patch_set *set = set_for(game);
     if (!set || game->pad_hi <= game->pad_lo)
         return;
     const uint32_t size = game->pad_hi - game->pad_lo;
@@ -703,7 +799,7 @@ static const char *const level_names[] = { "nothing: no room clear of the patche
 
 int ng_patch_plan_pad(const struct ng_game *game, const uint8_t *raw, struct ng_place_piece *p, unsigned n)
 {
-    const struct ng_patch_set *set = set_for(game->title_id, game->version);
+    const struct ng_patch_set *set = set_for(game);
     const uint32_t size = game->pad_hi > game->pad_lo ? game->pad_hi - game->pad_lo : 0;
     uint8_t *copy = size ? malloc(size) : NULL;
     int level = -1, largest = 0, known_all = 1;
@@ -835,7 +931,7 @@ uint32_t ng_patch_keep_bytes(void)
 const char *ng_patch_pad_probe(const struct ng_game *game, const uint8_t *raw)
 {
     char used[700];
-    used_runs(game, set_for(game->title_id, game->version), raw, used, sizeof used, 8);
+    used_runs(game, set_for(game), raw, used, sizeof used, 8);
     snprintf(W.probe, sizeof W.probe, "in use %s", used);
     say("padding_at_probe=%s\n", W.probe);
     write_log();
@@ -1110,7 +1206,7 @@ static void version_gate(const struct ng_patch_set *set, const struct ng_patch_i
         if (n > sizeof cur || io->rd(io->pid, io->base + set->print[r].at, cur, n) != 0)
             snprintf(gate, cap, "the game's code at %#x cannot be read", set->print[r].at);
         else if (fnv64(FNV64_START, cur, n) != set->print_sum[r])
-            snprintf(gate, cap, "the game's code is not %s's (%s differs)", set->version, set->print[r].what);
+            snprintf(gate, cap, "the game's code is not %s's (%s differs)", set->game->version, set->print[r].what);
     }
 }
 
@@ -1322,8 +1418,9 @@ void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, l
         P.prepared = 1;
     }
     P.ran = 1;
-    P.set = set_for(game->title_id, game->version);
+    P.set = set_for(game);
     P.game = game;
+    xml_for(game);
     memset(P.result, 0, sizeof P.result);
     memset(P.planned_out, 0, sizeof P.planned_out);
     memset(P.live_gave, -1, sizeof P.live_gave);
@@ -1332,7 +1429,7 @@ void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, l
     P.live_writes = 0;
     W.io = *io, W.io_set = 1, W.gate_done = 0; /* for the watch line (ng_patch_watch): read only, later */
     if (!P.set) {
-        snprintf(P.summary, sizeof P.summary, "no patch table for %s %s", game->title_id, game->version);
+        snprintf(P.summary, sizeof P.summary, "no patch table for %s %s", game->title_ids[0], game->version);
         say("%s\n", P.summary);
         write_log();
         return;
@@ -1959,7 +2056,7 @@ void ng_patch_watch(long long now_ms, int ended, int (*rd)(pid_t pid, uint64_t a
 
 int ng_patch_apply_alone(const struct ng_game *game, const struct ng_patch_io *io, char *why, size_t cap)
 {
-    const struct ng_patch_set *set = set_for(game->title_id, game->version);
+    const struct ng_patch_set *set = set_for(game);
     const int i = set && set->alone ? ng_patch_find(set, set->alone) : -1;
     if (i < 0) {
         snprintf(why, cap, "this game has no such patch");
@@ -1975,7 +2072,7 @@ int ng_patch_apply_alone(const struct ng_game *game, const struct ng_patch_io *i
 
 int ng_patch_state_alone(const struct ng_game *game, const struct ng_patch_io *io, char *why, size_t cap)
 {
-    const struct ng_patch_set *set = set_for(game->title_id, game->version);
+    const struct ng_patch_set *set = set_for(game);
     const int i = set && set->alone ? ng_patch_find(set, set->alone) : -1;
     if (i < 0) {
         snprintf(why, cap, "this game has no such patch");

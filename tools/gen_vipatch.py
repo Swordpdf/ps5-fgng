@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# gen_vipatch.py - games/gta6/patches_vipatch.c: VI-Patch's game patches as NG's optional built-in patches, so no
+# gen_vipatch.py - games/gta6/01.002.001/patches_vipatch.c: VI-Patch's game patches as NG's optional built-in patches, so no
 # byte is copied by hand. SPDX-License-Identifier: GPL-3.0-or-later
 #
 #   gen_vipatch.py <VI-Patch src dir> <patches_gen.c> <dump dir> <out.c>
@@ -9,7 +9,7 @@
 # src/patches.h (made by VI-Patch from its XML and a dump of 01.002.001). The output carries the same mark.
 #
 # Each entry of the XML is one of:
-#   built in     NG's own table (games/gta6/patches_gen.c) has a patch with every one of its lines, same place and
+#   built in     NG's own table (games/gta6/01.002.001/patches_gen.c) has a patch with every one of its lines, same place and
 #                same bytes: nothing new
 #   not ported   in NOT_PORTED below, with the reason (it reads the pad, or it sets what NG sets itself)
 #   refused      a line whose shipped bytes are not known, or whose shipped bytes are not what the memory dump of
@@ -25,7 +25,7 @@ import re
 import sys
 
 BASE = 0x400000                      # VI-Patch's XML addresses are the program's at 0x400000; NG's are offsets
-PAD_LO, PAD_HI = 0x8f69300, 0x8f6c000  # the game's code padding (games/gta6/game.c pad_lo, pad_hi)
+PAD_LO, PAD_HI = 0x8f69300, 0x8f6c000  # the game's code padding (games/gta6/01.002.001/game.c pad_lo, pad_hi)
 
 # NG's groups (tools/gen_patches.py GROUPS: 5 = weather); 7 to 9 are new here. One patch of a group at a time
 GROUP = {"Weather fix Classic": 5,
@@ -223,7 +223,7 @@ def main():
             " * patch_<id>=1 (loader/patch.c); each line was checked against a memory dump of this version when this file",
             " * was made. Every entry of VI-Patch's XML:"]
     head += [f" *   {comment(n)} ({comment(a)}): {comment(s)}" for n, a, s in said]
-    head += [" */", '#include "../../common/ng_patch.h"', '#include "patches_vipatch.h"', ""]
+    head += [" */", '#include "../../../common/ng_patch.h"', '#include "patches_vipatch.h"', ""]
     text = head + arrays + [""] + body + ["", "const struct ng_patch_def ng_gta6_vipatch[] = {"] + rows + ["};",
             "const unsigned ng_gta6_vipatch_count = sizeof ng_gta6_vipatch / sizeof ng_gta6_vipatch[0];",
             "_Static_assert(sizeof ng_gta6_vipatch / sizeof ng_gta6_vipatch[0] == NG_GTA6_VIPATCH_COUNT, \"the count\");", "",

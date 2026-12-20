@@ -852,7 +852,7 @@ int ng_screen_step_back(uint8_t put[4], const uint8_t have[4], const uint8_t lif
 {
     if (n < 1 || n > 240)
         return -1;
-    const float step = 1.0f / (float)n; /* the game's own: vcvtsi2ss, then vdivss of 1.0f (games/gta6/game.c) */
+    const float step = 1.0f / (float)n; /* the game's own: vcvtsi2ss, then vdivss of 1.0f (games/gta6/01.002.001/game.c) */
     memcpy(put, &step, 4);
     if (!memcmp(have, put, 4))
         return 0;

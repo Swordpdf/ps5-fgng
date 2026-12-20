@@ -1,5 +1,5 @@
 /* gametab_test.c - host test of FGNG's rows in the game's Settings menu (loader/gametab.c with the generated
- * games/gta6/gametab_gen.c) against a stand-in game in memory: the pieces go in all or none, the code goes where the
+ * games/gta6/01.002.001/gametab_gen.c) against a stand-in game in memory: the pieces go in all or none, the code goes where the
  * padding has room and leaves NG's own two pieces their places, the texts are there before anything can ask for
  * them, the rows start with the settings, nothing is read from them before the game built FGNG's page or right after
  * it built it again, a row changed in the menu reaches the settings and settings.txt (other lines kept), a change of
@@ -27,7 +27,7 @@
 #include "../../common/ng_patch.h"
 #include "../../loader/place.h"
 #include "../../loader/preset.h"
-#include "../../games/gta6/patches_gen.h"
+#include "../../games/gta6/01.002.001/patches_gen.h"
 
 static int fails;
 #define EXPECT(cond) \
@@ -317,7 +317,7 @@ static int file_has(const char *path, const char *line)
 }
 
 /* the text piece as the game meets it: the object for a key, or 0 when it goes on to the game's own lookup */
-/* The rows that show the game's Stepper with FGNG's names (games/gta6/gametab.py BORROW_ROWS): the list each borrows,
+/* The rows that show the game's Stepper with FGNG's names (games/gta6/01.002.001/gametab.py BORROW_ROWS): the list each borrows,
  * the text keys of the options it uses (BORROWED_LISTS, as the console's probe read them) and FGNG's names
  * (switches.def). `added`: named rows that showed a number before (the ten past the eight of the console's screen
  * check of 2026-12-09) */
@@ -652,7 +652,7 @@ static void happy_path(void)
         EXPECT(listed == STEPPERS && STEPPERS == 18 && added == 10 && in_block == 6 && options == 66);
         EXPECT(!row("sharpen")->list && !row("queue")->list && row("queue")->min == 1 && row("queue")->max == 4);
     }
-    /* the second tab's row titles (games/gta6/graphics_titles.py): the game's PS5 text data has none for them */
+    /* the second tab's row titles (games/gta6/01.002.001/graphics_titles.py): the game's PS5 text data has none for them */
     const uint64_t g0 = text_object(0x6896DE76), g75 = text_object(0xFB0E70C2);
     EXPECT(T->graphics_texts == 70 && g0 && g75);
     /* the one option name of the Graphics page's level list NG gives: option 3, the game's key mo_gfx_ultra */

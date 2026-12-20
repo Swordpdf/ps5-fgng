@@ -9,9 +9,9 @@ There are three kinds:
 
 | Kind | Where | Who decides |
 |---|---|---|
-| NG's table | `games/gta6/patches_gen.c` (`tools/gen_patches.py`, from ps5-mvfg; the field of view is NG's own) | NG's settings: `upscaler`, `graphics`, `shadows`, `weather`, `fov`, `game_fps`, `no_blur`, `skip_intro`; the close game fix is always on (`games/gta6/patches.c`) |
-| The optional table | `games/gta6/patches_vipatch.c` (`tools/gen_vipatch.py`, from VI-Patch) | the settings `vi_*` and `weather=3` (rows in the pause menu), or the older lines `patch_<id>=1` in `settings.txt` |
-| Made at the start | `games/gta6/patches.c` | the setting `render` |
+| NG's table | `games/gta6/01.002.001/patches_gen.c` (`tools/gen_patches.py`, from ps5-mvfg; the field of view is NG's own) | NG's settings: `upscaler`, `graphics`, `shadows`, `weather`, `fov`, `game_fps`, `no_blur`, `skip_intro`; the close game fix is always on (`games/gta6/01.002.001/patches.c`) |
+| The optional table | `games/gta6/01.002.001/patches_vipatch.c` (`tools/gen_vipatch.py`, from VI-Patch) | the settings `vi_*` and `weather=3` (rows in the pause menu), or the older lines `patch_<id>=1` in `settings.txt` |
+| Made at the start | `games/gta6/01.002.001/patches.c` | the setting `render` |
 
 The folder `/data/ps5-fg-ng/patches/` (`xml_patches`) is for your own XML patches only. VI-Patch's patches do not
 need its XML: the ones NG can carry are built in.
@@ -77,7 +77,7 @@ weather=3
 | `vi_no_criminal_profile` | 0, 1 | `vi-no-criminal-profile` |
 | `weather` | 3 | `vi-weather-fix-classic` |
 
-The map is `games/gta6/patches.c` (`switches`, and the rule for `weather`). `vi-1080p` has no setting: NG's
+The map is `games/gta6/01.002.001/patches.c` (`switches`, and the rule for `weather`). `vi-1080p` has no setting: NG's
 `render=30` is the same size.
 
 The older lines still work:
@@ -127,7 +127,7 @@ became of it. None of them has been run on a console with NG yet.
 
 ## Patches that go in while the game runs
 
-The game's live table (`games/gta6/patches.c` `live`) names the patches a row may put in or take out while the game
+The game's live table (`games/gta6/01.002.001/patches.c` `live`) names the patches a row may put in or take out while the game
 runs: the field of view (`fov-110` .. `fov-140`), `vi-no-dark-edges`, `vi-gore-dead-bodies` and
 `vi-explosion-dismemberment`. About a second after the last step of a row, the loader holds the game's threads (as the
 close fix does), writes, reads every write back and lets the game go on (`loader/patch.c` ng_patch_live,
@@ -147,7 +147,7 @@ it is held.
 Each one was checked against the dump, line by line: every instruction start of the game's bytes is one of the
 patch's and the other way round (a thread the hold stopped inside a line goes on with either), and the code it changes
 runs again at each use, so the next frame or the next event has the new value. The proof per patch is in
-`games/gta6/patches.c` above the table. The others wait for the next start, each for a reason that is written there:
+`games/gta6/01.002.001/patches.c` above the table. The others wait for the next start, each for a reason that is written there:
 No Depth of Field is set up once by a constructor; No Vignette and No Camera Shake skip the code that writes the
 effect's value, so a value from before stays; No Lens Flare and No Bloom need a shared line that changes the game's
 instruction starts; Ultrawide keeps an aspect in an object that is not proven to be written again; the rest change

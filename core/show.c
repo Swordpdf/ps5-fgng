@@ -237,7 +237,7 @@ int show_unlocked(void)
  * own calls, so the rate rate_back puts back (rate_restore) is the one the game set itself before NG's replaced it,
  * also after the game set a new one of its own (an apply of its video settings), and not one guessed from a frame time
  * (core/tests.c display_measure, the rate where the place is not known). An interval of 1 to 4 only: the game passes
- * interval - 1 (games/gta6/game.c flip_interval) */
+ * interval - 1 (games/gta6/01.002.001/game.c flip_interval) */
 void rate_own_take(void)
 {
     if (!g->rate_own_at)

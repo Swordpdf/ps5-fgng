@@ -3,7 +3,7 @@
  * Grand Theft Auto VI 01.002.001: each line with the bytes the game ships and the patch's bytes, at NG's offsets
  * (ps5-mvfg's addresses less 0x400000). Credits as ps5-mvfg gives them, per patch; the field of view (fov-*) is
  * NG's own, made by the generator (camera_fov). */
-#include "../../common/ng_patch.h"
+#include "../../../common/ng_patch.h"
 
 static const uint8_t b0[] = {0xc5, 0xfa, 0x11, 0x05, 0x67, 0xec, 0x9b, 0x06};
 static const uint8_t b1[] = {0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};

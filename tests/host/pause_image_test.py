@@ -2,11 +2,11 @@
 """pause_image_test.py - NG's texels for the pause menu's image, decoded by this test's own reader.
 
   pause_image_test.py <pink_line.bin> <sunset_line.bin> <card.bin> <pink_x2.bin> <pink_x3.bin> <sunset_x2.bin>
-                      <sunset_x3.bin> <games/gta6>
+                      <sunset_x3.bin> <games/gta6/<version>>
 
 tools/gen_pause_image.py checks its output with its own decoder; this test reads it again with a second one, written
 from the format's description and not from the tool: BC7 modes 1 and 3 to 7 (any rotation and index mode; the three
-subset modes 0 and 2 the tool does not write), and the game's tiling of the texture (games/gta6/gametab.py IMG_*:
+subset modes 0 and 2 the tool does not write), and the game's tiling of the texture (games/gta6/01.002.001/gametab.py IMG_*:
 260 x 256 texels, 4 KiB tiles of 16 x 16 blocks, a row of 5 tiles). It checks:
   - the size is the game texture's, and every block past the image's 65 block columns is zero, as the game's are
   - every block decodes in one of those modes

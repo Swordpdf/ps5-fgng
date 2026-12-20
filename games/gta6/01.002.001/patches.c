@@ -1,7 +1,7 @@
-/* games/gta6/patches.c - which of the game's patches a start wants (ps5-mvfg's rules), and what players' XML patches
+/* games/gta6/01.002.001/patches.c - which of the game's patches a start wants (ps5-mvfg's rules), and what players' XML patches
  * may not touch. SPDX-License-Identifier: GPL-3.0-or-later
  *
- * The table itself is games/gta6/patches_gen.c (tools/gen_patches.py). The rules are ps5-mvfg's one_patch_game
+ * The table itself is games/gta6/01.002.001/patches_gen.c (tools/gen_patches.py). The rules are ps5-mvfg's one_patch_game
  * (native/one/patches.inc) with his switch files turned into NG's settings:
  *   - a Pro keeps PSSR; in the modes above 30 FPS it runs at 35 % with the PS5 preset, his default, which is how
  *     the game reaches 40 FPS there. 35 % brings bsk's jitter and texture bias patches, 50 % the jitter only.
@@ -14,7 +14,7 @@
  *   - the launch render size (setting `render`): two patches made at the start (render_size below).
  * The frame rate patches stay in the table for the XML checks only: NG lifts the frame limit itself (game.c unlock).
  *
- * VI-Patch's game patches NG does not have in this table are its optional table (games/gta6/patches_vipatch.c,
+ * VI-Patch's game patches NG does not have in this table are its optional table (games/gta6/01.002.001/patches_vipatch.c,
  * tools/gen_vipatch.py, docs/PATCHES.md): each one by its setting vi_* (the table `switches` below; a row of FGNG's tab
  * in the game's menu) or, while settings.txt has no line for that setting, by its older line patch_<id>=1
  * (loader/patch.c). The rule here adds one: weather = 3 is VI-Patch's Weather fix Classic.
@@ -23,8 +23,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../../common/ng_patch.h"
-#include "../../common/ng_switch.h"
+#include "../../../common/ng_patch.h"
+#include "../../../common/ng_switch.h"
 #include "patches_gen.h"
 #include "patches_vipatch.h"
 
@@ -487,9 +487,10 @@ static int watch(const struct ng_patch_set *set, const struct ng_patch_env *env,
     return n > 0 && (size_t)n < cap ? n : 0;
 }
 
+extern const struct ng_game ng_game_gta6;
+
 const struct ng_patch_set ng_patch_set_gta6 = {
-    .title_id = "PPSA38500",
-    .version = "01.002.001",
+    .game = &ng_game_gta6,
     .patch = ng_gta6_patch,
     .count = NG_GTA6_PATCH_COUNT,
     .rules = rules,

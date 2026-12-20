@@ -1,10 +1,10 @@
-"""games/gta6/gametab_vipatch.py - how GTA VI 01.002.001 takes rows into its Settings menu and adds a tab, as
+"""games/gta6/01.002.001/gametab_vipatch.py - how GTA VI 01.002.001 takes rows into its Settings menu and adds a tab, as
 tools/gen_gametab.py needs it.
 
 DERIVED FROM VI-Patch by ZiZc3 (public on GitHub, no licence file): the game addresses, the hook sites with their
 original bytes and hook forms, the record layouts and the field table below were read out of VI-Patch's
 src/patches.h, array g_names (its "Unlock hidden settings" group), and its src/vipatch.c. Nothing here may be
-published before its author agrees. This file, games/gta6/gametab_caves.S, the generated games/gta6/gametab_gen.c
+published before its author agrees. This file, games/gta6/01.002.001/gametab_caves.S, the generated games/gta6/01.002.001/gametab_gen.c
 and the part of tests/host/gametab_gen_test.py marked so are the only NG files that carry it; they can be replaced
 as a set.
 
