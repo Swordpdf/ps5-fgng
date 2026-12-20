@@ -172,6 +172,13 @@ static struct {
     uint8_t dflt_set[NG_GT_ROWS];
 } S;
 
+/* the second tab "FGNG Graphics": the setting menu_graphics, for a game version whose rows NG names (its table has the
+ * Graphics page's id; a version without graphics_titles.py has 0 there and no second tab) */
+static int menu_graphics_on(const struct ng_gametab *t)
+{
+    return t && t->page_graphics && NG_SW(&S.cfg, menu_graphics);
+}
+
 /* FGNG Graphics over a restart (graphics_keep, gfx_step): the game's settings manager M and its rows as NG reads them */
 #define NG_GT_KEEP 64
 enum { NG_GX_OFF, NG_GX_WAIT, NG_GX_REFUSED, NG_GX_ON };
@@ -854,7 +861,7 @@ void ng_gametab_launch(const struct ng_game *game, const struct ng_patch_io *io,
     S.resets_known = 1; /* RESETS as the patch leaves them, zeros: a press before the first look counts (restores) */
     snprintf(S.why, sizeof S.why, "%s", r == 2 ? "already in this game" : "put in");
     menu_launch(game, t);
-    if (NG_SW(&S.cfg, menu_graphics)) {
+    if (menu_graphics_on(t)) {
         S.graphics = S.route ? NG_GR_REFUSED : NG_GR_WAIT;
         snprintf(S.graphics_why, sizeof S.graphics_why, "%s",
                  S.route ? "refused: menu_page=1 puts FGNG's rows on the Display tab with no tab hook, and it wins over "
@@ -1071,7 +1078,7 @@ void ng_gametab_attach(const struct ng_game *game, const struct ng_patch_io *io)
             S.graphics = NG_GR_TURNED_OFF;
             snprintf(S.graphics_why, sizeof S.graphics_why, "turned off by an earlier run of the loader (a build of the "
                      "Graphics page took more rows than counted): it stays off until the game starts again");
-        } else if (NG_SW(&S.cfg, menu_graphics)) {
+        } else if (menu_graphics_on(t)) {
             S.graphics = NG_GR_WAIT;
             snprintf(S.graphics_why, sizeof S.graphics_why, "waiting: the game's row pool was not read yet");
         }
@@ -1664,7 +1671,7 @@ static void graphics_step(const struct ng_gametab *t)
     gw = gw && gwords_read(t, w1) == 0 && !memcmp(w0, w1, sizeof w0) && hook_answers(t);
     if (gw)
         S.gcalls = w1[GW_CALLS], S.gtabs = w1[GW_TABS];
-    if (!NG_SW(&S.cfg, menu_graphics)) {
+    if (!menu_graphics_on(t)) {
         if (S.graphics == NG_GR_ON && gw && w1[GW_TAB] == GTAB_ON) {
             if (gtab_set(t, 0) == 0) {
                 S.graphics = NG_GR_OFF;

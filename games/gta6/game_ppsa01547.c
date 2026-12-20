@@ -113,12 +113,13 @@ const struct ng_game ng_game_gta6_ppsa01547 = {
     .pad_known = { { 0, 0 } },
     .pad_seen = { { 0, 0 } },
 
-    /* the .bss tail 0xe6e1da8 .. 0xe6e4000 holds less than 01.002.001's (0x2258 bytes against 0x2b18): the two pages
-     * at its end, as there */
+    /* the .bss tail 0xe6e1da8 .. 0xe6e4000 holds less than 01.002.001's (0x2258 bytes against 0x2b18). NG's shared
+     * block is its last page, as there. 01.002.001 kept the page before it free for ps5-mvfg's block (other_fg): there is
+     * no ps5-mvfg for 01.003.001, so that page holds the Settings tab's words (games/gta6/ppsa01547/gametab.py BSS) */
     .shared_at = 0xe6e3000,
     .shared_bytes = 0x1000,
     .other_fg_at = 0xe6e2000,
-    .other_fg_bytes = 0x1000,
+    .other_fg_bytes = 0,
 
     /* the UI layer: as 01.002.001 (the game's render targets; to be seen on the console) */
     .ui_mask = { 0, 0xffffff00u, ~0u, ~0u, ~0u, ~0u, ~0u, 0 },
@@ -126,9 +127,8 @@ const struct ng_game ng_game_gta6_ppsa01547 = {
     .ui_meta = 0x1fe0000u,
     .ui_bytes = 0x1fe0000u,
 
-    /* ps5-mvfg's magics, at the same pages relative to the image's end (no ps5-mvfg for 01.003.001 is known) */
+    /* ps5-mvfg's frame generation magic at NG's shared page (no ps5-mvfg for 01.003.001 is known) */
     .marks = {
-        { "ps5-mvfg (its launch hook)", 0xe6e2000, 0x6765526d46355350ull },
         { "ps5-mvfg (its frame generation)", 0xe6e3000, 0x6132334d46355350ull },
     },
 };

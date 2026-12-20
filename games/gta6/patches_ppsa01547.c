@@ -305,6 +305,7 @@ static const struct ng_patch_keep keep[] = {
     { 0x61f6d20, 0xe00, "the upscaler the motion vectors come from" },
     { 0x61f9980, 0x800, "the upscaler the motion vectors come from" },
     { 0xe6e1db0, 0xe6e4000 - 0xe6e1db0, "frame generation's shared data" },
+    { 0xa349b50, 0xa34c000 - 0xa349b50, "FGNG's Settings tab (its read-only data)" },
 };
 
 /* ps5-mvfg's UP_RES_SITES at their 01.003.001 places (each the same instruction as in 01.002.001) */

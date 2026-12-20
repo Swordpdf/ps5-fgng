@@ -25,7 +25,7 @@ SWITCH_SRC := switches/switches.def common/ng_switch.h common/ng_switch.c
 COMMON_C   := common/ng_switch.c
 PATCH_C    := loader/patch.c loader/xml.c games/patch_sets.c games/gta6/patches.c games/gta6/patches_gen.c \
               games/gta6/patches_vipatch.c games/gta6/patches_ppsa01547.c games/gta6/patches_gen_ppsa01547.c
-GAMETAB_C  := loader/gametab.c loader/reset.c games/gametabs.c games/gta6/gametab_gen.c
+GAMETAB_C  := loader/gametab.c loader/reset.c games/gametabs.c games/gta6/gametab_gen.c games/gta6/ppsa01547/gametab_gen.c
 # NG's texels for the pause menu's image (pause_image = 2), made at build time: the one-line mark FGNG at the VI's top in
 # its two looks (pink outline, sunset), each laid out for path D's quad grown 2 times (the release's 200 %) and at the
 # VI's own size (a quad the scale was refused for), the pink ones in every build and the sunset ones (pause_image_style
