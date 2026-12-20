@@ -48,6 +48,7 @@
 #include "place.h"
 #include "text.h"
 #include "undo.h"
+#include "vrr_hold.h"
 
 #define AUTHID_DEBUGGER 0x4800000000010003ull
 
@@ -2124,6 +2125,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             continue;
         }
         misses = 0;
+        ng_vrr_hold(&s); /* the folders an LFC payload reads (loader/vrr_hold.h); nothing here waits for them */
         if (s.state == NG_ST_LOADED && !s.go) {
             if (s.image_sum != image_sum) {
                 code = NG_INJ_CORE;
