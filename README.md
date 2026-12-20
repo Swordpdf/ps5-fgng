@@ -4,6 +4,16 @@
 
 FGNG 使用游戏提供的运动矢量和深度数据，在真实帧之间生成过渡帧。此版本基于 [Swordpdf/ps5-fgng 的 main 分支](https://github.com/Swordpdf/ps5-fgng/tree/d0417f5a06980b3cebbaa4f03237d4f064930f72)，面向 PS5 和 PS5 Pro 的 GTA VI **01.002.001**，包含 MOTION 和 AMD FSR 3.1 两种插帧算法。LSFG 4.0 在上游单独维护，本次构建未包含。
 
+## 上游项目介绍
+
+FGNG 由 bsk193 和 Sword 开发，延续 ps5-mvfg。MOTION 利用游戏的运动矢量和深度信息，另一种算法使用 AMD FidelityFX FSR 3.1。两种算法可以在游玩时切换。界面遮罩让 HUD 和菜单沿用真实帧，减少插帧时文字和图标的重影。
+
+帧率统计、帧时间曲线和 VRR 支持用于观察输出节奏。玩家可以在游戏暂停菜单或同一局域网的手机上调整参数。上游还提供 PS5 Pro 的 PSSR 设置、视野和动态模糊选项，以及单独的 LSFG 4.0 版本。
+
+![上游 FGNG 项目横幅](docs/readme/banner.png)
+
+[上游完整介绍与演示](README.en.md) · [中文发行版下载](https://github.com/lzq960605/ps5-mvfg-zh/releases/tag/v1.0.0-zh-CN)
+
 ## 中文界面
 
 | 页面 | 内容 |
@@ -27,3 +37,4 @@ FGNG 使用游戏提供的运动矢量和深度数据，在真实帧之间生成
 [构建工作流](.github/workflows/zh.yml) 使用 Linux、PS5 Payload SDK v0.50 和上游指定的 PSBC 编译器。仓库中的 ELF 来自中文源码提交 7a75059。后续工作流产物可在 Actions 下载，仓库内的文件需单独更新。
 
 感谢原作者 [bsk193](https://github.com/bsk193) 和 [Sword](https://github.com/Swordpdf)，以及 arctco、VibePorter、ZiZc3 与其他贡献者。[原始署名](README.en.md#credits) · [技术参考](docs/REFERENCE.md) · [GPL-3.0-or-later](LICENSE) · [Ubuntu 字体许可](assets/card_glyphs.LICENCE.txt)
+
