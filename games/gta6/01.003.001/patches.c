@@ -330,9 +330,10 @@ static const struct ng_patch_keep print[] = {
 static const uint64_t print_sum[] = { 0xd19daa0cd2b6a234ull, 0x2d77be576413370cull, 0x8e9d2527a86f6b9cull,
                                       0xc161fcf7aaacbc37ull, 0x50fa445cca88cd3cull };
 
+extern const struct ng_game ng_game_gta6_01_003_001;
+
 const struct ng_patch_set ng_patch_set_gta6_01_003_001 = {
-    .title_id = "PPSA01547",
-    .version = "01.003.001",
+    .game = &ng_game_gta6_01_003_001,
     .patch = ng_gta6_01_003_001_patch,
     .count = NG_GTA6_01_003_001_PATCH_COUNT,
     .rules = rules,

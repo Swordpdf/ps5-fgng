@@ -26,7 +26,9 @@
 struct ng_cfg;
 
 #define NG_PATCH_XML_DIR  "/data/ps5-fg-ng/patches"
-#define NG_PATCH_PSP_FILE "/data/user/patches/xml_prospero/PPSA38500.xml" /* the PS Patch System's own file */
+/* the PS Patch System's own files: one for each title of the games NG has tables for (%s: the title) */
+#define NG_PATCH_PSP_FILE "/data/user/patches/xml_prospero/%s.xml"
+#define NG_PATCH_PSP      4 /* PS Patch System files read at most (one per title) */
 #define NG_PATCH_LOG      "/data/ps5-fg-ng/patches.txt"
 
 /* ps5-mvfg's limits for players' files */
@@ -46,7 +48,7 @@ struct ng_patch_io {
     int (*wr)(pid_t pid, uint64_t at, const void *buf, size_t n);
 };
 
-/* psp_file: the PS Patch System's file for the game (its entries are applied only with xml_patches = 2, or one by one
+/* psp_file: the PS Patch System's file for the game, or with a %s in it one for each title NG has a table for (its entries are applied only with xml_patches = 2, or one by one
  * with its line in settings.txt). settings_path: settings.txt, whose lines xml_<id>=0 or 1 turn one entry off or on
  * whatever xml_patches 1 or 2 says (ps5-mvfg's xml-<id> switches; xml_patches 0 is none at all). NULL = none */
 void ng_patch_prepare(const struct ng_cfg *cfg, const char *xml_dir, const char *psp_file, const char *log_path,

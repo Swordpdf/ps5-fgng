@@ -487,9 +487,10 @@ static int watch(const struct ng_patch_set *set, const struct ng_patch_env *env,
     return n > 0 && (size_t)n < cap ? n : 0;
 }
 
+extern const struct ng_game ng_game_gta6;
+
 const struct ng_patch_set ng_patch_set_gta6 = {
-    .title_id = "PPSA38500",
-    .version = "01.002.001",
+    .game = &ng_game_gta6,
     .patch = ng_gta6_patch,
     .count = NG_GTA6_PATCH_COUNT,
     .rules = rules,

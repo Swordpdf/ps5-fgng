@@ -7,8 +7,7 @@ the code padding is found at each start (loader/place.c), clear of NG's own piec
 
 # the table's symbol: ng_gametab_gta6 (tools/gen_gametab.py takes the directory's name when there is none)
 SYMBOL = "gta6"
-TITLE_ID = "PPSA38500"
-VERSION = "01.002.001"
+# the titles and the version are the game profile's (game.c, ng_game_<SYMBOL or the folder>)
 
 # read only for the game: the tail of the segment that ends before 0x9EC96D0, zero to its page end 0x9ECC000 (zero
 # in the dump and read zero on the console). Not 0x9EC9F00..0x9EC9F0F, words VI-Patch's view cave reads (ps5-mvfg's XML

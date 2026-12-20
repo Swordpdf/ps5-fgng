@@ -415,7 +415,7 @@ void ng_gametab_prepare(const struct ng_cfg *cfg, const char *settings_path)
 static const struct ng_gametab *tab_for(const struct ng_game *game)
 {
     for (unsigned i = 0; i < ng_gametab_count; i++)
-        if (!strcmp(ng_gametabs[i]->title_id, game->title_id) && !strcmp(ng_gametabs[i]->version, game->version))
+        if (ng_gametabs[i]->game == game) /* the tab of the game's profile: its version, every title it serves */
             return ng_gametabs[i];
     return NULL;
 }
@@ -832,7 +832,7 @@ void ng_gametab_launch(const struct ng_game *game, const struct ng_patch_io *io,
     const struct ng_gametab *t = tab_for(game);
     S.game = game;
     if (!t)
-        NO("NG has no rows for %s %s", game->title_id, game->version);
+        NO("NG has no rows for %s %s", game->title_ids[0], game->version);
     S.tab = t;
     if (!NG_SW(&S.cfg, game_menu))
         NO("setting game_menu = 0");

@@ -170,8 +170,11 @@ struct ng_gametab_engine {
     const uint8_t *preset_was, *preset_now;
 };
 
+struct ng_game;
+
 struct ng_gametab {
-    const char *title_id, *version, *tab_title, *graphics_tab_title;
+    const struct ng_game *game; /* the profile the tab belongs to: its titles and its version */
+    const char *tab_title, *graphics_tab_title;
     const struct ng_gametab_chunk *chunk;
     unsigned chunks;
     const struct ng_gametab_row *row;

@@ -14,6 +14,7 @@
 #include "blackbox.h"
 #include "extras.h"
 #include "gametab.h"
+#include "inject.h"
 #include "hitch.h"
 #include "life.h"
 #include "live.h"
@@ -104,18 +105,29 @@ int ng_extras_report(const struct ng_cfg *cfg, int kind, const char *why)
                      model == NG_MODEL_PRO ? "PS5 Pro" : model == NG_MODEL_BASE ? "base PS5" : "not known",
                      (long long)sceKernelGetDirectMemorySize() >> 20,
                      console.decided && console.told ? ", the base PS5's side: the game was told base PS5 by another tool" : "");
+    const char *title = ng_inject_title();
     for (unsigned i = 0; i < ng_game_count; i++)
-        if (!game_seen || ng_games[i] == game_seen)
+        if (!game_seen || ng_games[i] == game_seen) {
+            char titles[64] = "";
+            for (unsigned k = 0; k < NG_GAME_TITLES && ng_games[i]->title_ids[k]; k++)
+                snprintf(titles + strlen(titles), sizeof titles - strlen(titles), "%s%s", k ? ", " : "",
+                         ng_games[i]->title_ids[k]);
+            char seen[48] = " (NG knows it; no game seen in this run yet)";
+            if (game_seen)
+                snprintf(seen, sizeof seen, " (found in this run%s%s)", title[0] ? ": " : "", title);
             n += snprintf(head + n, sizeof head - (size_t)n, "game profile: %s %s, game version %s%s\n", ng_games[i]->name,
-                          ng_games[i]->title_id, ng_games[i]->version,
-                          game_seen ? " (found in this run)" : " (NG knows it; no game seen in this run yet)");
+                          titles, ng_games[i]->version, seen);
+        }
     /* the settings this start ran with (its launch stop's), and what changed in settings.txt since: a row that acts
      * only at the next start, changed during the game, did not act in it */
     if (n > 0 && (size_t)n < sizeof head)
         n += ng_report_settings(head + n, sizeof head - (size_t)n, console.decided ? &launch_cfg : NULL, cfg);
     if (n > 0 && (size_t)n < sizeof head)
         n += ng_extras_status(head + n, sizeof head - (size_t)n);
-    const struct ng_report_in in = { NG_DIR, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, head, kind, why };
+    /* the PS Patch System's file of the game's title (NG reads one for each title: loader/patch.c psp_paths) */
+    char psp[256];
+    snprintf(psp, sizeof psp, NG_PATCH_PSP_FILE, title[0] ? title : game_seen ? game_seen->title_ids[0] : ng_games[0]->title_ids[0]);
+    const struct ng_report_in in = { NG_DIR, NG_PATCH_XML_DIR, psp, head, kind, why };
     return ng_report_write(&in, report_said, sizeof report_said);
 }
 

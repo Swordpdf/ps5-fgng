@@ -44,7 +44,9 @@ CARD_GLYPHS  := assets/card_glyphs.bin
 CARD_LICENCE := assets/card_glyphs.LICENCE.txt
 WEB_SRC    := web/index.html tools/gen_webui.py switches/switches.def
 LIFE_C     := loader/life.c loader/blackbox.c
-LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/01.002.001/game.c games/gta6/01.003.001/game.c $(COMMON_C) $(PATCH_C) \
+# the game profiles, one for each version: their patch tables and Settings tabs point at them
+GAME_C     := games/gta6/01.002.001/game.c games/gta6/01.003.001/game.c
+LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c $(GAME_C) $(COMMON_C) $(PATCH_C) \
               $(GAMETAB_C) loader/extras.c $(EXTRAS_C) loader/live.c loader/budget.c $(WEB_C)
 
 .PHONY: all test test-inject gen ngsc shaders core loader check-release clean gen-patches gen-gametab gen-vipatch gen-card
@@ -336,11 +338,11 @@ $(foreach f,$(FLAVOURS),$(eval $(call HOST_TEST,$(f))))
 
 # the game patches: the applier and the XML reader against a stand-in game in memory
 define PATCH_TEST
-$(BUILD)/$(1)/host/patch_test.ok: tests/host/patch_test.c $(PATCH_C) loader/place.c games/gta6/01.002.001/game.c $(SWITCH_SRC) \
+$(BUILD)/$(1)/host/patch_test.ok: tests/host/patch_test.c $(PATCH_C) loader/place.c $(GAME_C) $(SWITCH_SRC) \
                                   $(wildcard loader/*.h common/*.h games/gta6/*/*.h)
 	@mkdir -p $$(@D)
 	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/patch_test.c $(filter-out games/patch_sets.c,$(PATCH_C)) \
-	    loader/place.c games/gta6/01.002.001/game.c $(COMMON_C)
+	    loader/place.c $(GAME_C) $(COMMON_C)
 	$$(@:.ok=) $$(@D)/patch_test.d
 	@touch $$@
 endef
@@ -348,11 +350,11 @@ $(foreach f,$(FLAVOURS),$(eval $(call PATCH_TEST,$(f))))
 
 # FGNG's rows in the game's Settings menu: the loader side against a stand-in game
 define GAMETAB_TEST
-$(BUILD)/$(1)/host/gametab_test.ok: tests/host/gametab_test.c $(GAMETAB_C) loader/preset.c $(PATCH_C) loader/place.c games/gta6/01.002.001/game.c $(SWITCH_SRC) \
+$(BUILD)/$(1)/host/gametab_test.ok: tests/host/gametab_test.c $(GAMETAB_C) loader/preset.c $(PATCH_C) loader/place.c $(GAME_C) $(SWITCH_SRC) \
                                     $(wildcard loader/*.h common/*.h) $(PAUSE_IMAGE_C)
 	@mkdir -p $$(@D)
 	$(HOSTCC) -O1 -g $(WARN) $(DEF_$(1)) -o $$(@:.ok=) tests/host/gametab_test.c $(GAMETAB_C) loader/preset.c $(PATCH_C) loader/place.c \
-	    games/gta6/01.002.001/game.c $(COMMON_C) $(PAUSE_IMAGE_C)
+	    $(GAME_C) $(COMMON_C) $(PAUSE_IMAGE_C)
 	$$(@:.ok=) $$(@D)/gametab_test.d
 	@touch $$@
 endef
@@ -581,9 +583,9 @@ $(BUILD)/$(1)/core/core.img: $(CORE_C) core/blobs.S core/blobs_fsr3.S core/core.
 	    $(foreach p,$(FSR3_BLOBS),$(BUILD)/$(1)/shaders/fsr3/$(p).ngs)
 
 $(BUILD)/$(1)/host/inject_test.ok: tests/host/inject_test.c $(wildcard tests/host/*.h) $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/core.img loader/uiscan.c \
-                                   gpu/ng_gpu_words.c games/games.c games/gta6/01.002.001/game.c games/gta6/01.003.001/game.c $(wildcard loader/*.h common/*.h gpu/*.h games/*.h)
+                                   gpu/ng_gpu_words.c games/games.c $(GAME_C) $(wildcard loader/*.h common/*.h gpu/*.h games/*.h)
 	@mkdir -p $$(@D)
-	$(HOSTCC) -O1 -g $(WARN) -o $$(@:.ok=) tests/host/inject_test.c gpu/ng_gpu_words.c loader/uiscan.c games/games.c games/gta6/01.002.001/game.c games/gta6/01.003.001/game.c
+	$(HOSTCC) -O1 -g $(WARN) -o $$(@:.ok=) tests/host/inject_test.c gpu/ng_gpu_words.c loader/uiscan.c games/games.c $(GAME_C)
 	$$(@:.ok=) $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/core.img
 	@touch $$@
 endef

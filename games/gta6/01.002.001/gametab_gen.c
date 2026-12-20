@@ -3356,9 +3356,10 @@ static const struct ng_gametab_engine engine = {
     .preset_now = engine_preset_now,
 };
 
+extern const struct ng_game ng_game_gta6; /* games/gta6/01.002.001/game.c */
+
 const struct ng_gametab ng_gametab_gta6 = {
-    .title_id = "PPSA38500",
-    .version = "01.002.001",
+    .game = &ng_game_gta6,
     .tab_title = "FGNG Settings",
     .graphics_tab_title = "FGNG Graphics",
     .chunk = chunks,

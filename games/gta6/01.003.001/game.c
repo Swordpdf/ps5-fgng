@@ -16,7 +16,7 @@
 
 const struct ng_game ng_game_gta6_01_003_001 = {
     .name = "Grand Theft Auto VI",
-    .title_id = "PPSA01547",
+    .title_ids = { "PPSA01547" },
     .version = "01.003.001",
 
     .flip_stub = 0x8ec9200,
