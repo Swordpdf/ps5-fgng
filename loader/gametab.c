@@ -1529,8 +1529,17 @@ static int words_set(const struct ng_gametab *t, int route, int ng, uint32_t *ba
             continue;
         game_word(c, ng, want);
         memset(now, 0, sizeof now);
-        if (S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) == 0 && !memcmp(now, want, c->bytes))
+        const int read = S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) == 0;
+        if (read && !memcmp(now, want, c->bytes))
             continue; /* already so */
+        /* a word across a cache line (a member record's unaligned pointer, 01.003.001): written only when the bytes
+         * past the line are the same in the game's word and NG's, so a read of the game's that meets the write sees
+         * one whole word, the game's or NG's (the pointers differ in their low bytes only) */
+        const uint32_t split = 64u - (uint32_t)((S.io.base + c->at) % 64u);
+        if (split < c->bytes && (!read || memcmp(now + split, want + split, c->bytes - split))) {
+            *bad = c->at;
+            return -1;
+        }
         memset(now, 0, sizeof now);
         if (S.io.wr(S.io.pid, S.io.base + c->at, want, c->bytes) != 0 ||
             S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) != 0 || memcmp(now, want, c->bytes)) {

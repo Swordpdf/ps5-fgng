@@ -430,7 +430,9 @@ def graphics_plan(gt, game, vi, ng_page):
         W.append(dict(slot=s, at=d, was=struct.pack("<Q", obj), wptrs=[0], now=None, to=f"gobj{s}"))
         out["objects"].append((s, obj, [(gt["ATTRIBUTE_WORDS"]["desc"], graphics_desc_key(gt, s), None)]))
     for w in W:  # an 8-byte pointer stays inside one cache line: the game never reads half of NG's write
-        if w["now"] is None and w["at"] % 64 > 56:
+        # (a version whose records put one across a line names it in GRAPHICS_LINE_CROSS: the loader's words_set
+        # then writes it only when the bytes past the line are the game's and NG's alike)
+        if w["now"] is None and w["at"] % 64 > 56 and w["at"] not in gt.get("GRAPHICS_LINE_CROSS", ()):
             sys.exit(f"graphics rows: the pointer at {w['at']:#x} crosses a cache line")
     return out
 
@@ -877,6 +879,10 @@ def build(table, gamedir):
     R = vi["ROWREC"]
     if (vi["PAGE_WORD"], R["page"]) not in vi["FIELDS"] or not page:
         sys.exit("internal: the rows' page is not in the field table")
+    # the attribute words NG answers for the Graphics rows are the game's own words of this version (its field table)
+    stale = {k: w for k, w in gt.get("ATTRIBUTE_WORDS", {}).items() if w not in {f for f, _ in vi["FIELDS"]}}
+    if stale:
+        sys.exit(f"graphics_titles.py ATTRIBUTE_WORDS: {sorted(stale)} are not words of gametab_vipatch.py FIELDS")
     plan = graphics_plan(gt, game, vi, page)
     keep = graphics_keep_of(gt, plan, {x["name"] for x in switches})
     # the shown Graphics rows' descriptions: a second key list in the menu block, lowest key first, which the text
