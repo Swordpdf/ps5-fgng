@@ -10,9 +10,9 @@ const NG = require("../../docs/builder/ngbuilder.js");
     const data = require(path.resolve(dataFile));
     let bad = 0;
     for (const size of Object.keys(data.packs))
-        for (const flow of ["50", "33", "25"]) {
+        for (const flow of Object.keys(data.packs[size]).sort((x, y) => y - x)) {
             const p = data.packs[size][flow], name = `pack_${size}_f${flow}.txt`;
-            const out = NG.buildPack(NG.parsePackText(p.text, name), (f) => new Uint8Array(fs.readFileSync(path.join(ngsDir, f))));
+            const out = NG.buildPack(NG.parsePackText(await NG.packText(p), name), (f) => new Uint8Array(fs.readFileSync(path.join(ngsDir, f))));
             const got = await NG.sha256hex(out);
             const ok = got === p.sha256;
             bad += !ok;

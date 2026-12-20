@@ -148,7 +148,7 @@ h3 { font-size: .74rem; letter-spacing: .18em; text-transform: uppercase; color:
 .choice:has(input:focus-visible) { outline: 2px solid var(--cyan); outline-offset: 2px; }
 .choice .big { display: block; font-weight: 850; font-size: 1.18rem; }
 .choice .px { display: block; font: .76rem var(--mono); color: var(--faint); }
-.choice .tag { display: inline-block; margin-top: .45rem; font-size: .64rem; font-weight: 750; letter-spacing: .06em; white-space: nowrap;
+.choice .tag, .flowhead .tag { display: inline-block; margin-top: .45rem; font-size: .64rem; font-weight: 750; letter-spacing: .06em; white-space: nowrap;
   text-transform: uppercase; padding: .1rem .45rem; border-radius: 6px; }
 .tag.tested { color: var(--ok); border: 1px solid rgba(126, 226, 168, .45); background: rgba(126, 226, 168, .06); }
 .tag.new { color: var(--orange); border: 1px solid rgba(255, 160, 70, .5); background: rgba(255, 160, 70, .06); }
@@ -158,9 +158,49 @@ h3 { font-size: .74rem; letter-spacing: .18em; text-transform: uppercase; color:
 .screen::after { content: ""; position: absolute; left: 50%; bottom: -5px; width: 40%; height: 2px; transform: translateX(-50%);
   background: rgba(255, 131, 185, .55); border-radius: 2px; }
 .choice:has(input:checked) .screen { border-color: var(--gold); box-shadow: 0 0 10px rgba(255, 160, 70, .45); }
-.choice .mem { display: block; font-size: .8rem; color: var(--dim); margin-top: .1rem; }
-.meter { display: block; height: 5px; margin-top: .5rem; border-radius: 3px; background: rgba(188, 170, 217, .14); overflow: hidden; }
-.meter i { display: block; height: 100%; width: calc(var(--m, 0) * 100%); background: var(--sunset); border-radius: 3px; transition: width .3s; }
+/* the flow scale slider: it stops only where the builder has a checked pack */
+.flowbox { border: 1.5px solid var(--line); border-radius: 14px; padding: .85rem 1rem .6rem; background: rgba(10, 4, 20, .45); }
+.flowhead { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .9rem; }
+.flowhead .val { font-weight: 900; font-size: 2rem; line-height: 1; min-width: 4.6ch; font-variant-numeric: tabular-nums;
+  background: var(--sunset); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.flowhead .memtxt { color: var(--dim); font-size: .88rem; }
+.flowhead .memtxt b { color: var(--ink); }
+.flowhead .tag { margin: 0 0 0 auto; }
+.meter { display: inline-block; vertical-align: middle; width: 5.5rem; height: 6px; margin-left: .5rem; border-radius: 3px;
+  background: rgba(188, 170, 217, .14); overflow: hidden; }
+.meter i { display: block; height: 100%; width: calc(var(--m, 0) * 100%); background: var(--sunset); border-radius: 3px; transition: width .25s; }
+#flow { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 1.7rem; margin: .7rem 0 0; background: transparent;
+  cursor: pointer; --p: 50%; }
+#flow:focus-visible { outline: 2px solid var(--cyan); outline-offset: 4px; border-radius: 8px; }
+#flow::-webkit-slider-runnable-track { height: 8px; border-radius: 4px;
+  background: var(--sunset) 0 0 / var(--p) 100% no-repeat, rgba(188, 170, 217, .16); }
+#flow::-moz-range-track { height: 8px; border-radius: 4px; background: rgba(188, 170, 217, .16); }
+#flow::-moz-range-progress { height: 8px; border-radius: 4px; background: var(--sunset); }
+#flow::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 1.5rem; height: 1.5rem; margin-top: calc(4px - .75rem);
+  border-radius: 50%; border: 2px solid var(--sun); background: radial-gradient(circle at 35% 30%, #fff3d6, #ffa046 55%, #ff6252);
+  box-shadow: 0 0 14px rgba(255, 98, 82, .75); transition: transform .12s; }
+#flow::-moz-range-thumb { width: 1.5rem; height: 1.5rem; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--sun);
+  background: radial-gradient(circle at 35% 30%, #fff3d6, #ffa046 55%, #ff6252); box-shadow: 0 0 14px rgba(255, 98, 82, .75); }
+#flow:active::-webkit-slider-thumb { transform: scale(1.12); }
+/* marks under the track, inset by the thumb's radius so they sit under its centre */
+.ticks { position: relative; height: 1.9rem; margin: .15rem .75rem 0; }
+.ticks span { position: absolute; top: 0; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center;
+  font-size: .72rem; color: var(--faint); font-variant-numeric: tabular-nums; cursor: pointer; }
+.ticks span i { width: 2px; height: 7px; border-radius: 1px; background: rgba(188, 170, 217, .45); margin-bottom: .15rem; }
+.ticks span.run i { background: var(--ok); height: 9px; }
+.ticks span.on { color: var(--ink); font-weight: 750; }
+.ticks span.on i { background: var(--gold); }
+.ticks span b { font-weight: inherit; }
+.ticks .far { position: absolute; top: -1.55rem; height: 2.15rem; right: -.75rem; border-radius: 0 6px 6px 0; pointer-events: none;
+  background: repeating-linear-gradient(135deg, rgba(255, 138, 138, .16) 0 5px, transparent 5px 10px);
+  border-left: 1.5px dashed rgba(255, 138, 138, .6); }
+.legend { display: flex; flex-wrap: wrap; gap: .2rem 1rem; font-size: .74rem; color: var(--faint); margin-top: .45rem; }
+.legend i { display: inline-block; width: 2px; height: 9px; margin-right: .4rem; vertical-align: -1px; background: var(--ok); }
+.legend .lg-new i { background: rgba(188, 170, 217, .45); height: 7px; }
+.legend .lg-far i { width: 14px; height: 9px; border-radius: 2px; border-left: 1.5px dashed rgba(255, 138, 138, .7);
+  background: repeating-linear-gradient(135deg, rgba(255, 138, 138, .35) 0 3px, transparent 3px 6px); }
+.tag.far { color: var(--bad); border: 1px solid rgba(255, 138, 138, .5); background: rgba(255, 138, 138, .07); }
+.fact.far { border-color: rgba(255, 138, 138, .45); color: var(--bad); }
 .hint { display: flex; gap: .45rem; align-items: flex-start; color: var(--faint); font-size: .84rem; margin: .55rem 0 0; }
 .hint svg { width: 1rem; height: 1rem; margin-top: .15rem; color: var(--cyan); flex: none; }
 
@@ -361,11 +401,24 @@ footer p { margin: .25rem auto; max-width: 40rem; }
         <span>The resolution your PS5 sends to the screen: Settings &gt; Screen and Video &gt; Video Output &gt; Resolution.
         A pack runs only at its own size.</span></p>
 
-      <h3>Flow scale</h3>
-      <div class="choices flow" id="flows" role="radiogroup" aria-label="Flow scale"></div>
+      <h3><label for="flow">Flow scale</label></h3>
+      <div class="flowbox">
+        <div class="flowhead">
+          <span class="val" id="flowVal">50 %</span>
+          <span class="memtxt">about <b id="flowMem">–</b> MiB of the game's memory<span class="meter"><i id="flowMeter"></i></span></span>
+          <span class="tag" id="flowTag"></span>
+        </div>
+        <input type="range" id="flow" min="25" max="50" step="1" value="50">
+        <div class="ticks" id="ticks" aria-hidden="true"></div>
+        <div class="legend"><span><i></i>run on PS5 and Pro</span><span class="lg-new"><i></i>checked on a PC, no console run yet</span>
+          <span class="lg-far" id="lgFar"><i></i>flow images bigger than any console has run</span></div>
+      </div>
       <p class="hint"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
-        <span>Lossless Scaling's own setting: lower is cheaper and less exact. The bar is the game memory it takes. Both
-        choices can be changed after the build; the pack is made again at once.</span></p>
+        <span>Lossless Scaling's own setting: higher follows motion more exactly and costs more memory and GPU time. Every
+        whole percent from 25 to 100 is a checked pack. In the striped part the flow images are bigger than 4K's at 50 %,
+        the most any console has run: the game may slow down, and where the memory is not free FGNG runs MOTION instead
+        (<code>status.txt</code>: <code>why 9</code>). Both choices can be changed after the build; the pack is made again
+        at once.</span></p>
 
       <div id="drop" tabindex="0" role="button" aria-label="Choose Lossless.dll">
         <svg class="ants" aria-hidden="true"><rect x="0" y="0" width="100%" height="100%" rx="18" ry="18"/></svg>
@@ -423,7 +476,8 @@ footer p { margin: .25rem auto; max-width: 40rem; }
         <li>In the game: Settings &gt; FGNG Settings &gt; <b>Generator = MOTION</b>. LSFG 4 now makes the added frames
           wherever MOTION would; Generator = FSR3 stays FSR3.</li>
         <li>Is it on? <code>/data/ps5-fg-ng/status.txt</code> says <code>lsfg4=state 3</code>. If it says
-          <code>why 6</code>, the pack is for another resolution than your output: build the one for yours.
+          <code>why 6</code>, the pack is for another resolution than your output: build the one for yours; <code>why 9</code>,
+          the game's memory had no room for it: take a lower flow scale.
           Back to normal: delete the file and start the game again.</li>
       </ol>
     </section>
@@ -441,11 +495,14 @@ footer p { margin: .25rem auto; max-width: 40rem; }
   <details><summary>Which resolution should I pick?</summary>
     <p>The one your PS5 sends to the screen (Settings &gt; Screen and Video &gt; Video Output &gt; Resolution). A pack runs
       only at its own size: with another, FGNG's <code>status.txt</code> says <code>why 6</code> and MOTION keeps running as
-      without the file. The 4K packs have run on base PS5 and PS5 Pro; the 1440p and 1080p ones are checked on a PC
-      the same way, but have not run on a console yet.</p></details>
+      without the file. The 4K packs at flow scale 50, 33 and 25 % have run on base PS5 and PS5 Pro; the others are
+      checked on a PC the same way, but have not run on a console yet.</p></details>
   <details><summary>What does flow scale change?</summary>
-    <p>The size at which Lossless Scaling measures motion. 50 % is its default; 33 % and 25 % take less of the game's free
-      memory and GPU time, and follow motion less exactly.</p></details>
+    <p>The size at which Lossless Scaling measures motion, as a share of your output. Higher follows motion more exactly
+      and takes more of the game's free memory and GPU time. Every whole percent from 25 to 100 is there, at every size.
+      In the slider's striped part (past 50 % at 4K, past 75 % at 1440p) the flow images are bigger than any console has
+      run: the game may slow down, and if its memory has no room for the pack, FGNG runs MOTION and
+      <code>status.txt</code> says <code>why 9</code>.</p></details>
   <details><summary>It says my Lossless.dll is not the build the builder was made for.</summary>
     <p>The builder needs Lossless.dll file version 3.3.0.0 and checks each of its 32 frame generation shaders. Update
       Lossless Scaling in Steam and try again. If yours is newer than the builder, say so in an
@@ -526,12 +583,82 @@ function ticket(ready) {
 function sizes() {
   return Object.keys(data.packs);
 }
+// consoleRun: per size, the flow scales whose packs have run on consoles
+function ran(s, f) {
+  const r = data.consoleRun && data.consoleRun[s];
+  return Array.isArray(r) ? (f === undefined ? r.length > 0 : r.includes(String(f))) : !!r;
+}
+function stops(s) {
+  return Object.keys(data.packs[s] || {}).map(Number).sort((a, b) => a - b);
+}
+// flow images bigger than 4K's at 50 % (1920 x 1080): more than any console has run
+function far(s, f) {
+  return Number(f) * Number(s.split("x")[0]) > 50 * 3840;
+}
+function nearest(list, v) {
+  return list.reduce((b, x) => (Math.abs(x - v) < Math.abs(b - v) ? x : b), list[0]);
+}
+function flowNow() {
+  return String($("flow").value);
+}
+function snap() {
+  const fl = $("flow"), v = nearest(stops(picked("size")), Number(fl.value));
+  if (Number(fl.value) !== v)
+    fl.value = v;
+}
+function drawFlow(want) {
+  const s = picked("size"), st = stops(s), fl = $("flow");
+  const v = nearest(st, want !== undefined ? want : Number(fl.value));
+  const lo = st[0], hi = st[st.length - 1];
+  fl.min = lo;
+  fl.max = hi;
+  fl.value = v;
+  $("ticks").replaceChildren(...st.map((f) => {
+    const t = document.createElement("span");
+    t.className = ran(s, f) ? "run" : "";
+    t.dataset.f = f;
+    t.style.left = (hi > lo ? ((f - lo) / (hi - lo)) * 100 : 0) + "%";
+    t.innerHTML = "<i></i>" + (f === lo || f === hi || f % 25 === 0 ? "<b>" + f + "</b>" : "");
+    t.onclick = () => { fl.value = f; changed(); };
+    return t;
+  }).filter((t) => Number(t.dataset.f) % 5 === 0 || t.className === "run" || st.length <= 20));
+  // the striped zone: from the first flow scale past the console-run size to the end
+  const first = st.find((f) => far(s, f));
+  if (first !== undefined) {
+    const z = document.createElement("div");
+    z.className = "far";
+    z.style.left = "calc(" + ((first - 0.5 - lo) / (hi - lo)) * 100 + "% )";
+    $("ticks").appendChild(z);
+  }
+  $("lgFar").hidden = first === undefined;
+  drawFlowLabels();
+}
+function drawFlowLabels() {
+  const s = picked("size"), f = flowNow(), fl = $("flow");
+  const lo = Number(fl.min), hi = Number(fl.max);
+  fl.style.setProperty("--p", (hi > lo ? ((Number(f) - lo) / (hi - lo)) * 100 : 100) + "%");
+  $("flowVal").textContent = f + " %";
+  const all = data.memoryMiB || {};
+  let most = 0;
+  for (const k of Object.keys(all))
+    for (const g of Object.keys(all[k]))
+      most = Math.max(most, all[k][g]);
+  const m = all[s] && all[s][f];
+  $("flowMem").textContent = m || "–";
+  $("flowMeter").style.setProperty("--m", most && m ? (m / most).toFixed(3) : 0);
+  const r = ran(s, f), big = far(s, f);
+  $("flowTag").className = "tag " + (r ? "tested" : big ? "far" : "new");
+  $("flowTag").textContent = r ? "Run on PS5 and Pro" : big ? "Beyond any console run" : "New · no console run yet";
+  fl.setAttribute("aria-valuetext", f + " %, about " + m + " MiB, " +
+    (r ? "run on PS5 and Pro" : big ? "flow images bigger than any console has run" : "no console run yet"));
+  document.querySelectorAll("#ticks span").forEach((t) => t.classList.toggle("on", t.dataset.f === f));
+}
 function drawChoices() {
-  const size = $("sizes"), flow = $("flows");
+  const size = $("sizes"), fl = $("flow");
   size.replaceChildren();
   for (const s of sizes()) {
     const [w, h] = s.split("x");
-    const tested = data.consoleRun && data.consoleRun[s];
+    const tested = ran(s);
     const l = document.createElement("label");
     l.className = "choice";
     l.innerHTML = '<input type="radio" name="size" value="' + s + '"><span class="screen" style="--s:' + (Number(w) / 3840).toFixed(3) +
@@ -540,35 +667,23 @@ function drawChoices() {
     size.appendChild(l);
   }
   size.querySelector("input").checked = true;
-  flow.replaceChildren();
-  for (const f of ["50", "33", "25"]) {
-    const l = document.createElement("label");
-    l.className = "choice";
-    l.innerHTML = '<input type="radio" name="flow" value="' + f + '"><span class="big">' + f + " %</span>" +
-      '<span class="mem" data-mem="' + f + '"></span><span class="meter"><i data-meter="' + f + '"></i></span>';
-    flow.appendChild(l);
-  }
-  flow.querySelector("input").checked = true;
-  document.querySelectorAll("input[name=size], input[name=flow]").forEach((r) => r.addEventListener("change", changed));
-  drawMemory();
-}
-function drawMemory() {
-  const s = picked("size");
-  const all = data.memoryMiB || {};
-  const mem = all[s] || {};
-  let most = 0;
-  for (const k of Object.keys(all))
-    for (const f of Object.keys(all[k]))
-      most = Math.max(most, all[k][f]);
-  const word = { 50: "default", 33: "lighter", 25: "lightest" };
-  document.querySelectorAll("[data-mem]").forEach((e) => {
-    const f = e.dataset.mem;
-    e.textContent = word[f] + (mem[f] ? " · about " + mem[f] + " MiB" : "");
+  document.querySelectorAll("input[name=size]").forEach((r) => r.addEventListener("change", () => { drawFlow(); changed(); }));
+  // the slider moves only between the flow scales that have a checked pack
+  fl.addEventListener("input", () => { snap(); drawFlowLabels(); });
+  fl.addEventListener("change", () => { snap(); changed(); });
+  fl.addEventListener("keydown", (e) => {
+    const step = { ArrowRight: 1, ArrowUp: 1, PageUp: 5, ArrowLeft: -1, ArrowDown: -1, PageDown: -5 }[e.key];
+    if (!step)
+      return;
+    e.preventDefault();
+    const st = stops(picked("size")), i = st.indexOf(Number(fl.value));
+    const j = Math.max(0, Math.min(st.length - 1, i + step));
+    if (j !== i) {
+      fl.value = st[j];
+      changed();
+    }
   });
-  document.querySelectorAll("[data-meter]").forEach((e) => {
-    const m = mem[e.dataset.meter];
-    e.style.setProperty("--m", most && m ? (m / most).toFixed(3) : 0);
-  });
+  drawFlow(50);
 }
 
 async function boot() {
@@ -606,14 +721,14 @@ async function makePack() {
   $("save").disabled = true;
   $("packinfo").textContent = "";
   ticket(false);
-  const s = picked("size"), f = picked("flow");
+  const s = picked("size"), f = flowNow();
   const r = await NGBuilder.packFor(ngs, data, s, f);
   built = { pack: r.pack, size: s, flow: f, sha256: r.sha256 };
   log("Pack " + s + ", flow scale " + f + " %: " + r.pack.length + " bytes, sha256 " + r.sha256 + " (the checked one).");
-  const tested = data.consoleRun && data.consoleRun[s];
+  const tested = ran(s, f);
   facts([["<b>" + (NAMES[s] || s) + "</b> " + s.replace("x", " × ")], ["flow <b>" + f + " %</b>"],
          ["<b>" + (r.pack.length / 1024).toFixed(0) + "</b> KiB"], ["✓ the checked pack, byte for byte", "ok"]]
-    .concat(tested ? [] : [["new size: not yet run on a console", "new"]]));
+    .concat(tested ? [] : far(s, f) ? [["flow images bigger than any console has run", "far"]] : [["no console run yet", "new"]]));
   $("packinfo").textContent = "sha256 " + r.sha256;
   ticket(true);
   $("save").disabled = false;
@@ -683,12 +798,12 @@ async function build(file) {
 }
 
 async function changed() {
-  drawMemory();
+  drawFlowLabels();
   if (!ngs || busy)
     return;
   try {
     await makePack();
-    say("Done. Your pack is ready (" + (NAMES[picked("size")] || picked("size")) + ", flow scale " + picked("flow") + " %).", "ok");
+    say("Done. Your pack is ready (" + (NAMES[picked("size")] || picked("size")) + ", flow scale " + flowNow() + " %).", "ok");
   } catch (e) {
     say(String(e && e.message || e), "bad");
   }

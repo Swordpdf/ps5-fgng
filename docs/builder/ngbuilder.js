@@ -481,11 +481,19 @@
     }
 
     /* The kit's step 4: the pack for flow scale `flow` (50, 33, 25), checked against the pack that was checked. */
+    // a pack's pass graph text: as it is (text), or gzipped in base64 (gz), unpacked only when that pack is made
+    async function packText(p) {
+        if (typeof p.text === "string")
+            return p.text;
+        const bin = Uint8Array.from(atob(p.gz), (c) => c.charCodeAt(0));
+        return await new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+    }
+
     async function packFor(ngs, data, size, flow) {
         const p = data.packs[size] && data.packs[size][flow];
         if (!p)
             throw new BuildError("No pack for " + size + " at flow scale " + flow + ".", "flow");
-        const pack = buildPack(parsePackText(p.text, "pack_" + size + "_f" + flow + ".txt"), (f) => ngs.get(f));
+        const pack = buildPack(parsePackText(await packText(p), "pack_" + size + "_f" + flow + ".txt"), (f) => ngs.get(f));
         const sum = await sha256hex(pack);
         if (sum !== p.sha256)
             throw new BuildError("The pack came out DIFFERENT from the one that was checked (sha256 " + sum + "). Do not put " +
@@ -493,5 +501,5 @@
         return { pack, sha256: sum };
     }
 
-    return { BuildError, sha256hex, readRcdata, fileVersion, shadersOfDll, parsePackText, buildPack, sum32, compileShaders, packFor };
+    return { BuildError, sha256hex, readRcdata, fileVersion, shadersOfDll, parsePackText, buildPack, sum32, compileShaders, packText, packFor };
 });
