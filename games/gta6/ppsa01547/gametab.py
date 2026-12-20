@@ -2,7 +2,7 @@
 (tools/gen_gametab.py).
 
 PORTED from games/gta6/gametab.py (01.002.001), 2026-12-20: the values are 01.003.001's; the explanations are the
-01.002.001 file's and NAME 01.002.001's addresses, which port/docs/PORT_NOTES.md maps. Each place was found again by
+01.002.001 file's and name 01.002.001's addresses. Each place was found again by
 the code that uses it (data), its callers (functions), or the same instructions (code), and every byte proof
 (IMG_QUAD_BYTES, IMG_MAKER_BYTES, the sites) is the new game's, equal to the old one but for RIP / rel32 fields.
 The option lists (BORROWED_LISTS) are the console probe's of 01.002.001: their ids and keys were checked again as bytes

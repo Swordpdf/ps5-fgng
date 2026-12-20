@@ -1,6 +1,6 @@
 /* games/gta6/patches_ppsa01547.c - which of the game's patches a start wants, for PPSA01547 01.003.001: the rules of
  * games/gta6/patches.c (ps5-mvfg's, with NG's settings), over this version's table games/gta6/patches_gen_ppsa01547.c
- * (port/tools/emit_patches.py). SPDX-License-Identifier: GPL-3.0-or-later
+ * (ported from games/gta6/patches_gen.c). SPDX-License-Identifier: GPL-3.0-or-later
  *
  * What differs from 01.002.001:
  *   - the close game fix and both weather patches are not in the table: Rockstar fixed both in 01.003.001. The setting

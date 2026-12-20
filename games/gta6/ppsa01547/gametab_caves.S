@@ -29,7 +29,7 @@
   *
  * games/gta6/ppsa01547: the same pieces for PPSA01547 01.003.001. They reach the game only through the GAME_* symbols
  * tools/gen_gametab.py makes from this directory's gametab.py and gametab_vipatch.py; the addresses in the comments are
- * 01.002.001's (port/docs/PORT_NOTES.md maps them).
+ * 01.002.001's.
  */
     .intel_syntax noprefix
     .text

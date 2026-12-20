@@ -2,13 +2,13 @@
 01.003.001 (tools/gen_gametab.py).
 
 PORTED from games/gta6/graphics_titles.py (01.002.001), 2026-12-20. The rows, titles, ranges and choices are
-01.002.001's; every game address in the tables is 01.003.001's (the comments keep 01.002.001's, mapped in
-port/docs/PORT_NOTES.md). Checked: each member record found by its content in the live dump (equal but for its
+01.002.001's; every game address in the tables is 01.003.001's (the comments keep 01.002.001's). Checked: each member record found by its content in the live dump (equal but for its
 pointers, the type and default the same), each record's attribute object through the record's own pointer, the
 17 rows without a reset have the getter with the reset word in both versions (the other 38 in neither), the settings
 manager's code (update, SetSettings, constructor, the deferred compare) instruction for instruction equal, its four
-proofs the same bytes but the holder's rel32, and the 119 title and description keys still in the game's data. The
-console read of the row pool (row order, title keys) was 01.002.001's.
+proofs the same bytes but the holder's rel32, and the 119 title and description keys still in the game's data. On
+the console (PS5 Pro, 2026-12-20) the game's row pool with the tab open held the 55 shown rows in this order, each
+with its title key and the description key NG gives it.
 
 The tab shows the game's own Graphics page, which has no tab on PS5. On the console (2026-12-09) all 76 rows came
 up with a blank title: the game's PS5 text data has no text under their title keys. NG's text hook answers those
