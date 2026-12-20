@@ -9,9 +9,10 @@
  * refresh under NG's pacing. So, from the probe loop (loader/inject.c), on the shared block it reads every 20 ms:
  *  - NG_VRR_MEASURING while the start's measure is still to come in the stages before it (the pattern tests and the
  *    64 frames the game's frame time is measured over, NG_COPY_MEASURE: over a second at the frame rates where LFC
- *    locks, and LFC looks for the folder about every 100 ms), and while a Frame Rates change is not answered yet (one
- *    that asks for 120 Hz measures again 2 s after the request, core/show.c change_step). Held at most
- *    NG_VRR_MEASURE_MAX_MS in a row: a game that stopped flipping in the measure stage gets the folder no longer;
+ *    locks, and LFC looks for the folder about every 100 ms), and while a Frame Rates change that asks for 120 Hz is
+ *    not answered yet (it measures again 2 s after the request, core/show.c change_step; one that does not ask
+ *    measures nothing, and LFC is not stopped for it). Held at most NG_VRR_MEASURE_MAX_MS in a row: a game that
+ *    stopped flipping in the measure stage gets the folder no longer;
  *  - NG_VRR_GENERATING while the stage shows NG's frames (NG_COPY_SHOWING) or measures for it: such a payload then locks
  *    only once a low flip rate has lasted some seconds (generation really off, not a pause in it).
  * Each folder is touched every NG_VRR_TOUCH_MS while it holds; one not touched for 8 s is taken as left behind (the
@@ -42,14 +43,14 @@
 enum { NG_VRR_HOLD_MEASURING = 1, NG_VRR_HOLD_GENERATING = 2 };
 
 /* the folders the core's state asks for (NG_VRR_HOLD_*), from the shared block's fields */
-static inline unsigned ng_vrr_hold_want(uint32_t state, uint32_t copy, uint32_t measures, uint32_t change_seq,
-                                        uint32_t change_done)
+static inline unsigned ng_vrr_hold_want(uint32_t state, uint32_t copy, uint32_t measures, uint32_t change_hz,
+                                        uint32_t change_seq, uint32_t change_done)
 {
     if (state != NG_ST_RUNNING)
         return 0;
     unsigned want = 0;
     const int before = copy == NG_COPY_TEST_SENT || copy == NG_COPY_TILE_SENT || copy == NG_COPY_MEASURE;
-    if ((before && !measures) || change_seq != change_done)
+    if ((before && !measures) || (change_hz && change_seq != change_done)) /* change_hz: written before change_seq */
         want |= NG_VRR_HOLD_MEASURING;
     if (copy == NG_COPY_MEASURE || copy == NG_COPY_SHOWING)
         want |= NG_VRR_HOLD_GENERATING;
@@ -86,7 +87,8 @@ static const char *const ng_vrr_path[] = { NG_VRR_MEASURING, NG_VRR_GENERATING }
 /* Each pass of the probe loop, with the shared block just read */
 static inline void ng_vrr_hold(const struct ng_shared *s)
 {
-    unsigned want = ng_vrr_hold_want(s->state, s->copy, s->vblank_measures, s->change_seq, s->change_done);
+    unsigned want =
+        ng_vrr_hold_want(s->state, s->copy, s->vblank_measures, s->change_hz, s->change_seq, s->change_done);
     const long long now = ng_vrr_mono_ms();
     if (!(want & NG_VRR_HOLD_MEASURING))
         ng_vrr_capped = 0;
