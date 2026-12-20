@@ -21,7 +21,7 @@ body:
     attributes:
       label: Build and frame generation mode
       description: Give the release tag or commit, the asset filename, and the mode selected.
-      placeholder: "v0.2, mvfg120.elf, MVFG"
+      placeholder: "v1.0.0, ps5-fg-ng-1.0.0.elf, MOTION"
     validations:
       required: true
 

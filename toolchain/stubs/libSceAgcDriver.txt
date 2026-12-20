@@ -1,3 +1,0 @@
-sceAgcDriverGetWaitRenderingPacketSizeInDwords
-sceAgcDriverSubmitDcb
-sceAgcDriverWaitUntilSafeForRendering
