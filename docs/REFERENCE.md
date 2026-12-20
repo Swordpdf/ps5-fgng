@@ -24,7 +24,9 @@ PPSA01547 01.003.001 was tested on a PS5 Pro, 4K output at 120 Hz, HDR (firmware
 40 to 120; PSSR as shipped, 35 % and 50 %; game TAA with the PS5 and the PS5 Pro graphics presets, the L3+R3
 effect's fix, a launch render size and the live TAA sizes (720p and back while the game ran); lighter shadows, the
 game's FPS counter, field of view, skip intro, motion blur off; both tabs of the Settings menu. 01.003.001 has no
-close fix and no weather patches (Rockstar fixed both), and no VI-Patch rows.
+close fix and no weather patches (Rockstar fixed both), and no VI-Patch rows. PPSA38500 at 01.003.001 runs the same
+profile (its program is PPSA01547's byte for byte; the loader tells the version by its register import, checked on
+both eboots) but was not run on a console.
 
 Tested on a PS5 Pro, 4K output at 120 Hz, SDR (firmware 11.60, game version 01.002.001):
 
@@ -230,7 +232,8 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
   counter (`game_fps`), motion blur off (`no_blur`), skip intro (`skip_intro`), the close game fix, and on a base PS5
   the GPU memory cut. Each one is applied only where the game's bytes are as it ships them; `patches.txt` says what
   was applied or refused and why. Players' XML patches (`xml_patches`): every entry in `/data/ps5-fg-ng/patches/*.xml`,
-  and with 2 also every entry of the PS Patch System's `PPSA38500.xml` (not only the ones picked there); an entry
+  and with 2 also every entry of the PS Patch System's file of the game's title (`PPSA38500.xml`, `PPSA01547.xml`; not
+  only the ones picked there); an entry
   that would touch a place NG sets itself is refused, and so is one whose `AppVer` is not the running game's version
   (an entry with no `AppVer` is taken; where a file lists one patch for several versions, the
   copy for this one counts). Text inside an XML comment is not read. The files and settings are read again while the loader waits
@@ -500,8 +503,8 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 | `blackbox.txt`, `blackbox-prev.txt` | the log that survives a console crash: loader start, each step of a game start and a game end, the stop file, the exits. Each line is on the disk before the step it names, with the milliseconds since the console started and the console's clock (UTC). While a game runs: the live render's steps, what the L3+R3 effect's fix did with the effect's image (memory lost or kept at once, other changes at most every 10 s), the game's count of its GPU memory when it grew by 256 MiB or its budget check refused a request (at most every 10 s), the kept FGNG Graphics rows applied at the start and changed in the menu, each turn of the UI masks. At 64 KiB the file becomes `blackbox-prev.txt` |
 | `debug.txt`, `capture.raw` | debug build only: the log, a captured working picture (`capture=1`) |
 
-Outside it NG reads only the PS Patch System's `/data/user/patches/xml_prospero/PPSA38500.xml` (`xml_patches=2`;
-its entries are for PPSA38500 and go in only there: on PPSA01547 the PS Patch System's file is not read)
+Outside it NG reads only the PS Patch System's `/data/user/patches/xml_prospero/<title>.xml` for each title it knows
+(`xml_patches=2`; a file's entries go into the games its TitleID list names, each judged for the version that runs)
 and ps5-mvfg's lock files `/data/ps5-fg/state/auto.pid` and `armed.pid` (is ps5-mvfg running?).
 
 While it runs: `enabled=0` in `settings.txt` (or the row) pauses and `enabled=1` resumes within a second; closing

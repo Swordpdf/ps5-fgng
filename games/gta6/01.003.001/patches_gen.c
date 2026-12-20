@@ -1,6 +1,6 @@
 /* ported from games/gta6/01.002.001/patches_gen.c (01.002.001), line by line; no generator of this tree makes it.
  * SPDX-License-Identifier: GPL-3.0-or-later
- * Grand Theft Auto VI PPSA01547 01.003.001: 01.002.001's table (tools/gen_patches.py) with every line found again in
+ * Grand Theft Auto VI 01.003.001 (PPSA01547, PPSA38500): 01.002.001's table (tools/gen_patches.py) with every line found again in
  * this version: the bytes it ships there and the patch's bytes, their RIP-relative and rel32 operands aimed at this
  * version's places. Not here, fixed by Rockstar in 01.003.001: closefix, weather, weather-story. Credits as in
  * 01.002.001's table; the field of view (fov-*) is NG's own (tools/gen_patches.py camera_fov). */

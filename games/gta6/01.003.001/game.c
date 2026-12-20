@@ -1,4 +1,4 @@
-/* games/gta6/01.003.001/game.c - game profile: Grand Theft Auto VI (PS5), PPSA01547 01.003.001.
+/* games/gta6/01.003.001/game.c - game profile: Grand Theft Auto VI (PS5), 01.003.001 (PPSA01547, PPSA38500).
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * The same places as games/gta6/01.002.001/game.c (PPSA38500 01.002.001), found again in 01.003.001's eboot and in a memory dump
@@ -16,7 +16,9 @@
 
 const struct ng_game ng_game_gta6_01_003_001 = {
     .name = "Grand Theft Auto VI",
-    .title_ids = { "PPSA01547" },
+    /* PPSA38500 at 01.003.001 is the same program: its eboot's code, data, relro and dynamic segments are PPSA01547's
+     * byte for byte (the packages differ in their signed header and signature only) */
+    .title_ids = { "PPSA01547", "PPSA38500" },
     .version = "01.003.001",
 
     .flip_stub = 0x8ec9200,

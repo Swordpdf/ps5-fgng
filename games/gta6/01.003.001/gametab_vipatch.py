@@ -1,4 +1,4 @@
-"""games/gta6/01.003.001/gametab_vipatch.py - how GTA VI PPSA01547 01.003.001 takes rows into its Settings menu and
+"""games/gta6/01.003.001/gametab_vipatch.py - how GTA VI 01.003.001 (PPSA01547, PPSA38500) takes rows into its Settings menu and
 adds a tab, as tools/gen_gametab.py needs it.
 
 PORTED from games/gta6/01.002.001/gametab_vipatch.py (01.002.001), 2026-12-20: every game address found again in 01.003.001

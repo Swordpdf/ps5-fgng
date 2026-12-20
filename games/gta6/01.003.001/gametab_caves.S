@@ -27,7 +27,7 @@
  * pause_image = 1 or 2; qm_hook only by a hook at the game's quad maker, written with img_hook's only with
  * pause_image = 2 and the scale armed (200 % in a release build; pause_image_scale above 100 in the debug build).
   *
- * games/gta6/01.003.001: the same pieces for PPSA01547 01.003.001. They reach the game only through the GAME_* symbols
+ * games/gta6/01.003.001: the same pieces for 01.003.001 (PPSA01547, PPSA38500). They reach the game only through the GAME_* symbols
  * tools/gen_gametab.py makes from this directory's gametab.py and gametab_vipatch.py; the addresses in the comments are
  * 01.002.001's.
  */

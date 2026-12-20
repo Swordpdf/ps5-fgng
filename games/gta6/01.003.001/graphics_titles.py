@@ -1,5 +1,5 @@
-"""games/gta6/01.003.001/graphics_titles.py - titles for the rows of the tab "FGNG Graphics" in GTA VI PPSA01547
-01.003.001 (tools/gen_gametab.py).
+"""games/gta6/01.003.001/graphics_titles.py - titles for the rows of the tab "FGNG Graphics" in GTA VI 01.003.001
+(PPSA01547, PPSA38500; tools/gen_gametab.py).
 
 PORTED from games/gta6/01.002.001/graphics_titles.py (01.002.001), 2026-12-20. The rows, titles, ranges and choices are
 01.002.001's; every game address in the tables is 01.003.001's (the comments keep 01.002.001's). Checked: each member record found by its content in the live dump (equal but for its

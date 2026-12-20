@@ -53,7 +53,7 @@ Send one of the two ELF files, not both. Get them from the **[latest release](ht
 ## Getting started
 
 You need a jailbroken PS5 or PS5 Pro with an ELF loader on port 9021, and the game at version 01.002.001 (PPSA38500)
-or 01.003.001 (PPSA01547).
+or 01.003.001 (PPSA01547 or PPSA38500).
 
 1. Close the game and send the `.elf` to port 9021, or put it in your payload manager's autoload.
 2. Start the game. FGNG goes in at every start, and its logo shows after the loading screens.

@@ -21,7 +21,30 @@ VI-Patch's patches --> optional table    flip hook, GPU layer, pacing, the stage
 - **No Vulkan layer.** `gpu/` writes the GPU command words itself. Part 1 (`ng_gpu_words.c`) is pure and tested
   on the PC word by word. Part 2 (memory, submission, display) is console code.
 - **One table of settings** (`switches/switches.def`), three classes: USER, TUNE, DEBUG.
-- **A game is data** in `games/<name>/`: how to recognise it, where its hooks, frames and motion are, its patches.
+- **A game is data** in `games/<name>/<version>/`: how to recognise it, where its hooks, frames and motion are, its
+  patches, its Settings tab. One folder per game version (`games/gta6/01.002.001`, `games/gta6/01.003.001`).
+
+### Game versions and titles
+
+A profile (`struct ng_game`, `<version>/game.c`) is one version of the game's program, and lists every title that ships
+that program (`title_ids`): PPSA01547 and PPSA38500 at 01.003.001 are the same eboot but for the signed header. Its patch
+table (`struct ng_patch_set`) and Settings tab (`struct ng_gametab`) point at it (`game`); the loader finds them by the
+profile, never by a title.
+
+The loader finds the game by any profile's title (`loader/inject.c` find_game; `ng_inject_title` is the one running).
+Several profiles can name it, one per version: the version is the one whose register import has its shape in the
+game's code (`version_of`: the 6-byte jmp at `register_stub` through `register_slot`; each version has its own place).
+Until the program is mapped, the title's first profile stands in, and the launch's wait for the register import
+picks again on each look; no profile with that shape stops the launch ("no version NG knows"). The patch table's
+fingerprint (`print`, FNV-1a of five pieces of code) checks the version again before any patch goes in.
+
+Players' XML files belong to every table whose game they name; the launch judges their entries for the running
+version's table (`loader/patch.c` xml_for), and the PS Patch System's file is read for every title
+(`xml_prospero/<title>.xml`). `tests/host/versions_test.c` runs both versions' profiles and tables.
+
+A new version: a folder with `game.c`, `patches.c`, `patches_gen.c` (and `gametab.py`, `gametab_vipatch.py`,
+`graphics_titles.py`, `gametab_caves.S` for the tab: `make gen-gametab`), listed in `games/games.c`,
+`games/patch_sets.c`, `games/gametabs.c` and the Makefile (`GAME_C`, `PATCH_C`, `GAMETAB_C`).
 
 ## What the old tree taught (facts NG must respect)
 

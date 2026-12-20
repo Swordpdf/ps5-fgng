@@ -1,4 +1,4 @@
-"""games/gta6/01.003.001/gametab.py - where FGNG's rows of the game's Settings menu live in GTA VI PPSA01547 01.003.001
+"""games/gta6/01.003.001/gametab.py - where FGNG's rows of the game's Settings menu live in GTA VI 01.003.001 (PPSA01547, PPSA38500)
 (tools/gen_gametab.py).
 
 PORTED from games/gta6/01.002.001/gametab.py (01.002.001), 2026-12-20: the values are 01.003.001's; the explanations are the

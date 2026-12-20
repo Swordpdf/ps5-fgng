@@ -1,4 +1,4 @@
-/* games/gta6/01.003.001/patches.c - which of the game's patches a start wants, for PPSA01547 01.003.001: the rules of
+/* games/gta6/01.003.001/patches.c - which of the game's patches a start wants, for 01.003.001 (PPSA01547, PPSA38500): the rules of
  * games/gta6/01.002.001/patches.c (ps5-mvfg's, with NG's settings), over this version's table games/gta6/01.003.001/patches_gen.c
  * (ported from games/gta6/01.002.001/patches_gen.c). SPDX-License-Identifier: GPL-3.0-or-later
  *

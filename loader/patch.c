@@ -471,22 +471,29 @@ static void file_entries(int fi);
 /* The launch knows the game's version: the entries of every file that names one of its titles are judged again for its
  * table, in the files' order, from the files read before (nothing is read from the disk in the launch's stop). Entries
  * were judged for the first table a file names (the same game at another version, say) */
+static int file_for_game(const struct file *f, const struct ng_game *game)
+{
+    const int t = file_lists(f->buf, f->len, game);
+    return t == 1 || (t < 0 && ng_patch_set_count == 1); /* no TitleID list: the one game's */
+}
+
 static void xml_for(const struct ng_game *game)
 {
     const struct ng_patch_set *set = set_for(game);
     int again = 0;
     P.want = game;
-    for (int fi = 0; fi < P.files; fi++)
-        again |= set && P.file[fi].set != set && file_lists(P.file[fi].buf, P.file[fi].len, game) == 1;
+    for (int fi = 0; set && fi < P.files; fi++)
+        again |= P.file[fi].set != set;
     if (!again)
         return;
-    say("xml: the entries judged again for %s (its version is known now)\n", game->version);
+    say("xml: the entries judged again for %s (its version is known now); another game's files left out\n",
+        game->version);
     P.ents = 0;
-    for (int fi = 0; fi < P.files; fi++) {
-        if (file_lists(P.file[fi].buf, P.file[fi].len, game) == 1)
+    for (int fi = 0; fi < P.files; fi++)
+        if (file_for_game(&P.file[fi], game)) {
             P.file[fi].set = set;
-        file_entries(fi);
-    }
+            file_entries(fi);
+        }
 }
 
 static int psp_paths(const char *psp, char (*out)[256], int max)
