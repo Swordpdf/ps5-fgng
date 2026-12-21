@@ -573,6 +573,8 @@ static int write_status(const char *state, int code)
         const struct ng_extras *const e = &r.extras; /* the controller extras (core/extras.c) */
         n += snprintf(text + n, sizeof text - (size_t)n, "extras=%s maps %u (by the pause menu %u)",
                       e->flags & NG_EXTRAS_HOOKED ? "on" : "not hooked", e->maps, e->maps_refused);
+        n += snprintf(text + n, sizeof text - (size_t)n, " first person: patch %s in %u holds %u clicks back %u not done %u",
+                      e->beat ? "runs" : "not seen", e->entered, e->holds, e->clicks_back, e->dropped);
         n += snprintf(text + n, sizeof text - (size_t)n, "\n");
     }
     if (n > 0 && (size_t)n < sizeof text - 2304) { /* the flip rate and the time grid while frames are added (core/show.c): about 1400 bytes at most, and queue_spare='s line, up to 600 */

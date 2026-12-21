@@ -88,6 +88,7 @@ static void rest(void) { feeds(300, 0, -1); }
 static void touchpad_map(void)
 {
     cfg.touchmap = 1;
+    cfg.vi_first_person = 0;
     pushes = 0;
     EXPECT(!(feeds(20, CLICK, 300) & CLICK) && pushes == 1 && pushed_app == UI_APP_MAP && pad.busy == 0);
     rest();
@@ -125,6 +126,78 @@ static void touchpad_map(void)
     rest();
 }
 
+/* the patch: an update of the camera at every read */
+static int first;
+static uint32_t with_patch(int n, uint32_t b, int x)
+{
+    uint32_t any = 0;
+    while (n--) {
+        w->beat++;
+        if (w->request) {
+            w->request = 0, first = !first;
+            if (first)
+                w->entered++;
+            else
+                w->camera = (uint64_t)(uintptr_t)(base + 0x100000);
+        }
+        if (first)
+            w->first++;
+        any |= feed(b, x, 400);
+    }
+    return any;
+}
+
+static void first_person(void)
+{
+    cfg.touchmap = 1, cfg.vi_first_person = 2, cfg.fp_run = 0;
+    with_patch(10, 0, -1);
+    /* a click of the camera's half still is the game's, given back as it lifts */
+    EXPECT(!(with_patch(20, CLICK, 1500) & CLICK) && (with_patch(40, 0, -1) & CLICK) && !first);
+    with_patch(100, 0, -1);
+    EXPECT(!(with_patch(150, CLICK, 1500) & CLICK) && first && w->holds == 1); /* held: first person */
+    EXPECT(!(with_patch(100, 0, -1) & CLICK) && first);
+    EXPECT(!(with_patch(20, CLICK, 1500) & CLICK) && !(with_patch(40, 0, -1) & CLICK) && !first && w->clicks_back == 1);
+    with_patch(100, 0, -1);
+    /* a run goes on: Cross pressed once more */
+    for (int keep = 0; keep < 3; keep++) {
+        cfg.fp_run = keep;
+        stick = 0;
+        with_patch(5, CROSS, -1);
+        EXPECT(!(with_patch(100, 0, -1) & CROSS) && !first);
+        const uint32_t run = with_patch(120, CLICK, 1500) | with_patch(60, 0, -1); /* held: in, after 100 reads */
+        EXPECT(first && !(run & CROSS) == (keep == 2)); /* 2: off */
+        EXPECT(!(with_patch(100, 0, -1) & CROSS));       /* once */
+        stick = 128;
+        with_patch(200, 0, -1);
+        if (keep == 2)
+            break;
+        with_patch(20, CLICK, 1500), with_patch(100, 0, -1);
+        EXPECT(!first);
+    }
+    cfg.fp_run = 0;
+    /* standing still: no Cross */
+    with_patch(20, CLICK, 1500), with_patch(100, 0, -1);
+    EXPECT(!first && !((with_patch(150, CLICK, 1500) | with_patch(100, 0, -1)) & CROSS) && first);
+    /* 1, hold to leave: a click in first person does nothing (not the game's either), a hold goes out */
+    cfg.vi_first_person = 1;
+    const uint32_t back = w->clicks_back;
+    EXPECT(!(with_patch(20, CLICK, 1500) & CLICK) && !(with_patch(40, 0, -1) & CLICK) && first && w->clicks_back == back);
+    EXPECT(!(with_patch(150, CLICK, 1500) & CLICK) && !(with_patch(100, 0, -1) & CLICK) && !first);
+    /* and a click out of first person is still the game's camera step */
+    EXPECT(!(with_patch(20, CLICK, 1500) & CLICK) && (with_patch(40, 0, -1) & CLICK) && !first);
+    with_patch(100, 0, -1);
+    cfg.vi_first_person = 2;
+    /* the patch says no (a car): the request is taken back */
+    const uint32_t dropped = w->dropped;
+    for (int i = 0; i < 250; i++)
+        w->beat++, feed(i < 150 ? CLICK : 0, i < 150 ? 1500 : -1, 400);
+    EXPECT(w->request == 0 && w->dropped == dropped + 1);
+    /* without first person the click is the game's at once */
+    cfg.vi_first_person = 0;
+    EXPECT(feeds(1, 0, -1) == 0 && (feeds(1, CLICK, 1500) & CLICK));
+    rest();
+}
+
 int main(void)
 {
     const size_t size = 0xe7d0000;
@@ -150,6 +223,7 @@ int main(void)
     if (!pad.fn_after)
         return 1;
     touchpad_map();
+    first_person();
     /* a failed read is left as it is */
     memset(d, 0xff, sizeof d);
     ((after_fn)(uintptr_t)pad.fn_after)(&pad, 7, d, -1);

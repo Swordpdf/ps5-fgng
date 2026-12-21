@@ -1,5 +1,6 @@
 /* extras.c - the controller extras:
  *   the map on one half of the touchpad, or the whole of it
+ *   first person by the touchpad
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * From krismodh's patches for ps5-mvfg (github.com/krismodh/patches), moved to NG's own hook. The controller's blob
@@ -103,14 +104,58 @@ static int map_push(void)
     return 1;
 }
 
-/* --- the touchpad's click: the map on one half, the camera on the rest --- */
+/* --- first person (the patch vi-first-person, games/gta6/first_person.S) --- */
+enum { FP_HOLD_MS = 400, FP_REQUEST_MS = 300 };
+static uint32_t fp_first, fp_entered;   /* the patch's counts at the read before */
+static uint64_t fp_first_at, fp_enter_at; /* the last read that found the camera in first person; the last switch in */
+static uint64_t fp_request_at;          /* a switch asked for and not answered yet */
+
+/* the touchpad's part of first person: a hold of the camera's part goes in (and out), vi_first_person 1 or 2 */
+static int fp_hold_on(void)
+{
+    return NG_SW(&cfg, vi_first_person) != 0 && words()->beat != 0;
+}
+
+static int in_first(uint64_t now)
+{
+    return since(fp_first_at, now) < 250u;
+}
+
+static void fp_ask(uint64_t now)
+{
+    fp_request_at = now;
+    words()->request = 1;
+}
+
+/* every read: what the patch did since the one before */
+static void fp_look(uint64_t now)
+{
+    struct ng_extras *const w = words();
+    const uint32_t first = w->first, entered = w->entered;
+    if (first != fp_first)
+        fp_first = first, fp_first_at = now;
+    if (entered != fp_entered)
+        fp_entered = entered, fp_enter_at = now;
+    if (!fp_request_at)
+        return;
+    if (!w->request) {
+        fp_request_at = 0;
+    } else if (since(fp_request_at, now) > FP_REQUEST_MS) { /* in a car, in a cutscene: the patch says no */
+        w->request = 0, fp_request_at = 0;
+        count(&w->dropped);
+    }
+}
+
+/* --- the touchpad's click: the map on one half, the camera or first person on the rest --- */
 enum {
     TM_IDLE, TM_OPTIONS, TM_WAIT, TM_CROSS, /* the map by the pause menu's tile, when its request is refused */
     TM_FINGER,        /* until the finger is off the pad */
     TM_BACK_WAIT, TM_BACK, /* the pause menu under that map closed too: a second Circle */
     TM_WHERE,         /* a click with no place yet, decided within 100 ms */
     TM_CLOSE_MENU,    /* the click that closes a map of the pause menu: the first Circle */
-    TM_CLOSE          /* ... a map opened by its request: one Circle */
+    TM_CLOSE,         /* ... a map opened by its request: one Circle */
+    TM_HOLD,          /* a click of the camera's half: a click or a hold? */
+    TM_CLICK          /* the click given back to the game */
 };
 enum { PRESS_MS = 80, MENU_MS = 400, BACK_MS = 600, EDGE = 160 };
 static uint32_t tm_phase, tm_reads;
@@ -200,6 +245,44 @@ static void map_click(uint64_t now)
     phase(TM_OPTIONS, now);
 }
 
+/* a click of the camera's half that went down at `at`: ours until it is known what it is? Only when a hold switches to
+ * first person, or the click leaves it */
+static int camera_click(int32_t handle, uint64_t at)
+{
+    if (!fp_hold_on() || tm_open)
+        return 0;
+    tm_handle = handle;
+    phase(TM_HOLD, at);
+    return 1;
+}
+
+static uint32_t camera_step(uint32_t b, int touch, uint64_t now)
+{
+    const uint32_t ms = since(tm_at, now);
+    if (tm_phase == TM_HOLD) {
+        if (!touch && in_first(now)) { /* a click in first person: out (2, click to leave), or nothing (1, hold to leave) */
+            if (NG_SW(&cfg, vi_first_person) == 2) {
+                fp_ask(now);
+                count(&words()->clicks_back);
+            }
+            tm_phase = TM_IDLE;
+        } else if (!touch) {
+            phase(TM_CLICK, now);
+            tm_reads = 1;
+            return b | B_TOUCHPAD;
+        } else if (ms >= FP_HOLD_MS) {
+            count(&words()->holds);
+            fp_ask(now);
+            tm_phase = TM_FINGER;
+        }
+        return b;
+    }
+    if (tm_reads < 3 || ms < 40u)
+        return b | B_TOUCHPAD;
+    phase(touch ? TM_HOLD : TM_IDLE, now); /* pressed again already: the next one */
+    return b;
+}
+
 static void touchpad(int32_t handle, uint8_t *d, uint64_t now)
 {
     uint32_t b = buttons(d);
@@ -228,6 +311,8 @@ static void touchpad(int32_t handle, uint8_t *d, uint64_t now)
             }
             if (on_map_half(x) && !both)
                 tm_handle = handle, map_click(now);
+            else
+                (void)camera_click(handle, now);
         } else if (tm_open && handle == tm_handle && (b & B_OPTIONS)) {
             tm_open = 0;
         } else if (tm_open && handle == tm_handle && circle_edge) {
@@ -251,7 +336,8 @@ static void touchpad(int32_t handle, uint8_t *d, uint64_t now)
             map_click(now);
         } else {
             tm_phase = TM_IDLE;
-            return; /* the click goes to the game as it is */
+            if (!camera_click(handle, tm_click_at))
+                return; /* the click goes to the game as it is */
         }
     }
     tm_reads++;
@@ -261,6 +347,10 @@ static void touchpad(int32_t handle, uint8_t *d, uint64_t now)
     b &= ~(uint32_t)B_TOUCHPAD;
     d[PAD_TOUCHES] = 0;
     switch (tm_phase) {
+    case TM_HOLD:
+    case TM_CLICK:
+        b = camera_step(b, touch, now);
+        break;
     case TM_OPTIONS:
         b |= B_OPTIONS;
         if (pressed)
@@ -308,6 +398,66 @@ static void touchpad(int32_t handle, uint8_t *d, uint64_t now)
     set_buttons(d, b);
 }
 
+/* --- in first person: the run kept ---
+ * The game drops a run as it goes into first person; Cross pressed once more there brings it back. One press at a time,
+ * 3 reads and 40 ms at least, then a quarter of a second for the game. */
+static int32_t run_handle = -1; /* the pad whose left stick was pushed last */
+static int running, run_first;  /* a run; it was kept in first person already (Cross there, or ours) */
+static uint32_t cross_down, cross_first;
+static uint64_t cross_at, stick_at, enter_seen, press_at, press_next;
+static uint32_t press, press_reads;
+
+static void press_start(uint32_t button, uint64_t now)
+{
+    press = button, press_at = now, press_reads = 0;
+}
+
+static void run_and_view(int32_t handle, uint8_t *d, uint64_t now)
+{
+    uint32_t b = buttons(d);
+    const int x = d[PAD_STICK] - 128, y = d[PAD_STICK + 1] - 128;
+    const int pushed = x * x + y * y > 50 * 50;
+    if (pushed)
+        run_handle = handle;
+    if (handle != run_handle)
+        return;
+    const uint32_t cross = (b & B_CROSS) != 0;
+    const int first = in_first(now);
+    if (cross && !cross_down) {
+        cross_at = now, cross_first = (uint32_t)first;
+        if (first)
+            run_first = 1;
+    }
+    cross_down = cross;
+    if (pushed) {
+        stick_at = now;
+        if (!running && since(cross_at, now) < 600u) /* Cross, with the stick pushed or a moment before it */
+            running = 1, run_first = cross_first || first, cross_at = 0;
+    } else if (since(stick_at, now) > 300u) {
+        running = 0;
+    }
+    if (!running && since(cross_at, now) >= 600u)
+        run_first = 0;
+    if (press) {
+        if (++press_reads >= 3 && since(press_at, now) >= 40u)
+            press = 0, press_next = now + g->tsc_hz / 4u;
+        else
+            set_buttons(d, b | press);
+        return;
+    }
+    if (now < press_next)
+        return;
+    if (fp_enter_at != enter_seen && since(fp_enter_at, now) >= 120u) {
+        enter_seen = fp_enter_at;
+        const int32_t keep = NG_SW(&cfg, fp_run); /* 0 always, 1 only a run that began in third person, 2 never */
+        if (keep != 2 && running && pushed && !cross && since(fp_enter_at, now) < 1000u && since(fp_first_at, now) < 60u &&
+            !(keep == 1 && run_first))
+            press_start(B_CROSS, now), run_first = 1;
+    }
+    if (press)
+        set_buttons(d, b | press);
+}
+
 /* --- the hook --- */
 static volatile uint32_t lock;
 
@@ -324,8 +474,11 @@ static void pad_after(struct ng_pad *p, int32_t handle, void *data, int32_t rc)
         __atomic_store_n(&lock, 0u, __ATOMIC_RELEASE);
         return;
     }
-    if (NG_SW(&cfg, touchmap) || tm_phase != TM_IDLE)
+    fp_look(now);
+    if (NG_SW(&cfg, touchmap) || fp_hold_on() || tm_phase != TM_IDLE)
         touchpad(handle, d, now);
+    if (fp_hold_on())
+        run_and_view(handle, d, now);
     __atomic_store_n(&lock, 0u, __ATOMIC_RELEASE);
 }
 

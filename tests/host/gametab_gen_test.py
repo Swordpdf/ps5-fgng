@@ -1935,6 +1935,7 @@ NEW_STEPPERS = {
 # the rows that stay numbers: true amounts (Sharpening and Counter Background in percent, Frame Queue in frames), and
 # TAA Render, whose three names no free list of the game's holds (its description names them)
 NUMBER_ROWS = {"sharpen": (0, 100), "counter_box": (0, 100), "queue": (1, 4), "live_render": (0, 2),
+               "vi_first_person": (0, 2), "fp_run": (0, 2),
                "touchmap": (0, 3)}
 
 
@@ -1950,10 +1951,10 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     # as shipped: every row of the tab is a toggle, a true number or a Stepper with FGNG's names; no named row shows a
     # number. Each Stepper on the list BORROW_ROWS gives it, its range the switch's options from 0
     expect(game["BORROW_ROWS"] == {n: lid for n, (lid, _) in steppers.items()}, "BORROW_ROWS: the eighteen named rows")
-    expect(len(plain) == 49 and {r["name"] for r in plain if r["kind"] == "stepper"} == set(steppers) and
+    expect(len(plain) == 51 and {r["name"] for r in plain if r["kind"] == "stepper"} == set(steppers) and
            {r["name"] for r in plain if r["kind"] == "slider"} == set(NUMBER_ROWS) and
            all(r["kind"] == "toggle" for r in plain if r["name"] not in steppers and r["name"] not in NUMBER_ROWS),
-           "the 49 rows: 18 Steppers with names, 5 numbers, the rest toggles")
+           "the 51 rows: 18 Steppers with names, 7 numbers, the rest toggles")
     for name, (lo, hi) in NUMBER_ROWS.items():
         expect((byp[name]["min"], byp[name]["max"], byp[name]["list"]) == (lo, hi, 0), f"{name}: a number {lo} to {hi}")
     for name, (lid, names) in steppers.items():
