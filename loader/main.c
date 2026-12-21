@@ -33,6 +33,7 @@
 #include "gametab.h"
 #include "hitch.h"
 #include "inject.h"
+#include "radio.h"
 #include "life.h"
 #include "live.h"
 #include "patch.h"
@@ -570,6 +571,13 @@ static int write_status(const char *state, int code)
                       p->al_early_wakes, p->al_bubbles, p->al_sleep_us, p->al_ren_cpu_us, p->al_gpu_dt_us, p->al_ft_us,
                       p->al_margin_us, r.pad_hooked ? "hooked" : "not hooked", (unsigned long long)r.pad.calls,
                       r.pad_why[0] ? ": " : "", r.pad_why);
+        const struct ng_extras *const e = &r.extras; /* the controller extras (core/extras.c) */
+        n += snprintf(text + n, sizeof text - (size_t)n, "extras=%s maps %u (by the pause menu %u)",
+                      e->flags & NG_EXTRAS_HOOKED ? "on" : "not hooked", e->maps, e->maps_refused);
+        n += snprintf(text + n, sizeof text - (size_t)n, " swipes %u ran %u why %u cards %u font %s", e->swipes, e->radio_ran,
+                      e->radio_why, e->cards, e->flags & NG_EXTRAS_GAME_FONT ? "ps5-mvfg's" : e->flags & NG_EXTRAS_FONT ? "own"
+                      : e->flags & NG_EXTRAS_NO_FONT ? "none" : "not loaded yet");
+        n += snprintf(text + n, sizeof text - (size_t)n, "\n");
     }
     if (n > 0 && (size_t)n < sizeof text - 2304) { /* the flip rate and the time grid while frames are added (core/show.c): about 1400 bytes at most, and queue_spare='s line, up to 600 */
         static const char *const modes[] = { "none", "30 to 60", "40 to 120", "60 to 120" };
@@ -1651,6 +1659,8 @@ int main(void)
 {
     mkdir(NG_DIR, 0777);
     card_licence(NG_DIR "/card_glyphs.LICENCE.txt");
+    ng_radio_files(NG_RADIO_DIR, NG_RADIO_LOGOS);
+    ng_radio_files(NG_RADIO_DIR, NG_RADIO_LOGOS_MVFG);
     ng_bb_init(NG_DIR); /* the log that survives a console crash (loader/blackbox.h) */
     ng_bb("loader start: version " NG_VERSION ", " NG_FLAVOUR " build, pid %d", (int)getpid());
     ng_extras_build(NG_VERSION ", " NG_FLAVOUR " build"); /* report.txt's build line */

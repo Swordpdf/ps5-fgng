@@ -462,7 +462,7 @@ enum ng_hdr_why {
 #define NG_HDR_TEST_UNSURE 2u
 #define NG_HDR_TEST_NONE   3u
 
-_Static_assert(sizeof(struct ng_shared) <= 0x800, "struct ng_shared must end before the launch block");
+_Static_assert(sizeof(struct ng_shared) <= 0x818, "struct ng_shared must end before the launch block");
 
 /* the stub blob: the loader patches the address of struct ng_shared over this value */
 #define NG_STUB_PLACEHOLDER 0x5a5a474e31465a5aull

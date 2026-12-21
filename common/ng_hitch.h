@@ -4,7 +4,7 @@
  * C  written by the core at the game's flip (core/hitch.c), no waits: the entry first, then `count`.
  * The loader reads the block twice a second (loader/hitch.c) and writes /data/ps5-fg-ng/hitches.txt. It reads
  * `count` first; the two oldest places of the ring may be written again while it reads, so it does not use them.
- * The block lives NG_HITCH_OFFSET from struct ng_shared: after struct ng_launch (0x800 .. 0x9a8) and struct ng_pad
+ * The block lives NG_HITCH_OFFSET from struct ng_shared: after struct ng_launch (0x818 .. 0x9c0) and struct ng_pad
  * (0x9c0 .. 0x9e8), before the text
  * layer's block (0xc00), struct ng_ui (0xd00), struct ng_apply (0xe00), the game patches' words (0xf00 .. 0xf90) and
  * struct ng_fx_block (0xf90).

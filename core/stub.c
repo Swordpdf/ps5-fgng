@@ -120,11 +120,17 @@ static inline __attribute__((always_inline)) int pad_out(struct ng_shared *s)
     struct ng_pad *const p = (struct ng_pad *)((uint8_t *)s + NG_PAD_OFFSET);
     if (p->magic != NG_PAD_MAGIC)
         return 1;
-    p->fn_before = 0;
+    p->fn_before = 0, p->fn_after = 0;
     __asm__ volatile("mfence" : : : "memory"); /* the store is seen before busy is read, as the blob raises busy first */
     for (uint32_t i = 0; i < BUSY_SPINS && p->busy; i++)
         __asm__ volatile("pause");
-    return p->busy == 0;
+    if (p->busy)
+        return 0;
+    if (p->settle) {
+        p->settle--;
+        return 0;
+    }
+    return 1;
 }
 
 /* The pacer's thread (core/pace.c) runs the core's code: it ends when it sees the stop (within 2 ms), and this waits

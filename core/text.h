@@ -99,6 +99,14 @@ struct text_box_words {
 struct text_part_words {
     uint32_t a, z, at, size;
 };
+/* in at: the part has its own 256 colours, in the 1024 bytes before its texels, not the picture's */
+#define TEXT_PART_OWN (1u << 28)
+/* the radio card's two parts (core/radio.c, core/radiocard.h; common/ng_radio.h), in texels of a 4K frame */
+#define TEXT_RADIO_W    768u
+#define TEXT_RADIO_H    132u
+#define TEXT_RADIO_TOP  14u   /* the text's first row under the card's top */
+#define TEXT_RADIO_LEFT 4u    /* texels before the text's left edge */
+#define TEXT_RADIO_LOGO 160u
 struct text_head {
     uint32_t origin, size, shift, boxes; /* frame texels; shift 1: a frame texel is two layout texels */
     uint32_t palette[16];
@@ -242,6 +250,9 @@ struct text_view {
                                * real typeface (NG's picture place holds them: core/textgrid.c tq_card, 8-bit frames) */
     const char *qr_addr;      /* for example 192.168.1.20:8111; with qr */
     const char *qr_code;      /* the page's key, 6 digits; with qr */
+    uint32_t radio_alpha;     /* the radio card: 0 = none, else its alpha to 255 */
+    uint32_t radio_w;         /* its widest line, texels of a 4K frame */
+    uint32_t radio_text_at, radio_logo_at; /* its texels in binding 5, bytes; logo 0 = the text alone */
     uint32_t menu;            /* 1 = the game is in a menu (core/text.c in_menu, the card's own decision: its
                                * Settings menu, or no world drawn): no counter there, whatever level says */
 };

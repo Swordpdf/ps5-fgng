@@ -62,6 +62,16 @@ static void before(struct ng_pad *b, int32_t handle)
     __atomic_fetch_sub(&inside, 1, __ATOMIC_SEQ_CST);
 }
 
+static volatile int afters, after_ok;
+static void after(struct ng_pad *b, int32_t handle, void *data, int32_t rc)
+{
+    if (__atomic_load_n(&out, __ATOMIC_SEQ_CST))
+        __atomic_fetch_add(&after_out, 1, __ATOMIC_SEQ_CST);
+    if (handle == 9)
+        after_ok = b == &p && b->busy == 1 && rc == 0x1234 + 9 && reads == 2 && ((uint8_t *)data)[0]++ == 1;
+    __atomic_fetch_add(&afters, 1, __ATOMIC_SEQ_CST);
+}
+
 static volatile int stop_threads;
 
 static void *reader(void *arg)
@@ -113,13 +123,19 @@ int main(int argc, char **argv)
     EXPECT(blob(7, data) == 0x1234 + 7 && got_handle == 7 && got_data == data);
     EXPECT(befores == 1 && reads == 1 && before_busy_ok && order_ok && p.busy == 0 && p.calls == 2);
 
+    /* the core's second function after it: what was read, the answer, busy raised; what it changes stays */
+    p.fn_after = (uint64_t)(uintptr_t)after;
+    data[0] = 1;
+    EXPECT(blob(9, data) == 0x1234 + 9 && afters == 1 && after_ok && data[0] == 2 && p.busy == 0);
+    EXPECT(befores == 2 && reads == 2);
+
     /* four threads read at once; the stub takes the core out as core/stub.c does, and then no thread is inside */
     pthread_t th[4];
     for (int i = 0; i < 4; i++)
         pthread_create(&th[i], NULL, reader, (void *)(intptr_t)(10 + i));
     usleep(20000);
     EXPECT(befores > 4);
-    p.fn_before = 0;
+    p.fn_before = 0, p.fn_after = 0;
     __asm__ volatile("mfence" : : : "memory");
     while (p.busy)
         __asm__ volatile("pause");

@@ -9,6 +9,7 @@
 #include "../common/ng_launch.h"
 #include "../common/ng_apply.h"
 #include "../common/ng_pad.h"
+#include "../common/ng_extras.h"
 #include "../common/ng_hitch.h"
 #include "../common/ng_pace.h"
 #include "../common/ng_ui.h"
@@ -65,6 +66,7 @@ struct ng_inject_result {
                                  * tool's (written meanwhile): neither went in (loader/place.h) */
     char pad_why[64];           /* why it does not ("" = it does) */
     struct ng_pad pad;          /* the last copy read from the game */
+    struct ng_extras extras;    /* the controller extras' words, the same way (common/ng_extras.h) */
     unsigned captures;          /* debug build: working pictures written to NG_CAPTURE_PATH so far */
     int ui_on;                  /* 1 = the game has a UI layer and the loader looks for it (loader/uiscan.c) */
     struct ng_ui ui;            /* the last copy read from the game */
