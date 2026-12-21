@@ -37,16 +37,29 @@ void copy(void *to, const void *from, uint64_t n) { memcpy(to, from, n); }
 static uint8_t *base;
 #define AT(type, at) (*(type *)(void *)(base + (at)))
 static struct ng_extras *w;
-static int pushes;
+static int pushes, nexts, tunes;
 static uint32_t pushed_app;
-static uint8_t *sys;
+static uint64_t tuned;
+static struct { uint64_t q[6]; } queued;
+static int have_queued;
+static uint8_t *sys, *radio, *player, *station[3], *set[3];
 
 static void push(uint64_t queue, void *c)
 {
     EXPECT(queue == (uint64_t)(uintptr_t)sys + 0x50);
+    memcpy(&queued, c, 0x30);
     pushed_app = ((uint32_t *)c)[2];
-    pushes++;
+    pushes++, have_queued = 1;
 }
+static uint64_t the_player(uint64_t m, int one) { EXPECT(m == (uint64_t)(uintptr_t)radio && one == 1); return (uint64_t)(uintptr_t)player; }
+static void next(void) { nexts++; }
+struct entry { uint64_t station; uint32_t a, b, c; uint16_t d, e; };
+static void tune(uint64_t at, int one, struct entry e) { EXPECT(at == (uint64_t)(uintptr_t)player + 0x290 && one == 1 && e.c == 4); tunes++, tuned = e.station; }
+static uint8_t is_on(uint64_t p) { (void)p; return 1; }
+static uint64_t stream(uint64_t s) { (void)s; return 0; }
+static void nothing(uint64_t p) { (void)p; }
+static uint64_t text(uint64_t *b, uint32_t key, int c, void *d) { (void)b, (void)key, (void)c, (void)d; return 0; }
+
 static void jump(uint32_t at, void *to)
 {
     uint8_t c[12] = { 0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xe0 };
@@ -85,9 +98,28 @@ static uint32_t feeds(int n, uint32_t b, int x)
 }
 static void rest(void) { feeds(300, 0, -1); }
 
+/* the game's UI thread: the command's type function, as its queue's runner calls it */
+static void run_queued(void)
+{
+    uint32_t type = 0;
+    if (!have_queued)
+        return;
+    have_queued = 0;
+    uint64_t *const table = (uint64_t *)(uintptr_t)queued.q[0];
+    uint64_t copied[6];
+    ((void (*)(void *, void *))(uintptr_t)table[9])(&queued, copied);
+    EXPECT(!memcmp(copied, &queued, 0x30));
+    ((uint32_t *(*)(uint32_t *, void *))(uintptr_t)table[1])(&type, copied);
+    EXPECT(type == 0x51ab1e01);
+    const uint32_t busy = pad.busy;
+    ((uint32_t *(*)(uint32_t *, void *))(uintptr_t)table[1])(&type, copied); /* asked twice: once */
+    EXPECT(pad.busy == busy);
+}
+
 static void touchpad_map(void)
 {
     cfg.touchmap = 1;
+    cfg.radio = 0;
     pushes = 0;
     EXPECT(!(feeds(20, CLICK, 300) & CLICK) && pushes == 1 && pushed_app == UI_APP_MAP && pad.busy == 0);
     rest();
@@ -125,6 +157,45 @@ static void touchpad_map(void)
     rest();
 }
 
+static void swipe(int from, int to, uint32_t b)
+{
+    for (int i = 0; i <= 40; i++)
+        feed(b, from + (to - from) * i / 40, 400);
+    feeds(2, 0, -1);
+}
+
+static void stations(void)
+{
+    cfg.radio = 2, cfg.touchmap = 1;
+    pushes = 0;
+    AT(uint64_t, AT_RADIO) = (uint64_t)(uintptr_t)radio;
+    swipe(300, 1500, 0);
+    EXPECT(pushes == 0); /* on foot */
+    rest();
+    *(uint64_t *)(void *)(radio + 0xf98) = 1, radio[0x1006] = radio[0x1007] = 1;
+    swipe(300, 1500, 0);
+    EXPECT(pushes == 1 && pushed_app == 0x51ab1e02 && pad.busy == 1 && pad.settle == 3);
+    run_queued();
+    EXPECT(pad.busy == 0 && nexts == 1 && tunes == 0 && w->radio_why == 0);
+    struct extras_station st;
+    uint32_t seq = 0;
+    EXPECT(extras_station(&st, &seq) && seq == 2 && st.station == (uint64_t)(uintptr_t)station[2] && st.key == 0xc0de02);
+    rest();
+    swipe(1500, 300, 0); /* back: past the one "next" skips, too */
+    run_queued();
+    EXPECT(tunes == 1 && tuned == (uint64_t)(uintptr_t)station[2] && pad.busy == 0);
+    rest();
+    pushes = 0;
+    swipe(300, 700, 0), rest(); /* too short */
+    swipe(300, 1500, CLICK), rest(); /* a click */
+    EXPECT(pushes == 1 && pushed_app == UI_APP_MAP); /* which opens the map */
+    feeds(1, CIRCLE, -1), rest();
+    pushes = 0;
+    cfg.radio = 0;
+    swipe(300, 1500, 0);
+    EXPECT(pushes == 0);
+}
+
 int main(void)
 {
     const size_t size = 0xe7d0000;
@@ -136,20 +207,37 @@ int main(void)
     w = (struct ng_extras *)(void *)((uint8_t *)g + NG_EXTRAS_AT);
     pad.magic = NG_PAD_MAGIC;
     static const struct { uint32_t at; void *to; } made[] = {
-        { AT_UI_PUSH, (void *)push },
+        { AT_UI_PUSH, (void *)push }, { AT_RADIO_PLAYER, (void *)the_player }, { AT_RADIO_NEXT, (void *)next },
+        { AT_RADIO_TUNE, (void *)tune }, { AT_RADIO_STREAM, (void *)stream }, { AT_TEXT, (void *)text },
+        { AT_LOCK, (void *)nothing }, { AT_UNLOCK, (void *)nothing },
     };
     for (unsigned i = 0; i < sizeof made / sizeof made[0]; i++)
         jump(made[i].at, made[i].to);
     for (unsigned i = 0; i < sizeof made / sizeof made[0]; i++)
         mprotect(base + (made[i].at & ~0x3fffu), 0x4000, PROT_READ | PROT_EXEC);
     sys = base + 0x300000;
+    radio = base + 0x320000, player = base + 0x330000;
     AT(uint64_t, AT_UI_SYSTEM) = (uint64_t)(uintptr_t)sys, sys[0x50 + 0x800] = 1;
+    static uint64_t player_table[16];
+    player_table[0x70 / 8] = (uint64_t)(uintptr_t)is_on;
+    *(uint64_t **)(void *)player = player_table, player[0x3d7] = 1;
+    for (int i = 0; i < 3; i++) {
+        station[i] = base + 0x340000 + i * 0x1000, set[i] = base + 0x350000 + i * 0x100;
+        *(uint8_t **)(void *)(station[i] + 0x368) = set[i];
+        *(uint32_t *)(void *)(set[i] + 8) = 0xc0de00u + (uint32_t)i;
+        ((uint8_t **)(void *)(radio + 0x40))[i] = station[i];
+    }
+    set[1][1] = 0x10; /* next skips it */
+    *(uint32_t *)(void *)(radio + 0x840) = 3;
+    *(uint8_t **)(void *)(player + 0x1c0) = station[0];
+
     ng_cfg_defaults(&cfg);
     extras_flip();
     EXPECT(pad.fn_after && (w->flags & NG_EXTRAS_HOOKED));
     if (!pad.fn_after)
         return 1;
     touchpad_map();
+    stations();
     /* a failed read is left as it is */
     memset(d, 0xff, sizeof d);
     ((after_fn)(uintptr_t)pad.fn_after)(&pad, 7, d, -1);

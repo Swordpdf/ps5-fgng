@@ -190,7 +190,7 @@ static void palette(struct text_draft *d, const struct text_view *v)
     /* the logo and the mark: the pink of the game's VI (owner's decision 2026-12-09: the same mark in both places) */
     tg_palette(d, PAL_LOGO, fade(RGBA(MARK_R, MARK_G, MARK_B, 255), v->intro_alpha));
     tg_palette(d, PAL_MARK, RGBA(MARK_R, MARK_G, MARK_B, 255));
-    tg_palette(d, PAL_QR, RGBA(255, 255, 255, 255));
+    tg_palette(d, PAL_QR, fade(RGBA(255, 255, 255, 255), v->radio_alpha && !v->qr ? v->radio_alpha : 255));
     tg_palette(d, PAL_INTRO_WARN, fade(RGBA(255, 196, 96, 255), v->intro_alpha));
     tg_palette(d, PAL_BANNER_TITLE, fade(RGBA(255, 120, 230, 255), v->banner_alpha));
     tg_palette(d, PAL_BANNER_TEXT, fade(RGBA(176, 182, 204, 255), v->banner_alpha));
@@ -408,6 +408,25 @@ static void qr_card(struct text_draft *d)
             TEXT_CARD_LINES_AT, TEXT_CARD_W, TEXT_CARD_LINES_H, PAL_QR);
 }
 
+/* --- the radio card (core/radio.c): the station's picture and the lines beside it, top centre under the game's compass, in
+ * the place and size of krismodh's radio-card patch for ps5-mvfg --- */
+enum { RADIO_TOP = 260, RADIO_SIDE = 152, RADIO_GAP = 28 }; /* 48 under mvfg's place: clear of the compass's waypoint mark */
+static void radio_card(struct text_draft *d, const struct text_view *v)
+{
+    const uint32_t logo = v->radio_logo_at ? RADIO_SIDE + RADIO_GAP : 0, whole = card_px(d, logo + v->radio_w);
+    if (whole >= d->layout_w)
+        return;
+    const uint32_t x = (d->layout_w - whole) / 2u & ~1u, y = card_px(d, RADIO_TOP), side = card_px(d, TEXT_RADIO_LOGO);
+    if (logo) {
+        tg_part(d, 0, x, y, x + side, y + side, v->radio_logo_at, TEXT_RADIO_LOGO, TEXT_RADIO_LOGO, PAL_QR);
+        d->grid.head.part[0].at |= TEXT_PART_OWN;
+    }
+    const uint32_t tx = x + card_px(d, logo) - card_px(d, TEXT_RADIO_LEFT), ty = y + card_px(d, TEXT_RADIO_TOP);
+    tg_part(d, 1, tx, ty, tx + card_px(d, TEXT_RADIO_W), ty + card_px(d, TEXT_RADIO_H), v->radio_text_at, TEXT_RADIO_W,
+            TEXT_RADIO_H, PAL_QR);
+    d->grid.head.part[1].at |= TEXT_PART_OWN;
+}
+
 static void qr_text_card(struct text_draft *d, const struct text_view *v)
 {
     static const char title[] = "SETTINGS ON YOUR PHONE";
@@ -465,11 +484,13 @@ int ti_compose(struct text_draft *d, const struct text_view *v)
         rates(d, v); /* first: its box (counter_box) is the draft's box after it */
     if (v->mark)
         ti_mark(d, v->shown_w, v->shown_h);
-    const int others = counter || (v->banner && v->banner_alpha) || v->intro || v->qr;
+    const int others = counter || (v->banner && v->banner_alpha) || v->intro || v->qr || v->radio_alpha;
     if (v->qr == 2 && !v->intro) /* the picture's place is the intro's while the intro is up */
         qr_card(d);
     else if (v->qr && !v->intro)
         qr_text_card(d, v);
+    else if (v->radio_alpha && !v->intro)
+        radio_card(d, v);
     if (v->banner && v->banner_alpha)
         banner(d, v);
     if (v->intro)

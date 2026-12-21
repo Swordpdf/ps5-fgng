@@ -13,3 +13,7 @@ _Static_assert(OFF_HDR_END <= OFF_FSR3_CODE, "HDR's code runs into FSR3's");
 _Static_assert(FSR3_END <= OFF_TEXT_PICTURE, "FSR3's places run into the intro's picture");
 _Static_assert(OFF_TEXT_PICTURE < TEXT_PICTURE_END && TEXT_PICTURE_END <= GPU_BYTES_WANT,
                "the intro's picture runs out of NG's GPU block");
+_Static_assert(TEXT_PICTURE_END <= OFF_RADIO && OFF_RADIO < OFF_RADIO_END && OFF_RADIO_END <= GPU_BYTES_WANT,
+               "the radio card's pictures run out of their place");
+_Static_assert(OFF_RADIO_FONT < FSR3_END && OFF_UI_END <= OFF_RADIO_FONT2 && OFF_RADIO_FONT2_END <= OFF_HDR_TABLE,
+               "the radio card's font runs into a neighbour");

@@ -113,10 +113,17 @@ _Static_assert(OFF_HDR_CODE % MOTION_CODE_ALIGN == 0 && OFF_HDR_CODE < OFF_HDR_E
 #define FSR3_RING_STEP   0x7000u /* 0x1000 + 48 tables */
 #define FSR3_END         0x1a0000u
 /* the text layer's second place (core/text.c), 0x1a0000 .. 0x1bffff: the intro's sunset look (intro_style 1), the
- * picture of tools/gen_sunset.py (core/text.h TEXT_PICTURE_BYTES), copied in once with the font. The rest of the
- * block, 0x1c0000 .. 0x1fffff, is free, and so is 0xf0000 .. 0xfffff between the UI layer's places and HDR's */
+ * picture of tools/gen_sunset.py (core/text.h TEXT_PICTURE_BYTES), copied in once with the font */
 #define OFF_TEXT_PICTURE 0x1a0000u
 #define TEXT_PICTURE_END 0x1c0000u
+/* the radio card (core/radio.c): its pictures after the intro's, in reach of the same binding; and its font's texels,
+ * which only the processor reads, in two pieces nothing else uses: after FSR3's prep (core/fsr3.c), and between the UI
+ * layer's places and HDR's */
+#define OFF_RADIO           0x1c0000u
+#define OFF_RADIO_END       0x200000u
+#define OFF_RADIO_FONT      0x188800u /* to FSR3_END */
+#define OFF_RADIO_FONT2     0xf0000u
+#define OFF_RADIO_FONT2_END 0x100000u
 /* Every ring of per-frame tables (MOTION, POST, FSR3) has this many places, and a frame of NG takes one place of each
  * ring. core/show.c puts no frame of NG's while this many are still on the GPU, so a place is written again only once
  * the GPU has finished the frame that used it (its end marker, OFF_DONE2) */

@@ -143,6 +143,8 @@ _Static_assert(2 * PREP_RING * UBO_BYTES <= 0x800 && OFF_FSR3_PREP + 0x800 + 2 *
                "fsr3 prep blocks and tables");
 _Static_assert(PLAN_MAX * UBO_BYTES <= 0x1000 && 0x1000 + PLAN_MAX * FSR3_TABLE_STEP <= FSR3_RING_STEP, "fsr3 place");
 _Static_assert(OFF_FSR3_RING + RING * FSR3_RING_STEP <= FSR3_END, "fsr3 places end in their region");
+_Static_assert(OFF_FSR3_PREP + 0x800 + 2 * PREP_RING * FSR3_TABLE_STEP <= OFF_RADIO_FONT &&
+                   OFF_FSR3_RING + RING * FSR3_RING_STEP <= OFF_RADIO_FONT, "the radio card's font comes after them");
 /* the code, the fence, the ring, the prep's places, in this order and apart: the code's room ends where the fence's
  * 0x1000 starts (shaders_fit refuses code that is longer; tools/check_blob.py room refuses it in the build) */
 _Static_assert(OFF_FSR3_CODE % 0x100u == 0 && OFF_FSR3_CODE + 0x28000u == OFF_FSR3 && OFF_FSR3 + 0x1000u == OFF_FSR3_RING &&

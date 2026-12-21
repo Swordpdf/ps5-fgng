@@ -38,6 +38,10 @@ PAUSE_IMAGE_C  := $(foreach p,$(PAUSE_PICTURES),$(BUILD)/gen/$(p)_bin.c)
 EXTRAS_C   := loader/hitch.c loader/preset.c loader/report.c loader/screen.c loader/timeline.c loader/restart.c
 # the settings page (loader/web.c) and its QR code; the page itself is made for each build ($(BUILD)/<flavour>/gen/webui_bin.c)
 WEB_C      := loader/web.c common/ng_qr.c
+# the radio card's files (loader/radio.c): its font and the font's licence travel inside the loader
+RADIO_C    := loader/radio.c
+RADIO_FONT := assets/radio_font.bin
+RADIO_LICENCE := assets/radio_font.LICENSE.txt
 # the settings card's glyphs (core/textgrid.c tq_card) and their licence (the Ubuntu Font Licence 1.0), kept in this
 # tree: `make gen-card` makes them again (Pillow and the font Ubuntu Sans). Here, before the rules that use them
 CARD_GLYPHS  := assets/card_glyphs.bin
@@ -45,7 +49,7 @@ CARD_LICENCE := assets/card_glyphs.LICENCE.txt
 WEB_SRC    := web/index.html tools/gen_webui.py switches/switches.def
 LIFE_C     := loader/life.c loader/blackbox.c
 LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/game.c $(COMMON_C) $(PATCH_C) \
-              $(GAMETAB_C) loader/extras.c $(EXTRAS_C) loader/live.c loader/budget.c $(WEB_C)
+              $(GAMETAB_C) loader/extras.c $(EXTRAS_C) loader/live.c loader/budget.c $(WEB_C) $(RADIO_C)
 
 .PHONY: all test test-inject gen ngsc shaders core loader check-release clean gen-patches gen-gametab gen-vipatch gen-card
 all: gen test shaders core test-inject loader check-release
@@ -72,7 +76,7 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/spare_test.ok $(BUILD)/host/antilag_test.ok \
       $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok \
       $(BUILD)/host/fsr3_uimo_test.ok $(BUILD)/host/fsr3_shadow_test.ok $(BUILD)/host/sensors_test.ok \
-      $(BUILD)/host/post_test.ok $(BUILD)/host/controls_test.ok
+      $(BUILD)/host/post_test.ok $(BUILD)/host/controls_test.ok $(BUILD)/host/radio_test.ok
 
 # the pause image's texels (tools/gen_pause_image.py checks its own output), as C arrays for the loader
 $(PAUSE_BINS) &: tools/gen_pause_image.py tools/gen_sunset.py tools/gen_font.py
@@ -240,6 +244,12 @@ $(BUILD)/host/controls_test.ok: tests/host/controls_test.c core/extras.c core/ex
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/controls_test.c core/extras.c common/ng_switch.c
 	$(@:.ok=)
+	@touch $@
+
+$(BUILD)/host/radio_test.ok: tests/host/radio_test.c core/radiocard.c core/radiocard.h loader/radio.c loader/radio.h $(RADIO_FONT)
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/radio_test.c core/radiocard.c loader/radio.c -lm
+	$(@:.ok=) $(RADIO_FONT)
 	@touch $@
 
 # Anti-Lag's pacer (core/antilag.c) against a fake clock, a fake GPU and a fake game
@@ -484,7 +494,7 @@ PADSTUB_MAX := 0x80
 CORE_C     := core/entry.c core/util.c core/probe.c core/show.c core/tests.c core/counter.c core/capture.c \
               core/motion.c core/post.c core/ui.c gpu/ng_gpu_words.c common/ng_switch.c core/scene.c core/hdr.c core/fsr3.c \
               core/text.c core/textgrid.c core/textinfo.c core/hitch.c core/antilag.c core/fx.c core/pace.c \
-              core/extras.c
+              core/extras.c core/radio.c core/radiocard.c
 # FSR3's shaders in the core (core/blobs_fsr3.S): -DNG_FSR3_<NAME>=<its .ngs> for one flavour. In the order of
 # core/fsr3.c's S_*: tools/check_blob.py room places their code as shaders_fit does
 FSR3_BLOBS := luma down search scale of_clear of_scatter of_resolve prep skeys swrite down4 resolve clear up hud0 hud1 \
@@ -617,9 +627,11 @@ $(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(wildcard loader/*.h common/*.h) switc
 	$(PY) tools/bin2c.py ng_padstub_bin $(BUILD)/$(1)/core/padstub.bin $$(@D)/gen/padstub_bin.c
 	$(PY) tools/bin2c.py ng_core_img $(BUILD)/$(1)/core/core.img $$(@D)/gen/core_img.c
 	$(PY) tools/bin2c.py ng_card_licence $(CARD_LICENCE) $$(@D)/gen/card_licence.c
+	$(PY) tools/bin2c.py ng_radio_font $(RADIO_FONT) $$(@D)/gen/radio_font.c
+	$(PY) tools/bin2c.py ng_radio_font_licence $(RADIO_LICENCE) $$(@D)/gen/radio_licence.c
 	$$(PS5_PAYLOAD_SDK)/bin/prospero-clang $(WARN) -Os -ffunction-sections -fdata-sections -Wl,--gc-sections \
 	    $(DEF_$(1)) -DNG_SWITCH_TEXT -o $$@ $(LOADER_C) $$(@D)/gen/stub_bin.c $$(@D)/gen/regstub_bin.c $$(@D)/gen/applystub_bin.c $$(@D)/gen/sizestub_bin.c $$(@D)/gen/padstub_bin.c \
-	    $$(@D)/gen/core_img.c $$(@D)/gen/card_licence.c $(PAUSE_IMAGE_C) $$(@D)/gen/webui_bin.c 2> $$@.log; rc=$$$$?; \
+	    $$(@D)/gen/core_img.c $$(@D)/gen/card_licence.c $$(@D)/gen/radio_font.c $$(@D)/gen/radio_licence.c $(PAUSE_IMAGE_C) $$(@D)/gen/webui_bin.c 2> $$@.log; rc=$$$$?; \
 	    grep -v 'no version information' $$@.log; rm -f $$@.log; exit $$$$rc
 	@test -s $$@ || { echo "BUILD FAILED: $$@"; exit 1; }
 	@echo "$$@ $$$$(stat -c %s $$@) bytes"

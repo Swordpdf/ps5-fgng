@@ -131,7 +131,7 @@ static int text_gpu(uint64_t code, const uint32_t *user, const uint32_t *groups,
         return -62; /* the display's tiled layout, the frame's format */
     { /* the picture: binding 5 of both passes, its place in NG's block, tools/gen_sunset.py's head there (or the card's) */
         const uint32_t *const pic = (const uint32_t *)(uintptr_t)(base + 0x1a0000);
-        text_picture_bad += t_buffer_at(t->pic) != base + 0x1a0000 || t->pic[2] != TEXT_PICTURE_BYTES ||
+        text_picture_bad += t_buffer_at(t->pic) != base + 0x1a0000 || t->pic[2] != 0x200000 - 0x1a0000 || /* and the radio card's after it */
                             pic[0] != TEXT_PICTURE_MAGIC ||
                             (pic[1] != (TEXT_PICTURE_W | TEXT_PICTURE_H << 16) && (pic[1] & 0xffff) != pic[1] >> 16);
         text_pic = pic;

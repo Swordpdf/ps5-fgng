@@ -28,7 +28,8 @@ struct ng_pad {
     volatile uint64_t fn_before; /* C  0, or the core's function the blob calls before the read, with this block and the
                                  *    read's controller handle */
     volatile uint32_t busy;     /* P  threads inside fn_before or fn_after now (more than one thread may read the controller) */
-    uint32_t pad;
+    volatile uint32_t settle;   /* C  flips the stub still waits once busy is 0: a command of the core's that the game's UI
+                                 *    thread ran (core/extras.c, counted in busy) returns into the game within them */
     volatile uint64_t fn_after; /* C  0, or the core's function the blob calls after the read, with this block, the
                                  *    handle, the data as read (it may change them) and the read's answer */
 };

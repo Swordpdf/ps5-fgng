@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Found in this version's eboot for krismodh's patches on ps5-mvfg (github.com/krismodh/patches) and run there.
+ * The radio's text route is from GTA-VI-Spotify-Radio's and VI-Patch's notes.
  * The core only runs in this version: the loader checks the game's bytes before it goes in.
  */
 #ifndef NG_GTA6_EXTRAS_AT_H
@@ -17,5 +18,19 @@
 #define UI_APP_MAP       0x8646b488u
 #define UI_CONTEXT       0xd174b801u
 #define UI_KIND          0x01c46ad2u
+
+/* the radio */
+#define AT_RADIO         0xdcec6c0u /* the manager: +0x40 the stations, +0x840 how many, +0xf98 the vehicle, +0x1006 in
+                                     * one, +0x1007 at its wheel */
+#define AT_RADIO_PLAYER  0x1daf710u /* (manager, 1): what plays: +0x1c0 its station, +0x3d7 on */
+#define AT_RADIO_NEXT    0x5fff6c0u /* (): the next station, or the radio on */
+#define AT_RADIO_TUNE    0x3249680u /* (player + 0x290, 1, 24 bytes by value): a station chosen */
+#define AT_RADIO_STREAM  0x1b482b0u /* (station): what it plays: +0xbc, +0xc0 the songs' marks */
+#define AT_RADIO_LOCK    0xe6b6f10u
+#define AT_TEXT          0x1f6b340u /* (&block, key, 0, 0): a text object */
+#define AT_TEXT_LOCK     0xe76b330u
+#define AT_TEXT_VTABLE   0xa3b7d20u
+#define AT_LOCK          0x1050u
+#define AT_UNLOCK        0x1000u
 
 #endif

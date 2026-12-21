@@ -60,6 +60,7 @@
  */
 #include "core.h"
 #include "text.h"
+#include "extras.h"
 #include "../common/ng_text.h"
 #include "../common/ng_webqr.h"
 
@@ -436,7 +437,10 @@ static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
     t->menu_hides += hid && !menu_hid && t->menu_hides != 0xffffu;
     menu_hid = hid;
     view.qr = qr_step(k, (int)view.menu);
-    others = (view.level && !view.menu) || view.intro || view.banner || view.qr;
+    /* at the wheel only, so never beside the settings card or the intro */
+    radio_step(&view, can_draw && state == 1 && picture_ok && !view.menu && !view.intro && intro.state == TI_INTRO_DONE, now,
+               can_draw && state == 1 ? marker() : 0);
+    others = (view.level && !view.menu) || view.intro || view.banner || view.qr || view.radio_alpha;
     if (!can_draw || !g->tsc_hz || (!others && !view.mark)) {
         qr_laid = 0;
         return 0;
@@ -499,7 +503,8 @@ static void table_write(uint8_t *table, const struct ngs_header *s, uint32_t fra
     const struct ngs_binding *const pb = ng_shader_binding(s, 5); /* the picture (both passes); unread without it */
     if (pb) {
         if (picture_ok)
-            ng_desc_storage_buffer(entry, base + OFF_TEXT_PICTURE, TEXT_PICTURE_BYTES);
+            ng_desc_storage_buffer(entry, base + OFF_TEXT_PICTURE,
+                                   g->gpu_bytes >= OFF_RADIO_END ? OFF_RADIO_END - OFF_TEXT_PICTURE : TEXT_PICTURE_BYTES);
         else
             ng_desc_storage_buffer(entry, base + OFF_TEXT_FONT, TEXT_FONT_BYTES);
         copy(table + pb->offset, entry, 16);
@@ -611,6 +616,7 @@ static int emit(struct cb_head *cb, const uint64_t *targets, uint32_t count, uin
     }
     ng_emit_done(&out, base + OFF_TEXT + MARKER, ++seq);
     up.seq[grid] = seq, ring_seq[ring] = seq;
+    radio_laid(seq);
     if (put(cb, words, (uint32_t)(out.at - words)) != 0)
         return -1;
     if (game < 2) {

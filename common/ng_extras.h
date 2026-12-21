@@ -19,10 +19,17 @@ struct ng_extras {
     volatile uint16_t flags;        /* NG_EXTRAS_* */
     volatile uint16_t maps;         /* maps asked for by the touchpad */
     volatile uint16_t maps_refused; /* of them, opened by Options and Cross instead: the game took no request */
-    uint16_t spare[29];
+    volatile uint16_t swipes, radio_ran; /* radio swipes, and station changes the game's UI thread ran */
+    volatile uint16_t radio_why;    /* why the last swipe did nothing: 1 no UI system, 2 its queue is off, 3 not driving,
+                                     * 4 no radio here */
+    volatile uint16_t cards;        /* radio cards asked for */
+    uint16_t spare[25];
 };
 enum {
     NG_EXTRAS_HOOKED = 1,   /* the core sees the controller */
+    NG_EXTRAS_FONT = 2,     /* the radio card's font is loaded */
+    NG_EXTRAS_GAME_FONT = 4, /*   and it is the one in /data/ps5-fg */
+    NG_EXTRAS_NO_FONT = 8,  /* no usable font file: no radio card */
 };
 _Static_assert(sizeof(struct ng_extras) == 0x40 && NG_EXTRAS_AT >= NG_SPARE_PATCH_LO + 8 &&
                    NG_EXTRAS_AT + sizeof(struct ng_extras) <= NG_SPARE_PATCH_HI - 0x10,
