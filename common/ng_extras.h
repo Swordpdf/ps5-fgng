@@ -19,7 +19,8 @@ struct ng_extras {
     volatile uint16_t flags;        /* NG_EXTRAS_* */
     volatile uint16_t maps;         /* maps asked for by the touchpad */
     volatile uint16_t maps_refused; /* of them, opened by Options and Cross instead: the game took no request */
-    uint16_t spare[29];
+    volatile uint16_t zooms;        /* double taps of D-pad Down */
+    uint16_t spare[28];
 };
 enum {
     NG_EXTRAS_HOOKED = 1,   /* the core sees the controller */

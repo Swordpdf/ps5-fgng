@@ -88,6 +88,7 @@ static void rest(void) { feeds(300, 0, -1); }
 static void touchpad_map(void)
 {
     cfg.touchmap = 1;
+    cfg.minimap_zoom = 0;
     pushes = 0;
     EXPECT(!(feeds(20, CLICK, 300) & CLICK) && pushes == 1 && pushed_app == UI_APP_MAP && pad.busy == 0);
     rest();
@@ -125,6 +126,53 @@ static void touchpad_map(void)
     rest();
 }
 
+static uint8_t *peek;
+static void zoom(void)
+{
+    uint8_t *const manager = base + 0x200000;
+    float *const factor = (float *)(void *)(manager + 0x4a0);
+    cfg.touchmap = 0, cfg.minimap_zoom = 1;
+    AT(uint8_t, AT_MAP_MADE) = 1, AT(uint64_t, AT_MAP_MANAGER) = (uint64_t)(uintptr_t)manager;
+    AT(uint64_t, AT_PEEK) = (uint64_t)(uintptr_t)peek;
+    *factor = 1.0f;
+    /* the minimap down: the first tap is the game's, which shows it; the second is ours */
+    EXPECT(feeds(15, DOWN, -1) & DOWN);
+    feeds(1, 0, -1);
+    ((uint32_t *)(void *)peek)[4] = 1, ((uint32_t *)(void *)peek)[2] = 5, ((uint32_t *)(void *)peek)[3] = 5000;
+    AT(uint32_t, AT_UI_CLOCK) = 10;
+    feeds(10, 0, -1);
+    EXPECT(!(feeds(15, DOWN, -1) & DOWN) && *factor == 0.5f && w->zooms == 1);
+    feeds(250, 0, -1);
+    EXPECT(*factor == 0.5f);
+    feeds(1800, 0, -1);
+    EXPECT(*factor == 1.0f); /* 8 s */
+    /* the minimap up: both taps are ours; again: back at once */
+    for (int k = 0; k < 2; k++) {
+        EXPECT(!(feeds(15, DOWN, -1) & DOWN) && !(feeds(15, 0, -1) & DOWN) && !(feeds(15, DOWN, -1) & DOWN));
+        feeds(100, 0, -1);
+        EXPECT(*factor == (k ? 1.0f : 0.5f));
+    }
+    /* one tap with it up: its time is over, so the game takes it down */
+    EXPECT(!(feeds(15, DOWN, -1) & DOWN));
+    feeds(50, 0, -1);
+    EXPECT((int32_t)(AT(uint32_t, AT_UI_CLOCK) - ((uint32_t *)(void *)peek)[2]) > 5000);
+    ((uint32_t *)(void *)peek)[4] = 0;
+    rest();
+    EXPECT(feeds(200, DOWN, -1) & DOWN); /* held: the game's */
+    rest();
+    /* the stop gives the game's factor back */
+    ((uint32_t *)(void *)peek)[4] = 1, ((uint32_t *)(void *)peek)[2] = 5;
+    feeds(15, DOWN, -1), feeds(15, 0, -1), feeds(15, DOWN, -1);
+    EXPECT(*factor == 0.5f);
+    g->stop = 1;
+    feeds(1, 0, -1);
+    EXPECT(*factor == 1.0f);
+    g->stop = 0;
+    feeds(1, 0, -1);
+    cfg.minimap_zoom = 0;
+    rest();
+}
+
 int main(void)
 {
     const size_t size = 0xe7d0000;
@@ -143,6 +191,7 @@ int main(void)
     for (unsigned i = 0; i < sizeof made / sizeof made[0]; i++)
         mprotect(base + (made[i].at & ~0x3fffu), 0x4000, PROT_READ | PROT_EXEC);
     sys = base + 0x300000;
+    peek = base + 0x310000;
     AT(uint64_t, AT_UI_SYSTEM) = (uint64_t)(uintptr_t)sys, sys[0x50 + 0x800] = 1;
     ng_cfg_defaults(&cfg);
     extras_flip();
@@ -150,6 +199,7 @@ int main(void)
     if (!pad.fn_after)
         return 1;
     touchpad_map();
+    zoom();
     /* a failed read is left as it is */
     memset(d, 0xff, sizeof d);
     ((after_fn)(uintptr_t)pad.fn_after)(&pad, 7, d, -1);

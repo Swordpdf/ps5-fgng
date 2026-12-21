@@ -1950,10 +1950,10 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     # as shipped: every row of the tab is a toggle, a true number or a Stepper with FGNG's names; no named row shows a
     # number. Each Stepper on the list BORROW_ROWS gives it, its range the switch's options from 0
     expect(game["BORROW_ROWS"] == {n: lid for n, (lid, _) in steppers.items()}, "BORROW_ROWS: the eighteen named rows")
-    expect(len(plain) == 49 and {r["name"] for r in plain if r["kind"] == "stepper"} == set(steppers) and
+    expect(len(plain) == 50 and {r["name"] for r in plain if r["kind"] == "stepper"} == set(steppers) and
            {r["name"] for r in plain if r["kind"] == "slider"} == set(NUMBER_ROWS) and
            all(r["kind"] == "toggle" for r in plain if r["name"] not in steppers and r["name"] not in NUMBER_ROWS),
-           "the 49 rows: 18 Steppers with names, 5 numbers, the rest toggles")
+           "the 50 rows: 18 Steppers with names, 5 numbers, the rest toggles")
     for name, (lo, hi) in NUMBER_ROWS.items():
         expect((byp[name]["min"], byp[name]["max"], byp[name]["list"]) == (lo, hi, 0), f"{name}: a number {lo} to {hi}")
     for name, (lid, names) in steppers.items():

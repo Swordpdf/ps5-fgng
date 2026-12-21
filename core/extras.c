@@ -1,5 +1,6 @@
 /* extras.c - the controller extras:
  *   the map on one half of the touchpad, or the whole of it
+ *   the minimap's zoom on a double tap of D-pad Down
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * From krismodh's patches for ps5-mvfg (github.com/krismodh/patches), moved to NG's own hook. The controller's blob
@@ -27,6 +28,7 @@ enum { PAD_STICK = 4, PAD_TOUCHES = 52, PAD_TOUCH = 60 };
 #define POINTER(v) ((v) >= 0x100000ull && !((v) & 7u)) /* worth reading */
 
 static uint8_t rd8(uint64_t at) { return *(const volatile uint8_t *)(uintptr_t)at; }
+static uint32_t rd32(uint64_t at) { return *(const volatile uint32_t *)(uintptr_t)at; }
 static uint64_t rd64(uint64_t at) { return *(const volatile uint64_t *)(uintptr_t)at; }
 static struct ng_extras *words(void)
 {
@@ -308,6 +310,172 @@ static void touchpad(int32_t handle, uint8_t *d, uint64_t now)
     set_buttons(d, b);
 }
 
+/* --- the minimap's zoom: D-pad Down twice ---
+ * The game's own peek (AT_PEEK): letting go of D-pad Down shows the minimap for a while, or hides it when it is up. So in
+ * a double tap the taps that would hide it are kept from the game. The minimap down: the first tap goes through (it
+ * shows), the second is ours once the game shows it. The minimap up: the first tap waits for a second; without one the
+ * peek's own time is ended, which hides it at once. The scale's factor is halved for 8 s, and the game eases to it. */
+enum { TAP_MS = 250, TAP_GAP_MS = 300, ZOOM_MS = 8000 };
+enum { MZ_IDLE, MZ_FIRST, MZ_SECOND, MZ_HELD, MZ_HELD_SECOND, MZ_GIVE, MZ_OURS, MZ_IS_UP, MZ_GAMES, MZ_HIDING };
+static uint32_t mz_state, mz_reads, mz_down;
+static int32_t mz_handle = -1;
+static uint64_t mz_at;
+static int zoomed;
+static uint64_t zoom_at;
+static float zoom_game = 1.0f, zoom_ours; /* the game's own factor, and the one written over it (0 = none yet) */
+
+/* the peek while it shows the minimap, else 0 */
+static uint64_t peek(void)
+{
+    const uint64_t o = rd64(GAME(AT_PEEK));
+    if (!POINTER(o))
+        return 0;
+    const uint32_t mode = rd32(o + 0x10);
+    return (mode == 1 || mode == 2) && rd32(o + 8) ? o : 0;
+}
+
+/* the peek's start set so that `left` ms of its time remain (below 0: it is over). 0 = it has no time to end */
+static int peek_left(uint64_t o, int32_t left)
+{
+    const int32_t len = (int32_t)rd32(o + 0xc);
+    if (len <= 0 || len >= 600000)
+        return 0;
+    const uint32_t start = rd32(GAME(AT_UI_CLOCK)) - (uint32_t)(len - left);
+    *(volatile uint32_t *)(uintptr_t)(o + 8) = start ? start : 1u; /* 0 means no peek */
+    return 1;
+}
+
+/* changes D-pad Down in d; 1 = a double tap ended with this read */
+static int double_tap(int32_t handle, uint8_t *d, uint64_t now)
+{
+    uint32_t b = buttons(d);
+    const int down = (b & B_DOWN) != 0;
+    if (handle != mz_handle) {
+        if (!down || mz_state)
+            return 0;
+        mz_handle = handle, mz_down = 0;
+    }
+    const int other = (b & (B_L1 | B_R1 | B_UP | B_LEFT | B_RIGHT | B_TOUCHPAD | B_OPTIONS)) != 0;
+    const int edge = down && !mz_down;
+    mz_down = (uint32_t)down;
+    int hit = 0, take = 0;
+    const uint32_t ms = since(mz_at, now);
+    if (mz_state == MZ_SECOND && (other || ms > TAP_GAP_MS))
+        mz_state = MZ_IDLE;
+    if (mz_state == MZ_IDLE) {
+        if (edge)
+            mz_state = other ? MZ_GAMES : peek() ? MZ_HELD : MZ_FIRST, mz_at = now, take = mz_state == MZ_HELD;
+    } else if (mz_state == MZ_FIRST) {
+        if (other)
+            mz_state = down ? MZ_GAMES : MZ_IDLE;
+        else if (!down)
+            mz_state = ms <= TAP_MS ? MZ_SECOND : MZ_IDLE, mz_at = now;
+    } else if (mz_state == MZ_SECOND) {
+        if (down)
+            mz_state = MZ_IS_UP, mz_at = now;
+    } else if (mz_state == MZ_HELD) { /* mz_at stays the first press */
+        if (down && (other || ms > TAP_MS))
+            mz_state = MZ_GAMES;
+        else
+            take = 1, mz_state = down ? MZ_HELD : MZ_HELD_SECOND;
+    } else if (mz_state == MZ_HELD_SECOND) {
+        if (edge && !other && ms <= TAP_MS) {
+            hit = 1, take = 1, mz_state = MZ_OURS;
+        } else if (other || ms > TAP_MS) { /* a single tap: the minimap goes (a press in this read is the game's) */
+            const uint64_t o = peek();
+            mz_at = now, mz_reads = 0;
+            if (!o)
+                mz_state = down ? MZ_GAMES : MZ_IDLE;
+            else if (peek_left(o, -1))
+                mz_state = down ? MZ_GAMES : MZ_HIDING;
+            else
+                mz_state = MZ_GIVE, mz_down = 0;
+        }
+    }
+    if (mz_state == MZ_HIDING) { /* the game's next frames take it down; if not, the tap after all */
+        if (!peek())
+            mz_state = down ? MZ_GAMES : MZ_IDLE;
+        else if (since(mz_at, now) >= 150u)
+            mz_state = MZ_GIVE, mz_at = now, mz_reads = 0, mz_down = 0;
+        else if (down)
+            mz_state = MZ_GAMES;
+    }
+    if (mz_state == MZ_IS_UP) { /* the second tap is here: does the game show the minimap yet? */
+        const uint32_t waited = since(mz_at, now);
+        if (peek())
+            hit = 1, take = 1, mz_state = MZ_OURS;
+        else if (!other && waited <= 60u && down)
+            take = 1;
+        else if (!other && waited <= 60u) /* up again before that was known: the game gets it late */
+            hit = 1, mz_state = MZ_GIVE, mz_at = now, mz_reads = 0;
+        else
+            hit = !other, mz_state = down ? MZ_GAMES : MZ_IDLE;
+    }
+    if (mz_state == MZ_GIVE) {
+        take = 1;
+        if (++mz_reads > 3 && since(mz_at, now) >= 40u)
+            mz_state = MZ_IDLE, mz_down = 0;
+        else
+            b |= B_DOWN, take = 0;
+    } else if (mz_state == MZ_OURS) {
+        take = 1;
+        if (!down)
+            mz_state = MZ_IDLE;
+    } else if (mz_state == MZ_GAMES && !down) {
+        mz_state = MZ_IDLE;
+    }
+    set_buttons(d, take ? b & ~(uint32_t)B_DOWN : b);
+    return hit;
+}
+
+static volatile float *zoom_factor(void)
+{
+    if (!rd8(GAME(AT_MAP_MADE)))
+        return 0;
+    const uint64_t m = rd64(GAME(AT_MAP_MANAGER));
+    return POINTER(m) ? (volatile float *)(uintptr_t)(m + 0x4a0) : 0;
+}
+
+/* every read: the factor halved while zoomed out (a script may set its own meanwhile), the game's back after */
+static void zoom_step(uint64_t now)
+{
+    if (!zoomed)
+        return;
+    volatile float *const f = zoom_factor();
+    if (!f) {
+        zoomed = 0, zoom_ours = 0.0f;
+        return;
+    }
+    const float is = *f;
+    if (!NG_SW(&cfg, minimap_zoom) || since(zoom_at, now) >= ZOOM_MS) {
+        if (zoom_ours != 0.0f && is == zoom_ours)
+            *f = zoom_game;
+        zoomed = 0, zoom_ours = 0.0f;
+        return;
+    }
+    const uint64_t o = peek(); /* and the peek does not run out meanwhile: 1.5 s of it stay */
+    if (o) {
+        const int32_t len = (int32_t)rd32(o + 0xc);
+        if (len > 1500 && (int32_t)(rd32(GAME(AT_UI_CLOCK)) - rd32(o + 8)) > len - 1500)
+            (void)peek_left(o, 1500);
+    }
+    if (is != zoom_ours && is > 0.01f && is < 100.0f)
+        zoom_game = is, *f = zoom_ours = is * 0.5f;
+}
+
+static void minimap(int32_t handle, uint8_t *d, uint64_t now)
+{
+    zoom_step(now);
+    if ((!NG_SW(&cfg, minimap_zoom) && !mz_state) || !double_tap(handle, d, now) || tm_open)
+        return;
+    count(&words()->zooms);
+    if (zoomed)
+        zoom_at = 0; /* over: the next step gives it back */
+    else
+        zoomed = 1, zoom_at = now, zoom_ours = 0.0f;
+    zoom_step(now);
+}
+
 /* --- the hook --- */
 static volatile uint32_t lock;
 
@@ -320,10 +488,13 @@ static void pad_after(struct ng_pad *p, int32_t handle, void *data, int32_t rc)
     while (__atomic_exchange_n(&lock, 1u, __ATOMIC_ACQUIRE)) /* the game may read from two threads */
         __asm__ volatile("pause");
     const uint64_t now = ticks();
-    if (g->stop) { /* the core leaves: nothing more */
+    if (g->stop) { /* the core leaves: the minimap as the game has it, and nothing more */
+        zoom_at = 0;
+        zoom_step(now);
         __atomic_store_n(&lock, 0u, __ATOMIC_RELEASE);
         return;
     }
+    minimap(handle, d, now);
     if (NG_SW(&cfg, touchmap) || tm_phase != TM_IDLE)
         touchpad(handle, d, now);
     __atomic_store_n(&lock, 0u, __ATOMIC_RELEASE);

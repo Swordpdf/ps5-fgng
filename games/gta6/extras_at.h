@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Found in this version's eboot for krismodh's patches on ps5-mvfg (github.com/krismodh/patches) and run there.
+ * The minimap's factor has its name from VISE's published notes.
  * The core only runs in this version: the loader checks the game's bytes before it goes in.
  */
 #ifndef NG_GTA6_EXTRAS_AT_H
@@ -17,5 +18,11 @@
 #define UI_APP_MAP       0x8646b488u
 #define UI_CONTEXT       0xd174b801u
 #define UI_KIND          0x01c46ad2u
+
+/* the minimap */
+#define AT_MAP_MADE      0xafa9500u /* a byte: its manager is made */
+#define AT_MAP_MANAGER   0xafaef78u /* +0x4a0: the scale's factor, a float scripts set (HUD::SET_RADAR_ZOOM), 1.0 */
+#define AT_PEEK          0xafab5c0u /* the HUD's peek by D-pad Down: +0x8 its start, +0xc its length (ms), +0x10 its mode */
+#define AT_UI_CLOCK      0xe791160u /* the clock of those, ms */
 
 #endif
