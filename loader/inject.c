@@ -2221,7 +2221,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             if (r->apply_hooked)
                 rd(pid, apply_at, &r->apply, sizeof r->apply);
             if (r->pad_hooked)
-                rd(pid, pad_at, &r->pad, sizeof r->pad);
+                rd(pid, pad_at, &r->pad, sizeof r->pad), rd(pid, shared_at + NG_EXTRAS_AT, &r->extras, sizeof r->extras);
             if (r->apply_hooked)
                 ng_live_tick(game, &live, cfg, apply_at, &r->apply); /* the live render, LOD bias, heat haze */
             { /* the game's own count of its GPU memory, for a report (loader/budget.h): read only, by its own reader
@@ -2432,7 +2432,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     if (r->apply_hooked)
         rd(pid, apply_at, &r->apply, sizeof r->apply);
     if (r->pad_hooked)
-        rd(pid, pad_at, &r->pad, sizeof r->pad);
+        rd(pid, pad_at, &r->pad, sizeof r->pad), rd(pid, shared_at + NG_EXTRAS_AT, &r->extras, sizeof r->extras);
     if (text)
         rd(pid, text_at, &r->text, sizeof r->text);
     if (code == NG_INJ_OK && s.state == NG_ST_FAILED) {

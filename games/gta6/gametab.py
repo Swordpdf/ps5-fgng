@@ -59,9 +59,9 @@ RESTORE_KEEPS = ("preset", "auto_launch", "web", "web_qr", "report", "graphics_f
 # rows after them live in NG's menu block (MENU_* below). The BSS alone held 21 rows and no more ("no room for values"
 # at 22); 20 left room for the code's two words of the block (MENU, MCALLS). Now the second tab's attribute objects
 # take the room the data and the BSS have left (tools/gen_gametab.py), and 19 rows no longer fit ("no room for gobj").
-# 18: the sections Frame Generation to Overlay, whole (no section split between the image and the block, so a refused
-# block leaves whole sections)
-BASE_ROWS = 18
+# With more than 48 rows in all (a byte a row in RESETS) 18 do not fit either. 15: the sections Frame Generation to
+# Upscaling, whole (no section split between the image and the block, so a refused block leaves whole sections)
+BASE_ROWS = 15
 # The most rows and section headers FGNG's page may have together: the game's row pool holds 80 rows as shipped
 # (console probe P2, work/reports/menu-probes-1.txt) and GRAPHICS_MARGIN of them are kept free. The code reads that a
 # header takes no pool row (the member add keeps sections in the page's own array, 0x52C014C..0x52C01CA, and takes a

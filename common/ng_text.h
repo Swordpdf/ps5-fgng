@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * The block lives in the game's spare data with struct ng_shared, NG_TEXT_OFFSET further on: after struct ng_launch
- * (0x800 .. 0x988) and before struct ng_ui of the UI masks (0xd00), so also clear of struct ng_apply (0xe00) and of the
+ * (0x818 .. 0x9c0) and before struct ng_ui of the UI masks (0xd00), so also clear of struct ng_apply (0xe00) and of the
  * two game patches' words at 0xf00 .. 0xf90 (common/ng_ui.h).
  * The loader writes it before the flip hook is set, the stats again each second, and clears its place at the end and
  * when the hook could not be set, whether or not it went in. The core writes its C fields only into a block the loader
