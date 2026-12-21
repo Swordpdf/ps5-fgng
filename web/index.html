@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#160830">
-<title>FGNG Settings</title>
+<title>FGNG 设置</title>
 <style>
 /* The colours are the sunset mark's own (tools/gen_sunset.py SKY and SEA): deep violet, magenta, hot pink, coral,
    orange, gold; the line round its letters; the in-game mark's pink. */
@@ -110,8 +110,8 @@ footer { text-align: center; color: rgba(185, 168, 214, .6); font-size: .76rem; 
   #list > section.all .card { columns: 2 25rem; column-gap: 0; }
   #list > section.all .row { break-inside: avoid; }
   .row { padding: .9rem 1.1rem; }
-  .desc.long { display: block; font-size: .8rem; color: rgba(185, 168, 214, .78); }
-  .more { display: none; }
+  .desc.long { display: none; font-size: .8rem; color: rgba(185, 168, 214, .78); }
+  .more { display: inline-block; }
   .num input[type=range] { height: 1.6rem; }
   .num input[type=number] { width: 6.5rem; }
 }
@@ -123,7 +123,7 @@ footer { text-align: center; color: rgba(185, 168, 214, .6); font-size: .76rem; 
 <header>
   <canvas id="logo" width="564" height="180" role="img" aria-label="FGNG"></canvas>
   <div id="word" aria-hidden="true">FGNG</div>
-  <p class="sub">FrameGen NextGeneration &middot; Settings</p>
+  <p class="sub">FrameGen NextGeneration &middot; 设置</p>
 </header>
 <div id="bar">
   <span class="pill" id="p-ver">&hellip;</span>
@@ -132,22 +132,22 @@ footer { text-align: center; color: rgba(185, 168, 214, .6); font-size: .76rem; 
   <span class="pill" id="p-auth">&hellip;</span>
 </div>
 <div class="wrap">
-<nav id="nav" aria-label="Sections"></nav>
+<nav id="nav" aria-label="设置分类"></nav>
 <main>
   <div id="gate">
-    <p id="gate-text">To change settings, enter the 6-digit key. It is shown on the TV under the QR code (FGNG Settings &rarr; Phone Settings), and in web.txt in NG's folder on the console.</p>
-    <form id="gate-form"><input id="gate-code" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" placeholder="000000" aria-label="The page's key"><button>Unlock</button></form>
+    <p id="gate-text">请输入电视二维码下方的 6 位密钥以更改设置。可在 FGNG 设置 → 手机设置二维码，或主机 NG 目录的 web.txt 中查看。</p>
+    <form id="gate-form"><input id="gate-code" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" placeholder="000000" aria-label="网页密钥"><button>解锁</button></form>
   </div>
   <div id="list"></div>
   <section id="s-files">
-    <h2>Console files</h2>
+    <h2>主机文件</h2>
     <div class="card">
       <div class="acts">
-        <a class="act ghost" id="a-status" href="#" target="_blank" rel="noopener">Open status.txt</a>
-        <a class="act ghost" id="a-report" href="#">Download report.zip</a>
-        <a class="act ghost" id="a-report-prev" href="#">Download report-prev.zip</a>
+        <a class="act ghost" id="a-status" href="#" target="_blank" rel="noopener">查看 status.txt</a>
+        <a class="act ghost" id="a-report" href="#">下载 report.zip</a>
+        <a class="act ghost" id="a-report-prev" href="#">下载 report-prev.zip</a>
       </div>
-      <p class="desc" style="padding: 0 1rem .9rem; margin: 0">The report is what a tester sends back with a problem (no personal data). While Tools &rarr; Write Report is On, NG writes a new one after each game; turn it Off and On for one now. report-prev.zip is the one before: the report of a game with a problem stays there through the good games after it.</p>
+      <p class="desc" style="padding: 0 1rem .9rem; margin: 0">报告不含个人数据。启用“工具 → 生成报告”后，每次退出游戏时会生成报告。关闭再开启即可立即生成。report-prev.zip 保留上一次报告。</p>
     </div>
   </section>
 </main>
@@ -213,20 +213,23 @@ async function logo() {
 }
 
 /* --- the rows --- */
+const zh = {"intro_style": "启动标志样式", "pause_mark": "暂停标志", "game_menu": "游戏设置页", "web_port": "网页端口", "haze_fix": "热浪扭曲修正", "pair_drop": "超时帧处理", "hdr_rehold": "HDR 切换测试", "pan_fix": "快速转镜修正", "same_place": "同位置像素判定", "hold_fix": "阴影保持", "hud_fix": "界面修正", "fsr3_cost": "FSR3 性能调校", "debugger_wait": "调试器等待秒数", "limit_back": "帧率回退", "force_120hz": "120 Hz 判定", "flip_wide": "VRR 检测范围", "output_read": "读取输出状态", "closefix_left": "跳过启动时的修正", "pace_grid": "帧间隔对齐", "vrr_pace": "可变刷新率节奏", "first_twice": "首帧重复显示", "slow_test_us": "延迟测试（微秒）", "rate_again": "重新设置帧率", "off_lock": "关闭插帧后锁帧", "scope_cut": "瞄准镜切换阈值", "snap_once": "单次快照", "mode_now": "立即切换帧率", "graphics_keep": "保留画质设置"};
+const hints = {"intro_style": "0 为粉色轮廓，1 为日落填充。", "pause_mark": "控制暂停画面的额外标志，默认关闭。", "game_menu": "启动时在游戏设置里加入 FGNG 页面。", "web_port": "更改后网页将切换到新端口。", "haze_fix": "实时调整分辨率后修正热浪效果。", "pair_drop": "显示队列超时时仅显示游戏原始帧。", "hdr_rehold": "测试运行中开启 HDR 时的画面切换。", "pan_fix": "快速转动视角时减少残影，0 沿用旧规则。", "same_place": "处理画面静止但运动矢量发生变化的像素。", "hold_fix": "调整 MOTION 的阴影保留规则。", "hud_fix": "调整 MOTION 对小地图等界面元素的处理。", "fsr3_cost": "调整 FSR3 渲染阶段的调度与同步。", "debugger_wait": "调试器运行时的启动等待时间，单位为秒。", "limit_back": "屏幕不支持 120 Hz 时调整帧率上限。", "force_120hz": "决定是否根据实测刷新率调整系统判定。", "flip_wide": "放宽可变刷新率屏幕的 120 Hz 检测范围。", "output_read": "读取显示输出的刷新率和分辨率。", "closefix_left": "控制跳过帧生成时的退出处理。", "pace_grid": "按目标帧间隔安排画面显示。", "vrr_pace": "调整可变刷新率屏幕的帧显示节奏。", "first_twice": "时间充足时重复显示第一张生成帧。", "slow_test_us": "模拟游戏渲染耗时，单位为微秒。", "rate_again": "检测到帧率变化后重新应用帧率设置。", "off_lock": "关闭插帧后保持所选模式的基础帧率。", "scope_cut": "根据视野变化百分比识别瞄准镜切换。", "snap_once": "每个游戏帧只获取一次运动和深度数据。", "mode_now": "立即应用帧率模式并重新检测显示器。", "graphics_keep": "将画质页改动写入配置，下次启动时恢复。"};
 function control(s, row) {
+
   const m = T.rows[s.name], opts = m && m.options;
-  const top = el("div", "top"), name = el("div", "name", m ? m.label : s.name);
-  if (m) name.appendChild(el("small", "", s.name));
-  if (m && m.start) { const t = el("span", "tag", "next start"); t.title = "Takes effect at the game's next start"; name.insertBefore(t, name.querySelector("small")); }
-  const pre = el("span", "tag p", "preset"); pre.title = "Set by the preset. Change it here and your value wins."; pre.hidden = true;
+  const top = el("div", "top"), name = el("div", "name", m ? m.label : (zh[s.name] || s.name));
+  if (m || zh[s.name]) name.appendChild(el("small", "", s.name));
+  if (m && m.start) { const t = el("span", "tag", "下次启动"); t.title = "下次启动游戏生效"; name.insertBefore(t, name.querySelector("small")); }
+  const pre = el("span", "tag p", "预设"); pre.title = "来自预设，手动修改优先。"; pre.hidden = true;
   name.insertBefore(pre, name.querySelector("small"));
   top.appendChild(name); row.appendChild(top);
-  const short = m && m.text ? m.text : "";
+  const short = m && m.text ? m.text : (hints[s.name] || "");
   if (short) row.appendChild(el("p", "desc", short));
   if (s.text && s.text !== short) {
     row.appendChild(el("p", "desc long", s.text));
-    const b = el("button", "more", "Details"); b.type = "button";
-    b.onclick = () => { b.textContent = row.classList.toggle("open") ? "Less" : "Details"; };
+    const b = el("button", "more", "英文技术说明"); b.type = "button";
+    b.onclick = () => { b.textContent = row.classList.toggle("open") ? "收起" : "英文技术说明"; };
     row.appendChild(b);
   }
   const set = (v) => change(s, v, row);
@@ -237,19 +240,19 @@ function control(s, row) {
     row.insertBefore(box, row.children[1] || null);
     show = (v) => bs.forEach(([o, b]) => b.setAttribute("aria-pressed", o === v ? "true" : "false"));
   } else if (s.min === 0 && s.max === 1) {
-    const b = el("button", "sw"); b.type = "button"; b.setAttribute("role", "switch"); b.setAttribute("aria-label", m ? m.label : s.name);
+    const b = el("button", "sw"); b.type = "button"; b.setAttribute("role", "switch"); b.setAttribute("aria-label", m ? m.label : (zh[s.name] || s.name));
     b.onclick = () => set(b.getAttribute("aria-checked") === "true" ? 0 : 1);
     top.appendChild(b);
     show = (v) => b.setAttribute("aria-checked", v ? "true" : "false");
   } else {
-    const box = el("div", "num"), n = el("input"); n.type = "number"; n.min = s.min; n.max = s.max; n.step = 1; n.setAttribute("aria-label", m ? m.label : s.name);
+    const box = el("div", "num"), n = el("input"); n.type = "number"; n.min = s.min; n.max = s.max; n.step = 1; n.setAttribute("aria-label", m ? m.label : (zh[s.name] || s.name));
     const span = s.max - s.min;
     let r = null;
-    if (span <= 1000) { r = el("input"); r.type = "range"; r.min = s.min; r.max = s.max; r.step = 1; r.setAttribute("aria-label", (m ? m.label : s.name) + " slider");
+    if (span <= 1000) { r = el("input"); r.type = "range"; r.min = s.min; r.max = s.max; r.step = 1; r.setAttribute("aria-label", (m ? m.label : (zh[s.name] || s.name)) + "滑块");
       r.oninput = () => { n.value = r.value; }; r.onchange = () => set(+r.value); box.appendChild(r); }
     else { const dn = el("button", "", "−"), up = el("button", "", "+"); dn.type = up.type = "button";
       dn.onclick = () => set(Math.max(s.min, +n.value - 1)); up.onclick = () => set(Math.min(s.max, +n.value + 1)); box.appendChild(dn); box.appendChild(up); }
-    n.onchange = () => { const v = Math.round(+n.value); if (Number.isFinite(v) && v >= s.min && v <= s.max) set(v); else { toast(s.min + " to " + s.max, 1); show(values[s.name]); } };
+    n.onchange = () => { const v = Math.round(+n.value); if (Number.isFinite(v) && v >= s.min && v <= s.max) set(v); else { toast(s.min + " 至 " + s.max, 1); show(values[s.name]); } };
     box.appendChild(n); row.insertBefore(box, row.children[1] || null);
     show = (v) => { if (document.activeElement !== n) n.value = v; if (r && document.activeElement !== r) r.value = v; };
   }
@@ -287,33 +290,33 @@ function build() {
   const rest = T.switches.filter((s) => !used.has(s.name));
   if (rest.length) {
     const d = el("details"), sum = el("summary"), card = el("div", "card");
-    sum.appendChild(el("h2", "", "Advanced (" + rest.length + " without a row in the game's menu)"));
+    sum.appendChild(el("h2", "", "高级选项（" + rest.length + " 项未在游戏内显示）"));
     d.appendChild(sum);
     rest.forEach((s) => { const row = el("div", "row"); control(s, row); card.appendChild(row); });
     d.appendChild(card);
-    const box = el("section", "all"); box.id = "s-advanced"; box.appendChild(d); list.appendChild(box); nav(box, "Advanced");
+    const box = el("section", "all"); box.id = "s-advanced"; box.appendChild(d); list.appendChild(box); nav(box, "高级选项");
   }
-  nav($("s-files"), "Console files");
+  nav($("s-files"), "主机文件");
 }
 
 /* --- the console --- */
-const GAME = { "running": "Frame gen running", "paused": "Frame gen paused", "unlocked": "Unlocked", "waiting-for-game": "Waiting for the game",
-  "starting": "Starting", "stopped": "Stopped", "left-alone": "Game left alone" };
+const GAME = { "running": "插帧中", "paused": "插帧暂停", "unlocked": "帧率已解锁", "waiting-for-game": "等待游戏启动",
+  "starting": "启动中", "stopped": "已停止", "left-alone": "未接管游戏" };
 const GATE = $("gate-text").textContent;
 function take(j) {
   lost = 0;
   auth = j.auth; values = {};
-  $("p-ver").innerHTML = ""; $("p-ver").append("FGNG ", el("b", "", j.version), j.build === "debug" ? " debug" : "");
+  $("p-ver").innerHTML = ""; $("p-ver").append("FGNG ", el("b", "", j.version), j.build === "debug" ? " 调试版" : "");
   $("p-game").textContent = GAME[j.game] || j.game || "?"; $("p-game").className = "pill" + (j.game === "running" ? " ok" : "");
   const f = j.fps || [0, 0], fp = $("p-fps");
   fp.hidden = !(j.game === "running" && f[1] > 0);
   if (!fp.hidden) { fp.innerHTML = ""; fp.append(el("b", "", f[0].toFixed(0)), " → ", el("b", "", f[1].toFixed(0)), " fps"); }
   const a = $("p-auth");
-  a.textContent = auth === 1 ? "Unlocked" : auth < 0 ? "Locked for a minute" : "Read only"; a.className = "pill" + (auth === 1 ? " ok" : " bad");
+  a.textContent = auth === 1 ? "已解锁" : auth < 0 ? "已锁定一分钟" : "只读"; a.className = "pill" + (auth === 1 ? " ok" : " bad");
   if (auth === 0 && key) { key = ""; try { localStorage.removeItem("ngk"); } catch (e) {} } /* a code that is not right is not sent again */
   $("gate").style.display = auth === 1 ? "none" : "block";
   $("gate-form").hidden = auth < 0;
-  $("gate-text").textContent = auth < 0 ? "Too many wrong keys. Wait a minute, then try again." : GATE;
+  $("gate-text").textContent = auth < 0 ? "密钥错误次数过多，请一分钟后重试。" : GATE;
   $("a-status").href = auth === 1 ? "status.txt?k=" + key : "#"; $("a-report").href = auth === 1 ? "report.zip?k=" + key : "#"; $("a-report-prev").href = auth === 1 ? "report-prev.zip?k=" + key : "#";
   for (const n in j.s) {
     values[n] = j.s[n][0];
@@ -324,23 +327,23 @@ function take(j) {
 async function ask(url, post) {
   const r = await fetch(url, { method: post ? "POST" : "GET", cache: "no-store" });
   const j = await r.json();
-  if (!r.ok) throw new Error(j.error || ("error " + r.status));
+  if (!r.ok) throw new Error(j.error || ("错误 " + r.status));
   return j;
 }
 async function refresh() {
   if (busy || document.hidden) return;
   try { take(await ask("api/state" + (key ? "?k=" + key : ""))); }
-  catch (e) { if (++lost === 2) { $("p-game").textContent = "No answer from the console"; $("p-game").className = "pill bad"; } }
+  catch (e) { if (++lost === 2) { $("p-game").textContent = "主机未响应"; $("p-game").className = "pill bad"; } }
 }
 async function change(s, v, row) {
-  if (auth !== 1) { toast("Enter the key first", 1); $("gate-code").focus(); rows[s.name].show(values[s.name]); return; }
-  if (s.name === "web" && !v && !confirm("Turn this page off? It comes back with web=1 in settings.txt, or from the game's FGNG Settings.")) { rows[s.name].show(values[s.name]); return; }
+  if (auth !== 1) { toast("请先输入密钥", 1); $("gate-code").focus(); rows[s.name].show(values[s.name]); return; }
+  if (s.name === "web" && !v && !confirm("确定关闭网页？可在游戏内的 FGNG 设置中重新开启，或在 settings.txt 中设置 web=1。")) { rows[s.name].show(values[s.name]); return; }
   busy++; row.classList.add("busy"); rows[s.name].show(v);
   try {
     const j = await ask("api/set?k=" + key + "&name=" + s.name + "&value=" + v, 1);
     row.classList.remove("busy"); take(j);
     const m = T.rows[s.name];
-    toast(m && m.start ? "Saved. It takes effect at the game's next start." : "Saved");
+    toast(m && m.start ? "已保存，下次启动游戏生效。" : "已保存");
     if (s.name === "web_port") setTimeout(() => { location.href = location.protocol + "//" + location.hostname + ":" + v + "/?k=" + key; }, 1500);
   } catch (e) { row.classList.remove("busy"); rows[s.name].show(values[s.name]); toast(String(e.message || e), 1); }
   busy--;
@@ -348,12 +351,12 @@ async function change(s, v, row) {
 $("gate-form").onsubmit = (e) => {
   e.preventDefault();
   const k = $("gate-code").value.trim();
-  if (!/^[0-9]{6}$/.test(k)) { toast("The key has 6 digits", 1); return; }
+  if (!/^[0-9]{6}$/.test(k)) { toast("请输入 6 位数字", 1); return; }
   key = k; try { localStorage.setItem("ngk", k); } catch (x) {}
-  refresh().then(() => { if (auth === 1) { toast("Unlocked"); $("gate-code").value = ""; } else if (auth === 0) toast("That key is not right", 1); });
+  refresh().then(() => { if (auth === 1) { toast("已解锁"); $("gate-code").value = ""; } else if (auth === 0) toast("密钥错误", 1); });
 };
-for (const id of ["a-status", "a-report", "a-report-prev"]) $(id).addEventListener("click", (e) => { if (auth !== 1) { e.preventDefault(); toast("Enter the key first", 1); } });
-$("foot").textContent = T.switches.length + " settings · changes go to settings.txt on the console, as a row of the game's FGNG Settings does";
+for (const id of ["a-status", "a-report", "a-report-prev"]) $(id).addEventListener("click", (e) => { if (auth !== 1) { e.preventDefault(); toast("请先输入密钥", 1); } });
+$("foot").textContent = T.switches.length + " 项设置 · 更改会写入主机的 settings.txt，与游戏内菜单同步";
 build(); logo(); refresh();
 setInterval(refresh, 2000);
 document.addEventListener("visibilitychange", refresh);

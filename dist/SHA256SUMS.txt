@@ -1,0 +1,1 @@
+a7c7b3b71f6614b7d6a19c9afe3502c912430ff746ca763ef8aa4ee54b73467c  ps5-fg-ng-1.0.0-zh-CN.elf
