@@ -6,6 +6,7 @@
 #include "core.h"
 #include "../common/ng_pace.h"
 #include "antilag.h"
+#include "extras.h"
 #include "fx.h"
 #include "../common/ng_live.h"
 #include "../common/ng_pad.h"
@@ -337,7 +338,7 @@ typedef int32_t (*usleep_fn)(uint32_t);
 static struct ng_al al;
 static volatile uint64_t al_last_flip, al_period;
 
-static struct ng_pad *pad_block(void)
+struct ng_pad *pad_block(void)
 {
     struct ng_pad *const p = (struct ng_pad *)((uint8_t *)g + NG_PAD_OFFSET);
     return p->magic == NG_PAD_MAGIC ? p : 0;
@@ -1560,6 +1561,7 @@ static void show_flip(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, u
     flush(gpu + OFF_DONE2, 4);
     const uint32_t done = *(volatile uint32_t *)(gpu + OFF_DONE2);
     antilag_status();
+    extras_flip(); /* the touchpad's and the D-pad's extras (core/extras.c) */
     fx_flip(); /* the L3+R3 effect at a lower render (core/fx.c): at every flip, whatever the stage does */
     /* the game's upscaler calls of this frame, the cut byte, the field of view: counted at every flip while the stage
      * shows, before anything below can leave the flip out, whatever the generator (core/scene.c) */
