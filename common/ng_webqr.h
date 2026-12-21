@@ -23,7 +23,7 @@
 #include "ng_qr.h"
 
 #define NG_WEBQR_MAGIC  0x315251424557474eull /* "NGWEBQR1" */
-#define NG_WEBQR_OFFSET 0x740u               /* from struct ng_shared */
+#define NG_WEBQR_OFFSET 0x758u               /* from struct ng_shared */
 /* menu: whether the game's Settings menu is open; not known: no table of this game, its row pool not made yet or not
  * as NG reads it, the game going, web_qr and fps_counter 0. Open shows the card, world or not (the game was seen
  * drawing its world behind its Settings menu for seconds at a time, the owner's Pro, 2026-12-10). Closed or not known:

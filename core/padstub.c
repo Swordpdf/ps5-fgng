@@ -5,7 +5,8 @@
  * no compiler-made calls; the one address is a constant inside an instruction.
  *
  * The core's function runs first (Anti-Lag's wait, core/antilag.c), then the system's read with the game's two
- * arguments as they came; its answer is returned. busy counts the threads inside the core's function, with locked
+ * arguments as they came, then the core's second function with what was read (core/extras.c); the read's answer is
+ * returned. busy counts the threads inside the core's functions, with locked
  * adds: more than one of the game's threads may read the controller at once.
  */
 #include <stdint.h>
@@ -14,6 +15,7 @@
 
 typedef int32_t (*read_fn)(int32_t, void *);
 typedef void (*before_fn)(struct ng_pad *, int32_t);
+typedef void (*after_fn)(struct ng_pad *, int32_t, void *, int32_t);
 
 static inline __attribute__((always_inline)) struct ng_pad *block(void)
 {
@@ -33,5 +35,11 @@ int32_t ng_padstub(int32_t handle, void *data)
     if (before)
         ((before_fn)before)(p, handle);
     __atomic_fetch_sub(&p->busy, 1u, __ATOMIC_SEQ_CST);
-    return ((read_fn)p->fn_original)(handle, data);
+    const int32_t rc = ((read_fn)p->fn_original)(handle, data);
+    __atomic_fetch_add(&p->busy, 1u, __ATOMIC_SEQ_CST);
+    const uint64_t after = p->fn_after;
+    if (after)
+        ((after_fn)after)(p, handle, data, rc);
+    __atomic_fetch_sub(&p->busy, 1u, __ATOMIC_SEQ_CST);
+    return rc;
 }

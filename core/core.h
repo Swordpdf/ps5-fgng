@@ -305,6 +305,9 @@ int capture_busy(void); /* 1 = a capture's picture in block 2 is not read out ye
 static inline int capture_busy(void) { return 0; }
 #endif
 
+struct ng_pad;
+struct ng_pad *pad_block(void); /* show.c: the controller's block (common/ng_pad.h), 0 = its blob is not in */
+
 /* post.c */
 int post_emit(struct cb_head *cb, uint32_t index);
 /* the HUD check's answer of the generator that plans this game frame's added frames, for the 10-bit pass's minimap

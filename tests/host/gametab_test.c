@@ -649,7 +649,7 @@ static void happy_path(void)
             added += steppers[k].added;
             in_block += r->space;
         }
-        EXPECT(listed == STEPPERS && STEPPERS == 18 && added == 10 && in_block == 6 && options == 66);
+        EXPECT(listed == STEPPERS && STEPPERS == 18 && added == 10 && in_block == 7 && options == 66);
         EXPECT(!row("sharpen")->list && !row("queue")->list && row("queue")->min == 1 && row("queue")->max == 4);
     }
     /* the second tab's row titles (games/gta6/graphics_titles.py): the game's PS5 text data has none for them */
@@ -1116,7 +1116,7 @@ static void menu_start(struct ng_cfg *cfg)
     EXPECT(ng_gametab_added());
 }
 
-/* the image's 18 rows work whatever the block did: a change either way reaches the other side */
+/* the image's 15 rows work whatever the block did: a change either way reaches the other side */
 static void base_rows_work(struct ng_cfg *cfg)
 {
     built(1);
@@ -1136,10 +1136,10 @@ static void menu_block(void)
     ng_cfg_defaults(&cfg);
     cfg.fov = 120, cfg.weather = 3, cfg.vi_ultrawide = 2;
     put_file(settings, "fov=120\nweather=3\nvi_ultrawide=2\n");
-    EXPECT(T->rows_base == 18 && T->rows > T->rows_base && T->rows + T->sections <= T->page_rows_max &&
+    EXPECT(T->rows_base == 15 && T->rows > T->rows_base && T->rows + T->sections <= T->page_rows_max &&
            T->menu_bytes == 0x40000 && T->menu_content <= 0x10000 && T->mcalls_at == T->menu_word_at + 8);
     EXPECT(row("fov")->space == 1 && row("vi_ultrawide")->space == 1 && row("no_blur")->space == 1 &&
-           row("auto_launch")->space == 1 && row("counter_box")->space == 0 &&
+           row("auto_launch")->space == 1 && row("counter_box")->space == 1 && row("render")->space == 0 &&
            row("preset")->space == 0);
 
     /* asked for, the blob not there yet: waiting, MENU 0, the image's rows work */
@@ -1148,8 +1148,8 @@ static void menu_block(void)
     pool(80, 0, 0x90, 0x1ffff);
     EXPECT(ng_gametab_poll() == NG_GT_POLL_SETTINGS && menu_word() == 0);
     ng_gametab_status(status, sizeof status);
-    EXPECT(strstr(status, "game_menu_block=waiting: asked for at the launch") && strstr(status, "0 of its 30 rows on") &&
-           strstr(status, "game_menu=added: 18 rows in its own tab \"FGNG Settings\"") &&
+    EXPECT(strstr(status, "game_menu_block=waiting: asked for at the launch") && strstr(status, "0 of its 35 rows on") &&
+           strstr(status, "game_menu=added: 15 rows in its own tab \"FGNG Settings\"") &&
            strstr(status, "not shown: see game_menu_block="));
     base_rows_work(&cfg);
 
@@ -1235,13 +1235,12 @@ static void menu_block(void)
         EXPECT(!*block_desc(0x12345678) && !*block_desc(T->menu_key0));
         for (unsigned j = 1; j < T->graphics_descs; j++)
             EXPECT(*(const uint32_t *)(blk + T->menu_gkeys + 4 * (j - 1)) < *(const uint32_t *)(blk + T->menu_gkeys + 4 * j));
-        /* the text piece's answer for the run's first key: the block's object, its text the first block row's title (with the
-         * mark of a row that takes effect at the next start) */
+        /* the text piece's answer for the run's first key: the block's object, its text the first block row's title */
         const uint8_t *o = blk + T->menu_objects;
         uint64_t text;
         memcpy(&text, o + 8, 8);
-        EXPECT(T->row[T->rows_base].space && !strcmp(T->row[T->rows_base].name, "skip_intro"));
-        EXPECT(text >= MB_AT && text < MB_AT + T->menu_content && !strcmp((const char *)blk + (text - MB_AT), "Skip Intro *"));
+        EXPECT(T->row[T->rows_base].space && !strcmp(T->row[T->rows_base].name, "fps_counter"));
+        EXPECT(text >= MB_AT && text < MB_AT + T->menu_content && !strcmp((const char *)blk + (text - MB_AT), "FPS Counter"));
     }
     ng_gametab_status(status, sizeof status);
     snprintf(want, sizeof want, "game_menu=added: %u rows in its own tab \"FGNG Settings\"", T->rows);
@@ -1347,11 +1346,11 @@ static void menu_block(void)
     EXPECT(menu_word() == 0);
     ng_gametab_status(status, sizeof status);
     EXPECT(strstr(status, "game_menu_block=refused: the block at 0x900000000 could not be written at +0 (or did not read "
-                          "back): MENU stays 0; 0 of its 30 rows on: FGNG Settings shows its first 18 rows"));
+                          "back): MENU stays 0; 0 of its 35 rows on: FGNG Settings shows its first 15 rows"));
     /* the image's Stepper rows stay on; the block's are not on the page, and the line says so */
-    EXPECT(strstr(status, "game_menu_lists=12 rows show the game's Stepper with FGNG's names: ") &&
-           strstr(status, "render 0x3726cccf, fps_counter 0x946b57e2; 6 more in NG's menu block, not on (game_menu_block= says why)\n") &&
-           !strstr(status, "shadows 0x"));
+    EXPECT(strstr(status, "game_menu_lists=11 rows show the game's Stepper with FGNG's names: ") &&
+           strstr(status, "render 0x3726cccf; 7 more in NG's menu block, not on (game_menu_block= says why)\n") &&
+           !strstr(status, "shadows 0x") && !strstr(status, "fps_counter 0x"));
     no_pool();
     base_rows_work(&cfg);
     pool(80, 0, 0x90, 0x1ffff);
@@ -3094,7 +3093,7 @@ static void taa_rows(void)
     EXPECT(wrong == 0);
     static const char *const taa[] = { "live_taa", "live_render", "live_output", "lod_bias", "live_keep" };
     for (unsigned i = 0; i < 5; i++) {
-        const struct ng_gametab_row *r = &T->row[T->rows_base + 2 + i]; /* after Game Start's two rows, the block's first */
+        const struct ng_gametab_row *r = &T->row[T->rows_base + 5 + i]; /* after Overlay's three rows and Game Start's two, the block's first */
         EXPECT(!strcmp(r->name, taa[i]) && r->space == 1 && r->min == 0 && r->list == 0 && !r->values &&
                r->max == (i == 1 ? 2 : 1) && r->bytes == (i == 1 ? 4 : 1) && r->restart == (i == 4));
     }
