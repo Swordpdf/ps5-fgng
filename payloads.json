@@ -1,0 +1,32 @@
+{
+  "name": "FGNG",
+  "icons_url": "icons.json",
+  "payloads": [
+    {
+      "id": "ps5-fg-ng",
+      "name": "FGNG",
+      "filename": "ps5-fg-ng-1.0.0.elf",
+      "url": "https://github.com/Swordpdf/ps5-fgng/releases/download/v1.0.0/ps5-fg-ng-1.0.0.elf",
+      "version": "v1.0.0",
+      "last_update": "2026-12-19",
+      "checksum": "9b79acc5b03b15d8e711c2a06d507e2817a5af99eeb4b23b517629880c884156",
+      "description": "Frame generation with MOTION and FSR3 for PS5 and PS5 Pro.",
+      "category": "Gaming",
+      "author": "Swordpdf",
+      "icon_key": "fgng"
+    },
+    {
+      "id": "ps5-fg-ng-lsfg4",
+      "name": "FGNG (LSFG 4.0)",
+      "filename": "ps5-fg-ng-1.0.0-lsfg4.elf",
+      "url": "https://github.com/Swordpdf/ps5-fgng/releases/download/v1.0.0/ps5-fg-ng-1.0.0-lsfg4.elf",
+      "version": "v1.0.0",
+      "last_update": "2026-12-19",
+      "checksum": "14d3dd14358d66d9eb28c3e7163890781738f6af61247ebde5f914cb271929a0",
+      "description": "Requires the separate Lossless Scaling pack on the console.",
+      "category": "Gaming",
+      "author": "Swordpdf",
+      "icon_key": "fgng"
+    }
+  ]
+}

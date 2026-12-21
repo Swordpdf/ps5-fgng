@@ -64,6 +64,17 @@ You need a jailbroken PS5 or PS5 Pro with an ELF loader on port 9021, and the ga
 **Coming from ps5-mvfg:** the two do not run together. Take ps5-mvfg out of your autoload, restart the console, then
 send FGNG.
 
+### Updates through PS5 Payload Manager
+
+In **Settings → Manage Sources → Add Source**, paste this URL and select **Add**.
+
+```text
+https://raw.githubusercontent.com/Swordpdf/ps5-fgng/main/payloads.json
+```
+
+Install **FGNG** for MOTION and FSR3 or **FGNG (LSFG 4.0)** if you already have the pack described below.
+Payload Manager can then check for stable updates to your chosen variant.
+
 ## Lossless Scaling (LSFG 4.0)
 
 `ps5-fg-ng-1.0.0-lsfg4.elf` makes the added frames with Lossless Scaling's frame generation, in MOTION's place.
