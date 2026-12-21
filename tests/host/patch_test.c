@@ -529,7 +529,7 @@ static void optional_patches(void)
     mkdir(dir, 0777);
 
     /* the table: what tools/gen_vipatch.py made; every id once over both tables, VI-Patch credited on each */
-    EXPECT(set.opt && set.opt_count == 20 && set.need_count == 2);
+    EXPECT(set.opt && set.opt_count == 21 && set.need_count == 2);
     EXPECT(set.count + set.opt_count + NG_PATCH_MADE <= NG_PATCH_MAX);
     for (unsigned i = 0; i < set.opt_count; i++) {
         const struct ng_patch_def *d = &set.opt[i];
@@ -576,12 +576,13 @@ static void optional_patches(void)
     for (unsigned i = 0; i < set.opt_count; i++) {
         const char *id = set.opt[i].id;
         const int on = !strcmp(id, "vi-no-vignette") || !strcmp(id, "vi-no-dark-edges") || !strcmp(id, "vi-no-motion-blur") ||
-                       !strcmp(id, "vi-no-depth-of-field") || !strcmp(id, "vi-no-lens-flare") || !strcmp(id, "vi-shared-a727e9");
+                       !strcmp(id, "vi-no-depth-of-field") || !strcmp(id, "vi-no-lens-flare") || !strcmp(id, "vi-shared-a727e9") ||
+                       !strcmp(id, "vi-first-person");
         EXPECT(ng_patch_result((int)(set.count + i), NULL) == on && holds(id, on));
     }
     EXPECT(!status_has("patch_vi-no-bloom") && !status_has("patch_vi-no-camera-shake") && status_has("patch_vi-no-vignette=applied"));
     EXPECT(status_has("patch_vi-no-depth-of-field=applied") && status_has("patch_vi-no-lens-flare=applied"));
-    cfg.vi_no_vignette = cfg.vi_no_dark_edges = cfg.vi_no_motion_blur = cfg.vi_no_dof = cfg.vi_no_lens_flare = 0;
+    cfg.vi_no_vignette = cfg.vi_no_dark_edges = cfg.vi_no_motion_blur = cfg.vi_no_dof = cfg.vi_no_lens_flare = cfg.vi_first_person = 0;
     stock();
     launch(&cfg, PRO, 0);
     for (unsigned i = 0; i < set.opt_count; i++)
@@ -729,7 +730,7 @@ static void optional_patches(void)
 
     /* the settings vi_* (their rows in the game's menu): each value wants its patch; every one names a switch that
      * takes the value and an optional patch */
-    EXPECT(set.sw_count == 17);
+    EXPECT(set.sw_count == 19);
     for (unsigned k = 0; k < set.sw_count; k++) {
         struct ng_cfg c;
         char v[4];
@@ -1512,7 +1513,7 @@ static void pad_plan(void)
     {
         struct ng_place_piece p[4] = PIECES(841);
         EXPECT(ng_patch_plan_pad(g, pad, p, 4) == 3);
-        EXPECT(p[0].at == 0x8f69300 && p[1].at == 0x8f69900 && p[2].at == 0x8f6a640 && p[3].at == 0x8f6ac00);
+        EXPECT(p[0].at == 0x8f69300 && p[1].at == 0x8f69900 && p[2].at == 0x8f6a700 && p[3].at == 0x8f6ac00);
         EXPECT(plan_has("padding=in use nothing; free ") && plan_has("NG's pieces planned together: launch blob at "
                                                                      "0x8f69300 (1500 bytes), flip stub at 0x8f69900"));
         EXPECT(!plan_has("the largest first"));
@@ -1541,7 +1542,7 @@ static void pad_plan(void)
             /* together they fit, in the order they had (the stub after the launch blob in 0x8f6ac00's stretch): over
              * the places of VI-Patch's settings tab, which are empty here, so the known pieces only where they are */
             EXPECT(level == 3);
-            EXPECT(p[0].at == 0x8f6ac00 && p[1].at == 0x8f6b200 && p[2].at == 0x8f6a640 && p[3].at == 0x8f6b9c0);
+            EXPECT(p[0].at == 0x8f6ac00 && p[1].at == 0x8f6b200 && p[2].at == 0x8f6a700 && p[3].at == 0x8f6b9c0);
             for (unsigned a = 0; a < 4; a++) /* no two pieces closer than the margin */
                 for (unsigned b = a + 1; b < 4; b++)
                     EXPECT(p[a].at + p[a].bytes + NG_PLACE_MARGIN <= p[b].at || p[b].at + p[b].bytes + NG_PLACE_MARGIN <= p[a].at);
@@ -1758,7 +1759,7 @@ static void pad_plan(void)
         memset(pad + (0x8f6b8d0 - g->pad_lo), 0x55, 0x8f6bbc0 - 0x8f6b8d0);
         ng_patch_prepare(&on, NULL, NULL, logf, NULL);
         EXPECT(ng_patch_plan_launch(g, pad, p, 656, mwhy, sizeof mwhy) == 0 && p[3].at == 0x8f6bc00 &&
-               p[3].bytes == 841 && p[0].at == 0x8f6a640 && !mwhy[0]);
+               p[3].bytes == 841 && p[0].at == 0x8f6a700 && !mwhy[0]);
         stock();
         ng_patch_launch(g, &io, PRO, 0, p[0].at, p[0].bytes);
         EXPECT(result("vi-no-bloom") == 3 && holds("vi-no-bloom", 0) &&

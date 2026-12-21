@@ -323,6 +323,8 @@ static const struct ng_patch_switch switches[] = {
     SW(vi_dismember, 3, "vi-dismemberment-100"),
     SW(vi_explosion_dismember, 1, "vi-explosion-dismemberment"),
     SW(vi_no_criminal_profile, 1, "vi-no-criminal-profile"),
+    SW(vi_first_person, 1, "vi-first-person"),
+    SW(vi_first_person, 2, "vi-first-person"),
 };
 #undef SW
 

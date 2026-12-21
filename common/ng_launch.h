@@ -16,7 +16,7 @@
 #include <stdint.h>
 
 #define NG_LAUNCH_MAGIC  0x32484e55414c474eull /* "NGLAUNH2" */
-#define NG_LAUNCH_OFFSET 0x800u
+#define NG_LAUNCH_OFFSET 0x818u
 #define NG_LAUNCH_BLOCKS 6u /* blocks asked for; `display` of them become scan-out buffers: see ng_launch_shown */
 #define NG_LAUNCH_SHOWN  4u /* at most */
 #define NG_OUTPUT_120HZ  15u /* the request the system's output functions take for 120 Hz */

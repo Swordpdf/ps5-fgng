@@ -100,7 +100,7 @@ int main(void)
     EXPECT(cfg.intro == 1 && cfg.pause_image == 2 && cfg.pause_image_style == 0 && cfg.pad_hook == 1);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 92); /* with vrr_pace, counter_box, hdr_rehold, hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
+    EXPECT(ng_switch_count == 95); /* with vrr_pace, counter_box, hdr_rehold, hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
                                     * pause_image_step, pause_image_scale, pad_hook,
                                     * pan_fix, same_place, hold_fix, hud_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
                                     * debugger_wait, menu_graphics, menu_graphics_all, limit_back, force_120hz, flip_wide, output_read, closefix_left, first_twice, slow_test_us, pace_grid,
@@ -135,14 +135,14 @@ int main(void)
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 76); /* with vrr_pace, counter_box, hdr_rehold, hud, ui_masks, intro_style, pause_mark,
+    EXPECT(ng_switch_count == 79); /* with vrr_pace, counter_box, hdr_rehold, hud, ui_masks, intro_style, pause_mark,
                                     * pan_fix, same_place, hold_fix, hud_fix,
                                     * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, force_120hz, flip_wide, output_read,
                                     * closefix_left, first_twice, slow_test_us, pace_grid,
                                     * rate_again, off_lock, scope_cut, snap_once, mode_now, graphics_keep, render,
                                     * pair_drop, live_taa,
                                     * live_render, live_output, lod_bias, live_keep, haze_fix, web, web_port, web_qr,
-                                    * graphics_forget and the 14 vi_* */
+                                    * graphics_forget, the vi_* and the controller extras */
     /* the live render's settings: rows in the section Game TAA (new, unproven on a console), all off by default, the game
      * as before (ps5-mvfg's Upscaling page starts OFF) */
     EXPECT(NG_DEF_live_taa == 0 && NG_DEF_live_render == 0 && NG_DEF_live_output == 0 && NG_DEF_lod_bias == 0 &&

@@ -115,6 +115,7 @@ it on.
 | `patch_vi-explosion-dismemberment=1` | Explosion dismemberment | ZiZc3 | |
 | `patch_vi-1080p=1` | 1080p | ZiZc3, HSgod | one of 1080p and 720p; not with `render` (the patch wins, `render` is refused). NG's `render=30` is the same size |
 | `patch_vi-720p=1` | 720p | ZiZc3, HSgod | as 1080p |
+| `patch_vi-first-person=1` | First person | ZiZc3 | on by default (`vi_first_person`). Moved to free padding by hand (`games/gta6/first_person.S`), with a word by which the touchpad hold asks for it (`core/extras.c`) |
 
 Two patches that write the same bytes never both go in: one of a group (weather, ultrawide, Dismemberment, 1080p /
 720p) at a time, and a patch that shares a byte with one already in is refused (`tests/host/patch_test.c` tries
@@ -166,7 +167,6 @@ field of view (its FOV group, the view cave) is not in NG: NG's `fov-*` changes 
 | VI-Patch | Why not | What it needs |
 |---|---|---|
 | Unlock FPS, 40 FPS | they set the game's own frame rate cap (`0x3f73e51`, `0x40d2be1`, `0x3f73e57`, `0x40d2bc8`), which NG's modes leave to NG's pacing | nothing while `mode` covers them (40 FPS = mode 1); a console test of the cap with NG's pacing before either goes in |
-| First person | its code reads the pad (R3 + D-pad Right); its code goes at `0x8f692e0`, where NG's launch code sits | its code moved to free padding (every relative jump and load fixed, as `tools/gen_patches.py` does for the FPS counter), then a console test |
 | No clothing | reads the pad (D-pad Down + R3); two of its five code pieces are at `0x8f69580` and `0x8f69800`, NG's stretch | the same move, for about 2 KiB of code |
 | Freecam (SoftCastleCode) | reads the pad and both sticks while the game runs (hooks on the pad update and the camera frame) | a decision to carry pad-driven hooks; its places are free in the dump |
 | Gyro aim | reads the pad's motion sensors; the payload form lives in memory the payload maps after the game (`0xE800000`) and has a settings file it reads while the game runs | NG's loader mapping that memory and a tick that writes its settings, or the XML form (code at `0x8f6a600`, `0x8f6a800`, `0x8f6bc00`) |

@@ -38,7 +38,7 @@ NOT_PORTED = {
     "Unlock FPS": "sets the game's own frame rate cap (0x3f73e51, 0x40d2be1): NG sets the frame rate itself (mode)",
     "40 FPS": "sets the game's own frame rate cap (0x3f73e51, 0x40d2be1, 0x3f73e57, 0x40d2bc8): NG sets the frame rate "
               "itself (mode 1 = 40 to 120)",
-    "First person": "its code reads the pad (R3 + D-pad Right) while the game runs",
+    "First person": "ported by hand as vi-first-person (games/gta6/first_person.S)",
     "No clothing": "its code reads the pad (D-pad Down + R3) while the game runs",
     "Freecam": "its code reads the pad (R3 + D-pad Left, both sticks) while the game runs",
     "Gyro aim": "its code reads the pad's motion sensors while the game runs",

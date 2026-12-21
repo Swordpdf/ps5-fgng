@@ -72,7 +72,7 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/spare_test.ok $(BUILD)/host/antilag_test.ok \
       $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok \
       $(BUILD)/host/fsr3_uimo_test.ok $(BUILD)/host/fsr3_shadow_test.ok $(BUILD)/host/sensors_test.ok \
-      $(BUILD)/host/post_test.ok
+      $(BUILD)/host/post_test.ok $(BUILD)/host/controls_test.ok
 
 # the pause image's texels (tools/gen_pause_image.py checks its own output), as C arrays for the loader
 $(PAUSE_BINS) &: tools/gen_pause_image.py tools/gen_sunset.py tools/gen_font.py
@@ -232,6 +232,14 @@ $(BUILD)/host/text_test.ok: tests/host/text_test.c core/textgrid.c core/textinfo
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/text_test.c core/textgrid.c core/textinfo.c common/ng_qr.c
 	$(@:.ok=) $(BUILD)/text_sunset.bin shaders/post/sharpen.comp core/textinfo.c $(CARD_GLYPHS)
+	@touch $@
+
+# the controller extras (core/extras.c) against a made-up game
+$(BUILD)/host/controls_test.ok: tests/host/controls_test.c core/extras.c core/extras.h common/ng_extras.h common/ng_pad.h \
+                                games/gta6/extras_at.h switches/switches.def
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/controls_test.c core/extras.c common/ng_switch.c
+	$(@:.ok=)
 	@touch $@
 
 # Anti-Lag's pacer (core/antilag.c) against a fake clock, a fake GPU and a fake game
@@ -475,7 +483,8 @@ SIZESTUB_MAX := 0x100
 PADSTUB_MAX := 0x80
 CORE_C     := core/entry.c core/util.c core/probe.c core/show.c core/tests.c core/counter.c core/capture.c \
               core/motion.c core/post.c core/ui.c gpu/ng_gpu_words.c common/ng_switch.c core/scene.c core/hdr.c core/fsr3.c \
-              core/text.c core/textgrid.c core/textinfo.c core/hitch.c core/antilag.c core/fx.c core/pace.c
+              core/text.c core/textgrid.c core/textinfo.c core/hitch.c core/antilag.c core/fx.c core/pace.c \
+              core/extras.c
 # FSR3's shaders in the core (core/blobs_fsr3.S): -DNG_FSR3_<NAME>=<its .ngs> for one flavour. In the order of
 # core/fsr3.c's S_*: tools/check_blob.py room places their code as shaders_fit does
 FSR3_BLOBS := luma down search scale of_clear of_scatter of_resolve prep skeys swrite down4 resolve clear up hud0 hud1 \

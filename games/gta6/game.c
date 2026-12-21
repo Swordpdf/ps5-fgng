@@ -146,6 +146,7 @@ const struct ng_game ng_game_gta6 = {
         { 0x8f6a220, 76 },  /* VI-Patch: ultrawide */
         { 0x8f6a270, 302 }, /* VI-Patch: field of view (NG's own, fov-*, has its code at its start: one or the other) */
         { 0x8f6a400, 506 }, /* VI-Patch: weather fix */
+        { 0x8f6a600, 208 }, /* VI-Patch: First person, at the place of this build (patches_vipatch.c vl20) */
         { 0x8f6b880, 79 },  /* VI-Patch: hidden settings */
         { 0x8f6bfa8, 80 },  /* VI-Patch: field of view */
         { 0x8f6b8d0, 129 }, /* VI-Patch: hidden settings, its tab hook (0x8f6b880..0x8f6b992 in all: its caves.map) */
