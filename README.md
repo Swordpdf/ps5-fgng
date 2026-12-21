@@ -59,7 +59,9 @@ You need a jailbroken PS5 or PS5 Pro with an ELF loader on port 9021, and the ga
 3. Pause: Settings > **FGNG Settings**. The **AUTO** preset picks 40 → 120 on a Pro with a 120 Hz screen and 30 → 60
    on a base PS5.
 
-**Updating:** close the game and send the new file. Your settings are kept.
+**Updating:** close the game and send the new file. Your settings are kept. In
+[Payload Manager](https://github.com/itsPLK/ps5-payload-manager), go to Settings > Manage Sources > Add Source and add
+`https://raw.githubusercontent.com/Swordpdf/ps5-fgng/main/payloads.json`: each new release then shows up as an update.
 
 **Coming from ps5-mvfg:** the two do not run together. Take ps5-mvfg out of your autoload, restart the console, then
 send FGNG.
