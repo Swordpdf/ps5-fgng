@@ -201,6 +201,16 @@ int main(void)
         expect_words("barrier", buf, want, NG_BARRIER_WORDS);
     }
     w = (struct ng_words){ buf, buf + 128, 0 };
+    ng_emit_barrier_me(&w, 0x200300008ull, 8);
+    EXPECT((unsigned)(w.at - buf) == NG_BARRIER_WORDS);
+    EXPECT(buf[1] == 0x0000c52d && buf[9] == 0x06000015 && buf[12] == 8);
+    {
+        uint32_t small[NG_BARRIER_WORDS] = { 0 };
+        struct ng_words short_w = { small, small + NG_BARRIER_WORDS - 1, 0 };
+        ng_emit_barrier_me(&short_w, 0, 1);
+        EXPECT(short_w.overflow && short_w.at == small && small[0] == 0);
+    }
+    w = (struct ng_words){ buf, buf + 128, 0 };
     ng_emit_stamp(&w, 0x200300c00ull);
     {
         const uint32_t want[NG_STAMP_WORDS] = { 0xc0064900, 0x0000c52d, 0x60000000, 0x00300c00, 2, 0, 0, 0 };

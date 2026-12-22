@@ -89,7 +89,7 @@ static volatile uint64_t snap_count;     /* snapshots put into the game's stream
 static volatile uint32_t snap_count_set; /* the set the last of them used */
 static uint64_t snap_used, seen_calls;
 static uint32_t had_snapshot;            /* the frame before had one, in the slot before */
-static uint32_t frame_no, barrier_no;
+static uint32_t frame_no, barrier_no, snap_barrier_no;
 
 /* this frame's plan, from motion_ready to motion_emit */
 static struct pass {
@@ -377,11 +377,16 @@ static void after_apply(struct ng_apply *a, uint64_t context)
         return;
     }
     const uint32_t slot = (uint32_t)(snap_count % SLOTS);
-    uint32_t words[NG_DISPATCH_MAX_WORDS];
-    struct ng_words w = { words, words + NG_DISPATCH_MAX_WORDS, 0 };
+    uint32_t words[NG_DISPATCH_MAX_WORDS + NG_BARRIER_WORDS];
+    struct ng_words w = { words, words + sizeof words / sizeof words[0], 0 };
     if (ng_emit_dispatch(&w, sh_of[SH_SNAP], code_at(SH_SNAP), (uint64_t)(uintptr_t)snap_table(set, slot),
                          ng_groups(snap_w, sh_of[SH_SNAP]->workgroup[0]),
                          ng_groups(snap_h, sh_of[SH_SNAP]->workgroup[1])) != 0)
+        return;
+    /* The snapshot is inserted into the game's stream, outside motion_emit's barriers.
+     * Use its own fence: the flip thread also emits barriers on a different stream. */
+    ng_emit_barrier_me(&w, (uint64_t)(uintptr_t)gpu + OFF_MOTION + 8, ++snap_barrier_no);
+    if (w.overflow)
         return;
     const uint64_t need = (uint64_t)(w.at - words);
     uint64_t room = (uint64_t)(cb->down - cb->up) > cb->held ? (uint64_t)(cb->down - cb->up) - cb->held : 0;
@@ -513,7 +518,8 @@ int motion_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int id
         settle = WARP_SETTLE;
         snap_set = ~0u;
         *(volatile uint64_t *)(gpu + OFF_MOTION) = 0; /* the barrier's fence: its wait reads all 64 bits */
-        flush(gpu + OFF_MOTION, 8);
+        *(volatile uint64_t *)(gpu + OFF_MOTION + 8) = 0; /* render-stream snapshot fence */
+        flush(gpu + OFF_MOTION, 16);
         state = 1;
     }
     if (settle < WARP_SETTLE)

@@ -192,7 +192,7 @@ static uint32_t last_seq;                  /* the frame the flip before made B's
 static uint32_t last_format;               /* the frames' format of the flip before (core/hdr.c hdr_format) */
 static uint32_t flow_seq;                  /* the last frame with added frames whose MV-corruption counter is not read yet;
                                             * 0 = none */
-static uint32_t block_no, frame_no, barrier_no;
+static uint32_t block_no, frame_no, barrier_no, snap_barrier_no;
 static uint64_t seen_calls;                /* the game's upscaler calls the flip before saw (core/ui.c's mask pass) */
 static struct ui_masks masks;              /* this frame's, from core/ui.c; flags 0 = none */
 static struct ui_masks mask_b;             /* the newer game frame's alone (core/ui.c ui_mask_b_now), for the HUD check's
@@ -459,10 +459,14 @@ static void after_apply(struct ng_apply *a, uint64_t context)
     block.rw = snap_w, block.rh = snap_h, block.pass = S_PREP;
     copy(prep_block(set, place), &block, sizeof block);
     flush(prep_block(set, place), sizeof block);
-    uint32_t words[NG_DISPATCH_MAX_WORDS];
-    struct ng_words w = { words, words + NG_DISPATCH_MAX_WORDS, 0 };
+    uint32_t words[NG_DISPATCH_MAX_WORDS + NG_BARRIER_WORDS];
+    struct ng_words w = { words, words + sizeof words / sizeof words[0], 0 };
     if (ng_emit_dispatch(&w, sh_of[S_PREP], code_at(S_PREP), (uint64_t)(uintptr_t)prep_table(set, place),
                          ng_groups(MW, sh_of[S_PREP]->workgroup[0]), ng_groups(MH, sh_of[S_PREP]->workgroup[1])) != 0)
+        return;
+    /* This prep runs in the game's stream, independently of the flip thread's barriers. */
+    ng_emit_barrier_me(&w, (uint64_t)(uintptr_t)gpu + OFF_FSR3 + 8, ++snap_barrier_no);
+    if (w.overflow)
         return;
     const uint64_t need = (uint64_t)(w.at - words);
     uint64_t room = (uint64_t)(cb->down - cb->up) > cb->held ? (uint64_t)(cb->down - cb->up) - cb->held : 0;
@@ -684,7 +688,8 @@ static int start(uint32_t count)
         flush((void *)(uintptr_t)code_at(i), sh_of[i]->code_bytes);
     }
     *(volatile uint64_t *)(gpu + OFF_FSR3) = 0;
-    flush(gpu + OFF_FSR3, 8);
+    *(volatile uint64_t *)(gpu + OFF_FSR3 + 8) = 0;
+    flush(gpu + OFF_FSR3, 16);
     settle = WARP_SETTLE;
     snap_set = ~0u;
     last_seq = 0, zero_run = 0; /* new memory (after a switch): no luma of a frame before is in it */

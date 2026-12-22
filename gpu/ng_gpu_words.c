@@ -336,6 +336,14 @@ void ng_emit_barrier(struct ng_words *w, uint64_t fence, uint32_t value)
     wait_words(p + 8, fence, value);
 }
 
+void ng_emit_barrier_me(struct ng_words *w, uint64_t fence, uint32_t value)
+{
+    uint32_t *const start = w->at;
+    ng_emit_barrier(w, fence, value);
+    if (w->at != start)
+        start[9] &= ~0x100u; /* WAIT_REG_MEM: ME instead of PFP */
+}
+
 /* RELEASE_MEM as the barrier's, with data select 3: the GPU's 64-bit clock counter in place of a value */
 #define STAMP_DATA 0x60000000u
 

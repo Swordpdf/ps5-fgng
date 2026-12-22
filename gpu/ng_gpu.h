@@ -108,6 +108,10 @@ int ng_emit_dispatch_ex(struct ng_words *w, const struct ngs_header *shader, uin
  * lines and waits. `fence` is 8 bytes of GPU-visible memory; `value` must rise from one barrier to the next. */
 void ng_emit_barrier(struct ng_words *w, uint64_t fence, uint32_t value);
 
+/* The same barrier with its wait on the micro engine. Used inside the game's render stream so a stalled
+ * prefetch parser cannot hold up unrelated game commands on older base consoles. */
+void ng_emit_barrier_me(struct ng_words *w, uint64_t fence, uint32_t value);
+
 /* The end of a block whose results the CPU reads: writes the GPU's L2 cache back to memory, then writes `value`
  * (32 bits) to `marker`. Without it the CPU can read memory the GPU has not written yet. */
 void ng_emit_done(struct ng_words *w, uint64_t marker, uint32_t value);
