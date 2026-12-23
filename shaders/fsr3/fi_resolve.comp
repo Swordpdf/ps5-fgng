@@ -48,10 +48,33 @@ bool uim(uint frame, ivec2 q)
     const uint base = frame == pc.seq ? pc.mask_b : pc.mask_a;
     return ((masks.w[base + uint(q.y) * UI_MW + uint(q.x >> 5)] >> uint(q.x & 31)) & 1u) != 0u;
 }
-bool uim_at(uint frame, vec2 q) /* any of the four texels a bilinear sample at q reads */
+bool uim_on(uint frame, vec2 q) /* any of the four texels a bilinear sample at q reads */
 {
     const ivec2 i = ivec2(floor(q - 0.5));
     return uim(frame, i) || uim(frame, i + ivec2(1, 0)) || uim(frame, i + ivec2(0, 1)) || uim(frame, i + ivec2(1, 1));
+}
+bool uim_at(uint frame, vec2 q) /* the same, with a margin */
+{
+    /* the four texels and 2 px around them: the text's soft edge lies just outside the mask. 6 bits of 4 rows
+     * (-2, 0, 1, 3), one word a row unless they cross into the next */
+    const ivec2 i = clamp(ivec2(floor(q - 0.5)), ivec2(2), ivec2(int(UI_OW) - 4, int(UI_OH) - 4));
+    const uint b = (frame == pc.seq ? pc.mask_b : pc.mask_a) + uint(i.x - 2) / 32u;
+    const uint s = uint(i.x - 2) & 31u, y0 = uint(i.y - 2) * UI_MW;
+    const uvec4 r = b + y0 + uvec4(0u, 2u, 3u, 5u) * UI_MW;
+    uint m = (masks.w[r.x] | masks.w[r.y] | masks.w[r.z] | masks.w[r.w]) >> s;
+    if (s > 26u)
+        m |= (masks.w[r.x + 1u] | masks.w[r.y + 1u] | masks.w[r.z + 1u] | masks.w[r.w + 1u]) << (32u - s);
+    return (m & 63u) != 0u;
+}
+ivec2 uim_near(uint frame, ivec2 o) /* the UI pixel at o, or one beside it; x < 0 = none */
+{
+    for (int k = 0; k < 5; k++)
+    {
+        const ivec2 q = o + ivec2(k == 1 ? 1 : (k == 2 ? -1 : 0), k == 3 ? 1 : (k == 4 ? -1 : 0));
+        if (uim(frame, q))
+            return q;
+    }
+    return ivec2(-1);
 }
 bool masks_for(uint frame) { return (pc.ui & 1u) != 0u; } /* NG: core/ui.c's UI_MASKS, for A and B together */
 /* UI motion (mvfg.comp PASS 11 / 12 - keep these the same as there): after the 3 slots x 2 planes and the colour
@@ -120,13 +143,15 @@ vec4 fetch_col(sampler2D s, ivec2 p, ivec2 hi)
  * shadow "pulling away". lit_still: how screen-still the lighting at o is - the two real frames' local brightness (o
  * and 4 points 10 px away) the same: the player's car's own shadow, which stays put on the screen while the road under
  * it moves. 1 = still, 0 = it moves (tree shadows on the road, texture at speed). */
-float lit_still(ivec2 o, ivec2 hiPx)
+float lit_still(ivec2 o, ivec2 hiPx, bool ui)
 {
     float la = 0.0, lb = 0.0;
     for (int k = 0; k < 5; k++)
     {
         ivec2 d = ivec2(k == 1 ? 10 : (k == 2 ? -10 : 0), k == 3 ? 10 : (k == 4 ? -10 : 0));
         ivec2 q = clamp(o + d, ivec2(0), hiPx);
+        if (ui && k > 0 && (uim(pc.seq - 1u, q) || uim(pc.seq, q)))
+            continue;
         la += dot(fetch_col(frameA, q, hiPx).rgb, vec3(0.299, 0.587, 0.114));
         lb += dot(fetch_col(frameB, q, hiPx).rgb, vec3(0.299, 0.587, 0.114));
     }
@@ -136,7 +161,7 @@ float lit_still(ivec2 o, ivec2 hiPx)
 /* base re-lit to the real frames' brightness around o: 9 points (o, 4 at 6 px, 4 diagonal at 4 px - with 4 the ratio
  * from moving road texture shimmered under the car's rear), ratio clamped to 0.25..3 (a dark car's shadow on sunlit
  * asphalt needs the low end) */
-vec3 shade_mix(vec3 base, ivec2 o, vec3 u0, float t, float wB, vec2 qA, vec2 qB, vec2 invFsz, ivec2 hiPx)
+vec3 shade_mix(vec3 base, ivec2 o, vec3 u0, float t, float wB, vec2 qA, vec2 qB, vec2 invFsz, ivec2 hiPx, bool ui)
 {
     float lu = dot(u0, vec3(0.299, 0.587, 0.114)), lw = dot(base, vec3(0.299, 0.587, 0.114));
     for (int k = 0; k < 8; k++)
@@ -144,6 +169,9 @@ vec3 shade_mix(vec3 base, ivec2 o, vec3 u0, float t, float wB, vec2 qA, vec2 qB,
         vec2 d = k < 4 ? vec2(k == 0 ? 6.0 : (k == 1 ? -6.0 : 0.0), k == 2 ? 6.0 : (k == 3 ? -6.0 : 0.0))
                        : vec2((k & 1) == 0 ? 4.0 : -4.0, k < 6 ? 4.0 : -4.0);
         ivec2 q = clamp(o + ivec2(d), ivec2(0), hiPx);
+        /* a point on the game's UI in either picture is not the ground's light: the pair is left out */
+        if (ui && (uim(pc.seq - 1u, q) || uim(pc.seq, q) || (wB < 1.0 && uim_at(pc.seq - 1u, qA + d)) || (wB > 0.0 && uim_at(pc.seq, qB + d))))
+            continue;
         lu += dot(mix(fetch_col(frameA, q, hiPx).rgb, fetch_col(frameB, q, hiPx).rgb, t), vec3(0.299, 0.587, 0.114));
         lw += dot(mix(sample_col(frameA, qA + d, invFsz, hiPx).rgb, sample_col(frameB, qB + d, invFsz, hiPx).rgb, wB),
                   vec3(0.299, 0.587, 0.114));
@@ -662,7 +690,7 @@ void main()
         float du   = max3(abs(pxA0.rgb - pxB0.rgb));
         vec3 outRgb = near0;
         uint nearSeq = (t < 0.5) ? (pc.seq - 1u) : pc.seq;
-        bool onUi = (exact && uim(nearSeq, o)) ||
+        bool onUi = (exact && uim_near(nearSeq, o).x >= 0) ||
                     (hudOn && (on_compass(o, compass_up) ||
                                in_up_box(o, money_up, bars_up, popup_up, phone_up, notif_up, map_large)));
         if (!onUi)
@@ -1053,6 +1081,7 @@ void main()
     }
 
     bool hudBoth = false;
+    bool uiBeside = false; /* a warped sample was thrown out for the game's UI: the re-light leaves out points on the UI */
     bool cmp8 = compass_up && !is_10bit(); /* the compass per pixel (ui_opaque_at above), as one box with 10-bit buffers */
     bool panelA = map_up && on_minimap(qA, 2.0, map_large);
     bool panelB = map_up && on_minimap(qB, 2.0, map_large);
@@ -1102,9 +1131,14 @@ void main()
     if (exact)
     {
         bool sA = inA && uim_at(pc.seq - 1u, qA), sB = inB && uim_at(pc.seq, qB);
+        /* both thrown out, and the nearer real frame has the UI here, which UI motion may draw elsewhere: the margin is
+         * given up, or the UI would stay behind at its old place */
+        if ((sA || !visA) && (sB || !visB) && uim_near(t < 0.5 ? pc.seq - 1u : pc.seq, o).x >= 0)
+            sA = inA && uim_on(pc.seq - 1u, qA), sB = inB && uim_on(pc.seq, qB);
         if (sA) visA = false;
         if (sB) visB = false;
         hudBoth = (sA && sB) || (sA && !visB) || (sB && !visA);
+        uiBeside = sA || sB;
     }
 
     vec3 cA = sample_col(frameA, qA, invFsz, hiPx).rgb;
@@ -1435,9 +1469,9 @@ void main()
         shadeW = t;
     if (shadeW >= 0.0)
     {
-        float k = shadeK * lit_still(o, hiPx);
+        float k = shadeK * lit_still(o, hiPx, uiBeside);
         if (k > 0.0)
-            outRgb = mix(outRgb, shade_mix(outRgb, o, u0, t, shadeW, qA, qB, invFsz, hiPx), k);
+            outRgb = mix(outRgb, shade_mix(outRgb, o, u0, t, shadeW, qA, qB, invFsz, hiPx, uiBeside), k);
     }
 
     /* TEST 5R (MOTION's TEST 5Q5 + 5Q3): the exit band's brightness matched and its seam feathered. The band is A's
@@ -1580,9 +1614,11 @@ void main()
      * held (the world there is the interpolation above). Still, unsure and unlisted UI is held as before. */
     bool drawn = false, gone = false;
     vec3 drawnRgb = vec3(0.0);
+    /* the nearer frame's UI at o or beside it: its 1 px margin is held, and let go, with it */
+    const ivec2 uiAt = exact ? uim_near(t < 0.5 ? pc.seq - 1u : pc.seq, o) : ivec2(-1);
     if (exact && (pc.flags & 16384u) != 0u && tags.tag[UIMO_TAG] == pc.seq)
     {
-        const uint D = uimo_tile(o);
+        uint D = uimo_tile(o);
         /* round 0: the tile the pixel lands on in B must be the one whose motion took it there; round 1: any MOVING
          * tile (neighbouring tiles' motions differ by tenths of a pixel: no 1-px seams) */
         for (uint round_ = 0u; round_ < 2u && !drawn; ++round_)
@@ -1603,19 +1639,20 @@ void main()
                     drawnRgb = t < 0.5 ? sample_col(frameA, pA, invFsz, hiPx).rgb : sample_col(frameB, pB, invFsz, hiPx).rgb;
                 }
             }
+        D = uimo_tile(max(uiAt, ivec2(0)));
         if (!drawn && t >= 0.5)
-            gone = uim(pc.seq, o) && uimo_moving(D);
-        else if (!drawn && uim(pc.seq - 1u, o))
+            gone = uiAt.x >= 0 && uimo_moving(D);
+        else if (!drawn && uiAt.x >= 0)
             for (uint k = 0u; k < UIMO_K && !gone; ++k)
             {
                 const uint T = masks.w[UIMO_TL + (2u * UIMO_TN + D) * UIMO_K + k];
                 if (T == UIMO_NONE)
                     break;
-                gone = uimo_moving(uimo_tile(ivec2(floor(c + unpackHalf2x16(masks.w[UIMO_TM + 2u * T])))));
+                gone = uimo_moving(uimo_tile(ivec2(floor(vec2(uiAt) + 0.5 + unpackHalf2x16(masks.w[UIMO_TM + 2u * T])))));
             }
     }
     /* the exact UI masks: the UI itself is the nearer real frame's pixels (sharp, at the game's own rate) */
-    if (exact && !gone && uim(t < 0.5 ? pc.seq - 1u : pc.seq, o))
+    if (!gone && uiAt.x >= 0)
         outRgb = near0, dbg = 13;
     if (drawn)
         outRgb = drawnRgb, dbg = 13;
@@ -1629,7 +1666,7 @@ void main()
 #ifdef NG_DEBUG_BUILD
     if (ng_view())
     {
-        const float lit = shadeW >= 0.0 ? shadeK * lit_still(o, hiPx) : -1.0;
+        const float lit = shadeW >= 0.0 ? shadeK * lit_still(o, hiPx, uiBeside) : -1.0;
         const bool band = hole && (exitX || exitBand);
         const int k = dbg == 13 ? 1 : (tHeld && dbg == 12) ? 2 :
                       (dbg == 12 || ((dbg == 3 || dbg == 7 || dbg == 9) && lit < 0.0)) ? 3 :
