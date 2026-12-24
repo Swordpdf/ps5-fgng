@@ -10,6 +10,12 @@ Everything here is public. Nothing is needed from a private tree.
 | `clang`, `ld.lld`, `llvm-objcopy`, `llvm-readelf`, `llvm-objdump` | the in-game stub and core | LLVM 21 |
 | `prospero-clang` (`PS5_PAYLOAD_SDK`) | the loader | ps5-payload-dev SDK v0.50 |
 
+Two firmware caveats with `crt1` in `ps5-payload-dev/sdk`:
+
+- Builds linked against an SDK older than v0.50 exit in `__kernel_init` before `main()` on 14.20 and newer (the v1.0.0 release ELF is one of these).
+- The SDK **v0.50** release zip covers 14.20 and 14.22, but not 14.23. `14.23` support (`6dfb63e`) is on SDK `master` and not in a tagged release yet. `make loader` runs `tools/check_sdk_fw.py` after linking to print what the linked `crt1` covers.
+
+
 ## The shader compiler
 
 The compiler is `opengnm-psbc` (Mesa NIR and ACO, MIT) with the PS5 patch of the ps5-opengl SDK 1.0.2
