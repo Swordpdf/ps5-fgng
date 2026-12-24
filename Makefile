@@ -614,6 +614,7 @@ $(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(wildcard loader/*.h common/*.h) switc
 	    grep -v 'no version information' $$@.log; rm -f $$@.log; exit $$$$rc
 	@test -s $$@ || { echo "BUILD FAILED: $$@"; exit 1; }
 	@echo "$$@ $$$$(stat -c %s $$@) bytes"
+	@$(PY) tools/check_sdk_fw.py "$$@" || true
 endef
 $(foreach f,$(FLAVOURS),$(eval $(call LOADER,$(f))))
 
