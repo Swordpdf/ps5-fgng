@@ -9,20 +9,21 @@
  *   MENU_RESULT passed=X total=Y expect_fails=Z (total includes EXPECT failures; rc=0 only if all are 0)
  * Exit code: 0 only when all menu checks pass.
  */
-static int menu_checks, menu_fails, menu_case_fail0, menu_case_checks0;
+static int menu_checks, menu_fails, menu_case_fail0, menu_case_expect0, menu_case_checks0;
 static const char *menu_case_id = "";
 
 static void menu_case_begin(const char *id)
 {
-    menu_case_id = id, menu_case_fail0 = menu_fails, menu_case_checks0 = menu_checks;
+    menu_case_id = id, menu_case_fail0 = menu_fails, menu_case_expect0 = fails, menu_case_checks0 = menu_checks;
     printf("MENU_CASE %s BEGIN\n", id);
 }
 
 static void menu_case_end(void)
 {
-    const int ok = menu_fails == menu_case_fail0;
+    const int failed = (menu_fails - menu_case_fail0) + (fails - menu_case_expect0);
+    const int ok = failed == 0;
     printf("MENU_CASE %s %s checks=%d failed=%d\n", menu_case_id, ok ? "PASS" : "FAIL",
-           menu_checks - menu_case_checks0, menu_fails - menu_case_fail0);
+           menu_checks - menu_case_checks0, failed);
 }
 
 static void menu_ck(const char *suffix, const char *what, int ok)
@@ -769,10 +770,11 @@ static void menu_hdr_veto_case(struct session *t, const char *stub, const char *
     menu_ck("veto.lift_8bit", "restoring 8-bit pixels lifts the veto and resumes SHOWING with added=2",
             resumed >= 0 && t->s->copy == NG_COPY_SHOWING && !t->s->hdr_paused && t->s->hdr_on == 0 &&
             t->s->hdr_why == NG_HDR_REGISTERED_8 && t->s->added_per_frame == 2);
-    /* The detector window arms inside the resume frame, after its 10 ms step and before the normal path's grid
-     * waits. Anchor re-entry time at the resume frame's start (before the 10 ms step, <= detector epoch), require
-     * >= 1000 ms (two complete 500 ms windows) and keep the end-anchored value only as diagnostics. */
+    /* menu_flip arms the detector after this frame's 10 ms work step, so arm >= resume_start + 10 ms; require
+     * entry at least 1000 ms after that lower bound (>= 1010 ms from resume_start) and <= 2500 ms. */
     const uint64_t tsc = t->s->tsc_hz ? t->s->tsc_hz : 1000000000ull;
+    const uint64_t work_ticks = 10000000ull * tsc / 1000000000ull;
+    const uint64_t min_reentry_ticks = tsc + work_ticks;
     int re_at = -1;
     uint64_t re_elapsed = 0, re_elapsed_end = 0;
     for (int i = 0; i < 360; i++) {
@@ -784,10 +786,11 @@ static void menu_hdr_veto_case(struct session *t, const char *stub, const char *
     }
     const uint64_t re_ms = re_elapsed * 1000ull / tsc;
     const uint64_t re_ms_end = re_elapsed_end * 1000ull / tsc;
+    const uint64_t re_ms_arm_lb = re_elapsed > work_ticks ? (re_elapsed - work_ticks) * 1000ull / tsc : 0ull;
     const uint64_t resume_frame_us = (resume_end - resume_start) * 1000000ull / tsc;
     menu_ck("veto.reentry_two_windows",
-            "two complete 0.5 s windows after resume: re-entry anchored at resume-frame start >=1000 ms and <=2500 ms",
-            re_at >= 0 && re_ms >= 1000 && re_ms <= 2500);
+            "two complete 0.5 s windows after arm lower bound (resume_start+10 ms): re-entry >=1000 ms from arm_lb and <=2500 ms",
+            re_at >= 0 && re_elapsed >= min_reentry_ticks && re_ms <= 2500);
     const uint32_t sf_m = t->s->show_flips, ef_m = t->s->extra_flips;
     for (int i = 0; i < 8; i++)
         menu_step(&r, 10000000ull);
@@ -795,9 +798,9 @@ static void menu_hdr_veto_case(struct session *t, const char *stub, const char *
             t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING && t->s->hdr_on == 0 &&
             t->s->show_flips - sf_m == 8 && t->s->extra_flips == ef_m);
     printf("METRICS case-hdr-veto fast=%d veto_at=%d resumed=%d resume_frame_us=%llu reentry_at=%d "
-           "reentry_ms=%llu reentry_ms_end=%llu hdr_test=%u pauses=%u\n",
+           "reentry_ms=%llu reentry_ms_arm_lb=%llu reentry_ms_end=%llu hdr_test=%u pauses=%u\n",
            fast, veto_at, resumed, (unsigned long long)resume_frame_us, re_at, (unsigned long long)re_ms,
-           (unsigned long long)re_ms_end, t->s->hdr_test, t->s->hdr_pauses);
+           (unsigned long long)re_ms_arm_lb, (unsigned long long)re_ms_end, t->s->hdr_test, t->s->hdr_pauses);
     menu_stop_session(t, core);
     l->attribute[4] = attr4;
     scene_fill = -1;
