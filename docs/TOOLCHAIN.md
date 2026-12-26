@@ -36,3 +36,26 @@ The compiler runs on the PC only. No release file of NG contains it.
 **Not yet proven:** that code from this PC build runs on a console. Sword's build uses an older state of the same
 patch (his `psbc_compile.c` differs from this one in about 300 lines). The first console test of the GPU layer
 settles it.
+
+## Loader SDK for firmware 14.40
+
+The SDK startup code checks the console firmware before FGNG starts. The published 1.0.0 loaders
+recognize 14.00 and 14.10 in the 14.xx series. The stock v0.50 SDK adds 14.20 and 14.22.
+For 14.40, use the v0.50 tools with `crt1.o` from
+[ps5-payload-dev/sdk at dfcd88c](https://github.com/ps5-payload-dev/sdk/commit/dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0).
+
+From the FGNG root, prepare a separate SDK once. This needs Python 3, `unzip`, `tar`, GNU Make and
+an LLVM installation with `llvm-config`, Clang and LLD. Set `LLVM_CONFIG` to select a specific
+installation if several are available.
+
+```sh
+python3 -I tools/prepare_loader_sdk.py
+export PS5_PAYLOAD_SDK="$PWD/build/ps5-payload-sdk"
+make loader
+make check-release
+```
+
+The helper verifies both downloads by SHA-256 and replaces only `target/lib/crt1.o` in the new SDK.
+It refuses to overwrite an existing directory. To keep the SDK across `make clean`, pass a new
+directory outside `build/` as the script's argument and set `PS5_PAYLOAD_SDK` to that directory.
+The usual shader and core prerequisites still apply.

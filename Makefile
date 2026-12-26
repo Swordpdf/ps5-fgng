@@ -594,8 +594,11 @@ test-inject: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/inject_test.ok $(BUILD)/
 # --- the loader (payload ELF) ---
 loader: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/ps5-fg-ng.elf)
 
+# The SDK links this object implicitly. Its firmware table can change without a source edit.
+LOADER_CRT := $(if $(PS5_PAYLOAD_SDK),$(PS5_PAYLOAD_SDK)/target/lib/crt1.o)
+
 define LOADER
-$(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(wildcard loader/*.h common/*.h) switches/switches.def \
+$(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(LOADER_CRT) $(wildcard loader/*.h common/*.h) switches/switches.def \
                              $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/regstub.bin $(BUILD)/$(1)/core/applystub.bin \
                              $(BUILD)/$(1)/core/sizestub.bin $(BUILD)/$(1)/core/padstub.bin $(BUILD)/$(1)/core/core.img tools/bin2c.py \
                              $(PAUSE_IMAGE_C) $(BUILD)/$(1)/gen/webui_bin.c $(CARD_LICENCE)

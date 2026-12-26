@@ -535,6 +535,8 @@ table, and `make check-release` fails if any of it is found inside a release fil
 
 ## Build
 
+For firmware 14.40, [prepare the loader SDK](TOOLCHAIN.md#loader-sdk-for-firmware-1440) before `make loader` or `make all`.
+
 ```sh
 make test            # host tests, both builds
 make gen             # shader switch block, docs/SWITCHES.md
