@@ -38,10 +38,12 @@ static volatile uint32_t menu_step_word;
 #define MENU_STEP_STOCK  0x3d088889u
 #define MENU_STEP_LIFTED 0x39aec33eu
 
+static int menu_next_clock_us; /* inject_grid's invalid-time selector for the grid_vblank=0 case, 0 = normal */
+
 static void menu_grid_defaults(void)
 {
     grid_force = 0, grid_wide = 0, grid_vrr_ns = 0, grid_pace = 0, grid_own_at = 0;
-    grid_waits[0] = grid_waits[1] = 0, grid_waits_n = 0, grid_clock_us = 0;
+    grid_waits[0] = grid_waits[1] = 0, grid_waits_n = 0, grid_clock_us = menu_next_clock_us;
 }
 
 /* one game frame with no upscaler call (a menu screen), advancing the stand-in display clock by work_ns */
@@ -51,6 +53,25 @@ static void menu_step(struct scene_run *r, uint64_t work_ns)
     pace_run(until);
     drawn_tsc = until;
     scene_step(r, 0, 0, 1.0f, -1);
+}
+
+/* Run menu frames (upscaler calls stay put) until menu_fast owns the flip. Returns the zero-based frame, or -1. */
+static int menu_run_until_fast(struct scene_run *r, uint64_t work_ns, int max_frames)
+{
+    for (int i = 0; i < max_frames; i++) {
+        menu_step(r, work_ns);
+        if (r->t->s->added_per_frame == 0 && r->t->s->copy == NG_COPY_SHOWING)
+            return i;
+    }
+    return -1;
+}
+
+/* Every stand-in GPU pass counted by inject_test.c/inject_text.h, for "nothing ran on a held frame". */
+static int menu_all_passes(void)
+{
+    return copies + blends + blends_hdr + overlays + overlays_hdr + tile_copies + warps + warps_hdr + motion_passes +
+           post_passes + sharpens + sharpens_hdr + post_copies + text_passes + text_hdr_passes + ui_masks_run +
+           ui_checks_run + ui_huds_run + ui_motions_run;
 }
 
 static void menu_stop_session(struct session *t, const char *core)
@@ -177,6 +198,252 @@ static void menu_speed_case(struct session *t, const char *stub, const char *cor
     menu_case_end();
 }
 
+/* HDR 10-bit registration arriving mid-menu: hdr_poll sees the new buffers, hdr_hold shows the game's own frames
+ * with no NG pass (no 8-bit pass over 10-bit buffers), then the settled 10-bit path resumes with HDR sharpening and
+ * still no 8-bit sharpen/mix/text pass. hdr_rehold=1 makes the hold apply to the mid-session registration. */
+static void menu_hdr_case(struct session *t, const char *stub, const char *core, struct ng_launch *l)
+{
+    menu_case_begin("case-hdr10-menu");
+    struct scene_run r;
+    const uint64_t attr4 = l->attribute[4], exp0 = l->expand_calls;
+    menu_ck("setup", "8-bit menu session starts SHOWING with 2 added frames",
+            menu_session_start(t, stub, core, l, &r, 60, MENU_STEP_LIFTED));
+    const int fast = menu_run_until_fast(&r, 10000000ull, 320);
+    menu_ck("enter.fast", "detector reaches menu_fast with added_per_frame=0",
+            fast >= 0 && t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING);
+    const int sharp_pre = sharpens, post_pre = post_passes;
+    for (int i = 0; i < 8; i++)
+        menu_step(&r, 10000000ull);
+    menu_ck("menu.8bit_passes", "steady 8-bit menu frames run POST sharpening before the HDR switch",
+            sharpens > sharp_pre && post_passes > post_pre && t->s->hdr_on == 0 && t->s->copy == NG_COPY_SHOWING);
+
+    const int sharp_b = sharpens, sharp_h_b = sharpens_hdr, blend_b = blends, blend_h_b = blends_hdr;
+    const int warp_b = warps, warp_h_b = warps_hdr, ov_b = overlays, ov_h_b = overlays_hdr;
+    const int text_b = text_passes, text_h_b = text_hdr_passes, postcopy_b = post_copies;
+    const uint32_t held0 = t->s->hdr_held, held_out0 = t->s->hdr_held_out;
+    t->s->cfg.hdr_rehold = 1, t->s->cfg_set = 1;
+    scene_fill = 0xc5; /* opaque 10-bit words (top byte >= 0xc0, not 0xff) */
+    l->attribute[4] = 0x8100000022000000ull, l->expand_calls = exp0 + 1;
+    memset((void *)(uintptr_t)l->game_buffer[0], 0xc5, l->block_bytes);
+    memset((void *)(uintptr_t)l->game_buffer[1], 0xc5, l->block_bytes);
+    int hdr_at = -1, held_frames = 0, held_pass_bad = 0, held_show_bad = 0;
+    for (int i = 0; i < 160; i++) {
+        const uint32_t hb = t->s->hdr_held, sb = t->s->show_flips, pb = t->s->post_frames;
+        const int p0 = menu_all_passes();
+        menu_step(&r, 10000000ull);
+        if (t->s->hdr_held != hb) {
+            held_frames++;
+            if (menu_all_passes() != p0)
+                held_pass_bad = 1;
+            if (t->s->show_flips != sb || t->s->post_frames != pb)
+                held_show_bad = 1;
+        }
+        if (t->s->hdr_on) {
+            hdr_at = i;
+            break;
+        }
+    }
+    menu_ck("hdr.settle", "hdr_poll settles on 10-bit path (NG_HDR_TESTED) after 3 buffer-test answers",
+            hdr_at >= 45 && hdr_at <= 52 && t->s->hdr_on == 1 && t->s->hdr_why == NG_HDR_TESTED && t->s->hdr_test == 1);
+    menu_ck("hdr.hold_frames", "hdr_hold held the 47-ish unsettled 10-bit frames and never ran out",
+            held_frames >= 44 && held_frames <= 50 && held_frames == (int)(t->s->hdr_held - held0) &&
+            t->s->hdr_held_out == held_out0);
+    menu_ck("hdr.hold_no_passes", "every hdr_held frame showed the game's frame alone: zero NG passes, show_flips and post_frames still",
+            held_pass_bad == 0 && held_show_bad == 0);
+    menu_ck("hdr.no_8bit_before", "no 8-bit sharpen/mix/motion/text pass ran over the 10-bit buffers or during hold",
+            sharpens == sharp_b && blends == blend_b && warps == warp_b && overlays == ov_b && text_passes == text_b);
+
+    const uint32_t sf = t->s->show_flips;
+    const int sharp_h0 = sharpens_hdr;
+    for (int i = 0; i < 8; i++)
+        menu_step(&r, 10000000ull);
+    menu_ck("hdr.resume_10bit", "settled menu frames run HDR sharpening and advance show_flips one per frame",
+            t->s->hdr_on == 1 && t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING &&
+            t->s->show_flips - sf == 8 && sharpens_hdr - sharp_h0 >= 8 && post_passes > post_pre);
+    menu_ck("hdr.no_8bit_after", "still no 8-bit sharpen/mix/motion/text pass after settling on 10-bit",
+            sharpens == sharp_b && blends == blend_b && warps == warp_b && overlays == ov_b && text_passes == text_b);
+    printf("METRICS case-hdr10-menu fast=%d hdr_at=%d held=%d/%u held_out=%u sharp8=%d sharp10=%d blend8=%d warp8=%d "
+           "overlay8=%d text8=%d postcopy=%d blendh10=%d warph10=%d overlayh10=%d texth10=%d\n",
+           fast, hdr_at, held_frames, t->s->hdr_held, t->s->hdr_held_out, sharpens - sharp_b, sharpens_hdr - sharp_h_b,
+           blends - blend_b, warps - warp_b, overlays - ov_b, text_passes - text_b, post_copies - postcopy_b,
+           blends_hdr - blend_h_b, warps_hdr - warp_h_b, overlays_hdr - ov_h_b, text_hdr_passes - text_h_b);
+
+    t->s->cfg.hdr_rehold = 0, t->s->cfg_set = 1;
+    l->attribute[4] = attr4, l->expand_calls = exp0;
+    scene_fill = -1;
+    menu_stop_session(t, core);
+    menu_case_end();
+}
+
+/* enabled=0 while menu_fast owns the stage: PAUSED at once, no added frames or menu passes while paused, then
+ * enabled=1 resumes normal gameplay. After that, re-entering menu_fast needs two fresh 0.5 s clean windows. */
+static void menu_live_off_case(struct session *t, const char *stub, const char *core, struct ng_launch *l)
+{
+    menu_case_begin("case-live-off");
+    struct scene_run r;
+    menu_ck("setup", "menu session starts SHOWING with 2 added frames",
+            menu_session_start(t, stub, core, l, &r, 60, MENU_STEP_LIFTED));
+    const int fast = menu_run_until_fast(&r, 10000000ull, 320);
+    menu_ck("enter.fast", "detector reaches menu_fast with added_per_frame=0",
+            fast >= 0 && t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING);
+    for (int i = 0; i < 10; i++)
+        menu_step(&r, 10000000ull);
+
+    const uint32_t sf0 = t->s->show_flips, ef0 = t->s->extra_flips, pf0 = t->s->post_frames;
+    const int sharp0 = sharpens, sharp_h0 = sharpens_hdr, pp0 = post_passes;
+    t->s->cfg.enabled = 0, t->s->cfg_set = 1;
+    menu_step(&r, 10000000ull);
+    menu_ck("pause.state", "enabled=0 inside menu_fast ends the stage to PAUSED and restores the game's flip rate",
+            t->s->copy == NG_COPY_PAUSED && t->s->state == NG_ST_RUNNING && t->s->gpu_busy == 0 &&
+            flip_rate == t->s->rate_restore);
+    menu_ck("pause.no_menu_work", "the pause flip emits no menu show_flip, added flip, POST or sharpening pass",
+            t->s->show_flips == sf0 && t->s->extra_flips == ef0 && t->s->post_frames == pf0 && sharpens == sharp0 &&
+            sharpens_hdr == sharp_h0 && post_passes == pp0);
+
+    const uint32_t sf_p = t->s->show_flips, ef_p = t->s->extra_flips, pf_p = t->s->post_frames;
+    const uint32_t stub_flips0 = t->s->flips;
+    const int sharp_p = sharpens, sharp_hp = sharpens_hdr, pp_p = post_passes;
+    for (int i = 0; i < 20; i++)
+        menu_step(&r, 10000000ull);
+    menu_ck("paused.stays_paused", "20 paused frames keep PAUSED, no menu/added flips or POST/sharpening, game keeps flipping",
+            t->s->copy == NG_COPY_PAUSED && t->s->state == NG_ST_RUNNING && t->s->show_flips == sf_p &&
+            t->s->extra_flips == ef_p && t->s->post_frames == pf_p && sharpens == sharp_p && sharpens_hdr == sharp_hp &&
+            post_passes == pp_p && t->s->flips >= stub_flips0 + 20);
+    menu_ck("paused.off_row", "Frame Generation Off reaches its 40 FPS row decision (OWN or HELD)",
+            t->s->off_fps == 40 && (t->s->off_why == NG_OFF_OWN || t->s->off_why == NG_OFF_HELD));
+
+    t->s->cfg.enabled = 1, t->s->cfg_set = 1;
+    int resumed = -1;
+    for (int i = 0; i < 8; i++) {
+        grid_step_cut(&r, 10000000ull, 0);
+        if (t->s->copy == NG_COPY_SHOWING && t->s->added_per_frame == 2) {
+            resumed = i;
+            break;
+        }
+    }
+    menu_ck("resume.showing", "enabled=1 on an upscaler call returns to SHOWING with 2 added frames and rate 0",
+            resumed >= 0 && resumed <= 6 && t->s->copy == NG_COPY_SHOWING && t->s->added_per_frame == 2 &&
+            flip_rate == 0 && t->s->gpu_busy == 1);
+    const uint32_t sf_r = t->s->show_flips, ef_r = t->s->extra_flips;
+    for (int i = 0; i < 20; i++)
+        grid_step_cut(&r, 10000000ull, 0);
+    menu_ck("resume.normal", "20 gameplay frames keep SHOWING, added_per_frame=2 and grow added flips",
+            t->s->copy == NG_COPY_SHOWING && t->s->added_per_frame == 2 && t->s->extra_flips > ef_r &&
+            t->s->show_flips >= sf_r + 20);
+
+    const uint64_t t_switch = drawn_tsc, tsc = t->s->tsc_hz ? t->s->tsc_hz : 1000000000ull;
+    const uint32_t ef_switch = t->s->extra_flips;
+    int re_at = -1, early = 0;
+    uint64_t re_elapsed = 0;
+    for (int i = 0; i < 360; i++) {
+        menu_step(&r, 10000000ull);
+        const uint64_t el = drawn_tsc - t_switch;
+        if (t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING) {
+            re_at = i, re_elapsed = el;
+            if (el * 1000ull < 1000ull * tsc)
+                early = 1;
+            break;
+        }
+    }
+    const uint64_t re_ms = re_elapsed * 1000ull / tsc;
+    menu_ck("reenter.two_windows", "after resume, menu_fast re-entry needs two fresh 0.5 s windows (>=990 ms, <=2500 ms)",
+            re_at >= 0 && early == 0 && re_ms >= 990 && re_ms <= 2500);
+    const uint32_t sf_m = t->s->show_flips, ef_m = t->s->extra_flips;
+    for (int i = 0; i < 8; i++)
+        menu_step(&r, 10000000ull);
+    menu_ck("reenter.stable", "re-entered menu_fast runs 8 clean frames with zero added flips",
+            t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING && t->s->show_flips - sf_m == 8 &&
+            t->s->extra_flips == ef_m);
+    printf("METRICS case-live-off pause_flips=%u extra_before=%u extra_resume=%u reenter_at=%d reenter_ms=%llu extra_switch=%u "
+           "off_why=%u off_fps=%u\n", t->s->show_flips - sf_m, ef0, ef_r - ef0, re_at, (unsigned long long)re_ms,
+           t->s->extra_flips - ef_switch, t->s->off_why, (unsigned)t->s->off_fps);
+    menu_stop_session(t, core);
+    menu_case_end();
+}
+
+/* stop=1 while the menu phase runs: the first flip ends the stage (DONE, rate restored, gpu_busy 0), the next frees
+ * NG's GPU and core memory and reaches NG_ST_STOPPED without any NG pass on those flips. */
+static void menu_live_stop_case(struct session *t, const char *stub, const char *core, struct ng_launch *l)
+{
+    menu_case_begin("case-live-stop");
+    struct scene_run r;
+    menu_ck("setup", "menu session starts SHOWING with 2 added frames",
+            menu_session_start(t, stub, core, l, &r, 60, MENU_STEP_LIFTED));
+    const int fast = menu_run_until_fast(&r, 10000000ull, 320);
+    menu_ck("enter.fast", "detector reaches menu_fast with added_per_frame=0",
+            fast >= 0 && t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING);
+    for (int i = 0; i < 10; i++)
+        menu_step(&r, 10000000ull);
+    const uint32_t sf = t->s->show_flips, ef = t->s->extra_flips, pf = t->s->post_frames;
+    const int sharp0 = sharpens, sharp_h0 = sharpens_hdr, pp0 = post_passes;
+    menu_ck("stop.pre", "menu is live before stop with gpu_busy set", t->s->state == NG_ST_RUNNING &&
+            t->s->copy == NG_COPY_SHOWING && t->s->gpu_busy == 1);
+    t->s->stop = 1;
+    menu_step(&r, 10000000ull);
+    menu_ck("stop.first_flip", "stop=1 in menu ends the stage on the first flip: DONE, rate restored, gpu_busy=0, no NG work",
+            t->s->state == NG_ST_RUNNING && t->s->copy == NG_COPY_DONE && t->s->gpu_busy == 0 &&
+            flip_rate == t->s->rate_restore && t->s->show_flips == sf && t->s->extra_flips == ef &&
+            t->s->post_frames == pf && sharpens == sharp0 && sharpens_hdr == sharp_h0 && post_passes == pp0);
+    menu_step(&r, 10000000ull);
+    menu_ck("stop.second_flip", "next flip returns NG GPU/core memory and reaches NG_ST_STOPPED cleanly",
+            t->s->state == NG_ST_STOPPED && (t->s->released & 3u) == 3u && t->s->gpu_busy == 0 &&
+            flip_rate == t->s->rate_restore);
+    menu_ck("stop.no_passes", "stop flips run no POST/sharpening pass",
+            sharpens == sharp0 && sharpens_hdr == sharp_h0 && post_passes == pp0);
+    printf("METRICS case-live-stop fast=%d released=%u rate=%d restore=%d show_flips=%u extra_flips=%u\n",
+           fast, t->s->released, flip_rate, (int)t->s->rate_restore, t->s->show_flips, t->s->extra_flips);
+    menu_stop_session(t, core);
+    menu_case_end();
+}
+
+/* menu_fast with grid_vblank=0: microsecond flip-status times leave the grid unfitted, a pile over queue_base is
+ * pending at the first grid_hold of the phase, and grid_hold drains it using g->vblank_ticks. */
+static void menu_grid0_case(struct session *t, const char *stub, const char *core, struct ng_launch *l)
+{
+    menu_case_begin("case-grid0-drain");
+    struct scene_run r;
+    menu_next_clock_us = 1;
+    menu_ck("setup", "menu session starts SHOWING with 2 added frames",
+            menu_session_start(t, stub, core, l, &r, 120, MENU_STEP_LIFTED));
+    menu_next_clock_us = 0;
+    menu_ck("start.no_fit", "microsecond flip times leave grid_vblank=0 and no fit",
+            t->s->grid_vblank == 0 && t->s->grid_fits == 0);
+    int fast = -1, pending_before = 0;
+    for (int i = 0; i < 500; i++) {
+        pending_before = (int)(sim_tail - sim_head);
+        menu_step(&r, 6000000ull);
+        if (t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING) {
+            fast = i;
+            break;
+        }
+    }
+    const int q_after = (int)(sim_tail - sim_head);
+    menu_ck("enter.fast", "detector reaches menu_fast with added_per_frame=0",
+            fast >= 0 && t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING);
+    menu_ck("drain.pending", "flip queue over queue_base is pending at the first grid_hold",
+            pending_before > (int)t->s->queue_base);
+    menu_ck("drain.used", "first grid_hold drains once from core vblank_ticks with grid_vblank=0",
+            t->s->grid_drains == 1 && t->s->grid_vblank == 0 && t->s->grid_fits == 0);
+    menu_ck("drain.queue_after", "after the drain the queue is no higher than queue_base + 1",
+            q_after <= (int)t->s->queue_base + 1);
+
+    const uint32_t sf = t->s->show_flips, ef = t->s->extra_flips, gw = t->s->grid_waits, ga = t->s->grid_anchors;
+    for (int i = 0; i < 30; i++)
+        menu_step(&r, 6000000ull);
+    menu_ck("stable.paced", "30 menu frames stay fast, period=1*vblank_ticks, waiting for their grid places",
+            t->s->show_flips - sf == 30 && t->s->extra_flips == ef && t->s->added_per_frame == 0 &&
+            t->s->grid_vblank == 0 && t->s->grid_fits == 0 && t->s->grid_drains == 1 &&
+            t->s->grid_period == t->s->vblank_ticks && t->s->grid_waits - gw >= 25 && t->s->grid_anchors - ga <= 1);
+    printf("METRICS case-grid0-drain fast=%d pending_before=%d queue_after=%d grid_vblank=%llu grid_fits=%u drains=%u "
+           "period=%llu vblank_ticks=%llu waits=%u anchors=%u\n", fast, pending_before, q_after,
+           (unsigned long long)t->s->grid_vblank, t->s->grid_fits, t->s->grid_drains,
+           (unsigned long long)t->s->grid_period, (unsigned long long)t->s->vblank_ticks, t->s->grid_waits,
+           t->s->grid_anchors);
+    menu_stop_session(t, core);
+    grid_clock_us = 0, sim_clock_us = 0, menu_next_clock_us = 0;
+    menu_case_end();
+}
+
 static void menu_tests(struct session *t, const char *stub, const char *core, struct ng_launch *l)
 {
     struct ng_launch keep = *l;
@@ -192,6 +459,11 @@ static void menu_tests(struct session *t, const char *stub, const char *core, st
     menu_speed_case(t, stub, core, l, "case60", 60, 10000000ull, 150, 80, 55, 65);
     /* 120 FPS: 7 ms of game work fits one 8.33 ms vblank; 220 frames >= 1.5 s even at 7 ms/step. */
     menu_speed_case(t, stub, core, l, "case120", 120, 7000000ull, 220, 110, 110, 130);
+
+    menu_hdr_case(t, stub, core, l);
+    menu_live_off_case(t, stub, core, l);
+    menu_live_stop_case(t, stub, core, l);
+    menu_grid0_case(t, stub, core, l);
 
     struct scene_run r;
     menu_case_begin("case-neg-stock");
