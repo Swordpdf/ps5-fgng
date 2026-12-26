@@ -70,7 +70,7 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
       $(BUILD)/host/gametab_gen_test.ok $(BUILD)/host/text_test.ok $(BUILD)/host/fence_test.ok $(BUILD)/host/undo_test.ok $(BUILD)/host/hold_test.ok $(BUILD)/host/blackbox_test.ok $(BUILD)/host/uiscan_test.ok $(BUILD)/host/budget_test.ok $(BUILD)/host/hud_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/extras_test.ok) \
       $(BUILD)/host/qr_test.ok $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/web_test.ok) \
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/spare_test.ok $(BUILD)/host/antilag_test.ok \
-      $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok \
+      $(BUILD)/host/fx_test.ok $(BUILD)/host/menu_fps_test.ok $(BUILD)/host/counter_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok \
       $(BUILD)/host/fsr3_uimo_test.ok $(BUILD)/host/fsr3_shadow_test.ok $(BUILD)/host/sensors_test.ok \
       $(BUILD)/host/post_test.ok
 
@@ -245,6 +245,21 @@ $(BUILD)/host/antilag_test.ok: tests/host/antilag_test.c core/antilag.c core/ant
 $(BUILD)/host/fx_test.ok: tests/host/fx_test.c core/fx.c core/fx.h common/ng_fx.h
 	@mkdir -p $(@D)
 	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/fx_test.c core/fx.c
+	$(@:.ok=)
+	@touch $@
+
+# menu_fps.h: menu/map detection (two clean half-second windows, exit on three upscaler calls) and integer-vblank
+# pacing; also the host simulation of 40 to 120 VRR at 60/120 and restoration of the normal stage rates
+$(BUILD)/host/menu_fps_test.ok: tests/host/menu_fps_test.c core/menu_fps.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/menu_fps_test.c
+	$(@:.ok=)
+	@touch $@
+
+# core/counter.c itself: 60/0/60 for the values the menu_fast path feeds, then 40/80/120 back in 40 to 120 gameplay
+$(BUILD)/host/counter_test.ok: tests/host/counter_test.c core/counter.c core/core.h core/layout.h common/ng_inject.h common/ng_apply.h common/ng_launch.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -Icommon -o $(@:.ok=) tests/host/counter_test.c core/counter.c
 	$(@:.ok=)
 	@touch $@
 
