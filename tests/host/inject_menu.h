@@ -2,20 +2,37 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Mode: inject_test <stub.bin> <core.img> menu
- * Runs only the menu scenario against the real x86_64 stub/core and stand-in game/GPU. Every assertion prints one
- * PASS/FAIL line with a case id, followed by METRICS and MENU SUMMARY lines. Cases in this first slice:
- * case60 (detector entry, 12-frame drain, stable 60 FPS R/G/T, exit to gameplay), case-neg-stock (step not lifted),
- * case-neg-off (cfg.menu_fps=0). Not yet included here: 120 target, HDR 10-bit, enabled=0/stop/reentry, VRR grid0.
+ * Runs only menu_fps scenarios against the real x86_64 stub/core and stand-in game/GPU. Output:
+ *   PASS/FAIL MENU_CHECK <case>.<check> <description>
+ *   METRICS <case> ...
+ *   MENU_CASE <case> PASS|FAIL checks=N failed=M
+ *   MENU_RESULT passed=X total=Y
+ * Exit code: 0 only when all menu checks pass.
  */
-static int menu_checks, menu_fails;
-#define MCHECK(id, what, cond) \
-    do { \
-        const int menu_ok = (cond) ? 1 : 0; \
-        printf("%s %s %s\n", menu_ok ? "PASS" : "FAIL", id, what); \
-        menu_checks++; \
-        if (!menu_ok) \
-            menu_fails++, fails++; \
-    } while (0)
+static int menu_checks, menu_fails, menu_case_fail0, menu_case_checks0;
+static const char *menu_case_id = "";
+
+static void menu_case_begin(const char *id)
+{
+    menu_case_id = id, menu_case_fail0 = menu_fails, menu_case_checks0 = menu_checks;
+    printf("MENU_CASE %s BEGIN\n", id);
+}
+
+static void menu_case_end(void)
+{
+    const int ok = menu_fails == menu_case_fail0;
+    printf("MENU_CASE %s %s checks=%d failed=%d\n", menu_case_id, ok ? "PASS" : "FAIL",
+           menu_checks - menu_case_checks0, menu_fails - menu_case_fail0);
+}
+
+static void menu_ck(const char *suffix, const char *what, int ok)
+{
+    ok = ok != 0;
+    printf("%s MENU_CHECK %s.%s %s\n", ok ? "PASS" : "FAIL", menu_case_id, suffix, what);
+    menu_checks++;
+    if (!ok)
+        menu_fails++, fails++;
+}
 
 static volatile uint32_t menu_step_word;
 #define MENU_STEP_STOCK  0x3d088889u
@@ -36,6 +53,15 @@ static void menu_step(struct scene_run *r, uint64_t work_ns)
     scene_step(r, 0, 0, 1.0f, -1);
 }
 
+static void menu_stop_session(struct session *t, const char *core)
+{
+    t->s->stop = 1;
+    for (int i = 0; i < 40 && t->s->state != NG_ST_STOPPED; i++)
+        frame(t, core);
+    menu_ck("stop.clean", "stop reaches NG_ST_STOPPED cleanly", t->s->state == NG_ST_STOPPED);
+    grid_end();
+}
+
 static int menu_session_start(struct session *t, const char *stub, const char *core, struct ng_launch *l,
                               struct scene_run *r, uint32_t target, uint32_t step_value)
 {
@@ -52,24 +78,21 @@ static int menu_session_start(struct session *t, const char *stub, const char *c
     return t->s->copy == NG_COPY_SHOWING && t->s->added_per_frame == 2;
 }
 
-static void menu_tests(struct session *t, const char *stub, const char *core, struct ng_launch *l)
+/* Entry, stable accounting and exit for target 60 (work 10 ms) or 120 (work 7 ms), on a 120 Hz fixed-rate
+ * stand-in display with a lifted frame step. The settled loop is long enough that both 0.5 s counter windows and
+ * the >=1.5 s requirement hold even if a step happened to consume only work_ns. */
+static void menu_speed_case(struct session *t, const char *stub, const char *core, struct ng_launch *l, const char *id,
+                            uint32_t target, uint64_t work_ns, int stable_n, int mid_i, int fps_lo, int fps_hi)
 {
-    struct ng_launch keep = *l;
-    const uint32_t blocks = l->blocks, want = l->display_want;
-    for (int i = 4; i < 6; i++)
-        if (!l->block_at[i])
-            l->block_at[i] = (uint64_t)(uintptr_t)mmap(NULL, l->block_bytes, PROT_READ | PROT_WRITE,
-                                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    l->blocks = 6, l->display_want = 4;
-    l->hz_want = 1, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = 0;
-
+    menu_case_begin(id);
     struct scene_run r;
-    /* -------- case60: entry by two clean windows, stable R/G/T, exit to gameplay -------- */
-    MCHECK("case60.enter.setup", "session starts SHOWING with 2 added frames", menu_session_start(t, stub, core, l, &r, 60, MENU_STEP_LIFTED));
+    menu_ck("setup", "session starts SHOWING with 2 added frames",
+            menu_session_start(t, stub, core, l, &r, target, MENU_STEP_LIFTED));
+    const int max_in = target == 120 ? 260 : 180;
     int fast_at = -1, single_since_extra = 0;
     uint32_t prev_s = t->s->show_flips, prev_e = t->s->extra_flips;
-    for (int i = 0; i < 180; i++) {
-        menu_step(&r, 10000000); /* 10 ms of game work; menu grid waits to 2 x 8.33 ms */
+    for (int i = 0; i < max_in; i++) {
+        menu_step(&r, work_ns);
         const uint32_t s = t->s->show_flips, e = t->s->extra_flips;
         if (e > prev_e)
             single_since_extra = 0;
@@ -81,82 +104,124 @@ static void menu_tests(struct session *t, const char *stub, const char *core, st
             break;
         }
     }
-    MCHECK("case60.enter.fast", "detector reaches menu_fast with added_per_frame=0", fast_at >= 0 && t->s->copy == NG_COPY_SHOWING && t->s->added_per_frame == 0);
-    MCHECK("case60.enter.window", "entry occurs after two clean 0.5 s windows (30..170 game frames)", fast_at >= 30 && fast_at <= 170);
-    MCHECK("case60.enter.drain12", "12 drain frames plus first menu frame emit one flip each with no added flip", single_since_extra == 13);
-    printf("METRICS case60-entry fast_at=%d single_since_extra=%d added=%u copy=%u show_flips=%u extra_flips=%u\n",
-           fast_at, single_since_extra, t->s->added_per_frame, t->s->copy, t->s->show_flips, t->s->extra_flips);
+    menu_ck("enter.fast", "detector enters menu_fast (added_per_frame=0, copy=SHOWING)",
+            fast_at >= 0 && t->s->copy == NG_COPY_SHOWING && t->s->added_per_frame == 0);
+    menu_ck("enter.window", "entry happens after two clean 0.5 s windows (30..260 game frames)", fast_at >= 30 && fast_at <= 260);
+    menu_ck("enter.drain12", "12 MOTION_DRAIN frames plus the first menu frame emit one flip each with zero added",
+            single_since_extra == 13);
+    printf("METRICS %s-entry target=%u fast_at=%d single_since_extra=%d added=%u copy=%u show_flips=%u extra_flips=%u\n",
+           id, target, fast_at, single_since_extra, t->s->added_per_frame, t->s->copy, t->s->show_flips, t->s->extra_flips);
 
-    /* stable menu >= 1.5 s and 90 real game frames */
     const uint32_t base_s = t->s->show_flips, base_e = t->s->extra_flips, base_ft = t->s->first_twice;
     const uint32_t base_mix = t->s->mix_frames, base_sm = t->s->scene_mix, base_sr = t->s->scene_real;
     const uint32_t base_post = t->s->post_frames, base_done = (uint32_t)done_markers;
     const uint64_t base_flip = t->s->flip_status[0];
     int mid_fps_r = -1, mid_fps_t = -1;
-    for (int i = 0; i < 90; i++) {
-        menu_step(&r, 10000000);
-        if (i == 44)
+    uint64_t elapsed_ticks = 0;
+    const uint64_t t_start = drawn_tsc;
+    for (int i = 0; i < stable_n; i++) {
+        menu_step(&r, work_ns);
+        if (i + 1 == mid_i)
             mid_fps_r = (int)t->s->fps[0], mid_fps_t = (int)t->s->fps[2];
+        if (i + 1 == stable_n)
+            elapsed_ticks = drawn_tsc - t_start;
     }
     const uint32_t ds = t->s->show_flips - base_s, de = t->s->extra_flips - base_e;
     const uint32_t dft = t->s->first_twice - base_ft, dmix = t->s->mix_frames - base_mix;
     const uint32_t dsm = t->s->scene_mix - base_sm, dsr = t->s->scene_real - base_sr;
     const uint32_t dpost = t->s->post_frames - base_post, ddone = (uint32_t)done_markers - base_done;
     const uint64_t dflip = t->s->flip_status[0] - base_flip;
-    MCHECK("case60.stable.show_flips", "one game frame flip shown per menu frame (90 frames)", ds == 90);
-    MCHECK("case60.stable.extra_zero", "delta extra_flips is 0 in stable menu", de == 0);
-    MCHECK("case60.stable.copies_zero", "delta first_twice, mix_frames, scene_mix, scene_real are all 0", dft == 0 && dmix == 0 && dsm == 0 && dsr == 0);
-    MCHECK("case60.stable.added_zero", "added_per_frame stays 0 and copy stays SHOWING", t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING);
-    MCHECK("case60.stable.post_text_done", "post_emit and stage done marker run every menu frame", dpost == 90 && ddone >= 90);
-    MCHECK("case60.stable.R60", "counter R is about 60 (and mid-window R is about 60)", t->s->fps[0] >= 55 && t->s->fps[0] <= 65 && mid_fps_r >= 55 && mid_fps_r <= 65);
-    MCHECK("case60.stable.G0", "counter G is 0", t->s->fps[1] == 0);
-    MCHECK("case60.stable.T60", "counter T advances and is about 60 (flip_status refreshed)", t->s->fps[2] >= 55 && t->s->fps[2] <= 65 && mid_fps_t >= 55 && mid_fps_t <= 65 && dflip >= 75 && dflip <= 95);
-    printf("METRICS case60-stable frames=90 dshow=%u dextra=%u dfirst_twice=%u dmix=%u dscene_mix=%u dscene_real=%u dpost=%u ddone=%u dflip=%llu fps=%u/%u/%u mid_fps=%d/%d\n",
-           ds, de, dft, dmix, dsm, dsr, dpost, ddone, (unsigned long long)dflip, t->s->fps[0], t->s->fps[1], t->s->fps[2],
-           mid_fps_r, mid_fps_t);
+    menu_ck("stable.show_flips", "one game flip shown per menu frame", ds == (uint32_t)stable_n);
+    menu_ck("stable.extra_zero", "delta extra_flips is 0 in stable menu", de == 0);
+    menu_ck("stable.copies_zero", "delta first_twice, mix_frames, scene_mix, scene_real are all 0",
+            dft == 0 && dmix == 0 && dsm == 0 && dsr == 0);
+    menu_ck("stable.added_zero", "added_per_frame stays 0 and copy stays SHOWING",
+            t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING);
+    menu_ck("stable.post_done", "post_emit and stage done marker run every menu frame", dpost == (uint32_t)stable_n && ddone >= (uint32_t)stable_n);
+    menu_ck("stable.elapsed", "elapsed stable time >= 1.5 s (drawn ticks/tsc_hz)", elapsed_ticks * 1000ull >= 1500ull * t->s->tsc_hz);
+    menu_ck("stable.R", "counter R matches target (and mid-window R too)",
+            t->s->fps[0] >= (uint32_t)fps_lo && t->s->fps[0] <= (uint32_t)fps_hi &&
+            mid_fps_r >= fps_lo && mid_fps_r <= fps_hi);
+    menu_ck("stable.G0", "counter G is 0", t->s->fps[1] == 0);
+    menu_ck("stable.T", "counter T advances and matches target (flip_status refreshed)",
+            t->s->fps[2] >= (uint32_t)fps_lo && t->s->fps[2] <= (uint32_t)fps_hi &&
+            mid_fps_t >= fps_lo && mid_fps_t <= fps_hi && dflip >= (uint64_t)(stable_n - 15) &&
+            dflip <= (uint64_t)(stable_n + 5));
+    printf("METRICS %s-stable frames=%d elapsed_us=%llu dshow=%u dextra=%u dfirst_twice=%u dmix=%u dscene_mix=%u dscene_real=%u dpost=%u ddone=%u dflip=%llu fps=%u/%u/%u mid_fps=%d/%d\n",
+           id, stable_n, (unsigned long long)(elapsed_ticks / 1000ull), ds, de, dft, dmix, dsm, dsr, dpost, ddone,
+           (unsigned long long)dflip, t->s->fps[0], t->s->fps[1], t->s->fps[2], mid_fps_r, mid_fps_t);
 
-    /* exit by resuming one upscaler call per game frame */
     int exited = -1;
     for (int i = 0; i < 8; i++) {
-        grid_step_cut(&r, 10000000, 0);
+        grid_step_cut(&r, 10000000, 0); /* one upscaler call in this game frame */
         if (t->s->added_per_frame == 2 && t->s->copy == NG_COPY_SHOWING) {
             exited = i;
             break;
         }
     }
-    MCHECK("case60.exit.trigger", "exit to normal 40->120 by resumed upscaler in <= 6 calls", exited >= 0 && exited <= 6);
-    MCHECK("case60.exit.normal", "exit restores SHOWING, added_per_frame=2 and flip_rate=0", t->s->copy == NG_COPY_SHOWING && t->s->added_per_frame == 2 && flip_rate == 0);
+    menu_ck("exit.trigger", "exit to normal 40->120 by resumed upscaler in <= 6 calls", exited >= 0 && exited <= 6);
+    menu_ck("exit.state", "exit restores SHOWING, added_per_frame=2 and flip_rate=0",
+            t->s->copy == NG_COPY_SHOWING && t->s->added_per_frame == 2 && flip_rate == 0);
     const uint32_t ws = t->s->show_flips, we = t->s->extra_flips;
     for (int i = 0; i < 24; i++)
         grid_step_cut(&r, 10000000, 0);
     const uint32_t ds2 = t->s->show_flips - ws, de2 = t->s->extra_flips - we;
-    MCHECK("case60.exit.reset", "normal exit shows 24 game frames and ~48 added flips in 24 world frames", ds2 == 24 && de2 >= 46 && de2 <= 48);
-    MCHECK("case60.exit.R40", "counter R returns to about 40", t->s->fps[0] >= 35 && t->s->fps[0] <= 45);
-    MCHECK("case60.exit.G80", "counter G returns to about 80", t->s->fps[1] >= 70 && t->s->fps[1] <= 90);
-    MCHECK("case60.exit.T120", "counter T returns to about 120", t->s->fps[2] >= 110 && t->s->fps[2] <= 130);
-    printf("METRICS case60-exit exited_at=%d dshow=%u dextra=%u fps=%u/%u/%u\n",
-           exited, ds2, de2, t->s->fps[0], t->s->fps[1], t->s->fps[2]);
-    grid_stop(t, core);
+    menu_ck("exit.normal_counts", "normal exit shows 24 game frames and 46..48 added flips in 24 world frames",
+            ds2 == 24 && de2 >= 46 && de2 <= 48);
+    menu_ck("exit.R40", "counter R returns to about 40", t->s->fps[0] >= 35 && t->s->fps[0] <= 45);
+    menu_ck("exit.G80", "counter G returns to about 80", t->s->fps[1] >= 70 && t->s->fps[1] <= 90);
+    menu_ck("exit.T120", "counter T returns to about 120", t->s->fps[2] >= 110 && t->s->fps[2] <= 130);
+    printf("METRICS %s-exit exited_at=%d dshow=%u dextra=%u fps=%u/%u/%u\n",
+           id, exited, ds2, de2, t->s->fps[0], t->s->fps[1], t->s->fps[2]);
+    menu_stop_session(t, core);
+    menu_case_end();
+}
 
-    /* -------- case-neg-stock: step_at == step_stock must not enter -------- */
-    MCHECK("case-neg-stock.setup", "negative session starts with stock frame step", menu_session_start(t, stub, core, l, &r, 60, MENU_STEP_STOCK));
+static void menu_tests(struct session *t, const char *stub, const char *core, struct ng_launch *l)
+{
+    struct ng_launch keep = *l;
+    const uint32_t blocks = l->blocks, want = l->display_want;
+    for (int i = 4; i < 6; i++)
+        if (!l->block_at[i])
+            l->block_at[i] = (uint64_t)(uintptr_t)mmap(NULL, l->block_bytes, PROT_READ | PROT_WRITE,
+                                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    l->blocks = 6, l->display_want = 4;
+    l->hz_want = 1, l->hz_asked = 2, l->hz_supported = 1, l->hz_rc = 0;
+
+    /* 60 FPS: 10 ms of game work, menu grid waits to 2 x 8.33 ms; 150 frames >= 1.5 s even at 10 ms/step. */
+    menu_speed_case(t, stub, core, l, "case60", 60, 10000000ull, 150, 80, 55, 65);
+    /* 120 FPS: 7 ms of game work fits one 8.33 ms vblank; 220 frames >= 1.5 s even at 7 ms/step. */
+    menu_speed_case(t, stub, core, l, "case120", 120, 7000000ull, 220, 110, 110, 130);
+
+    struct scene_run r;
+    menu_case_begin("case-neg-stock");
+    menu_ck("setup", "negative session starts with stock frame step",
+            menu_session_start(t, stub, core, l, &r, 60, MENU_STEP_STOCK));
     const uint32_t nse = t->s->extra_flips;
     for (int i = 0; i < 160; i++)
         menu_step(&r, 10000000);
-    MCHECK("case-neg-stock.no_entry", "stock step stays in normal path (added_per_frame=2, extra_flips grows)", t->s->added_per_frame == 2 && t->s->copy == NG_COPY_SHOWING && t->s->extra_flips > nse);
+    menu_ck("no_entry", "stock step stays in normal path (added_per_frame=2, extra_flips grows)",
+            t->s->added_per_frame == 2 && t->s->copy == NG_COPY_SHOWING && t->s->extra_flips > nse);
     printf("METRICS case-neg-stock added=%u copy=%u extra_flips=%u (before=%u)\n",
            t->s->added_per_frame, t->s->copy, t->s->extra_flips, nse);
-    grid_stop(t, core);
+    menu_stop_session(t, core);
+    menu_case_end();
 
-    /* -------- case-neg-off: cfg.menu_fps=0 must not enter even with lifted step -------- */
-    MCHECK("case-neg-off.setup", "negative session starts with menu_fps=0 and lifted step", menu_session_start(t, stub, core, l, &r, 0, MENU_STEP_LIFTED));
+    menu_case_begin("case-neg-off");
+    menu_ck("setup", "negative session starts with cfg.menu_fps=0 and lifted step",
+            menu_session_start(t, stub, core, l, &r, 0, MENU_STEP_LIFTED));
     const uint32_t noe = t->s->extra_flips;
     for (int i = 0; i < 160; i++)
         menu_step(&r, 10000000);
-    MCHECK("case-neg-off.no_entry", "menu_fps=0 stays in normal path (added_per_frame=2, extra_flips grows)", t->s->added_per_frame == 2 && t->s->copy == NG_COPY_SHOWING && t->s->extra_flips > noe);
-    printf("METRICS case-neg-off added=%u copy=%u extra_flips=%u (before=%u)\n",
-           t->s->added_per_frame, t->s->copy, t->s->extra_flips, noe);
-    grid_stop(t, core);
+    menu_ck("no_entry", "cfg.menu_fps=0 stays in normal path (added_per_frame=2, extra_flips grows)",
+            t->s->added_per_frame == 2 && t->s->copy == NG_COPY_SHOWING && t->s->extra_flips > noe);
+    menu_ck("base_R40", "same-build baseline R stays about 40", t->s->fps[0] >= 35 && t->s->fps[0] <= 45);
+    menu_ck("base_G80", "same-build baseline G stays about 80", t->s->fps[1] >= 70 && t->s->fps[1] <= 90);
+    menu_ck("base_T120", "same-build baseline T stays about 120", t->s->fps[2] >= 110 && t->s->fps[2] <= 130);
+    printf("METRICS case-neg-off added=%u copy=%u extra_flips=%u (before=%u) fps=%u/%u/%u\n",
+           t->s->added_per_frame, t->s->copy, t->s->extra_flips, noe, t->s->fps[0], t->s->fps[1], t->s->fps[2]);
+    menu_stop_session(t, core);
+    menu_case_end();
 
     l->blocks = blocks, l->display_want = want;
     l->hz_want = keep.hz_want, l->hz_asked = keep.hz_asked;
@@ -198,6 +263,6 @@ static int menu_isolated(const char *stub, const char *core)
     memset(&t, 0, sizeof t);
     gpu_mode = GPU_RIGHT, digest_on = 0, tile_fault = 0, refuse_extra = 0, fail_always = 0, fail_alloc_at = 0, map_outside_window = 0;
     menu_tests(&t, stub, core, &l);
-    printf("MENU SUMMARY checks=%d failed=%d\n", menu_checks, menu_fails);
+    printf("MENU_RESULT passed=%d total=%d\n", menu_checks - menu_fails, menu_checks);
     return menu_fails != 0;
 }
