@@ -6,7 +6,7 @@
  *   PASS/FAIL MENU_CHECK <case>.<check> <description>
  *   METRICS <case> ...
  *   MENU_CASE <case> PASS|FAIL checks=N failed=M
- *   MENU_RESULT passed=X total=Y
+ *   MENU_RESULT passed=X total=Y expect_fails=Z (total includes EXPECT failures; rc=0 only if all are 0)
  * Exit code: 0 only when all menu checks pass.
  */
 static int menu_checks, menu_fails, menu_case_fail0, menu_case_checks0;
@@ -234,6 +234,7 @@ static int menu_isolated(const char *stub, const char *core)
     enum { BLOCK = 4096 * 8 * 4 };
     static struct ng_launch l;
     static struct session t;
+    const int fails0 = fails;
     memset(&l, 0, sizeof l);
     l.magic = NG_LAUNCH_MAGIC;
     l.block_bytes = BLOCK;
@@ -263,6 +264,7 @@ static int menu_isolated(const char *stub, const char *core)
     memset(&t, 0, sizeof t);
     gpu_mode = GPU_RIGHT, digest_on = 0, tile_fault = 0, refuse_extra = 0, fail_always = 0, fail_alloc_at = 0, map_outside_window = 0;
     menu_tests(&t, stub, core, &l);
-    printf("MENU_RESULT passed=%d total=%d\n", menu_checks - menu_fails, menu_checks);
-    return menu_fails != 0;
+    const int ef = fails - fails0;
+    printf("MENU_RESULT passed=%d total=%d expect_fails=%d\n", menu_checks - menu_fails, menu_checks + ef, ef);
+    return (menu_fails || ef) != 0;
 }
