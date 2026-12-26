@@ -2140,13 +2140,20 @@ static void fix_tests(struct session *t, const char *stub, const char *core, str
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) {
-        printf("usage: inject_test <stub.bin> <core.img>\n");
+    const int menu_mode = argc == 4 && !strcmp(argv[3], "menu");
+    if (argc != 3 && !menu_mode) {
+        printf("usage: inject_test <stub.bin> <core.img> [menu]\n");
         return 2;
     }
     static struct session t;
-    EXPECT(hz_start(argv[2]) == 0); /* the shaders' bindings for the group check (tests/host/hazard_test.h) */
     debug_flavour = strstr(argv[2], "/debug/") != NULL;
+    if (hz_start(argv[2]) != 0) {
+        printf("FAIL setup.hz_start cannot read shaders beside %s\n", argv[2]);
+        return 1;
+    }
+    if (menu_mode)
+        return menu_isolated(argv[1], argv[2]);
+    EXPECT(fails == 0);
 
     /* 1. everything right: 100 runs, 100 passes */
     for (nop_extra = 0; nop_extra <= 1; nop_extra++) {
