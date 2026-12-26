@@ -15,9 +15,9 @@
  *
  * No include guard: tests/host/spare_test.c includes it again with one block moved, and that must not compile.
  *
- *   0x000  struct ng_shared          common/ng_inject.h
- *   0x740  struct ng_webqr           common/ng_webqr.h
- *   0x800  struct ng_launch          common/ng_launch.h
+ *   0x000  struct ng_shared          common/ng_inject.h (1864 bytes, ends 0x748)
+ *   0x748  struct ng_webqr           common/ng_webqr.h (192 bytes, ends 0x808)
+ *   0x810  struct ng_launch          common/ng_launch.h (424 bytes, ends 0x9b8; NG_PAD_OFFSET is 0x9c0)
  *   0x9c0  struct ng_pad             common/ng_pad.h
  *   0xa00  struct ng_hitch           common/ng_hitch.h
  *   0xc00  struct ng_text            common/ng_text.h

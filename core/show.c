@@ -6,6 +6,8 @@
 #include "core.h"
 #include "../common/ng_pace.h"
 #include "antilag.h"
+#include "menu_fps.h"
+#include "text.h"
 #include "fx.h"
 #include "../common/ng_live.h"
 #include "../common/ng_pad.h"
@@ -42,6 +44,15 @@ static uint64_t release_last; /* when the last frame of the game was released (s
 static uint32_t copy_last;     /* 1 = the frame before flipped first_twice's copy: one flip more waits behind the screen */
 static uint32_t copy_flips;    /* the flips of the frame before without a copy (its added frames and the game's own), 0 = none yet */
 static uint32_t slow_last;     /* 1 = the frame before had a display frame to spare (ng_first_twice by its own time) */
+static struct menu_fps_state menu_st;
+static uint32_t menu_fast;     /* 1 = menu/map phase: game frames only, paced at menu_fps */
+static uint32_t menu_pending;  /* 1 = detector chose it; added frames and snapshots are draining */
+static uint32_t menu_drain;    /* flips since motion_end for menu_pending; 0 = not stopped yet */
+static void menu_reset(void)
+{
+    menu_fast = 0, menu_pending = 0, menu_drain = 0;
+    menu_fps_reset(&menu_st);
+}
 uint64_t show_t0;
 static uint64_t show_t1;
 static uint32_t text_gen = GEN_MIX; /* the generator the text layer named at the last frame shown (GEN_*) */
@@ -313,6 +324,7 @@ static uint32_t skipped_run, lost;
 static void show_end(uint64_t handle, uint32_t how)
 {
     pace_reset(); /* the pacer makes no flip of the stage that ends */
+    menu_reset();
     motion_end();
     rate_back();
     flip_status(handle);
@@ -345,7 +357,8 @@ static struct ng_pad *pad_block(void)
 
 static int al_active(void)
 {
-    return g->state == NG_ST_RUNNING && !g->stop && g->copy == NG_COPY_SHOWING && !unlocked && g->fn_usleep && g->tsc_hz;
+    return g->state == NG_ST_RUNNING && !g->stop && g->copy == NG_COPY_SHOWING && !unlocked && !menu_fast && !menu_pending &&
+           g->fn_usleep && g->tsc_hz;
 }
 
 static uint64_t al_now(void *ctx)
@@ -844,9 +857,10 @@ static int grid_hold(uint64_t handle, uint64_t period)
     const uint64_t now = ticks();
     if (!grid_last) {
         const uint32_t waiting = flip_status(handle);
+        const uint64_t drain = menu_fps_drain_ticks(waiting, g->queue_base, show_hold, grid_vblank, g->vblank_ticks);
         grid_last = now;
-        if (waiting > g->queue_base) {
-            grid_last = now + (uint64_t)(waiting - g->queue_base) * show_hold * grid_vblank;
+        if (drain) { /* grid_vblank can be 0 in menu_fast: the drain then uses the core's vblank_ticks */
+            grid_last = now + drain;
             grid_wait(now, grid_last);
             g->grid_drains++;
         }
@@ -1083,6 +1097,145 @@ static void measures_restart(void)
     grid_follow_drop();
     rate_wrong = 0, rate_wait = 0; /* the stage starts or comes back: NG's rate is set then (show_rate) */
     rate_look_drop();
+}
+
+/* --- menu_fast: menus, map and loading screens at 60/120 FPS without generated frames ---
+ * Only for a 40 to 120 start (mode_run()==1) whose frame step is read back as lifted (g->step_at differs from the
+ * stock value: an unlock that failed still reads 40 to 120 by mode_run, so the read-back refuses it), with
+ * generation on and the stage staying, on a display frame of the 120 Hz class and a target within 2 % of k whole
+ * vblanks (menu_fps_mode_ok, core/menu_fps.h). This also covers a VRR screen whose start measured 120 Hz fixed
+ * instead of setting grid_vrr: pacing uses g->vblank_ticks directly, never grid_vrr or grid_vblank. The prototype
+ * does not touch the frame step, so it must not be used on the 30 to 60 fallback. The detector counts upscaler
+ * calls and game flips. Once chosen, added frames in flight finish (sent == finished), motion_end stops
+ * MOTION/FSR3 snapshots and MOTION_DRAIN game frames let the last one pass; then each game flip runs one whole
+ * menu frame: no generator, no added flip, no first_twice, no VRR pacer. hdr_poll/hdr_hold run before post/text as
+ * in the normal path, so a mid-menu HDR change is seen and an unsettled 10-bit path shows the game frame as it is.
+ * post_emit, text_emit and stage_emit_end keep sharpening/colour, the overlay and the done marker; show_flips rises
+ * by one per menu frame so the counter's R advances and G stays 0. The grid paces k display frames per game frame
+ * using g->vblank_ticks directly; the normal flip rate is kept (on 40 to 120 it is already 0), so no unproven
+ * rate_ours(1) on VRR is introduced. Leaving reasserts the stage's normal flip rate and grid before the same flip
+ * runs the generator path. */
+/* 1 = the game's frame step is really not the stock value at launch: an unlock that failed leaves the stock value
+ * in g->step_at, and mode_run() alone would still say 40 to 120 (the loader's r->unlock is not in ng_shared). This
+ * is the same read core/show.c grid_base uses to know whether the game still runs its stock 30 FPS step. */
+static int menu_step_lifted(void)
+{
+    return g->step_at && g->step_stock && *(const volatile uint32_t *)(uintptr_t)g->step_at != g->step_stock;
+}
+
+static int menu_mode_allowed(void)
+{
+    return menu_fps_mode_ok((int)NG_SW(&cfg, menu_fps), (int)NG_SW(&cfg, enabled), (int)g->stay, mode_run(),
+                            g->vblank_ticks, g->tsc_hz, menu_step_lifted()) && launch;
+}
+
+static void menu_enter(uint64_t handle)
+{
+    (void)handle;
+    menu_pending = 0, menu_drain = 0, menu_fast = 1;
+    measures_restart(); /* new grid and new flip-rate measure; grid_game (the game's own 40 FPS) is kept */
+    counter_restart();
+}
+
+static void menu_exit(uint64_t handle)
+{
+    menu_fast = 0, menu_pending = 0, menu_drain = 0;
+    menu_fps_reset(&menu_st); /* gameplay needs two new clean windows before another menu phase */
+    const int32_t r = show_rate(handle);
+    rate_ours(handle, r);
+    measures_restart();
+    counter_restart();
+    g->added_per_frame = 0;
+}
+
+/* Called once per SHOWING flip after stage-end and registration checks. 1 = the flip was handled here (or is
+ * still draining for the menu phase); 0 = carry on with the normal generated-frame path on this same flip. */
+static int menu_flip(struct cb_head *cb, uint64_t handle, uint32_t index, uint32_t sent, uint32_t finished, int ours,
+                     const struct ng_apply *a)
+{
+    const uint64_t now = ticks();
+    const int allowed = ours && handle == launch->handle && a->magic == NG_APPLY_MAGIC && menu_mode_allowed();
+    if (menu_fast) {
+        if (!allowed) {
+            menu_exit(launch->handle);
+            return 0;
+        }
+        if (!menu_fps_observe(&menu_st, a->calls, g->flips, now, MENU_FPS_WINDOW_NS, 1)) {
+            menu_exit(launch->handle);
+            return 0; /* gameplay is back on this flip: let the normal path add frames from here */
+        }
+        const uint32_t target = (uint32_t)NG_SW(&cfg, menu_fps);
+        const uint32_t k = menu_fps_vblanks(g->vblank_ticks, g->tsc_hz, target);
+        if (sent - finished >= FRAME_RING)
+            return 1; /* the tables' ring is full: let the GPU catch up, as in the normal path */
+        const uint64_t period = (uint64_t)k * g->vblank_ticks;
+        /* First grid_hold of the phase (grid_last 0 after menu_enter): a flip queue left over queue_base is drained
+         * there, using g->vblank_ticks when grid_vblank is 0; then the explicit k*vblank period paces the game's frame. */
+        grid_hold(handle, period);
+        g->added_per_frame = 0, g->grid_period = period;
+        hdr_poll(); /* as the normal path: a mid-menu HDR change must be seen before post/text */
+        if (g->stay && hdr_paused())
+            return 1;
+        if (hdr_hold()) {
+            text_held();
+            return 1; /* 10-bit path unsettled: show the game's frame as it is, as the normal path */
+        }
+        show_t1 = ticks();
+        if (post_emit(cb, index) != 0 || text_emit(cb, index, 0, 0, TI_GEN_OFF, show_t1) != 0 ||
+            stage_emit_end(cb, sent + 1 + mix_base) != 0)
+            return 1;
+        g->show_flips = sent + 1; /* one game frame shown per menu flip: R advances and G stays 0 */
+        const int counter = overlay_shader && g->tsc_hz && NG_SW(&cfg, fps_counter);
+        g->fps[3] = (uint32_t)counter;
+        if (counter)
+            counter_update(show_t1);
+        hitch_note(show_t1, GEN_MIX, sent - finished, period);
+        return 1;
+    }
+    if (menu_pending) {
+        if (!allowed) {
+            menu_reset();
+            return 0;
+        }
+        hdr_poll();
+        if (g->stay && hdr_paused())
+            return 1;
+        if (sent != finished)
+            return 1; /* let the last generated frames finish before snapshots are stopped */
+        if (hdr_hold()) {
+            text_held();
+            return 1;
+        }
+        if (!menu_drain) {
+            if (!motion_end()) {
+                menu_enter(handle);
+                return 1;
+            }
+            menu_drain = 1;
+        } else if (menu_drain >= MOTION_DRAIN) {
+            menu_enter(handle); /* MOTION_DRAIN game frames have been emitted since motion_end */
+            return 1;
+        } else {
+            menu_drain++;
+        }
+        /* One game frame with post/text and its own done marker while snapshots drain. The sent == finished check
+         * above keeps at most one POST ring place in flight; show_flips rises with the marker so finished advances
+         * with this frame and FRAME_RING keeps its meaning. */
+        if (post_emit(cb, index) != 0 || text_emit(cb, index, 0, 0, TI_GEN_OFF, ticks()) != 0 ||
+            stage_emit_end(cb, sent + 1 + mix_base) != 0)
+            return 1;
+        g->show_flips = sent + 1;
+        return 1;
+    }
+    if (!allowed) {
+        menu_fps_observe(&menu_st, a->calls, g->flips, now, MENU_FPS_WINDOW_NS, 0);
+        return 0;
+    }
+    if (menu_fps_observe(&menu_st, a->calls, g->flips, now, MENU_FPS_WINDOW_NS, 1)) {
+        menu_pending = 1, menu_drain = 0;
+        return 1;
+    }
+    return 0;
 }
 
 /* rate_again 2, the default: NG's rate set again once, at the frame after a measure found another. The game sets
@@ -1680,9 +1833,14 @@ static void show_flip(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, u
             return;
         /* The snapshots sit in the game's own command buffers, and no marker of NG's tells when the GPU has run the
          * last of them. So they stop first, and the stage ends some of the game's frames later: until then NG's GPU
-         * memory stays (on the console, 0.4.1: given back at once, the game ended with the stop). */
-        if (!draining && motion_end())
-            draining = 1;
+         * memory stays (on the console, 0.4.1: given back at once, the game ended with the stop). A menu entry that
+         * already stopped them keeps counting its own drain here if an end arrives meanwhile. */
+        if (!draining) {
+            if (menu_drain)
+                draining = menu_drain;
+            else if (motion_end())
+                draining = 1;
+        }
         if (draining && draining++ <= MOTION_DRAIN)
             return;
         draining = 0;
@@ -1708,11 +1866,18 @@ static void show_flip(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, u
         tables_refresh();
     }
     if (!ours) {
+        if (menu_fast)
+            menu_exit(launch->handle);
+        else if (menu_pending)
+            menu_reset();
         g->show_skipped++;
         skipped_run += handle == launch->handle;
         return;
     }
     skipped_run = 0;
+    if (menu_flip(cb, handle, (uint32_t)index, sent, finished, ours,
+                  (const struct ng_apply *)((const uint8_t *)g + NG_APPLY_OFFSET)))
+        return;
     /* Every ring of tables has FRAME_RING places and this frame would write the place of the frame FRAME_RING before
      * it: with that frame still on the GPU (its end marker not back), this frame of the game is shown as it is, and
      * nothing of NG's is written (core.h FRAME_RING). The text layer is left out too, on purpose: text_side works
