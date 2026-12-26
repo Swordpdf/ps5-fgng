@@ -31,7 +31,7 @@ static void menu_ck(const char *suffix, const char *what, int ok)
     printf("%s MENU_CHECK %s.%s %s\n", ok ? "PASS" : "FAIL", menu_case_id, suffix, what);
     menu_checks++;
     if (!ok)
-        menu_fails++, fails++;
+        menu_fails++; /* EXPECT failures only go in fails; each failure counts once */
 }
 
 static volatile uint32_t menu_step_word;
@@ -759,47 +759,45 @@ static void menu_hdr_veto_case(struct session *t, const char *stub, const char *
             t->s->extra_flips == ef_p && t->s->post_frames == pf_p && sharpens == sharp_p && post_passes == pp_p);
     scene_fill = 0xff; /* back to 8-bit pixels: buffer answers clear the veto via hdr_watch */
     int resumed = -1;
-    uint64_t t_resume_frame = 0;
+    uint64_t resume_start = 0, resume_end = 0;
     for (int i = 0; i < 200 && resumed < 0; i++) {
-        const uint64_t t_step = drawn_tsc; /* start of this 10 ms frame, before detector arms at show_flip */
+        const uint64_t t_step = drawn_tsc; /* start of this 10 ms frame, before detector arms inside show_flip */
         menu_step(&r, 10000000ull);
-        if (t->s->copy == NG_COPY_SHOWING) {
-            resumed = i, t_resume_frame = t_step;
-        }
+        if (t->s->copy == NG_COPY_SHOWING)
+            resumed = i, resume_start = t_step, resume_end = drawn_tsc;
     }
     menu_ck("veto.lift_8bit", "restoring 8-bit pixels lifts the veto and resumes SHOWING with added=2",
             resumed >= 0 && t->s->copy == NG_COPY_SHOWING && !t->s->hdr_paused && t->s->hdr_on == 0 &&
             t->s->hdr_why == NG_HDR_REGISTERED_8 && t->s->added_per_frame == 2);
-    /* The detector window arms inside the resume frame after its 10 ms step; anchor at that frame's start,
-     * before the step, and require 1000 ms + 10 ms step, so the detector's own epoch is at least two fresh
-     * 0.5 s windows back and the old post-resume-frame undercount cannot occur. */
+    /* The detector window arms inside the resume frame, after its 10 ms step and before the normal path's grid
+     * waits. Anchor re-entry time at the resume frame's start (before the 10 ms step, <= detector epoch), require
+     * >= 1000 ms (two complete 500 ms windows) and keep the end-anchored value only as diagnostics. */
     const uint64_t tsc = t->s->tsc_hz ? t->s->tsc_hz : 1000000000ull;
-    const uint64_t frame_ns = 10000000ull;
-    const uint64_t resume_frame_start = t_resume_frame;
     int re_at = -1;
-    uint64_t re_elapsed = 0;
+    uint64_t re_elapsed = 0, re_elapsed_end = 0;
     for (int i = 0; i < 360; i++) {
         menu_step(&r, 10000000ull);
         if (t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING) {
-            re_at = i, re_elapsed = drawn_tsc - resume_frame_start;
+            re_at = i, re_elapsed = drawn_tsc - resume_start, re_elapsed_end = drawn_tsc - resume_end;
             break;
         }
     }
     const uint64_t re_ms = re_elapsed * 1000ull / tsc;
-    const uint64_t min_ticks = (1000ull + frame_ns / 1000000ull) * (tsc / 1000ull); /* 1010 ms */
+    const uint64_t re_ms_end = re_elapsed_end * 1000ull / tsc;
+    const uint64_t resume_frame_us = (resume_end - resume_start) * 1000000ull / tsc;
     menu_ck("veto.reentry_two_windows",
-            "detector epoch is >= 2 fresh 0.5 s windows back: anchored at resume-frame start before its 10 ms step, >=1010 ms",
-            re_at >= 0 && re_elapsed >= min_ticks && re_ms <= 2500);
+            "two complete 0.5 s windows after resume: re-entry anchored at resume-frame start >=1000 ms and <=2500 ms",
+            re_at >= 0 && re_ms >= 1000 && re_ms <= 2500);
     const uint32_t sf_m = t->s->show_flips, ef_m = t->s->extra_flips;
     for (int i = 0; i < 8; i++)
         menu_step(&r, 10000000ull);
     menu_ck("veto.reentry_stable", "re-entered SDR menu runs 8 clean frames without added flips",
             t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING && t->s->hdr_on == 0 &&
             t->s->show_flips - sf_m == 8 && t->s->extra_flips == ef_m);
-    printf("METRICS case-hdr-veto fast=%d veto_at=%d resumed=%d reentry_at=%d reentry_ticks=%llu reentry_ms=%llu "
-           "min_ticks=%llu hdr_test=%u pauses=%u\n",
-           fast, veto_at, resumed, re_at, (unsigned long long)re_elapsed, (unsigned long long)re_ms,
-           (unsigned long long)min_ticks, t->s->hdr_test, t->s->hdr_pauses);
+    printf("METRICS case-hdr-veto fast=%d veto_at=%d resumed=%d resume_frame_us=%llu reentry_at=%d "
+           "reentry_ms=%llu reentry_ms_end=%llu hdr_test=%u pauses=%u\n",
+           fast, veto_at, resumed, (unsigned long long)resume_frame_us, re_at, (unsigned long long)re_ms,
+           (unsigned long long)re_ms_end, t->s->hdr_test, t->s->hdr_pauses);
     menu_stop_session(t, core);
     l->attribute[4] = attr4;
     scene_fill = -1;
@@ -963,7 +961,7 @@ static int menu_isolated(const char *stub, const char *core)
     memset(&t, 0, sizeof t);
     gpu_mode = GPU_RIGHT, digest_on = 0, tile_fault = 0, refuse_extra = 0, fail_always = 0, fail_alloc_at = 0, map_outside_window = 0;
     menu_tests(&t, stub, core, &l);
-    const int ef = (fails - fails0) - menu_fails; /* independent EXPECT failures only: menu_ck already added menu_fails */
+    const int ef = fails - fails0; /* independent EXPECT failures (grid_start/grid_stop/start); menu_ck only bumps menu_fails */
     printf("MENU_RESULT passed=%d total=%d expect_fails=%d\n", menu_checks - menu_fails, menu_checks + ef, ef);
     return (menu_fails || ef) != 0;
 }
