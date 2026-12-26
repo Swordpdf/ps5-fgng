@@ -1172,6 +1172,7 @@ static int menu_flip(struct cb_head *cb, uint64_t handle, uint32_t index, uint32
         /* First grid_hold of the phase (grid_last 0 after menu_enter): a flip queue left over queue_base is drained
          * there, using g->vblank_ticks when grid_vblank is 0; then the explicit k*vblank period paces the game's frame. */
         grid_hold(handle, period);
+        flip_status(handle); /* refresh g->flip_status[0] every menu frame: counter_update uses it as T */
         g->added_per_frame = 0, g->grid_period = period;
         hdr_poll(); /* as the normal path: a mid-menu HDR change must be seen before post/text */
         if (g->stay && hdr_paused())

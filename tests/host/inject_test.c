@@ -1613,6 +1613,7 @@ static void mode_pause_resume(struct session *t, struct scene_run *r)
 }
 
 #include "inject_grid.h" /* ps5-mvfg's time grid and the flip rate's reading, on a display that runs in time */
+#include "inject_menu.h" /* real-core cfg.menu_fps entry/stable/exit transitions and counters */
 
 /* the review's findings, on the stand-in */
 static void fix_tests(struct session *t, const char *stub, const char *core, struct ng_launch *l)
@@ -2502,6 +2503,7 @@ int main(int argc, char **argv)
         scene_tests(&t, argv[1], argv[2], &l);
         fix_tests(&t, argv[1], argv[2], &l);
         grid_tests(&t, argv[1], argv[2], &l);
+        menu_tests(&t, argv[1], argv[2], &l);
         memset(game[0], 0, BLOCK), memset(game[1], 0, BLOCK); /* black again: 8-bit to the buffer test (see above) */
 
         /* The game names its UI layer (core/ui.c, loader/uiscan.c): the render thread's words after the upscaler set user
