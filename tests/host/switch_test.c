@@ -26,6 +26,11 @@ int main(void)
     struct ng_cfg cfg;
     ng_cfg_defaults(&cfg);
     EXPECT(cfg.enabled == 1 && cfg.mode == 0 && cfg.sharpen == 0);
+    /* menu_fps: opt-in prototype switch, off by default, values 0, 60 or 120 in the TUNE class (no game menu row) */
+    EXPECT(NG_DEF_menu_fps == 0 && cfg.menu_fps == 0 && set(&cfg, "menu_fps", "60") == 0 && cfg.menu_fps == 60 &&
+           set(&cfg, "menu_fps", "120") == 0 && cfg.menu_fps == 120 && set(&cfg, "menu_fps", "121") == -3 &&
+           set(&cfg, "menu_fps", "Off") == -2 && cfg.menu_fps == 120);
+    cfg.menu_fps = 0;
 
     /* set: good, unknown, not a number, out of range, prefix of a name, longer than a name */
     EXPECT(set(&cfg, "queue", "3") == 0 && cfg.queue == 3);
@@ -100,7 +105,7 @@ int main(void)
     EXPECT(cfg.intro == 1 && cfg.pause_image == 2 && cfg.pause_image_style == 0 && cfg.pad_hook == 1);
 
 #ifdef NG_DEBUG_BUILD
-    EXPECT(ng_switch_count == 92); /* with vrr_pace, counter_box, hdr_rehold, hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
+    EXPECT(ng_switch_count == 93); /* with vrr_pace, counter_box, hdr_rehold, hud, ui_masks, menu_page, intro, intro_style, pause_mark, pause_image, pause_image_style,
                                     * pause_image_step, pause_image_scale, pad_hook,
                                     * pan_fix, same_place, hold_fix, hud_fix, fsr3_cost, fsr3_bits_off, preset, report, auto_launch,
                                     * debugger_wait, menu_graphics, menu_graphics_all, limit_back, force_120hz, flip_wide, output_read, closefix_left, first_twice, slow_test_us, pace_grid,
@@ -135,7 +140,8 @@ int main(void)
     EXPECT(cfg.menu_page == 0 && ng_cfg_set(&cfg, "menu_page", 9, "1", 1) == 0 && cfg.menu_page == 1 &&
            ng_cfg_set(&cfg, "menu_page", 9, "2", 1) == -3);
 #else
-    EXPECT(ng_switch_count == 76); /* with vrr_pace, counter_box, hdr_rehold, hud, ui_masks, intro_style, pause_mark,
+    EXPECT(ng_switch_count == 77); /* with vrr_pace, counter_box, hdr_rehold, hud, ui_masks, intro_style, pause_mark,
+                                    * menu_fps (prototype TUNE switch, no menu row),
                                     * pan_fix, same_place, hold_fix, hud_fix,
                                     * fsr3_cost, preset, report, auto_launch, debugger_wait, limit_back, force_120hz, flip_wide, output_read,
                                     * closefix_left, first_twice, slow_test_us, pace_grid,

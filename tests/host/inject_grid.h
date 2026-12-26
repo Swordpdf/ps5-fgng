@@ -14,6 +14,7 @@ static int grid_clock_us; /* the next start's flip status gives its times in mic
 static uint64_t grid_rel[64]; /* the release of each of the game's own flips (its call), the last 64 */
 static unsigned grid_rel_n;
 static int32_t grid_force, grid_wide; /* the start's force_120hz, flip_wide (struct ng_shared run_force, run_flip_wide) */
+static int32_t grid_cfg_hdr; /* optional cfg.hdr for the next start (0 default, as before) */
 static uint64_t grid_waits[2]; /* the next start's two timed waits of the display measure (sim_wait_ns); 0 = as the display runs */
 static unsigned grid_waits_n;  /* ... the measures of the start that give them, then as the display runs; 0 = each one */
 static uint64_t grid_vrr_ns;   /* the next start's screen with VRR (sim_vrr: its shortest frame); 0 = a fixed raster */
@@ -81,6 +82,7 @@ static void grid_start(struct session *t, const char *stub, const char *core, st
     t->s->fn_usleep = (uint64_t)(uintptr_t)fake_usleep;
     t->s->cfg.enabled = 1, t->s->cfg.queue = 2, t->s->cfg.guard = 1, t->s->cfg.mode = mode, t->s->cfg.pace_grid = grid;
     t->s->cfg.rate_again = NG_DEF_rate_again;
+    t->s->cfg.hdr = grid_cfg_hdr;
     t->s->run_mode = mode, t->s->run_force = grid_force, t->s->run_flip_wide = grid_wide;
     t->s->rate_own_at = grid_own_at;
     t->s->cfg.vrr_pace = grid_pace;
