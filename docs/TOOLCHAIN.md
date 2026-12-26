@@ -8,7 +8,14 @@ Everything here is public. Nothing is needed from a private tree.
 | `glslangValidator`, `spirv-opt`, `spirv-val` | GLSL to SPIR-V | glslang 16.2, SPIRV-Tools 2026.1 (Ubuntu packages `glslang-tools`, `spirv-tools`) |
 | the PSBC compiler library (`PSBC_DIR`) | SPIR-V to PS5 GPU code, on the PC, through `tools/ngsc` | see below |
 | `clang`, `ld.lld`, `llvm-objcopy`, `llvm-readelf`, `llvm-objdump` | the in-game stub and core | LLVM 21 |
-| `prospero-clang` (`PS5_PAYLOAD_SDK`) | the loader | ps5-payload-dev SDK v0.50 |
+| `prospero-clang` (`PS5_PAYLOAD_SDK`) | the loader | ps5-payload-dev SDK `master`, commit `6dfb63e` or later (firmware 14.23, see below) |
+
+## The SDK and the console's firmware
+
+The SDK's start code (`crt/kernel.c`) knows a fixed list of firmware versions and ends the loader on any other,
+so the SDK the loader is built with sets which consoles it starts on. Firmware 14.23 was added in commit
+`6dfb63e`, after the v0.50 release. The 1.0.0 release files stop at 14.10: on 14.23 they do not start
+(issue #304).
 
 ## The shader compiler
 
