@@ -293,6 +293,7 @@ static void menu_hdr_settled_case(struct session *t, const char *stub, const cha
     menu_case_begin("case-hdr");
     struct scene_run r;
     const uint64_t attr4 = l->attribute[4], exp0 = l->expand_calls;
+    const int sharp_pre = sharpens, blend_pre = blends, warp_pre = warps, ov_pre = overlays, txt_pre = text_passes;
     scene_fill = 0xc5;
     l->attribute[4] = 0x8100000022000000ull;
     grid_cfg_hdr = 1; /* cfg.hdr=1 for this session */
@@ -306,8 +307,9 @@ static void menu_hdr_settled_case(struct session *t, const char *stub, const cha
     const int fast = menu_run_until_fast(&r, 10000000ull, 320);
     menu_ck("enter.fast", "detector reaches menu_fast with added_per_frame=0 and HDR already settled",
             fast >= 0 && t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING && t->s->hdr_on == 1);
-    menu_ck("enter.no_8bit", "no 8-bit sharpen/mix/motion/text pass ran in 10-bit session before the stable menu",
-            sharpens == 0 && blends == 0 && warps == 0 && overlays == 0 && text_passes == 0);
+    menu_ck("enter.no_8bit", "delta of 8-bit sharpen/mix/motion/text passes is 0 across setup and menu entry",
+            sharpens == sharp_pre && blends == blend_pre && warps == warp_pre && overlays == ov_pre &&
+            text_passes == txt_pre);
     menu_stable60(t, &r, 1, 60, 10000000ull, 150, 80, 55, 65);
     menu_exit_normal_checks(t, &r);
     menu_stop_session(t, core);
@@ -323,6 +325,7 @@ static void menu_hdr_auto_case(struct session *t, const char *stub, const char *
     menu_case_begin("case-hdr-auto");
     struct scene_run r;
     const uint64_t attr4 = l->attribute[4], exp0 = l->expand_calls;
+    const int sharp_pre = sharpens, blend_pre = blends, warp_pre = warps, ov_pre = overlays, txt_pre = text_passes;
     scene_fill = 0xc5;
     l->attribute[4] = 0x8100000022000000ull;
     menu_ck("setup", "self-detected HDR 10-bit session starts SHOWING with 2 added frames",
@@ -333,8 +336,9 @@ static void menu_hdr_auto_case(struct session *t, const char *stub, const char *
     const int fast = menu_run_until_fast(&r, 7000000ull, 320);
     menu_ck("enter.fast", "detector reaches menu_fast with added_per_frame=0 on settled 10-bit",
             fast >= 0 && t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING && t->s->hdr_on == 1);
-    menu_ck("enter.no_8bit", "no 8-bit sharpen/mix/motion/text pass ran over 10-bit buffers",
-            sharpens == 0 && blends == 0 && warps == 0 && overlays == 0 && text_passes == 0);
+    menu_ck("enter.no_8bit", "delta of 8-bit sharpen/mix/motion/text passes is 0 across setup and menu entry",
+            sharpens == sharp_pre && blends == blend_pre && warps == warp_pre && overlays == ov_pre &&
+            text_passes == txt_pre);
     menu_stable60(t, &r, 1, 120, 7000000ull, 220, 110, 110, 130);
     menu_stop_session(t, core);
     l->attribute[4] = attr4, l->expand_calls = exp0;
@@ -755,35 +759,47 @@ static void menu_hdr_veto_case(struct session *t, const char *stub, const char *
             t->s->extra_flips == ef_p && t->s->post_frames == pf_p && sharpens == sharp_p && post_passes == pp_p);
     scene_fill = 0xff; /* back to 8-bit pixels: buffer answers clear the veto via hdr_watch */
     int resumed = -1;
+    uint64_t t_resume_frame = 0;
     for (int i = 0; i < 200 && resumed < 0; i++) {
+        const uint64_t t_step = drawn_tsc; /* start of this 10 ms frame, before detector arms at show_flip */
         menu_step(&r, 10000000ull);
-        if (t->s->copy == NG_COPY_SHOWING)
-            resumed = i;
+        if (t->s->copy == NG_COPY_SHOWING) {
+            resumed = i, t_resume_frame = t_step;
+        }
     }
     menu_ck("veto.lift_8bit", "restoring 8-bit pixels lifts the veto and resumes SHOWING with added=2",
             resumed >= 0 && t->s->copy == NG_COPY_SHOWING && !t->s->hdr_paused && t->s->hdr_on == 0 &&
             t->s->hdr_why == NG_HDR_REGISTERED_8 && t->s->added_per_frame == 2);
-    const uint64_t t_ret = drawn_tsc, tsc = t->s->tsc_hz ? t->s->tsc_hz : 1000000000ull;
+    /* The detector window arms inside the resume frame after its 10 ms step; anchor at that frame's start,
+     * before the step, and require 1000 ms + 10 ms step, so the detector's own epoch is at least two fresh
+     * 0.5 s windows back and the old post-resume-frame undercount cannot occur. */
+    const uint64_t tsc = t->s->tsc_hz ? t->s->tsc_hz : 1000000000ull;
+    const uint64_t frame_ns = 10000000ull;
+    const uint64_t resume_frame_start = t_resume_frame;
     int re_at = -1;
     uint64_t re_elapsed = 0;
     for (int i = 0; i < 360; i++) {
         menu_step(&r, 10000000ull);
         if (t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING) {
-            re_at = i, re_elapsed = drawn_tsc - t_ret;
+            re_at = i, re_elapsed = drawn_tsc - resume_frame_start;
             break;
         }
     }
     const uint64_t re_ms = re_elapsed * 1000ull / tsc;
-    menu_ck("veto.reentry_two_windows", "after veto resume, menu re-entry needs two fresh 0.5 s windows (>=950 ms, <=2500 ms)",
-            re_at >= 0 && re_ms >= 950 && re_ms <= 2500);
+    const uint64_t min_ticks = (1000ull + frame_ns / 1000000ull) * (tsc / 1000ull); /* 1010 ms */
+    menu_ck("veto.reentry_two_windows",
+            "detector epoch is >= 2 fresh 0.5 s windows back: anchored at resume-frame start before its 10 ms step, >=1010 ms",
+            re_at >= 0 && re_elapsed >= min_ticks && re_ms <= 2500);
     const uint32_t sf_m = t->s->show_flips, ef_m = t->s->extra_flips;
     for (int i = 0; i < 8; i++)
         menu_step(&r, 10000000ull);
     menu_ck("veto.reentry_stable", "re-entered SDR menu runs 8 clean frames without added flips",
             t->s->added_per_frame == 0 && t->s->copy == NG_COPY_SHOWING && t->s->hdr_on == 0 &&
             t->s->show_flips - sf_m == 8 && t->s->extra_flips == ef_m);
-    printf("METRICS case-hdr-veto fast=%d veto_at=%d resumed=%d reentry_at=%d reentry_ms=%llu hdr_test=%u pauses=%u\n",
-           fast, veto_at, resumed, re_at, (unsigned long long)re_ms, t->s->hdr_test, t->s->hdr_pauses);
+    printf("METRICS case-hdr-veto fast=%d veto_at=%d resumed=%d reentry_at=%d reentry_ticks=%llu reentry_ms=%llu "
+           "min_ticks=%llu hdr_test=%u pauses=%u\n",
+           fast, veto_at, resumed, re_at, (unsigned long long)re_elapsed, (unsigned long long)re_ms,
+           (unsigned long long)min_ticks, t->s->hdr_test, t->s->hdr_pauses);
     menu_stop_session(t, core);
     l->attribute[4] = attr4;
     scene_fill = -1;
@@ -947,7 +963,7 @@ static int menu_isolated(const char *stub, const char *core)
     memset(&t, 0, sizeof t);
     gpu_mode = GPU_RIGHT, digest_on = 0, tile_fault = 0, refuse_extra = 0, fail_always = 0, fail_alloc_at = 0, map_outside_window = 0;
     menu_tests(&t, stub, core, &l);
-    const int ef = fails - fails0;
+    const int ef = (fails - fails0) - menu_fails; /* independent EXPECT failures only: menu_ck already added menu_fails */
     printf("MENU_RESULT passed=%d total=%d expect_fails=%d\n", menu_checks - menu_fails, menu_checks + ef, ef);
     return (menu_fails || ef) != 0;
 }
