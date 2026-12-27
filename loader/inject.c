@@ -502,6 +502,50 @@ static int hold(pid_t pid, long long start)
 }
 
 /* --- finding the game --- */
+static const char *const gta6_titles[] = { "PPSA38500", "PPSA01547", "PPSA29660" };
+
+static struct {
+    pid_t pid;
+    long long start;
+    const struct ng_game *game;
+} resolved;
+
+static const struct ng_game *resolved_get(pid_t pid, long long start)
+{
+    if (pid > 0 && pid == resolved.pid && start >= 0 && start == resolved.start)
+        return resolved.game;
+    return NULL;
+}
+
+static void resolved_set(pid_t pid, long long start, const struct ng_game *game)
+{
+    resolved.pid = pid;
+    resolved.start = start;
+    resolved.game = game;
+}
+
+static const struct ng_game *resolve_by_flip(pid_t pid, long long start, uint64_t base, const struct ng_game *fallback)
+{
+    const struct ng_game *cached = resolved_get(pid, start);
+    if (cached)
+        return cached;
+    for (unsigned g = 0; g < ng_game_count; g++) {
+        const struct ng_game *cand = ng_games[g];
+        uint8_t jump[6];
+        int32_t rel;
+        if (rd(pid, base + cand->flip_stub, jump, 6) != 0)
+            continue;
+        if (jump[0] != 0xff || jump[1] != 0x25)
+            continue;
+        memcpy(&rel, jump + 2, 4);
+        if (base + cand->flip_stub + 6 + (int64_t)rel == base + cand->flip_slot) {
+            resolved_set(pid, start, cand);
+            return cand;
+        }
+    }
+    return fallback;
+}
+
 static pid_t find_game(const struct ng_game **game)
 {
     int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0 };
@@ -524,16 +568,30 @@ static pid_t find_game(const struct ng_game **game)
         /* a game that is closing (a zombie, or on its way out: the same test as gone()) is no game: nothing is read
          * from it, and the loader does not take it for the next start */
         const int closing = ki->ki_stat == SZOMB || (ki->ki_flag & P_WEXIT) != 0;
-        if (!closing && strstr(ki->ki_comm, "eboot") && sceKernelGetAppInfo(ki->ki_pid, &info) == 0)
-            for (unsigned g = 0; g < ng_game_count; g++) {
+        if (!closing && strstr(ki->ki_comm, "eboot") && sceKernelGetAppInfo(ki->ki_pid, &info) == 0) {
+            int matched = 0;
+            for (unsigned g = 0; g < ng_game_count && !matched; g++) {
                 /* the title is looked for anywhere in the record: its layout differs between firmwares */
                 const size_t n = strlen(ng_games[g]->title_id);
                 for (size_t o = 0; o + n <= sizeof info; o++)
                     if (!memcmp((const char *)&info + o, ng_games[g]->title_id, n)) {
                         found = ki->ki_pid;
                         *game = ng_games[g];
+                        matched = 1;
+                        break;
                     }
             }
+            for (size_t t = 0; t < sizeof gta6_titles / sizeof gta6_titles[0] && !matched; t++) {
+                const size_t n = strlen(gta6_titles[t]);
+                for (size_t o = 0; o + n <= sizeof info; o++)
+                    if (!memcmp((const char *)&info + o, gta6_titles[t], n)) {
+                        found = ki->ki_pid;
+                        *game = ng_games[0];
+                        matched = 1;
+                        break;
+                    }
+            }
+        }
         p += ki->ki_structsize;
     }
     free(buf);
@@ -1041,11 +1099,19 @@ int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*wa
         r->game = game, r->pid = pid, r->pid_start = ng_inject_proc_start(pid);
         ng_bb("launch: a game runs already, pid %d: about to read NG's launch block in it", (int)pid);
         const uint64_t base = proc_ok(pid) ? (uint64_t)kernel_dynlib_mapbase_addr(pid, 0) : 0;
-        if (base && rd(pid, base + game->shared_at + NG_LAUNCH_OFFSET, &r->launch, sizeof r->launch) == 0 &&
-            r->launch.magic == NG_LAUNCH_MAGIC) {
-            r->already = r->hooked = 1;
-            ng_gametab_attach(game, &(struct ng_patch_io){ pid, base, rd, wr });
-            return NG_INJ_OK;
+        if (base) {
+            for (unsigned g = 0; g < ng_game_count; g++) {
+                const struct ng_game *cand = ng_games[g];
+                if (rd(pid, base + cand->shared_at + NG_LAUNCH_OFFSET, &r->launch, sizeof r->launch) == 0 &&
+                    r->launch.magic == NG_LAUNCH_MAGIC) {
+                    game = cand;
+                    r->game = game;
+                    resolved_set(pid, r->pid_start, game);
+                    r->already = r->hooked = 1;
+                    ng_gametab_attach(game, &(struct ng_patch_io){ pid, base, rd, wr });
+                    return NG_INJ_OK;
+                }
+            }
         }
         memset(&r->launch, 0, sizeof r->launch);
         STOP(NG_INJ_TOO_LATE, "the game was already running: NG takes its memory only while the game starts");
@@ -1087,29 +1153,42 @@ look:
         if (!base && proc_ok(pid)) {
             base = (uint64_t)kernel_dynlib_mapbase_addr(pid, 0);
             if (base)
-                ng_bb_nosync("launch: pid %d mapbase %#llx, checking register_stub +%#x", (int)pid,
-                             (unsigned long long)base, (unsigned)game->register_stub);
+                ng_bb_nosync("launch: pid %d mapbase %#llx, probing %u profiles", (int)pid,
+                             (unsigned long long)base, ng_game_count);
         } else if (!base && proc_refused(pid)) /* not asked again each 10 ms: no answer would change */
             STOP(NG_INJ_INTERNAL, NG_STALE_WHY);
         if (!base)
             continue;
-        uint8_t jump[6];
-        int32_t rel;
-        if (rd(pid, base + game->register_stub, jump, 6) != 0)
-            continue;
-        memcpy(&rel, jump + 2, 4);
-        shape_ok = jump[0] == 0xff && jump[1] == 0x25 &&
-                   base + game->register_stub + 6 + (int64_t)rel == base + game->register_slot;
-        if (!shape_ok)
-            continue; /* not there yet, or another version: the loop's end tells */
-        slot = base + game->register_slot;
-        if (rd(pid, slot, &original, 8) != 0 || !original)
-            continue;
-        /* into the game's own code: another mod's launch hook is there before NG's (ps5-mvfg's is in the padding) */
-        foreign = original >= base && original < base + game->image_end;
-        if (foreign)
-            continue;
-        ready = 1;
+        for (unsigned g = 0; g < ng_game_count; g++) {
+            const struct ng_game *cand = ng_games[g];
+            if (!cand->register_stub || !cand->display_bytes)
+                continue;
+            uint8_t jump[6];
+            int32_t rel;
+            if (rd(pid, base + cand->register_stub, jump, 6) != 0)
+                continue;
+            memcpy(&rel, jump + 2, 4);
+            if (jump[0] != 0xff || jump[1] != 0x25 ||
+                base + cand->register_stub + 6 + (int64_t)rel != base + cand->register_slot)
+                continue;
+            if (resolved_get(pid, r->pid_start) != cand) {
+                game = cand;
+                r->game = game;
+                resolved_set(pid, r->pid_start, game);
+                ng_bb_nosync("launch: pid %d matched %s %s (register_stub +%#x)", (int)pid,
+                             game->title_id, game->version, (unsigned)game->register_stub);
+            }
+            shape_ok = 1;
+            slot = base + game->register_slot;
+            if (rd(pid, slot, &original, 8) != 0 || !original)
+                break;
+            /* into the game's own code: another mod's launch hook is there before NG's (ps5-mvfg's is in the padding) */
+            foreign = original >= base && original < base + game->image_end;
+            if (foreign)
+                break;
+            ready = 1;
+            break;
+        }
     }
     r->waited_ms = t;
     if (!ready) {
@@ -1499,8 +1578,11 @@ int ng_inject_flip_linked(pid_t pid)
     if (pid <= 0 || find_game(&game) != pid || gone(pid) || !proc_ok(pid))
         return 0;
     const uint64_t base = (uint64_t)kernel_dynlib_mapbase_addr(pid, 0);
+    if (!base)
+        return 0;
+    game = resolve_by_flip(pid, ng_inject_proc_start(pid), base, game);
     uint64_t now = 0;
-    if (!base || rd(pid, base + game->flip_slot, &now, 8) != 0 || !now)
+    if (rd(pid, base + game->flip_slot, &now, 8) != 0 || !now)
         return 0;
     return now < base || now >= base + game->image_end; /* the lazy link points into the game until the first call */
 }
@@ -1739,6 +1821,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         STOP(NG_INJ_INTERNAL, NG_STALE_WHY);
     if (!base)
         STOP(NG_INJ_NO_GAME, "the game's base address is not known to the system");
+    game = resolve_by_flip(pid, pid_start, base, game);
+    r->game = game;
     live_pid = pid, live_pid_start = pid_start;
     const struct ng_live_io live = { pid, base, live_rd, wr, live_wr_sys, live_hold, live_resume, sleep_ms, live_note };
 
