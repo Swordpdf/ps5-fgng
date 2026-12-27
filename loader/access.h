@@ -137,7 +137,7 @@ static inline int ng_access_rd(struct ng_access *a, pid_t pid, uint64_t at, void
         if (k > n)
             k = n;
         int got = ng_access_piece(a->os->copyout, pid, at, dst, k);
-        if (got == -1 && ng_access_raw_ok(a, pid)) {
+        if (got == -1 && (ng_access_raw_ok(a, pid) || (a->raw_running && !a->os->gone(pid) && a->os->proc_ok(pid)))) {
             got = ng_access_piece(a->os->raw_copyout, pid, at, dst, k);
             a->reads_raw += got == 0;
         }

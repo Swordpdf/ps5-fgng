@@ -121,7 +121,7 @@ static const struct ng_access_os access_os = { mdbg_copyout, mdbg_copyin, kernel
 static struct ng_access acc = { .os = &access_os, .raw_running = 1 }; /* its fence (loader/fence.h): no write into a game on its way out */
 /* the UI layer's reads (loader/uiscan.c), counted apart: many of them probe pointers that may lead nowhere, and fail
  * by design. Not in acc's counts, and not the black box's first failed read */
-static struct ng_access ui_acc = { .os = &access_os };
+static struct ng_access ui_acc = { .os = &access_os, .raw_running = 1 };
 static unsigned ticks_cut; /* resident ticks cut short: the game was gone or the fence lost (status: game_access=) */
 
 /* the last write, for the black box when the game is found gone (loader/blackbox.h) */
@@ -1084,9 +1084,12 @@ look:
             bb_gone(pid, "while it started");
             STOP(NG_INJ_GAME_GONE, "the game ended while it started");
         }
-        if (!base && proc_ok(pid))
+        if (!base && proc_ok(pid)) {
             base = (uint64_t)kernel_dynlib_mapbase_addr(pid, 0);
-        else if (!base && proc_refused(pid)) /* not asked again each 10 ms: no answer would change */
+            if (base)
+                ng_bb_nosync("launch: pid %d mapbase %#llx, checking register_stub +%#x", (int)pid,
+                             (unsigned long long)base, (unsigned)game->register_stub);
+        } else if (!base && proc_refused(pid)) /* not asked again each 10 ms: no answer would change */
             STOP(NG_INJ_INTERNAL, NG_STALE_WHY);
         if (!base)
             continue;
@@ -1110,8 +1113,13 @@ look:
     }
     r->waited_ms = t;
     if (!ready) {
-        if (base && !shape_ok)
+        if (base && !shape_ok) {
+            uint8_t dbg_b[6] = { 0 };
+            int dbg_rc = rd(pid, base + game->register_stub, dbg_b, 6);
+            ng_bb_nosync("launch: register_stub read rc=%d bytes=%02x %02x %02x %02x %02x %02x (reads_raw=%u fails=%u)",
+                         dbg_rc, dbg_b[0], dbg_b[1], dbg_b[2], dbg_b[3], dbg_b[4], dbg_b[5], acc.reads_raw, acc.read_fails);
             STOP(NG_INJ_OTHER_VERSION, "the register import is not where version %s has it", game->version);
+        }
         if (foreign) {
             const char *mod = ng_life_mark(game, pid, base, rd);
             STOP(NG_INJ_BUSY, "another mod hooked this game's start before NG (%s): NG and it cannot both take it. Start the "
