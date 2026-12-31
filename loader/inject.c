@@ -1157,6 +1157,7 @@ int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*wa
     struct ng_launch l;
     memset(&l, 0, sizeof l);
     int ready = 0, shape_ok = 0, foreign = 0, hold_fails = 0;
+    int code_seen = 0; /* one read of the game's code came back whole and not all zero */
     unsigned t = 0;
     ng_bb_nosync("launch: about to look for the register import in pid %d", (int)pid);
 look:
@@ -1177,6 +1178,8 @@ look:
         int32_t rel;
         if (rd(pid, base + game->register_stub, jump, 6) != 0)
             continue;
+        for (unsigned i = 0; i < sizeof jump; i++)
+            code_seen |= jump[i] != 0;
         memcpy(&rel, jump + 2, 4);
         shape_ok = jump[0] == 0xff && jump[1] == 0x25 &&
                    base + game->register_stub + 6 + (int64_t)rel == base + game->register_slot;
@@ -1196,6 +1199,9 @@ look:
         if (base && !shape_ok && blind.on && !blind.reads) /* neither way read a byte (loader/access.h) */
             STOP(NG_INJ_INTERNAL, "this console gives NG nothing of the game's memory (%u reads empty): send report.zip",
                  acc.read_short);
+        if (base && !code_seen) /* execute-only code (firmware 14.xx): says nothing about the game's version */
+            STOP(NG_INJ_OTHER_VERSION, "the game's code cannot be read here (every read was empty or all zero). Firmware 14.xx "
+                 "does this with a retail copy. Nothing of the game was changed");
         if (base && !shape_ok)
             STOP(NG_INJ_OTHER_VERSION, "the register import is not where version %s has it", game->version);
         if (foreign) {
