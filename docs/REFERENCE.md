@@ -41,8 +41,19 @@ of view at 140 % (third person, first person and scopes on a PS5 Pro). Most of t
 show that a part ran, not that each case of it is right. Not looked at one by one on a console that we know of: the
 single game patches such as weather and lighter shadows, and the presets other than AUTO.
 
+1.0.1: the last test before it (1.0.1-lsfg4-test8-logs, 2026-12-31) sent reports by itself from 19 consoles in its first
+four hours: PS5 and PS5 Pro, firmware 9.60 to 14.42, game versions 01.002.001 and 01.003.001. What 1.0.1 has on top of
+it, the folders for an LFC payload (`loader/vrr_hold.h`) and the smaller check for ps5-mvfg's block, has not run on a
+console yet.
+
 ## Known issues
 
+- **"another payload or a PS Patch System patch uses the game's spare data".** Seen on some starts of 5 of those 19
+  consoles: the place NG keeps its block in is not empty at that moment, so NG writes nothing and that start runs
+  without it. What writes there is not known yet. Close the game and start it again; two of the five ran at a
+  later start.
+- **"the register import is not where version 01.003.001 has it"** on firmware 14.42: seen on 2 consoles, NG stays out
+  of the game there. The cause is not known yet.
 - **UI masks that switch off while playing.** Up to 1.0.0-beta7 the masks could switch off in a fight or at random
   times and stay off for seconds or until the next game start (the HUD is then held only by the HUD rules, next
   point). Testers' reports of beta7 showed two causes: the self-check took a weak reading of the right layer (most on a
@@ -287,7 +298,7 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
   for the game before, its live render and L3+R3 lines), `status.txt`, `status-prev.txt`, `settings.txt` (its setting lines
   only), `patches.txt`, `hitches.txt`, `hitches-prev.txt`, the sensor history of the last ten minutes, the timeline of
   the last game, and `debug.txt` in the debug build. It holds no personal data: no account or user name, no user id,
-  no IP address, no console id; files are taken by fixed name, never a folder, and a player's own comments in
+  no IP address, no console id of the system's; files are taken by fixed name, never a folder, and a player's own comments in
   `settings.txt` stay out. While **Write Report** (Tools, `report`) is On, its default, NG writes it by itself at the
   end of every game start NG went into, once NG is out of the game (the game closed, or the stop file) and before NG
   waits for the next start, and at the end of a start that was refused or went wrong (where the menu's Write Report
@@ -315,6 +326,20 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
   same loader's life (that one has it). After this update Write Report is On once, also where it showed Off before
   (that Off was the leftover of the old Write Report, a request for one report that went back to Off). When the write
   fails, `status.txt` `report=` says so; the notification does not.
+- **Sending the reports** (`report_send`, on by default; `loader/send.c`): each `report.zip` goes to FGNG's developers
+  by itself. A copy waits in `/data/ps5-fg-ng/outbox` and is sent over HTTPS once NG is out of the game, never while NG
+  is in one (a game that starts meanwhile stops it, and it is sent after that game). It goes to a small relay
+  (`fgng-logs.ps5sx2.workers.dev`, its source is `tools/log-relay`), which posts it to the private channel for the
+  reports with one line: the build, the console's model and firmware, the game's version, the report's number, for a
+  problem why, and the first digits of a random number this console made for itself once (`state/send-id.txt`; remove
+  the file for a new one). The relay sees the console's IP address, as every server does; it uses it only to refuse
+  more than 30 reports a minute, and neither keeps it nor passes it on. The server's certificate is always checked.
+  Without a network the report waits: tried again after 1 minute, then 2, 4 and so on up to an hour, with the next
+  report and at the loader's next start; at most 10 reports or 24 MiB wait, the oldest go first. One of more than 8 MiB is
+  not sent. A notification says once, before the first report is sent, that they are and how to stop it. Off (**Send
+  Reports** on the settings page, or `report_send=0`): nothing is sent, and what waits is removed; `report.zip` is
+  written as before. It is no row of the game's menu. `status.txt` `send=` says how many were sent and wait, and why the
+  last one could not be.
 - **Settings page for a phone or a PC** (`web`, on by default; `loader/web.c`): the loader serves every setting of
   this build as one web page at `http://<the console's address>:8111/` (`web_port`), for a browser on the same
   network. A change there is a line of `settings.txt`, as a row of the game's menu makes it, and shows in the menu's
@@ -541,7 +566,9 @@ make gen             # shader switch block, docs/SWITCHES.md
 make shaders         # needs glslangValidator, spirv-opt, spirv-val, and PSBC_DIR=<built opengnm-psbc tree>
 make core            # the in-game stub and core (needs clang, ld.lld)
 make test-inject     # stub and core on the PC against a stand-in game and GPU
-make loader          # needs PS5_PAYLOAD_SDK
+tools/get_mbedtls.sh # once: Mbed TLS for the loader (or set MBEDTLS_DIR)
+make test-send       # the reports' way out, against a server on the PC (needs openssl)
+make loader          # needs PS5_PAYLOAD_SDK and Mbed TLS
 make check-release
 make all             # everything
 ```

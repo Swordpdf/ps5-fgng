@@ -10,6 +10,7 @@
 const struct ng_game ng_game_gta6 = {
     .name = "Grand Theft Auto VI",
     .title_id = "PPSA38500",
+    .title_more = { "PPSA01547", "PPSA29660" },
     .version = "01.002.001",
 
     .flip_stub = 0x8f69210,
@@ -27,8 +28,7 @@ const struct ng_game ng_game_gta6 = {
     .display_bytes = 33423360, /* 3840 x 2176 x 4 */
     .pro_check = 0x8f67550, /* PSSR's availability check (games/gta6/patches.c PSSR_CHECK) */
 
-    /* 6236 MiB, lowered by 1 GiB: the places and the value ps5-mvfg uses ("GPU memory -1 GiB"), proven there.
-     * NG takes 128 MiB now; a smaller cut is to be tried once the rest runs */
+    /* 6236 MiB, lowered by 512 MiB (1.0.0: by 1 GiB, ps5-mvfg's "GPU memory -1 GiB"): the places are ps5-mvfg's */
     .upscaler_active = 0x0b3d2138,
     .upscaler_slot = 13,
     /* fallback's 0xa0 / 0xa4: what its apply compares the field of view with (0x62eae60 + 0x65..0xa9, as ps5-mvfg reads it) */
@@ -36,7 +36,7 @@ const struct ng_game ng_game_gta6 = {
     .budget_at = { 0x00c7a3e1, 0x00c7a627, 0x0148f3b7, 0x064a230e, 0x067a2cf2, /* ps5-mvfg's, less its 0x400000 base */
                    0x08480de4, 0x084811d7, 0x085443a4, 0x08b032ec, 0x08b03968 },
     .budget_value = 0x185c00000ull,
-    .budget_lowered = 0x145c00000ull,
+    .budget_lowered = 0x165c00000ull,
     /* The game's count against that budget, from the dump of this version (read 2026-12-12). Its check 0x8480d40 adds
      * the request to the 64 bits at 0xe55d3a0 (0x8480dd2), takes the budget (the constant at 0x8480de4, one of
      * budget_at) only while the byte 0xe55d398 is not 0 (0x8480ddb; else 0), and when the sum is above it stores 1 into
@@ -161,7 +161,7 @@ const struct ng_game ng_game_gta6 = {
     .shared_at = 0xe7c7000,
     .shared_bytes = 0x1000,
     .other_fg_at = 0xe7c6000,
-    .other_fg_bytes = 0x1000,
+    .other_fg_bytes = 0x40,
 
     /* the UI layer: 3840 x 2160 RGBA8, its compression data right after its 3840 x 2176 x 4 bytes. ps5-mvfg's
      * signature (dcbprobe.inc, uiauto; the search is #153 by Arctco), the same on base PS5 and Pro */
@@ -179,4 +179,116 @@ const struct ng_game ng_game_gta6 = {
         { "VI-Patch (its settings tab)", 0xe7c7200, 0 },
         { "VI-Patch (its settings tab)", 0xe7c72c0, 0 },
     },
+};
+
+/* Grand Theft Auto VI 01.003.001. Every place is 01.002.001's (above: what each one is and how it was found) at this
+ * version's address. RECOVERED from the posted 1.0.1-test7 (321ec5c), value for value: the original file's own
+ * comments are not in it. The 01.003.001 work was helped by jamesst20's pull requests to ps5-fgng (#279, #281). */
+const struct ng_game ng_game_gta6_1003 = {
+    .name = "Grand Theft Auto VI",
+    .title_id = "PPSA38500",
+    .title_more = { "PPSA01547", "PPSA29660" },
+    .version = "01.003.001",
+
+    .flip_stub = 0x8ec9200,
+    .flip_slot = 0xa3477b8,
+    .image_end = 0xe6e4000,
+
+    .pad_stub = 0x8ec7380,
+    .pad_slot = 0xa346878,
+
+    .register_stub = 0x8ec78d0,
+    .register_slot = 0xa346b20,
+    .display_bytes = 33423360, /* 3840 x 2176 x 4 */
+    .pro_check = 0x8ec7540,    /* PSSR's availability check (games/gta6/patches.c v1003) */
+
+    .upscaler_active = 0x0b32ed18,
+    .upscaler_slot = 13,
+    .upscaler = { { "PSSR", 0x0b32f750, 0x0a2a8530, 0x061f5780, 0 }, { "fallback", 0x0b32f990, 0x0a2a85d0, 0x061f9980, 0xa0 } },
+    .budget_at = { 0x00c41dd8, 0x00c42009, 0x00806e3b, 0x063b8558, 0x066c1db2,
+                   0x083f7794, 0x083f7b84, 0x084b84b4, 0x08a6d8cc, 0x08a6df48 },
+    .budget_value = 0x185c00000ull,
+    .budget_lowered = 0x165c00000ull,
+    .budget_use = {
+        .in_use = 0x0e479a70, .most = 0x0e2d9a78, .on = 0x0e479a68, .refused = 0x0e479a60,
+        .proof = {
+            { 0x083f7782, 7, { 0x48, 0x03, 0x15, 0xe7, 0x22, 0x08, 0x06 } }, /* add rdx, [0xe479a70] */
+            { 0x083f778b, 7, { 0x80, 0x3d, 0xd6, 0x22, 0x08, 0x06, 0x00 } }, /* cmpb [0xe479a68], 0 */
+            { 0x083f77a5, 7, { 0xc6, 0x05, 0xb4, 0x22, 0x08, 0x06, 0x01 } }, /* movb [0xe479a60], 1 */
+            { 0x083f7ed2, 7, { 0x48, 0x8b, 0x05, 0x97, 0x1b, 0x08, 0x06 } }, /* mov rax, [0xe479a70] */
+            { 0x083f7ed9, 7, { 0x48, 0x39, 0x05, 0x98, 0x1b, 0xee, 0x05 } }, /* cmp [0xe2d9a78], rax */
+            { 0x083f7ee2, 7, { 0x48, 0x89, 0x05, 0x8f, 0x1b, 0xee, 0x05 } }, /* mov [0xe2d9a78], rax */
+        },
+    },
+
+    .live = {
+        .upscaler = 1, .size_slot = 10, .size_fn = 0x061f98e0,
+        .kind = 0x0b32ed38, .kind_this = 6,
+        .reset_pending = 0x0e2da3c0, .in_reset = 0x0e2da3c1, .renderer_up = 0x0e2a080c,
+        .lod_now = 0x0e2af0c8, .haze = 0x0be6ab00,
+        .scales = 0x90, .sizes = 0x44, .lod_mode = 0xa8,
+        .fx = { .render = { 0x0d61ac60, 0x0becaba8 }, .output = { 0x0becada0, 0x0becadb0 },
+                .vt_texture = 0x0a2f4d40, .vt_view = 0x0a2f4de8,
+                .state = 0x0be2ed40, .state_index = { 0x0e5d36e8, 0x0e5d36ec }, .state_step = 0x38,
+                .view_texture = 0x08, .tex_base = 0x18, .tex_size = 0x38, .tex_entry = 0x78, .mtype = 12 },
+        .proof = {
+            { 0x084a42e0, 8, { 0xc6, 0x05, 0xd9, 0x60, 0xe3, 0x05, 0x01, 0xc3 } }, /* movb [0xe2da3c0], 1; ret */
+            { 0x084a43ed, 7, { 0xc6, 0x05, 0xcd, 0x5f, 0xe3, 0x05, 0x01 } },       /* movb [0xe2da3c1], 1 */
+            { 0x084a46b0, 7, { 0x80, 0x3d, 0x09, 0x5d, 0xe3, 0x05, 0x01 } },       /* cmpb [0xe2da3c0], 1 */
+            { 0x03d1b1b5, 7, { 0x80, 0x3d, 0x50, 0x56, 0x58, 0x0a, 0x01 } },       /* cmpb [0xe2a080c], 1 */
+            { 0x063c6c67, 6, { 0x89, 0x05, 0xcb, 0x80, 0xf6, 0x04 } },             /* mov [0xb32ed38], eax */
+            { 0x061fa5e5, 7, { 0x41, 0x8b, 0x86, 0xa8, 0x00, 0x00, 0x00 } },       /* mov eax, [r14 + 0xa8] */
+            { 0x061fb8c5, 8, { 0xc4, 0xc1, 0x7a, 0x2a, 0x46, 0x44, 0xc4, 0xc1 } }, /* vcvtsi2ss [r14 + 0x44]; [r14 + 0x4c] */
+            { 0x061fb905, 8, { 0xc5, 0xfa, 0x11, 0x05, 0xbb, 0x37, 0x0b, 0x08 } }, /* vmovss [0xe2af0c8], xmm0 */
+            { 0x03f4e394, 7, { 0x48, 0x8b, 0x3d, 0x65, 0xc7, 0xf1, 0x07 } },       /* mov rdi, [0xbe6ab00] */
+            { 0x023cb078, 7, { 0x48, 0x8d, 0x05, 0xc1, 0x9c, 0xf2, 0x07 } },       /* lea rax, [0xa2f4d40] */
+            { 0x0848be4b, 7, { 0x48, 0x8d, 0x0d, 0x96, 0x8f, 0xe6, 0x01 } },       /* lea rcx, [0xa2f4de8] */
+            { 0x0848be6b, 4, { 0x49, 0x89, 0x7f, 0x08 } },                         /* mov [r15 + 8], rdi */
+            { 0x023d1f9e, 7, { 0x48, 0x89, 0x05, 0xbb, 0x8c, 0x24, 0x0b } },       /* mov [0xd61ac60], rax */
+            { 0x023d1fff, 7, { 0x48, 0x89, 0x05, 0xa2, 0x8b, 0xaf, 0x09 } },       /* mov [0xbecaba8], rax */
+            { 0x023d2258, 7, { 0x48, 0x89, 0x05, 0x41, 0x8b, 0xaf, 0x09 } },       /* mov [0xbecada0], rax */
+            { 0x023d22e2, 7, { 0x48, 0x89, 0x05, 0xc7, 0x8a, 0xaf, 0x09 } },       /* mov [0xbecadb0], rax */
+            { 0x036f3740, 5, { 0xb8, 0x58, 0x00, 0x00, 0x00 } },                   /* mov eax, 0x58 */
+            { 0x036f374e, 5, { 0xb8, 0x5c, 0x00, 0x00, 0x00 } },                   /* mov eax, 0x5c */
+            { 0x036f3753, 7, { 0x48, 0x8d, 0x0d, 0x36, 0xff, 0xed, 0x0a } },       /* lea rcx, [0xe5d3690] */
+            { 0x036f375e, 7, { 0x48, 0x8d, 0x0d, 0xcb, 0xb5, 0x73, 0x08 } },       /* lea rcx, [0xbe2ed30] */
+            { 0x036f3765, 8, { 0x48, 0x6b, 0xc0, 0x38, 0x80, 0x7c, 0x08, 0x10 } }, /* imul rax, 0x38; cmpb [rax + rcx + 0x10], 0 */
+        },
+    },
+
+    .unlock = {
+        { 0x0409e2a1, 8, { 0xc5, 0xfa, 0x11, 0x05, 0x37, 0x3d, 0xa6, 0x06 }, { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 } },
+        { 0x03d1dda6, 8, { 0xc5, 0xfa, 0x11, 0x05, 0x32, 0x42, 0xde, 0x06 }, { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 } },
+        { 0x0ab01fe0, 4, { 0x89, 0x88, 0x08, 0x3d }, { 0x3e, 0xc3, 0xae, 0x39 } },
+    },
+    .unlock_data = 0x0ab01fe0,
+    .step_count = { 0x0e68bc40, 0x8, 0xe1c },
+    .flip_interval = 0x0e2db954,
+
+    .pad_lo = 0x8ec9300,
+    .pad_hi = 0x8ecc000,
+    .pad_known = {
+        { 0x8eca220, 76 },  /* VI-Patch: ultrawide */
+        { 0x8eca270, 302 }, /* VI-Patch: field of view (NG's own, fov-*, has its code at its start: one or the other) */
+        { 0x8eca400, 506 }, /* VI-Patch: weather fix */
+        { 0x8ecb880, 79 },  /* VI-Patch: hidden settings */
+        { 0x8ecbfa8, 80 },  /* VI-Patch: field of view */
+        { 0x8ecb8d0, 129 }, /* VI-Patch: hidden settings, its tab hook */
+        { 0x8ecb954, 62 },  /* VI-Patch: hidden settings, its register hook */
+    },
+    .pad_seen = {
+        { 0x8ec9400, 331 }, /* VI-Patch: hidden settings, its names cave */
+        { 0x8ec954c, 49 },  /* VI-Patch: hidden settings, its own tab's lookup */
+    },
+
+    /* the last page of the game's data; only the 0x40 bytes before it are looked at for another frame generation */
+    .shared_at = 0xe6e3000,
+    .shared_bytes = 0x1000,
+    .other_fg_at = 0xe6e2fc0,
+    .other_fg_bytes = 0x40,
+
+    .ui_mask = { 0, 0xffffff00u, ~0u, ~0u, ~0u, ~0u, ~0u, 0 },
+    .ui_value = { 0, 0xc3800000u, 0x021bc3bfu, 0x91b00facu, 0, 0x00700000u, 0x006b0000u, 0 },
+    .ui_meta = 0x1fe0000u,
+    .ui_bytes = 0x1fe0000u,
 };

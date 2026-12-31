@@ -27,16 +27,55 @@
 #include "../../common/ng_switch.h"
 #include "patches_gen.h"
 #include "patches_vipatch.h"
+#include "patches_1003.h"
 
 extern const struct ng_patch_def ng_gta6_patch[];
 extern const unsigned ng_gta6_patch_count;
 extern const struct ng_patch_def ng_gta6_vipatch[];
 extern const struct ng_patch_need ng_gta6_vipatch_need[];
+extern const struct ng_patch_def ng_gta6_1003_patch[];
+extern const struct ng_patch_def ng_gta6_1003_vipatch[];
+extern const struct ng_patch_need ng_gta6_1003_vipatch_need[];
+extern const struct ng_patch_set ng_patch_set_gta6, ng_patch_set_gta6_1003;
 
-/* the PSSR availability check's import stub as the game ships it: jmp [slot]; push; jmp to the lazy binder */
-#define PSSR_CHECK 0x8f67550u
-static const uint8_t pssr_stock[16] = { 0xff, 0x25, 0x0a, 0x33, 0x48, 0x01, 0x68, 0x06,
-                                        0x01, 0x00, 0x00, 0xe9, 0x80, 0xef, 0xff, 0xff };
+/* what the rules below read or write themselves, by the game's version */
+struct places {
+    uint32_t pssr_check;     /* the PSSR availability check's import stub */
+    uint8_t pssr_stock[16];  /* as the game ships it: jmp [slot]; push; jmp to the lazy binder */
+    uint32_t render_taa;     /* TAA2U::Update (render_size below), and its bytes as the game ships them */
+    uint8_t taa_stock[18];
+    /* the weather (watch below) */
+    uint32_t wx_flag;        /* u8 */
+    uint32_t wx_hold;        /* s32, -1 = no hold */
+    uint32_t wx_forced;      /* s32, the last type set; below 0 = the game's own schedule */
+    uint32_t wx_prev;        /* s32 */
+    uint32_t wx_next;        /* s32 */
+    uint32_t wx_sets;        /* u64, the season sets (24 bytes each: +8 the steps, +0x10 u16 their count) */
+    uint32_t wx_set_n;       /* u16 */
+    uint32_t wx_set;         /* u32 */
+    uint32_t wx_step;        /* u32; a step is 40 bytes, its season the first u32 */
+    uint32_t wx_fix;         /* the Story fix's state */
+};
+
+static const struct places v1002 = {
+    0x8f67550u, { 0xff, 0x25, 0x0a, 0x33, 0x48, 0x01, 0x68, 0x06, 0x01, 0x00, 0x00, 0xe9, 0x80, 0xef, 0xff, 0xff },
+    0x62eadc0u, { 0xc4, 0xe2, 0x79, 0x18, 0x05, 0x23, 0x0c, 0x99, 0x03,
+                  0xc5, 0xf8, 0x13, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3 },
+    0xd796d50u, 0xd796d68u, 0xd796d4cu, 0xd796d10u, 0xd796d14u, 0xd7970b8u, 0xd7970c0u, 0xd7970c8u, 0xd7970ccu, 0xe7c7f00u,
+};
+
+static const struct places v1003 = {
+    0x8ec7540u, { 0xff, 0x25, 0x12, 0xf4, 0x47, 0x01, 0x68, 0x07, 0x01, 0x00, 0x00, 0xe9, 0x70, 0xef, 0xff, 0xff },
+    0x61f98e0u, { 0xc4, 0xe2, 0x79, 0x18, 0x05, 0x1b, 0x09, 0x9e, 0x03,
+                  0xc5, 0xf8, 0x13, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3 },
+    0xd6b2790u, 0xd6b27a8u, 0xd6b278cu, 0xd6b2750u, 0xd6b2754u, 0xd6b2af8u, 0xd6b2b00u, 0xd6b2b08u, 0xd6b2b0cu, 0xe6e3f00u,
+};
+
+static const struct places *places_of(const struct ng_patch_set *set)
+{
+    return set == &ng_patch_set_gta6_1003 ? &v1003 : &v1002;
+}
+
 static const uint8_t pssr_off[3] = { 0x31, 0xc0, 0xc3 }; /* xor eax, eax; ret */
 
 enum { PSSR_NO, PSSR_LIVE };
@@ -45,14 +84,15 @@ enum { PSSR_NO, PSSR_LIVE };
  * backport's: xor eax, eax; ret) is a game another tool told "base PS5": the loader takes the base PS5's side for that
  * start (loader/screen.c ng_console_told_base; the owner's rule of 2026-12-09) and the rules never get here with it. Should
  * they, the check is left as it is: ps5-mvfg's keep-pssr put its first bytes back (pssr-on), NG writes nothing there */
-static int pssr_state(const struct ng_patch_env *env, const char **said)
+static int pssr_state(const struct ng_patch_set *set, const struct ng_patch_env *env, const char **said)
 {
+    const struct places *v = places_of(set);
     uint8_t cur[16];
-    if (env->rd(env->pid, env->base + PSSR_CHECK, cur, sizeof cur) != 0) {
+    if (env->rd(env->pid, env->base + v->pssr_check, cur, sizeof cur) != 0) {
         *said = "PSSR check cannot be read";
         return PSSR_NO;
     }
-    if (!memcmp(cur, pssr_stock, sizeof cur)) {
+    if (!memcmp(cur, v->pssr_stock, sizeof cur)) {
         *said = "PSSR check as the game ships it";
         return PSSR_LIVE;
     }
@@ -111,19 +151,18 @@ static void needs(const struct ng_patch_set *set, struct ng_patch_plan *p, const
  * (core/fx.h). His launch sizes, HSgod's and VI-Patch's write both scales too. Texture Detail (lod_bias) acts only
  * where the render is below the output: never at a launch size alone, where the game's own bias is the right one for
  * the picture's size. */
-#define RENDER_TAA 0x62eadc0u
 #define RENDER_MIN 27
 #define RENDER_MAX 40
-static const uint8_t taa_stock[18] = { 0xc4, 0xe2, 0x79, 0x18, 0x05, 0x23, 0x0c, 0x99, 0x03,
-                                       0xc5, 0xf8, 0x13, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3 };
 static const uint8_t taa_tail[13] = { 0x89, 0x87, 0x90, 0x00, 0x00, 0x00, 0x89, 0x87, 0x94, 0x00, 0x00, 0x00, 0xc3 };
-static uint8_t taa_now[sizeof taa_stock], pssr_now[11];
+static uint8_t taa_now[sizeof v1002.taa_stock], pssr_now[11];
 static struct ng_patch_line render_line[NG_PATCH_MADE];
 static struct ng_patch_def render_def[NG_PATCH_MADE];
 static char render_name[NG_PATCH_MADE][64];
 _Static_assert(NG_GTA6_PATCH_COUNT + NG_GTA6_VIPATCH_COUNT + NG_PATCH_MADE <= NG_PATCH_MAX,
                "no room for the patches made at the start");
-_Static_assert(sizeof taa_tail + 5 == sizeof taa_stock, "mov eax, imm32 and the tail fill the function");
+_Static_assert(NG_GTA6_1003_PATCH_COUNT + NG_GTA6_1003_VIPATCH_COUNT + NG_PATCH_MADE <= NG_PATCH_MAX,
+               "no room for the patches made at the start");
+_Static_assert(sizeof taa_tail + 5 == sizeof v1002.taa_stock, "mov eax, imm32 and the tail fill the function");
 
 static uint32_t render_share(int nn)
 {
@@ -159,12 +198,13 @@ static const char *render_size(const struct ng_patch_set *set, const struct ng_p
         snprintf(said, cap, "; render %d is not %d to %d: as the game ships it", nn, RENDER_MIN, RENDER_MAX);
         return said;
     }
+    const struct places *v = places_of(set);
     const uint32_t bits = render_share(nn);
     const int w = 64 * nn, h = 36 * nn;
     taa_now[0] = 0xb8;
     memcpy(taa_now + 1, &bits, 4);
     memcpy(taa_now + 5, taa_tail, sizeof taa_tail);
-    render_line[0] = (struct ng_patch_line){ RENDER_TAA, sizeof taa_stock, taa_stock, taa_now };
+    render_line[0] = (struct ng_patch_line){ v->render_taa, sizeof v->taa_stock, v->taa_stock, taa_now };
     snprintf(render_name[0], sizeof render_name[0], "Render size %d/60 of 4K (%d x %d)", nn, w, h);
     render_def[0] = (struct ng_patch_def){ "render", render_name[0], "HSgod, Lilpez (LPZ Framegen); sizes by ps5-mvfg", 0, 1, 1,
                                            &render_line[0] };
@@ -209,7 +249,7 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
             refuse(set, p, "ps5-preset", env->model == NG_MODEL_UNKNOWN ? "the console model is not known" : "not a PS5 Pro");
         up = 1;
     } else if (up <= 3) {
-        pssr = pssr_state(env, &pssr_said);
+        pssr = pssr_state(set, env, &pssr_said);
         if (pssr == PSSR_NO) {
             if (up >= 2)
                 refuse(set, p, up == 2 ? "pssr-35" : "pssr-50", "PSSR cannot be live in this copy");
@@ -238,14 +278,14 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
         needs(set, p, "fx-lifetime", "pssr-off");
     }
 
-    /* the game's GPU budget less 1 GiB: NG's launch does it whenever it takes its memory; ps5-mvfg's rule (a base
-     * PS5, or a Pro with PSSR live) is kept for a start where the launch did not */
-    if (env->budget_places)
-        want(set, p, "gpumem", "lowered by NG's launch for its memory");
-    else if (base_ps5)
-        want(set, p, "gpumem", "base PS5: the game does not start with frame generation without it");
-    else if (pro && up <= 3 && pssr != PSSR_NO)
-        want(set, p, "gpumem", "PSSR live on a Pro: its memory and NG's do not both fit otherwise");
+    /* the game's GPU budget less 1 GiB (ps5-mvfg's rule: a base PS5, or a Pro with PSSR live), only for a start where
+     * NG's launch did not lower it: the launch lowers the same places by less (game.c budget_lowered) */
+    if (!env->budget_places) {
+        if (base_ps5)
+            want(set, p, "gpumem", "base PS5: the game does not start with frame generation without it");
+        else if (pro && up <= 3 && pssr != PSSR_NO)
+            want(set, p, "gpumem", "PSSR live on a Pro: its memory and NG's do not both fit otherwise");
+    }
     if (base_ps5)
         want(set, p, "fx-lifetime", "base PS5: the render can be below the output");
 
@@ -409,17 +449,6 @@ static const uint64_t print_sum[] = { 0x67e83ac8ec94c69full, 0x98ae345bbab3a60fu
  * index and the step in that set, read as the cave's own lookup at 0x8f6a594 reads them, two pointers into the game's
  * heap, each bounded), and with the Story fix in, its 8 bytes of state at +0xf00 of the spare data (key, tries, hold,
  * the last season it saw) */
-#define WX_FLAG    0xd796d50u /* u8 */
-#define WX_HOLD    0xd796d68u /* s32, -1 = no hold */
-#define WX_FORCED  0xd796d4cu /* s32, the last type set; below 0 = the game's own schedule */
-#define WX_PREV    0xd796d10u /* s32 */
-#define WX_NEXT    0xd796d14u /* s32 */
-#define WX_SETS    0xd7970b8u /* u64, the season sets (24 bytes each: +8 the steps, +0x10 u16 their count) */
-#define WX_SET_N   0xd7970c0u /* u16 */
-#define WX_SET     0xd7970c8u /* u32 */
-#define WX_STEP    0xd7970ccu /* u32; a step is 40 bytes, its season the first u32 */
-#define WX_FIX     0xe7c7f00u /* the Story fix's state */
-
 static int wx_rd(const struct ng_patch_env *env, uint64_t at, void *buf, size_t n)
 {
     return env->rd(env->pid, at, buf, n);
@@ -440,11 +469,12 @@ static int watch(const struct ng_patch_set *set, const struct ng_patch_env *env,
         snprintf(setting, sizeof setting, "setting %d (as shipped)", w);
     if (gate)
         return snprintf(out, cap, "weather=%s; not read (%s)", setting, gate);
+    const struct places *v = places_of(set);
     const uint64_t b = env->base;
     uint8_t flag = 0;
     int32_t hold = 0, forced = 0, prev = 0, next = 0;
-    if (wx_rd(env, b + WX_FLAG, &flag, 1) || wx_rd(env, b + WX_HOLD, &hold, 4) || wx_rd(env, b + WX_FORCED, &forced, 4) ||
-        wx_rd(env, b + WX_PREV, &prev, 4) || wx_rd(env, b + WX_NEXT, &next, 4))
+    if (wx_rd(env, b + v->wx_flag, &flag, 1) || wx_rd(env, b + v->wx_hold, &hold, 4) || wx_rd(env, b + v->wx_forced, &forced, 4) ||
+        wx_rd(env, b + v->wx_prev, &prev, 4) || wx_rd(env, b + v->wx_next, &next, 4))
         return snprintf(out, cap, "weather=%s; not read (the game's data could not be read)", setting);
     int n = snprintf(out, cap, "weather=%s; forced type %d flag %u hold %d (%s); types %d -> %d", setting, (int)forced,
                      flag, (int)hold, flag || hold != -1 || forced >= 0 ? "a weather is forced: the Story fix steps aside"
@@ -454,8 +484,8 @@ static int watch(const struct ng_patch_set *set, const struct ng_patch_env *env,
     uint32_t set_i = 0, step = 0, season = 0;
     uint16_t set_n = 0, step_n = 0;
     const char *season_why = NULL;
-    if (wx_rd(env, b + WX_SET, &set_i, 4) || wx_rd(env, b + WX_SET_N, &set_n, 2) || wx_rd(env, b + WX_SETS, &sets, 8) ||
-        wx_rd(env, b + WX_STEP, &step, 4))
+    if (wx_rd(env, b + v->wx_set, &set_i, 4) || wx_rd(env, b + v->wx_set_n, &set_n, 2) || wx_rd(env, b + v->wx_sets, &sets, 8) ||
+        wx_rd(env, b + v->wx_step, &step, 4))
         season_why = "its words could not be read";
     else if (set_i >= set_n || !sets)
         season_why = "no season set";
@@ -474,7 +504,7 @@ static int watch(const struct ng_patch_set *set, const struct ng_patch_env *env,
     }
     if (w == 2 && (state == 1 || state == 2) && n > 0 && (size_t)n < cap) {
         uint8_t fix[8];
-        if (wx_rd(env, b + WX_FIX, fix, sizeof fix))
+        if (wx_rd(env, b + v->wx_fix, fix, sizeof fix))
             n += snprintf(out + n, cap - (size_t)n, "; Story fix state not read");
         else {
             uint32_t last;
@@ -489,6 +519,7 @@ static int watch(const struct ng_patch_set *set, const struct ng_patch_env *env,
 
 const struct ng_patch_set ng_patch_set_gta6 = {
     .title_id = "PPSA38500",
+    .title_more = { "PPSA01547", "PPSA29660" },
     .version = "01.002.001",
     .patch = ng_gta6_patch,
     .count = NG_GTA6_PATCH_COUNT,
@@ -513,6 +544,70 @@ const struct ng_patch_set ng_patch_set_gta6 = {
     .print = print,
     .print_sum = print_sum,
     .print_count = sizeof print / sizeof print[0],
+    .watch = watch,
+    .alone = "closefix",
+    .live = live,
+    .live_count = sizeof live / sizeof live[0],
+};
+
+/* 01.003.001: the same, at this version's places. RECOVERED from the posted 1.0.1-test7 (321ec5c), value for value */
+static const struct ng_patch_keep keep_1003[] = {
+    { 0x8ec7540, 0x10, "the PSSR check (NG's upscaler setting sets it)" },
+    { 0xa346958, 8, "the PSSR check (NG's upscaler setting sets it)" },
+    { 0x299add0, 0x100, "the upscaler the motion vectors come from" },
+    { 0x61f6d20, 0xe00, "the upscaler the motion vectors come from" },
+    { 0x61f9980, 0x800, "the upscaler the motion vectors come from" },
+    { 0xe6e1de0, 0xe6e4000 - 0xe6e1de0, "frame generation's shared data" },
+};
+
+static const uint32_t blocked_1003[] = {
+    0x3d1dc67, 0x3d1dc7c, 0x3d1dc8a,            /* output size */
+    0x3d1dd04, 0x3d1dd0a, 0x3d1dd80, 0x3d1dda6, /* frame rate limit */
+    0x3fc24d8, 0x3fc24f1, 0x409e2a1,            /* frame rate limit */
+    0xab01fdc, 0xab01fe0,                       /* the game's frame step */
+    0x4358240, 0x8491658, 0x84970d1,            /* flip interval */
+    0x61f98e0,                                  /* the TAA upscaler's render size */
+    0x61f56e5,                                  /* PSSR's render share */
+};
+
+static const struct ng_patch_keep print_1003[] = {
+    { 0x8ec78d0, 0x10, "the register import" },
+    { 0x8ec9200, 0x10, "the flip import" },
+    { 0x299add0, 0x100, "the fallback upscaler's constructor" },
+    { 0x61f6d20, 0xe00, "the upscaler's shader set-up" },
+    { 0x61f9980, 0x800, "the upscaler's apply" },
+};
+static const uint64_t print_sum_1003[] = { 0xd19daa0cd2b6a234ull, 0x2d77be576413370cull, 0x8e9d2527a86f6b9cull,
+                                           0xc161fcf7aaacbc37ull, 0x50fa445cca88cd3cull };
+
+const struct ng_patch_set ng_patch_set_gta6_1003 = {
+    .title_id = "PPSA38500",
+    .title_more = { "PPSA01547", "PPSA29660" },
+    .version = "01.003.001",
+    .patch = ng_gta6_1003_patch,
+    .count = NG_GTA6_1003_PATCH_COUNT,
+    .rules = rules,
+    .opt = ng_gta6_1003_vipatch,
+    .opt_count = NG_GTA6_1003_VIPATCH_COUNT,
+    .need = ng_gta6_1003_vipatch_need,
+    .need_count = NG_GTA6_1003_VIPATCH_NEED_COUNT,
+    .sw = switches,
+    .sw_count = sizeof switches / sizeof switches[0],
+    .xml_base = 0x400000,
+    .xml_elf = "eboot.bin",
+    .xml_version_must = 1,
+    .keep = keep_1003,
+    .keep_count = sizeof keep_1003 / sizeof keep_1003[0],
+    .blocked = blocked_1003,
+    .blocked_count = sizeof blocked_1003 / sizeof blocked_1003[0],
+    .blocked_why = "NG sets resolution and frame rate itself",
+    /* every Weather fix seen hooks here; with frame generation the game crashed while loading (ps5-mvfg v0.6) */
+    .crash_at = 0x14cb4ce,
+    .crash_bytes = 7,
+    .crash_why = "built in as the Story Mode Weather Fix (setting weather = 2)",
+    .print = print_1003,
+    .print_sum = print_sum_1003,
+    .print_count = sizeof print_1003 / sizeof print_1003[0],
     .watch = watch,
     .alone = "closefix",
     .live = live,

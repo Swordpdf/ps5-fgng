@@ -39,6 +39,7 @@
 #include "preset.h"
 #include "restart.h"
 #include "screen.h"
+#include "send.h"
 #include "sensors.h"
 #include "uiscan.h"
 #include "text.h"
@@ -56,7 +57,7 @@ uint64_t sceKernelGetTscFrequency(void);
 #define NG_SCREEN_MEASURE_WAIT_MS 120000 /* the longest a notification waits for the display measure once the waits after
                                           * the launch are over (screen_wait_end) */
 #define NG_MVFG_DIR "/data/ps5-fg" /* ps5-mvfg's folder: its lock files are read (loader/life.c), nothing else */
-#define NG_VERSION  "1.0.0"
+#define NG_VERSION  "1.0.1"
 #define NG_LAUNCH_WAIT_S 600u
 
 #ifdef NG_DEBUG_BUILD
@@ -287,6 +288,8 @@ static int waiting(void)
         n += ng_web_status(w + n, sizeof w - (size_t)n);
     if (n > 0 && (size_t)n < sizeof w - 400 && ng_extras_report_said()[0])
         n += snprintf(w + n, sizeof w - (size_t)n, "%s", ng_extras_report_said());
+    if (n > 0 && (size_t)n < sizeof w - 400)
+        n += ng_send_status(w + n, sizeof w - (size_t)n);
     if (n > 0 && (size_t)n < sizeof w && ng_life_wait_status_due(w, (size_t)n, now_ms(), closing_changed) &&
         write_file(NG_STATUS, w, (size_t)n) == 0)
         ng_life_wait_status_written(now_ms());
@@ -439,6 +442,7 @@ static int write_status(const char *state, int code)
                      "probe_first_bad=%u,%u got %08x want %08x\n"
                      "probe_wait_flips=%u\n"
                      "core_state=%u fail=%u detail=%lld\n"
+                     "core_read=%s\n"
                      "flips_seen=%llu\n"
                      "nop_delta=%d\n"
                      "region_phys=%#llx\ngpu_phys=%#llx\nstopped_clean=%d\nmemory_released=%u\nrelease_rc=%d\nalloc_tries=%u\ngpu_alloc_step=%u\ngpu_bytes=%#llx\ndirect_free=%#llx\ndirect_free_rc=%lld\n"
@@ -447,7 +451,12 @@ static int write_status(const char *state, int code)
                      r.game ? r.game->name : "none", state, code, r.why, r.hooked, p->probe_runs, p->probe_pass,
                      p->probe, p->probe_max_diff, p->probe_wrong_pixels, p->probe_first_bad & 0xffff,
                      p->probe_first_bad >> 16, p->probe_got, p->probe_want, p->probe_wait_flips, p->state, p->fail,
-                     (long long)p->detail, (unsigned long long)p->flips, p->nop_delta, (unsigned long long)p->region_phys, (unsigned long long)p->gpu_phys,
+                     (long long)p->detail,
+                     r.core_given > 0   ? "by the loader: the game could not read " NG_CORE_IMG " itself"
+                     : r.core_given < 0 ? "not at all: the game could not read " NG_CORE_IMG ", and the loader's write failed"
+                     : p->image_sum     ? "by the game itself"
+                                        : "-",
+                     (unsigned long long)p->flips, p->nop_delta, (unsigned long long)p->region_phys, (unsigned long long)p->gpu_phys,
                      r.stopped_clean, p->released, p->release_rc, p->alloc_tries, p->gpu_alloc_step, (unsigned long long)p->gpu_bytes,
                      (unsigned long long)p->direct_free, (long long)p->direct_free_rc, (unsigned long long)p->region,
                      (unsigned long long)p->gpu_base, (unsigned long long)r.stub_at);
@@ -658,6 +667,17 @@ static int write_status(const char *state, int code)
                           k->beats, k->frames, k->even, k->burst, k->dropped, k->refused, (unsigned)k->last_rc,
                           k->gap_us / 1000.0, k->frame_us / 1000.0, k->late_max_us / 1000.0, k->behind,
                           (unsigned)NG_PACE_BEHIND, k->looked, k->looked_off, k->looked_sets, k->looked_first);
+        char lag[24] = "not known";
+        if (k->lag_us)
+            snprintf(lag, sizeof lag, "%.1f", k->lag_us / 1000.0);
+        if (b->magic == NG_PACE_MAGIC && n > 0 && (size_t)n < sizeof text - 1024) /* core/show.c */
+            n += snprintf(text + n, sizeof text - (size_t)n,
+                          "lag_ms=%s (the counter's LAG, measured: from the game's flip call to the same frame on screen, "
+                          "the last half second's mean; NG's waits, the GPU's work on the frame and the added frames are in "
+                          "it, the controller is not: anti_lag_us= read_to_flip) frames=%u (%u of them by the game's own "
+                          "frame on screen, the others by an added frame of it and the flips after that) not_seen=%u "
+                          "not_fitting=%u looks\n",
+                          lag, k->lag_frames, k->lag_own, k->lag_unseen, k->lag_unfit);
         else
             n += snprintf(text + n, sizeof text - (size_t)n, "vrr_pace=%d (no pacer's block in this game: flips at once)\n",
                           (int)p->cfg.vrr_pace);
@@ -1145,6 +1165,7 @@ static int starting(void)
     web_follow(&now);
     ng_life_quiet(!NG_SW(&now, intro));
     ng_life_closing_check(now_ms(), 1); /* the game before still in the system's list while this one starts */
+    ng_send_hold(); /* no report is sent from here on until NG is out of this game (loader/extras.c's ticks) */
     left_go = ng_life_start(&now, lr.already, left_why, sizeof left_why);
     went_in = left_go == NG_LIFE_GO;
     return went_in;
@@ -1536,8 +1557,12 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
     const int problem_rep = rep == 0 && due == NG_REPORT_PROBLEM;
     int spoke = say_why(launch_code, code, problem_rep);
     if (!spoke && problem_rep) {
-        ng_note(NG_NOTE_ALWAYS, "report.zip was written for this start: /data/ps5-fg-ng/report.zip (after another game: "
-                                "report-prev.zip). If something went wrong, send it with your problem report.");
+        if (ng_extras_report_goes())
+            ng_note(NG_NOTE_ALWAYS, "report number %u of this start goes to FGNG's developers by itself. If something went wrong, "
+                                    "say what, with that number.", ng_report_number());
+        else
+            ng_note(NG_NOTE_ALWAYS, "report.zip was written for this start: /data/ps5-fg-ng/report.zip (after another game: "
+                                    "report-prev.zip). If something went wrong, send it with your problem report.");
         spoke = 1;
     }
     if (spoke || rep == 0)
@@ -1666,6 +1691,7 @@ int main(void)
         return 1; /* another loader is with the running game (notified) */
     }
     ng_sensors_start();
+    ng_extras_send(kernel_get_fw_version() >> 16); /* this loader stays: it sends what waits, too */
     {
         struct ng_cfg cfg; /* the settings page, from now on in each of the loader's long waits (loader/web.c) */
         load_settings(&cfg);
@@ -1694,6 +1720,7 @@ int main(void)
             break;
     }
     ng_web_stop();
+    ng_send_stop();
     ng_bb("loader ends: %s", replaced ? "a newer loader took over" : "the stop file was made");
     if (!replaced)
         ng_life_drop();

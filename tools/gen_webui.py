@@ -6,8 +6,8 @@
 web/index.html with this build's settings table put into it (between /*NG_SCHEMA*/ and /*NG_SCHEMA_END*/), gzip, as
 the C array ng_webui_gz with its length ng_webui_gz_len. The table, from switches/switches.def:
 
-  sections  the NG_SECTION titles in their order, each with the names of its NG_MENU rows
-  rows      for a setting with an NG_MENU line: its label, its short text, start (1 = takes effect at the game's
+  sections  the NG_SECTION titles in their order, each with the names of its NG_MENU and NG_PAGE rows
+  rows      for a setting with an NG_MENU or NG_PAGE line: its label, its short text, start (1 = takes effect at the game's
             next start), and options [[value, name], ...] when the line names its values
   switches  every setting in table order: name, cls, def, min, max, text
 
@@ -21,8 +21,9 @@ import re
 import sys
 
 SWITCH = re.compile(r'^NG_SWITCH\(\s*(\w+)\s*,\s*(USER|TUNE|DEBUG)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*[01]\s*,\s*"([^"\\]*)"\s*\)\s*$')
+LOADER = re.compile(r'^NG_LOADER\(\s*(\w+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*"([^"\\]*)"\s*\)\s*$')
 SECTION = re.compile(r'^NG_SECTION\(\s*(\w+)\s*,\s*"([^"\\]*)"\s*\)\s*$')
-MENU = re.compile(r'^NG_MENU\(\s*(\w+)\s*,\s*"([^"\\]*)"\s*,\s*"([^"\\]*)"\s*,\s*"([^"\\]*)"\s*,\s*(LIVE|START)\s*\)\s*$')
+MENU = re.compile(r'^NG_(?:MENU|PAGE)\(\s*(\w+)\s*,\s*"([^"\\]*)"\s*,\s*"([^"\\]*)"\s*,\s*"([^"\\]*)"\s*,\s*(LIVE|START)\s*\)\s*$')
 MARK = re.compile(r"/\*NG_SCHEMA\*/.*?/\*NG_SCHEMA_END\*/", re.S)
 
 
@@ -59,12 +60,18 @@ def table(path, debug):
             by[name] = s
             if debug or cls != "DEBUG":
                 switches.append(s)
+        elif line.startswith("NG_LOADER("):  # a setting of the loader alone: the page shows it as any other
+            m = LOADER.match(line)
+            if not m:
+                sys.exit(f"{path}:{number}: cannot read this NG_LOADER line")
+            by[m.group(1)] = dict(name=m.group(1), cls="USER", **{"def": int(m.group(2))}, min=int(m.group(3)), max=int(m.group(4)), text=m.group(5))
+            switches.append(by[m.group(1)])
         elif line.startswith("NG_SECTION("):
             m = SECTION.match(line)
             if not m:
                 sys.exit(f"{path}:{number}: cannot read this NG_SECTION line")
             sections.append(dict(id=m.group(1), title=m.group(2), rows=[]))
-        elif line.startswith("NG_MENU("):
+        elif line.startswith(("NG_MENU(", "NG_PAGE(")):  # NG_PAGE: a row on this page only
             m = MENU.match(line)
             if not m or m.group(1) not in by or not sections:
                 sys.exit(f"{path}:{number}: cannot read this NG_MENU line (a setting above it, a section above it)")

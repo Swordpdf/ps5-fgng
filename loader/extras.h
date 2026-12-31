@@ -45,6 +45,12 @@ int ng_extras_report(const struct ng_cfg *cfg, int kind, const char *why);
 /* the build report.txt names ("1.0.0-beta5, release build"), once at the loader's start */
 void ng_extras_build(const char *build);
 
+/* once, when this loader stays: the reports go to FGNG's developers by themselves from now on (loader/send.c, the setting
+ * report_send). `firmware`: 0x1300 = 13.00 */
+void ng_extras_send(unsigned firmware);
+/* 1 = the last report waits to be sent, or was */
+int ng_extras_report_goes(void);
+
 /* the last report's status line (report=...), "" before the first */
 const char *ng_extras_report_said(void);
 

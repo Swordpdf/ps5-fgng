@@ -32,6 +32,13 @@
  * with the buffer set to the opposite of what was written, so a read-back that copied nothing cannot look like a
  * write that went in.
  *
+ * A debugger call that copies nothing (1.0.1). On some consoles every read of the game's memory by the debugger call
+ * returns 0 and copies nothing. Once NG_ACCESS_BLIND pieces in a row came back short and not one was ever read, the
+ * call counts as blind (struct ng_access_blind, one for all of the loader's counts): the loader then walks the game's
+ * page tables itself (walk_copyout, walk_copyin: loader/inject.c), also into the running game, each time only while the
+ * game is listed alive and the SDK's proc is the system's. The first pieces read that way are asked of the debugger call
+ * once more; one good answer ends it.
+ *
  * The fence (fence.h) is asked before each piece of a write. The counts go into status.txt (game_access=).
  */
 #ifndef NG_LOADER_ACCESS_H
@@ -57,7 +64,19 @@ struct ng_access_os {
     int (*stopped)(pid_t pid);
     int (*gone)(pid_t pid);                                               /* 1 = gone or on its way out */
     int (*proc_ok)(pid_t pid); /* 1 = the SDK's proc for pid is the one the system lists now (loader/inject.c) */
+    /* the loader's own walk of the game's page tables, for a debugger call that copies nothing. NULL = never */
+    ng_access_copyout walk_copyout;
+    int (*walk_copyin)(pid_t pid, const void *buf, intptr_t at, size_t n);
 };
+
+/* what is known of the debugger call's reads: one for every struct ng_access of this loader */
+struct ng_access_blind {
+    unsigned empty;       /* pieces that came back short while none was good */
+    int good;             /* 1 = the debugger call has read something */
+    int on;               /* 1 = it is blind: the page walk may be taken */
+    unsigned reads, writes; /* pieces read and written by the page walk */
+};
+#define NG_ACCESS_BLIND 30u
 
 struct ng_access {
     const struct ng_access_os *os;
@@ -78,6 +97,7 @@ struct ng_access {
      * closed from the shell can be torn down under the page walk is one write long. Reads stay as they were */
     int raw_running;
     unsigned writes_raw_running;
+    struct ng_access_blind *blind; /* NULL: the page walk is never taken */
 };
 
 #define NG_ACCESS_MARK 0xa5u
@@ -87,6 +107,13 @@ struct ng_access {
 static inline int ng_access_raw_ok(const struct ng_access *a, pid_t pid)
 {
     return a->os->stopped(pid) == 1 && !a->os->gone(pid) && a->os->proc_ok(pid);
+}
+
+/* the loader's own page walk may be taken for pid now: the debugger call is blind, the game still alive, and the SDK's
+ * proc is the system's. Asked right before the call */
+static inline int ng_access_walk_ok(const struct ng_access *a, pid_t pid)
+{
+    return a->blind && a->blind->on && a->os->walk_copyout && a->os->walk_copyin && !a->os->gone(pid) && a->os->proc_ok(pid);
 }
 
 /* The range of the core's memory that the map entry change (kernel_mprotect) gets, read back from the game's shared
@@ -136,7 +163,30 @@ static inline int ng_access_rd(struct ng_access *a, pid_t pid, uint64_t at, void
         size_t k = 0x1000 - (size_t)(at & 0xfff);
         if (k > n)
             k = n;
+        struct ng_access_blind *b = a->blind;
+        const int walked = b && b->reads; /* the walk has read before: it goes first */
+        if (walked && ng_access_walk_ok(a, pid) && ng_access_piece(a->os->walk_copyout, pid, at, dst, k) == 0) {
+            b->reads++;
+            at += k, dst += k, n -= k;
+            continue;
+        }
         int got = ng_access_piece(a->os->copyout, pid, at, dst, k);
+        if (b && !walked) {
+            if (got == 0 && !b->good)
+                b->good = 1, b->on = 0;
+            if (got == -2) {
+                if (!b->good && ++b->empty >= NG_ACCESS_BLIND)
+                    b->on = 1;
+                if (ng_access_walk_ok(a, pid) && ng_access_piece(a->os->walk_copyout, pid, at, dst, k) == 0) {
+                    /* the bytes are there: the debugger call once more, one good answer and it is not blind */
+                    if (ng_access_piece(a->os->copyout, pid, at, dst, k) == 0)
+                        b->good = 1, b->on = 0;
+                    else
+                        b->reads++;
+                    got = 0;
+                }
+            }
+        }
         if (got == -1 && ng_access_raw_ok(a, pid)) {
             got = ng_access_piece(a->os->raw_copyout, pid, at, dst, k);
             a->reads_raw += got == 0;
@@ -188,6 +238,10 @@ static inline int ng_access_wr(struct ng_access *a, ng_fence_rd fence_rd, pid_t 
             } else {
                 a->raw_refused++;
             }
+        } else if (!ok && (a->raw_running || a->os->stopped(pid) == 1) && ng_access_walk_ok(a, pid)) {
+            /* it said 0 and nothing went in: a debugger call that copies nothing (above) */
+            ok = a->os->walk_copyin(pid, src, (intptr_t)at, k) == 0 && ng_access_same(a, pid, at, src, k);
+            a->blind->writes += ok;
         }
         if (!ok) {
             a->write_fails++;
@@ -210,7 +264,18 @@ static inline int ng_access_status(char *out, size_t cap, const struct ng_access
                            "ticks cut short %u\n",
                            a->reads, a->read_fails, a->read_short, a->reads_raw, a->writes_system, a->writes_raw,
                            a->writes_raw_running, a->write_fails, a->raw_refused, a->fence.refused, a->fence.unread, cut);
-    return n < 0 || (size_t)n >= cap ? 0 : n;
+    if (n < 0 || (size_t)n >= cap)
+        return 0;
+    if (!a->blind || !a->blind->on)
+        return n;
+    const size_t left = cap - (size_t)n;
+    const int m = snprintf(out + n, left,
+                           "game_access_blind=the system's debugger call copies nothing here (%u reads empty, none good, before "
+                           "NG went past it): pieces read by the page walk %u, written %u\n",
+                           a->blind->empty, a->blind->reads, a->blind->writes);
+    if (m < 0 || (size_t)m >= left)
+        return n;
+    return n + m;
 }
 
 #endif

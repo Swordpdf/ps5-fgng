@@ -103,7 +103,7 @@ int main(void)
         EXPECT(p->bytes == 7 && (names == u->in_use || names == u->most || names == u->on || names == u->refused));
     }
     /* the budget the check compares with is one of the places NG lowers at launch */
-    EXPECT(g->budget_at[0] && g->budget_lowered == 0x145c00000ull);
+    EXPECT(g->budget_at[0] && g->budget_lowered == 0x165c00000ull);
 
     /* before any look: no status line */
     EXPECT(ng_budget_status(st, sizeof st) == 0);
@@ -119,10 +119,10 @@ int main(void)
     in_use = MIB(3000), most = MIB(3100), budget = g->budget_lowered, on = 1, refused = 0;
     EXPECT(look(10) > 0 && proof_reads == proofs && place_reads == 5 && !other_reads);
     EXPECT(!strcmp(line, "gpu_budget: the game counts 3000 MiB of its GPU memory in use, 3100 MiB the most so far, of a "
-                         "budget of 5212 MiB (budget byte 1)"));
+                         "budget of 5724 MiB (budget byte 1)"));
     EXPECT(ng_budget_status(st, sizeof st) > 0 &&
-           strstr(st, "gpu_budget=in use 3000 MiB (0xbb800000), the most so far 3100 MiB (0xc1c00000), budget 5212 MiB "
-                      "(0x145c00000), budget byte 1 (0: the game's check takes the budget as 0); the check's mark for a "
+           strstr(st, "gpu_budget=in use 3000 MiB (0xbb800000), the most so far 3100 MiB (0xc1c00000), budget 5724 MiB "
+                      "(0x165c00000), budget byte 1 (0: the game's check takes the budget as 0); the check's mark for a "
                       "refused request: 0 now, seen on 0 of 1 looks (") == st &&
            strstr(st, "; 0 looks failed; black box lines 1, left out 0; the game's own counters, read only\n"));
     /* the proofs are not read again; while nothing grew by the step: no line */
@@ -150,7 +150,7 @@ int main(void)
     in_use = MIB(5200), most = MIB(5205), refused = 1;
     EXPECT(until_line(10) == 20 &&
            !strcmp(line, "gpu_budget: the game counts 5200 MiB of its GPU memory in use, 5205 MiB the most so far, of a "
-                         "budget of 5212 MiB (budget byte 1); its budget check refused a request (the mark seen on 20 looks "
+                         "budget of 5724 MiB (budget byte 1); its budget check refused a request (the mark seen on 20 looks "
                          "so far)"));
     /* ... the mark seen at every look: a line every 20 looks, not at each */
     EXPECT(until_line(10) == 20 && strstr(line, "(the mark seen on 40 looks so far)"));

@@ -57,6 +57,8 @@ struct ng_inject_result {
     int live;                   /* 1 = the live render can be used in this run (loader/live.c) */
     struct ng_apply apply;      /* the last copy read from the game */
     int pad_hooked;             /* 1 = the game's controller read points at NG's blob, for Anti-Lag (0 again after the end) */
+    int core_given;             /* 1 = the game could not read NG's core file and the loader wrote the core into its memory;
+                                 * -1 = that failed too; 0 = the game read it itself */
     int early;                  /* 1 = the core went in with frame generation held (`held`), for the intro's logo */
     int early_free;             /* 1 = then frame generation was let come */
     int told_now;               /* the game's "is a PS5 Pro" check in the probe's stops: 1 = it answers "no" (another

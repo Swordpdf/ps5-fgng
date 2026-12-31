@@ -194,6 +194,13 @@ int ng_web_state(char *out, size_t cap, const struct ng_cfg *cfg, int auth, cons
             return -1;
         n += w, first = 0;
     }
+    for (int i = 0; i < NG_OWN_COUNT; i++) { /* the loader's own, as the read of `cfg` found them */
+        const int v = ng_settings_own(i);
+        const int w = snprintf(out + n, cap - (size_t)n, "%s\"%s\":[%d,0]", first ? "" : ",", ng_own_table[i].name, v < 0 ? (int)ng_own_table[i].def : v);
+        if (w < 0 || (size_t)w >= cap - (size_t)n)
+            return -1;
+        n += w, first = 0;
+    }
     if ((size_t)n + 3 > cap)
         return -1;
     out[n++] = '}', out[n++] = '}', out[n] = 0;
@@ -204,7 +211,13 @@ int ng_web_check(const char *name, const char *value, int *number, const char **
 {
     struct ng_cfg t;
     ng_cfg_defaults(&t);
-    const int r = !name[0] ? -1 : !value[0] ? -2 : ng_cfg_set(&t, name, (unsigned)strlen(name), value, (unsigned)strlen(value));
+    int32_t o;
+    const int k = ng_own_set(name, (unsigned)strlen(name), value, (unsigned)strlen(value), &o);
+    if (k >= 0) {
+        *number = o;
+        return 0;
+    }
+    const int r = k < -1 ? k : !name[0] ? -1 : !value[0] ? -2 : ng_cfg_set(&t, name, (unsigned)strlen(name), value, (unsigned)strlen(value));
     for (unsigned i = 0; !r && i < ng_switch_count; i++)
         if (!strcmp(ng_switch_table[i].name, name)) {
             *number = *(const int32_t *)(const void *)((const char *)&t + ng_switch_table[i].offset);

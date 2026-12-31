@@ -64,6 +64,25 @@ int main(void)
     EXPECT(memcmp(&back, &cfg, sizeof cfg) == 0);
     EXPECT(ng_cfg_print(&cfg, out, 8) == -1);
 
+    /* the loader's own settings (NG_LOADER): lines as any other, no field of the settings that go into the game */
+    {
+        static const struct { const char *text; int32_t want; int skipped; } t[] = {
+            { "", 1, 0 }, { "report_send=0\n", 0, 0 }, { " report_send = 0 # no\r\nsharpen=0\n", 0, 0 }, { "#report_send=0\n", 1, 0 },
+            { "report_send=0\nreport_send=1", 1, 0 }, { "report_send=0\nreport_send=2\n", 0, 1 }, { "report_send=-1\n", 1, 1 },
+            { "report_send=\n", 1, 1 }, { "report_send=99999999999999999999\n", 1, 1 }, { "report_sen=0\nreport_send_=0\n", 1, 2 },
+        };
+        EXPECT(NG_OWN_COUNT == 1 && !strcmp(ng_own_table[NG_OWN_report_send].name, "report_send"));
+        for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+            int32_t own[NG_OWN_COUNT] = { 7 };
+            struct ng_cfg one;
+            ng_cfg_defaults(&one);
+            ng_own_read(t[i].text, (unsigned)strlen(t[i].text), own);
+            EXPECT(own[NG_OWN_report_send] == t[i].want && ng_cfg_parse(&one, t[i].text, (unsigned)strlen(t[i].text)) == t[i].skipped);
+        }
+        for (unsigned i = 0; i < ng_switch_count; i++)
+            EXPECT(strcmp(ng_switch_table[i].name, "report_send"));
+    }
+
     /* the debug switches: settable and read in the debug build, unknown and constant in the release build */
     ng_cfg_defaults(&cfg);
 #ifdef NG_DEBUG_BUILD

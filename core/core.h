@@ -243,11 +243,18 @@ uint32_t show_vrr(uint32_t by_rule);
 /* core/pace.c: even flips on a screen with VRR (common/ng_pace.h) */
 int pace_ready(void);
 int pace_even(uint32_t flips, uint64_t slot);
+uint64_t pace_gap(uint32_t flips, uint64_t slot);
 int pace_give(uint32_t mark, uint64_t handle, const uint32_t *index, uint32_t n, uint32_t flips, uint64_t mode,
               uint64_t arg, uint64_t slot);
 void pace_reset(void);
 void pace_vrr(uint32_t why);
 void pace_looked(uint32_t pairs, uint32_t off, uint32_t sets, uint32_t first);
+void pace_lag(uint32_t lag, uint32_t frames, uint32_t own, uint32_t unseen, uint32_t unfit);
+/* core/lag.c: NG's delay, measured */
+int32_t lag_ms(void);
+void lag_reset(void);
+void lag_look(const volatile uint64_t *st, uint64_t now);
+void lag_sent(uint64_t at, uint64_t count, uint64_t arg, uint64_t gap, const uint32_t *index, uint32_t n, uint32_t twice);
 /* The mode this start runs (common/ng_launch.h ng_mode_run_why, every case there): a 120 Hz mode runs as 30 to 60 when
  * the launch's answer says the output is not 120 Hz (with force_120hz=1, unless the display measures 120 Hz: both
  * waits answered, each 120 Hz alone), or, with no answer, while the display measures a frame of 10 ms or more; the

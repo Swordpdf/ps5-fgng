@@ -456,9 +456,8 @@ static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
     view.render_w = a->magic == NG_APPLY_MAGIC && a->words_at[NG_APPLY_COLOUR] ? ((w[1] >> 30) | (w[2] & 0x3fff) << 2) + 1 : 0;
     view.render_h = view.render_w ? (w[2] >> 14 & 0x3fff) + 1 : 0;
     view.shown_w = shown_w, view.shown_h = shown_h;
-    /* NG's delay: the game's frame waits for the flips queued before it and for its added frames */
-    const uint32_t queued = (uint32_t)(g->flip_status[6] >> 32);
-    view.lag_ms = running && view.fps[2] > 0 ? (int32_t)((queued + g->added_per_frame) * 1000u / (uint32_t)view.fps[2]) : -1;
+    /* NG's delay, measured: from the game's flip to its frame on the screen (core/lag.c) */
+    view.lag_ms = running ? lag_ms() : -1;
     view.stats = t->magic == NG_TEXT_MAGIC ? &t->stats : 0;
     view.times = &times;
     view.slot = view.fps[2] > 0 ? 100000u / (uint32_t)view.fps[2] : (uint32_t)(g->vblank_ticks * 100000u / g->tsc_hz);

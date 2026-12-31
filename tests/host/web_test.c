@@ -180,6 +180,10 @@ static void parse_tests(void)
     EXPECT(ng_web_check("sharpen", "", &v, &why) != 0 && strstr(why, "number"));
     EXPECT(ng_web_check("nosuch", "1", &v, &why) != 0 && strstr(why, "no such"));
     EXPECT(ng_web_check("", "1", &v, &why) != 0 && strstr(why, "no such"));
+    EXPECT(ng_web_check("report_send", "0", &v, &why) == 0 && v == 0 && ng_web_check("report_send", "1", &v, &why) == 0 && v == 1);
+    EXPECT(ng_web_check("report_send", "2", &v, &why) != 0 && strstr(why, "range"));
+    EXPECT(ng_web_check("report_send", "", &v, &why) != 0 && strstr(why, "number"));
+    EXPECT(ng_web_check("report_send", "x", &v, &why) != 0 && strstr(why, "number"));
 #ifdef NG_DEBUG_BUILD
     EXPECT(ng_web_check("capture", "1", &v, &why) == 0 && v == 1);
 #else
@@ -264,6 +268,20 @@ static void server_tests(void)
     EXPECT(ask(POST("/api/set?k=000001&name=sharpen&value=40"), 4000, &body, &n) == 403);
     get("settings.txt", file, sizeof file);
     EXPECT(!strcmp(file, "preset=0\nsharpen=10\n"));
+    { /* Send Reports, a setting of the loader alone: shown, set Off and On in settings.txt */
+        const char *const off_on[] = { "0", "1" };
+        EXPECT(ask(GET("/api/state"), 4000, &body, &n) == 200 && strstr(body, "\"report_send\":[1,0]}"));
+        for (int i = 0; i < 2; i++) {
+            char set[120], line[32], now[40];
+            snprintf(set, sizeof set, "POST /api/set?k=%s&name=report_send&value=%s HTTP/1.1\r\nContent-Length: 0\r\n\r\n", key, off_on[i]);
+            snprintf(line, sizeof line, "\nreport_send=%s\n", off_on[i]);
+            snprintf(now, sizeof now, "\"report_send\":[%s,0]}", off_on[i]);
+            EXPECT(ask(set, 4000, &body, &n) == 200 && strstr(body, now) && ng_web_changed() == 1);
+            get("settings.txt", file, sizeof file);
+            EXPECT(strstr(file, line));
+        }
+        put("settings.txt", "preset=0\nsharpen=10\n", 20); /* as the lines below expect it */
+    }
     snprintf(req, sizeof req, "POST /api/set?k=%s&name=sharpen&value=40 HTTP/1.1\r\nContent-Length: 0\r\n\r\n", key);
     EXPECT(ng_web_changed() == 0); /* nothing was set so far */
     EXPECT(ask(req, 4000, &body, &n) == 200 && strstr(body, "\"auth\":1,") && strstr(body, "\"sharpen\":[40,0]"));

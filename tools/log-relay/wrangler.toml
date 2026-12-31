@@ -1,0 +1,23 @@
+# FGNG's log relay. set-up.cmd puts it online; see README.md.
+# A Worker of its own: ps5sx2-logs (PS5SX2, PS5SX3, PS5SXP) and ps5sx1-logs are others and are not touched.
+name = "fgng-logs"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+workers_dev = true
+
+# At most 20 reports a minute from one console, and 30 from one address. The loader keeps what is refused for later.
+[[ratelimits]]
+name = "CONSOLE_LIMITER"
+namespace_id = "1201"
+
+  [ratelimits.simple]
+  limit = 20
+  period = 60
+
+[[ratelimits]]
+name = "ADDRESS_LIMITER"
+namespace_id = "1202"
+
+  [ratelimits.simple]
+  limit = 30
+  period = 60

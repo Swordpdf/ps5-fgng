@@ -16,6 +16,8 @@ struct ng_range {
 struct ng_game {
     const char *name;      /* for people */
     const char *title_id;  /* how the system names the game, for example "PPSA38500" */
+    const char *title_more[3]; /* further title IDs the same program is sold under (another region, another edition):
+                                * the profile's addresses are tried for them too, each checked before a write. NULL ends */
     const char *version;   /* the game version these addresses belong to */
 
     /* the game's import of its flip function: a 6-byte "jmp through slot" stub, and the slot */

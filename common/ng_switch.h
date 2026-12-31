@@ -61,6 +61,29 @@ void ng_cfg_defaults(struct ng_cfg *cfg);
  * In the release build a DEBUG switch is unknown. */
 int ng_cfg_set(struct ng_cfg *cfg, const char *name, unsigned name_len, const char *value, unsigned value_len);
 
+#if __STDC_HOSTED__ /* the loader and the tests: the in-game core has none of it */
+/* the loader's own settings (switches.def NG_LOADER) */
+enum {
+#undef NG_LOADER
+#define NG_SWITCH(name, cls, def, min, max, shader, text)
+#define NG_LOADER(name, def, min, max, text) NG_OWN_##name,
+#include "../switches/switches.def"
+#undef NG_LOADER
+#define NG_LOADER(name, def, min, max, text)
+#undef NG_SWITCH
+    NG_OWN_COUNT
+};
+struct ng_own_row {
+    const char *name;
+    int32_t def, min, max;
+};
+extern const struct ng_own_row ng_own_table[NG_OWN_COUNT];
+/* one of them by name from text: its number in the table and *v, or -1, -2, -3 as ng_cfg_set */
+int ng_own_set(const char *name, unsigned name_len, const char *value, unsigned value_len, int32_t *v);
+/* each one's last valid line in a settings text, or its default */
+void ng_own_read(const char *text, unsigned len, int32_t v[NG_OWN_COUNT]);
+#endif
+
 /* Parse a whole settings text ("name=value" lines, '#' starts a comment). Unknown or bad lines are skipped and
  * counted. Returns the number of lines skipped. A missing switch keeps the value cfg already has. */
 int ng_cfg_parse(struct ng_cfg *cfg, const char *text, unsigned len);

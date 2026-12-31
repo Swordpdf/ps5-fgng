@@ -9,6 +9,8 @@ Everything here is public. Nothing is needed from a private tree.
 | the PSBC compiler library (`PSBC_DIR`) | SPIR-V to PS5 GPU code, on the PC, through `tools/ngsc` | see below |
 | `clang`, `ld.lld`, `llvm-objcopy`, `llvm-readelf`, `llvm-objdump` | the in-game stub and core | LLVM 21 |
 | `prospero-clang` (`PS5_PAYLOAD_SDK`) | the loader | ps5-payload-dev SDK v0.50 |
+| Mbed TLS 3.6.7 (`MBEDTLS_DIR`) | the loader's HTTPS (`loader/send_tls.c`), linked into it | its release archive, by `tools/get_mbedtls.sh`, checked by its sha256 (used here under GPL-2.0-or-later) |
+| `openssl` | certificates for `make test-send` | the PC |
 
 ## The shader compiler
 

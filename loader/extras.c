@@ -1,6 +1,7 @@
 /* extras.c - the loader's extras from ps5-mvfg that need no hook in the game: the hitch recorder (loader/hitch.c),
  * the presets (loader/preset.c), the tester's report and the heat warning (loader/report.c), the report's timeline
- * (loader/timeline.c). This file only joins them to the loader's loop (main.c calls the three functions of extras.h).
+ * (loader/timeline.c), and its way to FGNG's developers (loader/send.c). This file only joins them to the loader's
+ * loop (main.c calls the functions of extras.h).
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include <fcntl.h>
@@ -18,8 +19,10 @@
 #include "life.h"
 #include "live.h"
 #include "patch.h"
+#include "preset.h"
 #include "report.h"
 #include "screen.h"
+#include "send.h"
 #include "timeline.h"
 #include "web.h"
 
@@ -33,6 +36,9 @@ static int in_game;
 static long long sampled_at;
 static const struct ng_game *game_seen;
 static char report_said[160];
+static char build_said[64]; /* the build, for the relay's line of a report (loader/send.c) */
+static unsigned firmware;
+static int report_goes;     /* the last report is in the outbox, or was sent from it */
 static struct ng_console_start console; /* this game start's, decided at its launch stop (ng_extras_launch_start) */
 static struct ng_cfg launch_cfg;        /* the settings this game start ran with, read at its launch stop (valid while
                                          * console.decided) */
@@ -115,8 +121,30 @@ int ng_extras_report(const struct ng_cfg *cfg, int kind, const char *why)
         n += ng_report_settings(head + n, sizeof head - (size_t)n, console.decided ? &launch_cfg : NULL, cfg);
     if (n > 0 && (size_t)n < sizeof head)
         n += ng_extras_status(head + n, sizeof head - (size_t)n);
-    const struct ng_report_in in = { NG_DIR, NG_PATCH_XML_DIR, NG_PATCH_PSP_FILE, head, kind, why };
-    return ng_report_write(&in, report_said, sizeof report_said);
+    /* the PS Patch System's file for the game: the one that is there, by the game's title IDs (the last one asked for when
+     * there is none) */
+    char psp[128] = "";
+    const struct ng_game *g = game_seen ? game_seen : ng_games[0];
+    for (int i = -1; i < 3 && (i < 0 || g->title_more[i]); i++) {
+        snprintf(psp, sizeof psp, NG_PATCH_PSP_FILE, i < 0 ? g->title_id : g->title_more[i]);
+        if (access(psp, F_OK) == 0)
+            break;
+    }
+    const struct ng_report_in in = { NG_DIR, NG_PATCH_XML_DIR, psp, head, kind, why };
+    if (ng_report_write(&in, report_said, sizeof report_said) != 0)
+        return -1;
+    char game[64] = "";
+    if (game_seen)
+        snprintf(game, sizeof game, "%s %s", game_seen->title_id, game_seen->version);
+    const struct ng_send_about about = { build_said, model == NG_MODEL_PRO ? "PS5 Pro" : model == NG_MODEL_BASE ? "base PS5" : "",
+                                         game, why, kind, firmware, ng_report_number() };
+    report_goes = ng_send_queue(NG_DIR "/report.zip", &about) == 1; /* sent later, by a tick after the game */
+    return 0;
+}
+
+int ng_extras_report_goes(void)
+{
+    return report_goes && ng_send_on();
 }
 
 const char *ng_extras_report_said(void)
@@ -155,6 +183,18 @@ void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s
         read = settings_now(&idle) == 0; /* not read: the defaults, for the report file's bundle */
         cfg = &idle;
     }
+    /* the reports' way to FGNG's developers, as settings.txt had it when it was read last: just now (cfg), or above */
+    struct timespec ms;
+    clock_gettime(CLOCK_MONOTONIC, &ms);
+    const int send = ng_settings_own(NG_OWN_report_send);
+    if (send >= 0 && ng_send_tick(send, in_game, (long long)ms.tv_sec * 1000 + ms.tv_nsec / 1000000)) {
+        ng_note(NG_NOTE_ALWAYS, "after each game, report.zip now goes to FGNG's developers by itself (no personal data). To "
+                                "stop that: Send Reports on the settings page, or report_send=0 in settings.txt.");
+        ng_send_told();
+    }
+    char news[256];
+    while (ng_send_news(news, sizeof news))
+        ng_bb_nosync("send: %s", news);
     const int by_file = unlink(NG_REPORT_REQUEST) == 0 || rmdir(NG_REPORT_REQUEST) == 0;
     /* Write Report turned Off and On in the menu counts also when the row was On again before the setting followed the
      * Off (loader/gametab.h ng_gametab_turned_on: a menu change reaches the settings at its second equal read) */
@@ -170,7 +210,11 @@ void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s
     if (ng_extras_report(cfg, NG_REPORT_ASKED, asked) == 0 && ng_report_note(note, sizeof note) > 0) {
         ng_bb("report asked for (%s): number %u written", by_file ? "the report file" : "Write Report turned On",
               ng_report_number());
-        ng_note(NG_NOTE_ALWAYS, "%s", note);
+        if (ng_extras_report_goes())
+            ng_note(NG_NOTE_ALWAYS, "report number %u was written and goes to FGNG's developers by itself%s. Say its number with "
+                    "your problem.", ng_report_number(), in_game ? " after the game" : "");
+        else
+            ng_note(NG_NOTE_ALWAYS, "%s", note);
     } else {
         ng_bb("report asked for (%s): %.*s", by_file ? "the report file" : "Write Report turned On",
               (int)strcspn(report_said, "\n"), report_said);
@@ -180,6 +224,13 @@ void ng_extras_tick(const struct ng_inject_result *r, const struct ng_sensors *s
 void ng_extras_build(const char *build)
 {
     ng_report_build(build);
+    snprintf(build_said, sizeof build_said, "%s", build);
+}
+
+void ng_extras_send(unsigned fw)
+{
+    firmware = fw;
+    ng_send_init(NG_DIR);
 }
 
 /* a part's length kept inside cap: a part cut short by snprintf returns more than it wrote */
@@ -202,5 +253,5 @@ int ng_extras_status(char *out, size_t cap)
     n = add(n, ng_live_status(out + n, cap - (size_t)n), cap);
     if (report_said[0] && (size_t)n + strlen(report_said) < cap)
         n += snprintf(out + n, cap - (size_t)n, "%s", report_said);
-    return n;
+    return add(n, ng_send_status(out + n, cap - (size_t)n), cap);
 }

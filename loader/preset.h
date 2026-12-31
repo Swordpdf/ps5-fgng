@@ -77,6 +77,9 @@ int ng_settings_once(const char *path, const char *name, int value, struct ng_on
  * edit changed, so a newly chosen preset decides them. Returns the lines not understood, or -1 = no file (cfg then
  * holds the defaults) */
 int ng_settings_load(const char *path, struct ng_cfg *cfg, int model);
+/* one of the loader's own settings (common/ng_switch.h NG_OWN_...) as the last ng_settings_load read it: the default when
+ * there is no file; -1 when none was read yet and the file could not be */
+int ng_settings_own(int which);
 
 /* A settings file of a version before NG_SETTINGS_VERSION, brought to it once:
  * - without the version line, as 1.0.0-beta1 wrote it at its first run (every setting an active line): each active

@@ -100,6 +100,7 @@ struct ng_patch_live {
 
 struct ng_patch_set {
     const char *title_id, *version; /* the same as the game's struct ng_game */
+    const char *title_more[3];      /* as there */
     const struct ng_patch_def *patch;
     unsigned count;
     void (*rules)(const struct ng_patch_set *set, const struct ng_patch_env *env, struct ng_patch_plan *plan);
@@ -116,6 +117,8 @@ struct ng_patch_set {
     /* players' XML patches (the PS Patch System's format) */
     uint32_t xml_base;               /* an XML address is the offset plus this */
     const char *xml_elf;             /* the program the entries must name ("eboot.bin") */
+    int xml_version_must;            /* 1 = an entry that names no game version (AppVer) is not used: most of the files
+                                      * around are for another version of this game */
     const struct ng_patch_keep *keep; /* besides NG's own hooks, which the loader knows from struct ng_game */
     unsigned keep_count;
     const uint32_t *blocked;          /* entries writing a byte here set what NG sets itself (frame rate, sizes) */

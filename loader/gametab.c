@@ -1511,8 +1511,16 @@ static int second_tab_word(const struct ng_gametab_chunk *c)
     return c->route == NG_GT_GRAPHICS || c->route == NG_GT_PRUNE;
 }
 
+/* 1 = the change from `now` to `want` at `at` has bytes on both sides of a cache line's border: the game's processors can
+ * see one half of it without the other while the game runs */
+static int line_split(uint64_t at, const uint8_t *now, const uint8_t *want, uint32_t bytes)
+{
+    const uint32_t first = 64 - (uint32_t)(at & 63);
+    return bytes > first && memcmp(now + first, want + first, bytes - first) && memcmp(now, want, first);
+}
+
 /* Every game word of `route` to NG's bytes (ng = 1) or the game's (ng = 0), each read back. Returns 0, or -1 at the
- * first that could not be written (its place in *bad) */
+ * first that could not be written (its place in *bad), or that the running game could see half written: not written */
 static int words_set(const struct ng_gametab *t, int route, int ng, uint32_t *bad)
 {
     uint8_t want[16], now[16];
@@ -1522,8 +1530,14 @@ static int words_set(const struct ng_gametab *t, int route, int ng, uint32_t *ba
             continue;
         game_word(c, ng, want);
         memset(now, 0, sizeof now);
-        if (S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) == 0 && !memcmp(now, want, c->bytes))
+        const int had = S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) == 0;
+        if (had && !memcmp(now, want, c->bytes))
             continue; /* already so */
+        const uint64_t at = S.io.base + c->at;
+        if (had ? line_split(at, now, want, c->bytes) : (at & 63) + c->bytes > 64) {
+            *bad = c->at;
+            return -1;
+        }
         memset(now, 0, sizeof now);
         if (S.io.wr(S.io.pid, S.io.base + c->at, want, c->bytes) != 0 ||
             S.io.rd(S.io.pid, S.io.base + c->at, now, c->bytes) != 0 || memcmp(now, want, c->bytes)) {

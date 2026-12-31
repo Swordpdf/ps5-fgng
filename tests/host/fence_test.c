@@ -102,7 +102,7 @@ static int g_proc_ok(pid_t pid)
     return !proc_stale;
 }
 
-static const struct ng_access_os access_os = { sys_out, sys_in, raw_out, raw_in, g_stopped, g_gone, g_proc_ok };
+static const struct ng_access_os access_os = { sys_out, sys_in, raw_out, raw_in, g_stopped, g_gone, g_proc_ok, NULL, NULL };
 static struct ng_access acc;
 
 static int a_rd(pid_t pid, uint64_t at, void *buf, size_t n)
@@ -288,6 +288,84 @@ static void test_access(void)
 #undef REGION_OK
 }
 
+/* --- a debugger call that says 0 and copies nothing (since 1.0.1): the loader's own page walk --- */
+static unsigned walk_outs, walk_ins;
+static int walk_fails;
+
+static int walk_out(pid_t pid, intptr_t at, void *buf, size_t n)
+{
+    (void)pid;
+    walk_outs++;
+    if (walk_fails || (size_t)at + n > sizeof game)
+        return -1;
+    memcpy(buf, game + at, n);
+    return 0;
+}
+
+static int walk_in(pid_t pid, const void *buf, intptr_t at, size_t n)
+{
+    (void)pid;
+    walk_ins++;
+    if (walk_fails || (size_t)at + n > sizeof game)
+        return -1;
+    memcpy(game + at, buf, n);
+    return 0;
+}
+
+static void test_blind(void)
+{
+    static const struct ng_access_os walk_os = { sys_out, sys_in, raw_out, raw_in, g_stopped, g_gone, g_proc_ok, walk_out, walk_in };
+    struct ng_access_blind blind = { 0 };
+    uint8_t buf[0x40], src[0x20];
+    char line[2048];
+    for (size_t i = 0; i < sizeof src; i++)
+        src[i] = (uint8_t)(i * 13 + 5);
+
+    /* a call that works: never blind, the walk is not asked, also after one short read later on */
+    game_reset();
+    acc = (struct ng_access){ .os = &walk_os, .blind = &blind };
+    EXPECT(a_rd(7, 0x100, buf, 0x20) == 0 && blind.good && !blind.on);
+    out_short = 0;
+    for (int i = 0; i < 100; i++)
+        EXPECT(a_rd(7, 0x100, buf, 0x20) == -1);
+    EXPECT(!blind.on && !walk_outs && ng_access_status(line, sizeof line, &acc, 0) > 0 && !strstr(line, "game_access_blind"));
+
+    /* one that copies nothing from the start: the walk from the NG_ACCESS_BLIND-th piece on */
+    blind = (struct ng_access_blind){ 0 };
+    acc = (struct ng_access){ .os = &walk_os, .blind = &blind };
+    for (unsigned i = 1; i < NG_ACCESS_BLIND; i++)
+        EXPECT(a_rd(7, 0x100, buf, 0x20) == -1);
+    EXPECT(!blind.on && !walk_outs && blind.empty == NG_ACCESS_BLIND - 1);
+    EXPECT(a_rd(7, 0x100, buf, 0x20) == 0 && !memcmp(buf, game + 0x100, 0x20) && blind.on && blind.reads == 1);
+    out_calls = 0;
+    EXPECT(a_rd(7, 0xff0, buf, 0x20) == 0 && !memcmp(buf, game + 0xff0, 0x20) && blind.reads == 3 && !out_calls); /* two pages */
+    EXPECT(ng_access_status(line, sizeof line, &acc, 0) > 0 && strstr(line, "game_access_blind=") && strstr(line, "page walk 3, written 0"));
+
+    /* a write: the debugger call says 0, nothing went in: the walk, only stopped or with raw_running, read back */
+    in_short = 0;
+    EXPECT(a_wr(7, 0x200, src, 0x10) == -1 && !walk_ins && memcmp(game + 0x200, src, 0x10));
+    game_stopped = 1;
+    EXPECT(a_wr(7, 0x200, src, 0x10) == 0 && walk_ins == 1 && blind.writes == 1 && !memcmp(game + 0x200, src, 0x10));
+    game_stopped = 0, acc.raw_running = 1;
+    EXPECT(a_wr(7, 0x210, src, 0x10) == 0 && walk_ins == 2 && blind.writes == 2 && !memcmp(game + 0x210, src, 0x10));
+
+    /* never into a game that is gone, or whose proc in the SDK's cache is another's */
+    walk_outs = walk_ins = 0;
+    game_gone_now = 1;
+    EXPECT(a_rd(7, 0x100, buf, 8) == -1 && a_wr(7, 0x220, src, 8) == -1);
+    game_gone_now = 0, proc_stale = 1;
+    EXPECT(a_rd(7, 0x100, buf, 8) == -1 && a_wr(7, 0x220, src, 8) == -1);
+    EXPECT(!walk_outs && !walk_ins);
+    proc_stale = 0;
+
+    /* the walk's first piece: the debugger call is asked once more, and one good answer ends it */
+    blind = (struct ng_access_blind){ .empty = NG_ACCESS_BLIND, .on = 1 };
+    acc = (struct ng_access){ .os = &walk_os, .blind = &blind };
+    out_short = (size_t)-1;
+    EXPECT(a_rd(7, 0x100, buf, 8) == 0 && blind.good && !blind.on && !blind.reads);
+    game_reset();
+}
+
 int main(void)
 {
     const uint64_t magic = 0x32484e55414c474eull;
@@ -345,6 +423,7 @@ int main(void)
     EXPECT(ng_fence_status(line, 8, &f) == 0);
 
     test_access();
+    test_blind();
     if (fails)
         return 1;
     printf("ok fence_test\n");

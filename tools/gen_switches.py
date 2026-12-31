@@ -17,6 +17,8 @@ ROW = re.compile(
     r'^NG_SWITCH\(\s*(\w+)\s*,\s*(USER|TUNE|DEBUG)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*([01])\s*,\s*"([^"]*)"\s*\)\s*$'
 )
 
+LOADER = re.compile(r'^NG_LOADER\(\s*(\w+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*"([^"]*)"\s*\)\s*$')
+
 
 def read(path):
     rows = []
@@ -32,6 +34,13 @@ def read(path):
             if row:
                 row[0]["menu"] = (section + " > " if section else "") + m.group(2) + \
                     (" (next start)" if m.group(5) == "START" else "")
+            continue
+        if line.startswith("NG_LOADER("):  # a setting of the loader alone: no shader has it
+            m = LOADER.match(line.rstrip("\n"))
+            if not m:
+                sys.exit(f"{path}:{number}: cannot read this row (one NG_LOADER per line, whole numbers only)")
+            rows.append(dict(name=m.group(1), cls="USER", default=int(m.group(2)), min=int(m.group(3)), max=int(m.group(4)),
+                             shader=False, text=m.group(5), menu=""))
             continue
         if not line.startswith("NG_SWITCH("):
             continue

@@ -204,10 +204,66 @@ static int each_line(const char *text, unsigned len, int (*fn)(void *arg, const 
     return skipped;
 }
 
+#if __STDC_HOSTED__
+const struct ng_own_row ng_own_table[NG_OWN_COUNT] = {
+#undef NG_LOADER
+#define NG_SWITCH(name, cls, def, min, max, shader, text)
+#define NG_LOADER(name, def, min, max, text) { #name, def, min, max },
+#include "../switches/switches.def"
+#undef NG_LOADER
+#define NG_LOADER(name, def, min, max, text)
+#undef NG_SWITCH
+};
+
+int ng_own_set(const char *name, unsigned name_len, const char *value, unsigned value_len, int32_t *v)
+{
+    for (int i = 0; i < NG_OWN_COUNT; i++) {
+        if (!name_is(ng_own_table[i].name, name, name_len))
+            continue;
+        int64_t n = 0;
+        for (unsigned p = 0; p < value_len; p++) { /* none of them is below 0 */
+            if (value[p] < '0' || value[p] > '9')
+                return -2;
+            n = n * 10 + (value[p] - '0');
+            if (n > ng_own_table[i].max)
+                return -3;
+        }
+        if (!value_len)
+            return -2;
+        if (n < ng_own_table[i].min)
+            return -3;
+        *v = (int32_t)n;
+        return i;
+    }
+    return -1;
+}
+
+static int own_one(void *arg, const char *name, unsigned name_len, const char *value, unsigned value_len)
+{
+    int32_t v;
+    const int i = ng_own_set(name, name_len, value, value_len, &v);
+    if (i >= 0)
+        ((int32_t *)arg)[i] = v; /* the last line wins, as for a switch */
+    return 0;
+}
+
+void ng_own_read(const char *text, unsigned len, int32_t v[NG_OWN_COUNT])
+{
+    for (int i = 0; i < NG_OWN_COUNT; i++)
+        v[i] = ng_own_table[i].def;
+    each_line(text, len, own_one, v);
+}
+#endif
+
 static int parse_one(void *arg, const char *name, unsigned name_len, const char *value, unsigned value_len)
 {
     if (ng_cfg_set(arg, name, name_len, value, value_len) == 0)
         return 0;
+#if __STDC_HOSTED__
+    int32_t own;
+    if (ng_own_set(name, name_len, value, value_len, &own) >= 0)
+        return 0;
+#endif
     /* read by the loader (loader/patch.c) */
     return ng_cfg_xml_entry(name, name_len, value, value_len, NULL) < 0 &&
            ng_cfg_patch_entry(name, name_len, value, value_len, NULL, NULL) < 0 &&

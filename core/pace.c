@@ -272,6 +272,12 @@ int pace_even(uint32_t flips, uint64_t slot)
     return ng_pace_gap(ng_pace_held(interval, slot * flips), flips, slot) != 0;
 }
 
+/* show: the gap those flips get (0 = not spread), for NG's delay (core/lag.c) */
+uint64_t pace_gap(uint32_t flips, uint64_t slot)
+{
+    return ng_pace_gap(ng_pace_held(interval, slot * flips), flips, slot);
+}
+
 /* show: this frame's flips after the first, in order (the game's own last), for when the end marker reads `mark`; n 0 =
  * none, the frame's flips went into the command buffer. `flips`: all of the frame's; `slot`: the ticks the mode holds a
  * flip. 0 = not taken (the pacer is JOBS frames behind: it stands; every job goes, and show makes this frame's flips
@@ -306,6 +312,12 @@ void pace_reset(void)
 void pace_looked(uint32_t pairs, uint32_t off, uint32_t sets, uint32_t first)
 {
     report.looked = pairs, report.looked_off = off, report.looked_sets = sets, report.looked_first = first;
+}
+
+/* core/lag.c: NG's delay (us, 0 = not measured) and its counts, for status.txt */
+void pace_lag(uint32_t lag, uint32_t frames, uint32_t own, uint32_t unseen, uint32_t unfit)
+{
+    report.lag_us = lag, report.lag_frames = frames, report.lag_own = own, report.lag_unseen = unseen, report.lag_unfit = unfit;
 }
 
 /* show: the screen counts as one with VRR, and why (enum ng_pace_vrr), for status.txt */

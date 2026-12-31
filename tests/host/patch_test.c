@@ -27,7 +27,8 @@ static int pairs_checked; /* pairs of patches whose lines meet, both asked for (
     } while (0)
 
 extern const struct ng_game ng_game_gta6;
-extern const struct ng_patch_set ng_patch_set_gta6;
+extern const struct ng_patch_set ng_patch_set_gta6, ng_patch_set_gta6_1003;
+extern const struct ng_game ng_game_gta6_1003;
 
 /* the set under test: the game's own, with the fingerprint and the rules exchangeable */
 static struct ng_patch_set set;
@@ -168,12 +169,12 @@ static void built_in(void)
         EXPECT(l->at == ng_game_gta6.unlock[j].at && !memcmp(l->was, ng_game_gta6.unlock[j].was, l->bytes) &&
                !memcmp(l->now, ng_game_gta6.unlock[j].now, l->bytes));
     }
-    /* the GPU memory patch is NG's budget cut */
+    /* the GPU memory patch: NG's budget places, but 1 GiB less, as ps5-mvfg's (NG's launch takes 512 MiB) */
     for (int j = 0; j < 10; j++) {
         const struct ng_patch_line *l = &set.patch[idx("gpumem")].line[j];
         uint64_t was, now;
         memcpy(&was, l->was, 8), memcpy(&now, l->now, 8);
-        EXPECT(l->at == ng_game_gta6.budget_at[j] && was == ng_game_gta6.budget_value && now == ng_game_gta6.budget_lowered);
+        EXPECT(l->at == ng_game_gta6.budget_at[j] && was == ng_game_gta6.budget_value && now == ng_game_gta6.budget_value - (1ull << 30));
     }
     /* the FPS counter's routine moved out of NG's stub stretch: its call and its load still reach what they did */
     {
@@ -210,7 +211,7 @@ static void built_in(void)
     stock();
     launch(&cfg, PRO, 10);
     EXPECT(result("pssr-35") == 0 && result("ps5-preset") == 0 && holds("ps5-preset", 0));
-    EXPECT(result("closefix") == 1 && result("gpumem") == 1); /* the launch said it lowered the budget: in the plan */
+    EXPECT(result("closefix") == 1 && result("gpumem") == 0); /* the launch lowered the budget: not once more */
 
     /* bytes that are neither the game's nor the patch's: refused, nothing of it written */
     stock();
@@ -2087,6 +2088,107 @@ static void xml_names(void)
            !strcmp(names[0], "a.xml") && !strcmp(names[1], "b.xml"));
 }
 
+/* --- since 1.0.1: a PS Patch System's file for each title ID, entries for an ultrawide screen, and 01.003.001 --- */
+static void titles_and_wide(void)
+{
+    struct ng_cfg cfg;
+    char a[700], b[700], each[700], settings[700], text[1024], note[200];
+    const char *w = "";
+    snprintf(a, sizeof a, "%s/PPSA38500.xml", dir);
+    snprintf(b, sizeof b, "%s/PPSA01547.xml", dir);
+    snprintf(each, sizeof each, "%s/%%s.xml", dir);
+    snprintf(settings, sizeof settings, "%s/settings-wide.txt", dir);
+    set = ng_patch_set_gta6;
+    set.print = NULL, set.print_sum = NULL, set.print_count = 0;
+    ng_cfg_defaults(&cfg);
+
+    /* both files are read, each once */
+    snprintf(text, sizeof text, "%s%s</Patch>\n", head, ENTRY("of the first", LINE("bytes", "0x00500000", "11")));
+    put_file(a, text);
+    snprintf(text, sizeof text, "%s%s</Patch>\n", head, ENTRY("of the second", LINE("bytes", "0x00500010", "22")));
+    put_file(b, text);
+    cfg.xml_patches = 2;
+    stock();
+    ng_patch_prepare(&cfg, NULL, each, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("of the first", &w) == 3 && mem[0x100000] == 0x11 && xml_state("of the second", &w) == 3 && mem[0x100010] == 0x22);
+    EXPECT(status_has("in xml_prospero/PPSA38500.xml") && status_has("in xml_prospero/PPSA01547.xml"));
+    unlink(b);
+
+    /* a file whose list has only the game's other title ID is the game's too; one with neither is not */
+    put_file(a, "<Patch><TitleID><ID>PPSA29660</ID></TitleID>" ENTRY("other ID", LINE("bytes", "0x00500000", "11")) "</Patch>");
+    stock();
+    ng_patch_prepare(&cfg, NULL, each, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("other ID", &w) == 3 && mem[0x100000] == 0x11);
+    put_file(a, "<Patch><TitleID><ID>PPSA00001</ID></TitleID>" ENTRY("no ID", LINE("bytes", "0x00500000", "11")) "</Patch>");
+    stock();
+    ng_patch_prepare(&cfg, NULL, each, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("no ID", &w) == -1 && mem[0x100000] == 0);
+
+    /* an entry for an ultrawide screen: off, whatever xml_patches says, and the notification says so */
+    snprintf(text, sizeof text, "%s%s%s</Patch>\n", head, ENTRY("UltraWide by someone", LINE("bytes", "0x00500000", "11")),
+             ENTRY("plain", LINE("bytes", "0x00500010", "22")));
+    put_file(a, text);
+    stock();
+    ng_patch_prepare(&cfg, NULL, each, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("UltraWide by someone", &w) == 1 && mem[0x100000] == 0 && xml_state("plain", &w) == 3 && mem[0x100010] == 0x22);
+    EXPECT(status_has("=off (ultrawide: only by this line =1 in settings.txt); \"UltraWide by someone\""));
+    EXPECT(ng_patch_xml_note(note, sizeof note) > 0 && !strcmp(note, "XML Patches: 1 of 1 applied. Ultrawide left off."));
+    /* its own line puts it in, and nothing is left off */
+    const uint32_t id = xml_id("UltraWide by someone");
+    snprintf(text, sizeof text, "xml_%08x=1\n", id);
+    put_file(settings, text);
+    stock();
+    ng_patch_prepare(&cfg, NULL, each, logf, settings);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(id && xml_state("UltraWide by someone", &w) == 3 && mem[0x100000] == 0x11);
+    EXPECT(ng_patch_xml_note(note, sizeof note) > 0 && !strcmp(note, "XML Patches: 2 of 2 applied."));
+    unlink(settings);
+    /* nothing but such an entry */
+    snprintf(text, sizeof text, "%s%s</Patch>\n", head, ENTRY("View 21:9", LINE("bytes", "0x00500000", "11")));
+    put_file(a, text);
+    stock();
+    ng_patch_prepare(&cfg, NULL, each, logf, NULL);
+    ng_patch_launch(&ng_game_gta6, &io, PRO, 0, 0x8f69300, 1164);
+    EXPECT(xml_state("View 21:9", &w) == 1 && mem[0x100000] == 0);
+    EXPECT(ng_patch_xml_note(note, sizeof note) > 0 &&
+           !strcmp(note, "XML Patches: ultrawide left off, and there is no other patch."));
+
+    /* 01.003.001: its table has every patch of 01.002.001's under the same ID, each inside the game, and the places the
+     * launch writes too are the same ones; an entry that names no version is not used on it */
+    const struct ng_game *g3 = &ng_game_gta6_1003;
+    set = ng_patch_set_gta6_1003;
+    EXPECT(set.count == ng_patch_set_gta6.count && set.opt_count == ng_patch_set_gta6.opt_count);
+    for (unsigned i = 0; i < set.count; i++) {
+        EXPECT(!strcmp(set.patch[i].id, ng_patch_set_gta6.patch[i].id) && set.patch[i].stock_known && set.patch[i].credit);
+        for (unsigned j = 0; j < set.patch[i].lines; j++)
+            EXPECT(set.patch[i].line[j].at + set.patch[i].line[j].bytes <= g3->image_end);
+    }
+    for (int j = 0; j < 3; j++) {
+        const struct ng_patch_line *l = &set.patch[idx("fps-unlock")].line[j];
+        EXPECT(l->at == g3->unlock[j].at && !memcmp(l->was, g3->unlock[j].was, l->bytes) && !memcmp(l->now, g3->unlock[j].now, l->bytes));
+    }
+    for (int j = 0; j < 10; j++) {
+        const struct ng_patch_line *l = &set.patch[idx("gpumem")].line[j];
+        EXPECT(l->at == g3->budget_at[j] && !memcmp(l->was, &g3->budget_value, 8));
+    }
+    set.print = NULL, set.print_sum = NULL, set.print_count = 0;
+    put_file(a, "<Patch><Metadata Name=\"no version\"><Line Type=\"bytes\" Address=\"0x00500000\" Value=\"11\"/></Metadata>"
+                "<Metadata Name=\"its version\" AppVer=\"01.003.001\"><Line Type=\"bytes\" Address=\"0x00500010\" Value=\"22\"/></Metadata>"
+                "<Metadata Name=\"version before\" AppVer=\"01.002.001\"><Line Type=\"bytes\" Address=\"0x00500020\" Value=\"33\"/></Metadata></Patch>");
+    stock();
+    ng_patch_prepare(&cfg, NULL, each, logf, NULL);
+    ng_patch_launch(g3, &io, PRO, 0, g3->pad_lo, 1164);
+    EXPECT(xml_state("no version", &w) == 0 && strstr(w, "names no game version") && mem[0x100000] == 0);
+    EXPECT(xml_state("its version", &w) == 3 && mem[0x100010] == 0x22);
+    EXPECT(xml_state("version before", &w) == 0 && strstr(w, "01.002.001") && mem[0x100020] == 0);
+    unlink(a);
+    set = ng_patch_set_gta6;
+}
+
 /* --- the field of view (fov-110 .. fov-140, tools/gen_patches.py camera_fov): its bytes pinned, and its code run here on
  * sample values, at the game's own offsets from a stand-in base, entered through the jump that replaces the director's
  * add rsp, 0x118 and left through the game's pops and ret --- */
@@ -2471,6 +2573,7 @@ int main(int argc, char **argv)
     xml_limits();
     xml_twice();
     xml_names();
+    titles_and_wide();
     ng_patch_reset();
     free(mem);
     printf("%s patch_test (%d pairs of patches that write the same bytes: one of each pair in)\n", fails ? "FAILED" : "ok", pairs_checked);

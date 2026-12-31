@@ -1643,6 +1643,7 @@ static void show_flip(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, u
         g->copy = NG_COPY_SHOWING;
         scene_start(); /* this flip's calls: counted as a flip that showed (scene_flip above saw it paused) */
         counter_restart(); /* the frame rates count from here, not over the pause (core/counter.c) */
+        lag_reset();
     }
     if (g->copy != NG_COPY_SHOWING) {
         text_side(cb, (uint32_t)index, ours, now); /* the text layer stays on the game's frames (core/text.c) */
@@ -1739,6 +1740,11 @@ static void show_flip(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, u
         g->rate_again_calls++;
     } else if (NG_SW(&cfg, rate_again) == 2 && rate_wrong && !rate_wait) /* a measure found another rate: NG's again, once */
         rate_repair(handle, (int32_t)show_hold - 1);
+    /* what is on the screen as the frame comes, for NG's delay (core/lag.c): before NG's waits, so a flip that went up
+     * since the frame before is seen even when the next one takes its place during them */
+    static uint64_t on_screen[16];
+    if (((flip_status_fn)g->fn_flip_status)((int32_t)handle, on_screen) == 0)
+        lag_look(on_screen, entry_t);
     /* the time grid first (ps5-mvfg's order: his frame limit, then the display's back-pressure); its period from the
      * frames this stage added to the frame before (the mix adds one where MOTION adds two) */
     int placed = 0;
@@ -1793,6 +1799,11 @@ static void show_flip(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, u
     }
     const uint64_t released = ticks(); /* the game's frame goes on from here: Anti-Lag's last flip without the grid */
     release_last = released;
+    uint64_t counted = 0; /* the flips counted when all that wait now are up (0 = not known) */
+    if (g->flip_status_rc == 0) {
+        lag_look(g->flip_status, released);
+        counted = g->flip_status[0] + waiting;
+    }
     if (waiting > g->queue_max)
         g->queue_max = waiting;
     rate_look((int32_t)show_hold - 1);
@@ -1914,6 +1925,17 @@ static void show_flip(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, u
             refused = 1; /* the passes still run; the stage ends when their marker is back */
     }
     g->pair_drops += (uint32_t)drop;
+    if (!refused) { /* NG's delay (core/lag.c) */
+        const uint32_t before = drop ? 0 : motion ? added : 1;
+        const uint32_t copies = twice && copy_last;
+        const uint64_t held = (uint64_t)show_hold * (grid_vblank ? grid_vblank : g->vblank_ticks);
+        uint64_t gap = 0;
+        if (even)
+            gap = pace_gap(flips_now, (uint64_t)show_hold * g->vblank_ticks);
+        if (!gap)
+            gap = (uint32_t)d == NG_FLIP_MODE_VSYNC ? held : 0;
+        lag_sent(entry_t, counted ? counted + before + copies + 1 : 0, e, gap, buffer, before, copies);
+    }
     /* its flips in one command buffer, each at the next vblank: on an output at a fixed rate the last is at a vblank */
     flips_full = !drop && !even && !refused && (uint32_t)d == NG_FLIP_MODE_VSYNC;
     g->added_per_frame = motion ? added : 1;

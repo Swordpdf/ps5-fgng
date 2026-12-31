@@ -2842,6 +2842,16 @@ int main(int argc, char **argv)
     test_step_back();
     test_step_lift();
     test_restart();
+    /* the loader's own settings, as the last read of the file found them (loader/preset.h ng_settings_own) */
+    struct ng_cfg cfg;
+    put_file("own.txt", "sharpen=10\nreport_send=0\n");
+    EXPECT(ng_settings_load(path("own.txt"), &cfg, NG_MODEL_PRO) == 0 && ng_settings_own(NG_OWN_report_send) == 0);
+    EXPECT(ng_settings_load(path("none.txt"), &cfg, NG_MODEL_PRO) == -1 && ng_settings_own(NG_OWN_report_send) == 1); /* no file */
+    EXPECT(ng_settings_load(path("own.txt"), &cfg, NG_MODEL_PRO) == 0 && ng_settings_own(NG_OWN_report_send) == 0);
+    EXPECT(ng_settings_load(path("own.txt/x"), &cfg, NG_MODEL_PRO) == -1 && ng_settings_own(NG_OWN_report_send) == 0); /* not read */
+    EXPECT(ng_settings_set(path("own.txt"), "report_send", 1) == 0 && ng_settings_load(path("own.txt"), &cfg, NG_MODEL_PRO) == 0 &&
+           ng_settings_own(NG_OWN_report_send) == 1);
+
     printf("%s extras_test (%s)\n", fails ? "FAILED" : "ok",
 #ifdef NG_DEBUG_BUILD
            "debug"

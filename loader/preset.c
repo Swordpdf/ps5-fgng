@@ -434,6 +434,14 @@ static int take(const char *path, const char *text, unsigned n, const struct ng_
     return write_whole(path, out, o) == 0 ? count : -1;
 }
 
+static int32_t own[NG_OWN_COUNT];
+static int own_known;
+
+int ng_settings_own(int which)
+{
+    return own_known ? own[which] : -1;
+}
+
 int ng_settings_load(const char *path, struct ng_cfg *cfg, int model)
 {
     static char text[8192];
@@ -445,8 +453,11 @@ int ng_settings_load(const char *path, struct ng_cfg *cfg, int model)
     for (int pass = 0;; pass++) {
         ng_cfg_defaults(cfg);
         const int fd = open(path, O_RDONLY);
-        if (fd < 0)
+        if (fd < 0) {
+            if (errno == ENOENT) /* a file that is there and cannot be read leaves them as they were */
+                ng_own_read("", 0, own), own_known = 1;
             return -1;
+        }
         ssize_t n = read(fd, text, sizeof text);
         close(fd);
         if (n < 0)
@@ -458,6 +469,7 @@ int ng_settings_load(const char *path, struct ng_cfg *cfg, int model)
             while (n > 0 && text[n - 1] != '\n')
                 n--;
         const int skipped = ng_cfg_parse(cfg, text, (unsigned)n);
+        ng_own_read(text, (unsigned)n, own), own_known = 1;
         struct ng_cfg g;
         given(&g, text, (unsigned)n);
         const int chosen = seen.have && cfg->preset != seen.preset && cfg->preset > NG_PRESET_NONE &&

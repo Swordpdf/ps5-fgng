@@ -33,7 +33,7 @@ struct file {
     char *buf;
     size_t len;
     int psp;                        /* the PS Patch System's own file */
-    const struct ng_patch_set *set; /* the game its TitleID list names */
+    const struct ng_patch_set *set; /* the game its TitleID list names, at the version its entries were judged for */
 };
 
 struct entry {
@@ -41,6 +41,7 @@ struct entry {
     int file, state;
     int chosen; /* -1 = by xml_patches, else the line xml_<id>=0 or 1 of settings.txt */
     char why[NG_XML_WHY + 48];
+    int wide; /* 1 = its name says it is for an ultrawide screen: off unless its own line asks for it */
 };
 
 static struct {
@@ -55,7 +56,7 @@ static struct {
     char why[NG_PATCH_MAX][128];
     char with[NG_PATCH_MAX][NG_CFG_PATCH_ID + 8]; /* an optional patch another one needs: "with <id>" */
     char summary[256];
-    struct file file[NG_PATCH_FILES + 1]; /* the folder's, and the PS Patch System's one, read last */
+    struct file file[NG_PATCH_FILES + NG_PATCH_PSP_FILES]; /* the folder's, and the PS Patch System's, read last */
     int files;
     struct entry ent[NG_PATCH_ENTRIES];
     int ents;
@@ -203,6 +204,17 @@ static int hits_blocked(const struct entry *u, uint32_t off, uint32_t bytes, voi
     return 0;
 }
 
+/* names of entries for a screen wider than 16:9: on a 16:9 one the picture is squeezed */
+static int wide_name(const char *name)
+{
+    static const char *const words[] = { "ultrawide", "ultra wide", "ultra-wide", "21:9", "32:9", "21x9", "32x9" };
+    const unsigned n = sizeof words / sizeof words[0];
+    unsigned i = 0;
+    while (i < n && !strcasestr(name, words[i]))
+        i++;
+    return i < n;
+}
+
 /* an entry's state from its file and settings.txt: not usable (why), off or wanted, and its own xml_<id> line */
 static void entry_rules(struct entry *u, const struct ng_patch_set *set, int psp)
 {
@@ -216,6 +228,8 @@ static void entry_rules(struct entry *u, const struct ng_patch_set *set, int psp
         snprintf(u->why, sizeof u->why, "it has no lines");
     else if (e->appver[0] && strcmp(e->appver, set->version))
         snprintf(u->why, sizeof u->why, "made for version %s, not %s", e->appver, set->version);
+    else if (!e->appver[0] && set->xml_version_must)
+        snprintf(u->why, sizeof u->why, "it names no game version (AppVer): not used on %s", set->version);
     else if (e->appelf[0] && strcasecmp(e->appelf, set->xml_elf))
         snprintf(u->why, sizeof u->why, "it patches %s, not %s", e->appelf, set->xml_elf);
     else if (!unblock && each_line(u, hits_crash, (void *)set))
@@ -231,60 +245,30 @@ static void entry_rules(struct entry *u, const struct ng_patch_set *set, int psp
             u->chosen = P.choice_on[c];
     if (u->chosen >= 0 && level != 0 && (u->state == X_OFF || u->state == X_WANT))
         u->state = u->chosen ? X_WANT : X_OFF;
+    /* one for an ultrawide screen: only by its own line */
+    u->wide = u->chosen < 0 && u->state == X_WANT && wide_name(e->name);
+    if (u->wide)
+        u->state = X_OFF;
 }
 
-static void load_file(const char *path, const char *shown, int psp)
+/* whether an XML file's TitleID list names the game of `set`, by any of its title IDs: 1 yes, 0 only others, -1 the file
+ * has no such list */
+static int file_lists(const char *b, size_t len, const struct ng_patch_set *set)
 {
-    if (P.files >= NG_PATCH_FILES + (psp ? 1 : 0)) { /* the system's file has a place of its own */
-        say("xml: more than %d files, %s not read\n", NG_PATCH_FILES, shown);
-        return;
-    }
-    const int fd = open(path, O_RDONLY);
-    if (fd < 0)
-        return;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || st.st_size <= 0 || (unsigned long long)st.st_size > NG_PATCH_FILE_BYTES) {
-        say("xml: %s is empty or over 1 MiB: not read\n", shown);
-        close(fd);
-        return;
-    }
-    const size_t size = (size_t)st.st_size;
-    char *b = malloc(size + 1);
-    size_t got = 0;
-    while (b && got < size) {
-        const ssize_t r = read(fd, b + got, size - got);
-        if (r <= 0)
-            break;
-        got += (size_t)r;
-    }
-    close(fd);
-    if (!b || got != size) {
-        say("xml: %s could not be read\n", shown);
-        free(b);
-        return;
-    }
-    b[got] = 0;
-    ng_xml_blank_comments(b, got); /* what its author put in a comment is not read */
-    const struct ng_patch_set *set = NULL;
-    int lists = 0;
-    for (unsigned i = 0; i < ng_patch_set_count && !set; i++) {
-        const int t = ng_xml_title(b, got, ng_patch_sets[i]->title_id);
-        lists |= t >= 0;
-        if (t == 1)
-            set = ng_patch_sets[i];
-    }
-    if (!set && !lists && ng_patch_set_count == 1) /* no TitleID list at all: taken as meant for the one game */
-        set = ng_patch_sets[0];
-    if (!set) {
-        say("xml: %s is for other games: skipped\n", shown);
-        free(b);
-        return;
-    }
-    const int fi = P.files++;
-    struct file *f = &P.file[fi];
-    snprintf(f->shown, sizeof f->shown, "%s", shown);
-    f->buf = b, f->len = got, f->psp = psp, f->set = set;
+    int lists = ng_xml_title(b, len, set->title_id);
+    for (unsigned i = 0; !lists && i < sizeof set->title_more / sizeof set->title_more[0] && set->title_more[i]; i++)
+        lists = ng_xml_title(b, len, set->title_more[i]);
+    return lists;
+}
 
+/* the entries of file `fi` into the list, by the rules for the file's game and version (f->set) */
+static void file_entries(int fi)
+{
+    const struct file *f = &P.file[fi];
+    const struct ng_patch_set *set = f->set;
+    const char *b = f->buf, *shown = f->shown;
+    const size_t got = f->len;
+    const int psp = f->psp;
     size_t pos = 0;
     int listed = 0, twice = 0;
     while (P.ents < NG_PATCH_ENTRIES && ng_xml_next_entry(b, got, &pos, &P.ent[P.ents].e)) {
@@ -319,12 +303,95 @@ static void load_file(const char *path, const char *shown, int psp)
         u->file = fi;
         entry_rules(u, set, psp);
         say("  xml_%08x \"%s\": %s%s\n", u->e.id, u->e.name, u->state == X_NA ? "not usable: " : u->state == X_WANT ? "on" : "off",
-            u->state == X_NA ? u->why : u->chosen >= 0 ? " (its line in settings.txt)" : "");
+            u->state == X_NA ? u->why
+            : u->chosen >= 0 ? " (its line in settings.txt)"
+            : u->wide        ? " (for an ultrawide screen: on a 16:9 screen the picture is squeezed. Only by its own line in "
+                               "settings.txt)"
+                             : "");
         P.ents++;
         listed++;
     }
     say("xml: %s: %d entr%s%s%s\n", shown, listed, listed == 1 ? "y" : "ies", twice ? " (some also in another file, listed once)" : "",
         P.ents >= NG_PATCH_ENTRIES ? " (the list is full)" : "");
+}
+
+static void load_file(const char *path, const char *shown, int psp)
+{
+    if (P.files >= NG_PATCH_FILES + (psp ? NG_PATCH_PSP_FILES : 0)) { /* the system's files have places of their own */
+        say("xml: more than %d files, %s not read\n", NG_PATCH_FILES, shown);
+        return;
+    }
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0 || (unsigned long long)st.st_size > NG_PATCH_FILE_BYTES) {
+        say("xml: %s is empty or over 1 MiB: not read\n", shown);
+        close(fd);
+        return;
+    }
+    const size_t size = (size_t)st.st_size;
+    char *b = malloc(size + 1);
+    size_t got = 0;
+    while (b && got < size) {
+        const ssize_t r = read(fd, b + got, size - got);
+        if (r <= 0)
+            break;
+        got += (size_t)r;
+    }
+    close(fd);
+    if (!b || got != size) {
+        say("xml: %s could not be read\n", shown);
+        free(b);
+        return;
+    }
+    b[got] = 0;
+    ng_xml_blank_comments(b, got); /* what its author put in a comment is not read */
+    const struct ng_patch_set *set = NULL;
+    int lists = 0;
+    for (unsigned i = 0; i < ng_patch_set_count && !set; i++) {
+        const int t = file_lists(b, got, ng_patch_sets[i]);
+        lists |= t >= 0;
+        if (t == 1)
+            set = ng_patch_sets[i];
+    }
+    int one = 1; /* every table is the same game's (its versions) */
+    for (unsigned i = 1; i < ng_patch_set_count; i++)
+        if (strcmp(ng_patch_sets[i]->title_id, ng_patch_sets[0]->title_id))
+            one = 0;
+    if (!set && !lists && one) /* no TitleID list at all: taken as meant for the one game */
+        set = ng_patch_sets[0];
+    if (!set) {
+        say("xml: %s is for other games: skipped\n", shown);
+        free(b);
+        return;
+    }
+    const int fi = P.files++;
+    struct file *f = &P.file[fi];
+    snprintf(f->shown, sizeof f->shown, "%s", shown);
+    f->buf = b, f->len = got, f->psp = psp, f->set = set;
+    file_entries(fi);
+}
+
+/* The table of the game as the launch found it. The files were read before the game's version was known, and their entries
+ * judged for the first version a file's TitleID list fits: where that is not the running one, they are judged again for
+ * it, from the files as read (nothing is read from the disk in the launch's stop) */
+static const struct ng_patch_set *set_at_launch(const struct ng_game *game)
+{
+    const struct ng_patch_set *set = set_for(game->title_id, game->version);
+    int again = 0;
+    for (int i = 0; set && i < P.files; i++)
+        again |= P.file[i].set != set && file_lists(P.file[i].buf, P.file[i].len, set) != 0;
+    if (!again)
+        return set;
+    say("xml: the game is version %s: the entries judged again for it\n", set->version);
+    P.ents = 0;
+    for (int i = 0; i < P.files; i++) {
+        if (file_lists(P.file[i].buf, P.file[i].len, set))
+            P.file[i].set = set;
+        file_entries(i);
+    }
+    return set;
 }
 
 int ng_patch_keep_name(char (*names)[NG_PATCH_NAME], int *n, const char *name)
@@ -426,11 +493,43 @@ static uint64_t file_stamp(const char *path)
     return fnv64(fnv64(FNV64_START, path, strlen(path)), at, sizeof at);
 }
 
-/* everything ng_patch_prepare reads: settings.txt, the PS Patch System's file and every XML file of the folder (its
+/* The PS Patch System's files (P.in_psp): one for each title ID of each game NG has a patch table for, each path once;
+ * a path without "%s" is the one file. Returns how many */
+static int psp_paths(char (*out)[256])
+{
+    const char *const at = strstr(P.in_psp, "%s");
+    int n = 0;
+    if (!P.in_psp[0])
+        return 0;
+    if (!at) {
+        snprintf(out[0], sizeof out[0], "%s", P.in_psp);
+        return 1;
+    }
+    for (unsigned i = 0; i < ng_patch_set_count; i++) {
+        const struct ng_patch_set *set = ng_patch_sets[i];
+        for (int t = -1; t < 3 && n < NG_PATCH_PSP_FILES; t++) {
+            const char *id = t < 0 ? set->title_id : set->title_more[t];
+            if (!id)
+                break;
+            if (snprintf(out[n], sizeof out[0], "%.*s%s%s", (int)(at - P.in_psp), P.in_psp, id, at + 2) >= (int)sizeof out[0])
+                continue;
+            int seen = 0;
+            for (int k = 0; k < n; k++)
+                seen |= !strcmp(out[k], out[n]);
+            n += !seen;
+        }
+    }
+    return n;
+}
+
+/* everything ng_patch_prepare reads: settings.txt, the PS Patch System's files and every XML file of the folder (its
  * names in any order the folder lists them: a sum) */
 static uint64_t inputs_stamp(void)
 {
-    uint64_t sum = file_stamp(P.in_settings) * 3u + file_stamp(P.in_psp);
+    char psp[NG_PATCH_PSP_FILES][256];
+    uint64_t sum = file_stamp(P.in_settings) * 3u;
+    for (int i = 0, k = psp_paths(psp); i < k; i++)
+        sum += file_stamp(psp[i]);
     DIR *d = P.in_dir[0] ? opendir(P.in_dir) : NULL;
     if (d) {
         struct dirent *de;
@@ -496,11 +595,12 @@ void ng_patch_prepare(const struct ng_cfg *cfg, const char *xml_dir, const char 
         snprintf(shown, sizeof shown, "patches/%s", names[i]);
         load_file(path, shown, 0);
     }
-    if (psp_file) {
-        const char *slash = strrchr(psp_file, '/');
+    char psp[NG_PATCH_PSP_FILES][256];
+    for (int i = 0, k = psp_paths(psp); i < k; i++) {
+        const char *slash = strrchr(psp[i], '/');
         char shown[80];
-        snprintf(shown, sizeof shown, "xml_prospero/%s", slash ? slash + 1 : psp_file);
-        load_file(psp_file, shown, 1);
+        snprintf(shown, sizeof shown, "xml_prospero/%.60s", slash ? slash + 1 : psp[i]);
+        load_file(psp[i], shown, 1);
     }
     write_log();
 }
@@ -570,7 +670,7 @@ static void mark_kind(const struct ng_game *game, const struct ng_patch_set *set
 
 void ng_patch_mark_pad(const struct ng_game *game, uint8_t *pad, uint32_t bytes)
 {
-    const struct ng_patch_set *set = set_for(game->title_id, game->version);
+    const struct ng_patch_set *set = set_at_launch(game);
     if (!set || game->pad_hi <= game->pad_lo)
         return;
     const uint32_t size = game->pad_hi - game->pad_lo;
@@ -703,7 +803,7 @@ static const char *const level_names[] = { "nothing: no room clear of the patche
 
 int ng_patch_plan_pad(const struct ng_game *game, const uint8_t *raw, struct ng_place_piece *p, unsigned n)
 {
-    const struct ng_patch_set *set = set_for(game->title_id, game->version);
+    const struct ng_patch_set *set = set_at_launch(game);
     const uint32_t size = game->pad_hi > game->pad_lo ? game->pad_hi - game->pad_lo : 0;
     uint8_t *copy = size ? malloc(size) : NULL;
     int level = -1, largest = 0, known_all = 1;
@@ -835,7 +935,7 @@ uint32_t ng_patch_keep_bytes(void)
 const char *ng_patch_pad_probe(const struct ng_game *game, const uint8_t *raw)
 {
     char used[700];
-    used_runs(game, set_for(game->title_id, game->version), raw, used, sizeof used, 8);
+    used_runs(game, set_at_launch(game), raw, used, sizeof used, 8);
     snprintf(W.probe, sizeof W.probe, "in use %s", used);
     say("padding_at_probe=%s\n", W.probe);
     write_log();
@@ -1322,7 +1422,7 @@ void ng_patch_launch(const struct ng_game *game, const struct ng_patch_io *io, l
         P.prepared = 1;
     }
     P.ran = 1;
-    P.set = set_for(game->title_id, game->version);
+    P.set = set_at_launch(game);
     P.game = game;
     memset(P.result, 0, sizeof P.result);
     memset(P.planned_out, 0, sizeof P.planned_out);
@@ -1814,7 +1914,7 @@ int ng_patch_status(char *out, size_t cap)
         const struct entry *u = &P.ent[k];
         const int why = u->why[0] && (u->state == X_NA || u->state == X_REFUSED);
         ADD("xml_%08x=%s%s%.60s (%s); \"%.48s\" in %s\n", u->e.id, state[u->state], why ? ": " : "", why ? u->why : "",
-            u->chosen >= 0 ? "set in settings.txt" : "by xml_patches", u->e.name, P.file[u->file].shown);
+            u->chosen >= 0 ? "set in settings.txt" : u->wide ? "ultrawide: only by this line =1 in settings.txt" : "by xml_patches", u->e.name, P.file[u->file].shown);
     }
 #undef ADD
     return (int)n;
@@ -1828,13 +1928,14 @@ int ng_patch_xml_note(char *out, size_t cap)
     if (!P.ran)
         return 0;
     const int level = NG_SW(&P.cfg, xml_patches);
-    int files = 0, folder = 0, play = 0, in = 0, first = -1;
+    int files = 0, folder = 0, play = 0, in = 0, wide = 0, first = -1;
     for (int f = 0; f < P.files; f++) /* the files for this game XML Patches reads */
         files += !P.file[f].psp || level >= 2;
     for (int k = 0; k < P.ents; k++) {
         const struct entry *u = &P.ent[k];
         const int psp = P.file[u->file].psp;
         folder += !psp;
+        wide += u->wide;
         /* in play: what xml_patches (or its own line) asked for; one not usable counts where its file is asked for */
         if (u->state == X_OFF || (u->state == X_NA && (level == 0 || (psp && level < 2))))
             continue;
@@ -1854,7 +1955,8 @@ int ng_patch_xml_note(char *out, size_t cap)
                                             "patch for this game.", P.in_dir)
                        : snprintf(out, cap, "XML Patches is on, but %s holds no .xml file for this game.", P.in_dir);
     else if (!play)
-        n = 0; /* every entry off by its own line */
+        n = wide ? snprintf(out, cap, "XML Patches: ultrawide left off, and there is no other patch.")
+                 : 0; /* every entry off by its own line */
     else {
         n = snprintf(out, cap, "XML Patches: %d of %d applied.", in, play);
         if (first >= 0 && n > 0 && (size_t)n < cap) {
@@ -1862,6 +1964,8 @@ int ng_patch_xml_note(char *out, size_t cap)
             n += snprintf(out + n, cap - (size_t)n, " \"%.32s\" not: %.60s.", u->e.name,
                           u->why[0] ? u->why : u->state == X_WANT ? "the game's start was not reached" : "refused");
         }
+        if (wide && n > 0 && (size_t)n < cap)
+            n += snprintf(out + n, cap - (size_t)n, " Ultrawide left off.");
     }
     return n < 0 ? 0 : (size_t)n < cap ? n : (int)cap - 1;
 }

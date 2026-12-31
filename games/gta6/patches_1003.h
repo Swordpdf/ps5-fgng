@@ -1,0 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#define NG_GTA6_1003_PATCH_COUNT 25u
+#define NG_GTA6_1003_VIPATCH_COUNT 20u
+#define NG_GTA6_1003_VIPATCH_NEED_COUNT 2u
