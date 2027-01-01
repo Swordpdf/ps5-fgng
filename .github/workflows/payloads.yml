@@ -1,0 +1,43 @@
+# Points payloads.json, the Payload Manager catalog, at the two ELFs of the release GitHub marks Latest.
+name: Payload Manager catalog
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: payloads
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Update payloads.json
+        run: |
+          jq --argjson rel "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")" '
+            ($rel.tag_name | ltrimstr("v")) as $v
+            | def asset($name): [$rel.assets[] | select(.name == $name)][0] // error("release has no \($name)");
+            .payloads |= map(
+              ({fgng: "ps5-fg-ng-\($v).elf", "fgng-lsfg4": "ps5-fg-ng-\($v)-lsfg4.elf"}[.id]
+                // error("no asset name for id \(.id)")) as $name
+              | asset($name) as $a
+              | if ($a.digest // "") | test("^sha256:[0-9a-f]{64}$") then . else error("no sha256 digest for \($a.name)") end
+              | .filename = $a.name
+              | .url = $a.browser_download_url
+              | .version = $rel.tag_name
+              | .last_update = $rel.published_at[:10]
+              | .checksum = ($a.digest | ltrimstr("sha256:")))
+          ' payloads.json > "$RUNNER_TEMP/payloads.json"
+          mv "$RUNNER_TEMP/payloads.json" payloads.json
+      - name: Commit
+        run: |
+          tag=$(jq -r '.payloads[0].version' payloads.json)
+          git diff --quiet payloads.json && { echo "payloads.json already points at $tag"; exit 0; }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "payloads.json: $tag" payloads.json
+          git push

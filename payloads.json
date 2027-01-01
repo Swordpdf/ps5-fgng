@@ -1,0 +1,31 @@
+{
+  "name": "FGNG",
+  "payloads": [
+    {
+      "id": "fgng",
+      "name": "FGNG",
+      "filename": "ps5-fg-ng-1.0.0.elf",
+      "url": "https://github.com/Swordpdf/ps5-fgng/releases/download/v1.0.0/ps5-fg-ng-1.0.0.elf",
+      "version": "v1.0.0",
+      "last_update": "2026-12-19",
+      "checksum": "9b79acc5b03b15d8e711c2a06d507e2817a5af99eeb4b23b517629880c884156",
+      "description": "Frame generation for the game, with MOTION and FSR3. For PS5 and PS5 Pro. Send this one or FGNG LSFG 4.0, not both.",
+      "category": "Frame generation",
+      "author": "Swordpdf",
+      "source": "https://github.com/Swordpdf/ps5-fgng/releases"
+    },
+    {
+      "id": "fgng-lsfg4",
+      "name": "FGNG LSFG 4.0",
+      "filename": "ps5-fg-ng-1.0.0-lsfg4.elf",
+      "url": "https://github.com/Swordpdf/ps5-fgng/releases/download/v1.0.0/ps5-fg-ng-1.0.0-lsfg4.elf",
+      "version": "v1.0.0",
+      "last_update": "2026-12-19",
+      "checksum": "14d3dd14358d66d9eb28c3e7163890781738f6af61247ebde5f914cb271929a0",
+      "description": "FGNG with Lossless Scaling's LSFG 4.0 in MOTION's place; needs its pack on the console (see the README). Send this one or FGNG, not both.",
+      "category": "Frame generation",
+      "author": "Swordpdf",
+      "source": "https://github.com/Swordpdf/ps5-fgng/releases"
+    }
+  ]
+}
