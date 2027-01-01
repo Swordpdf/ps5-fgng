@@ -40,6 +40,27 @@ first-person percent from a word the game tab's data covers (`0x9EC9F10`): by NG
 view nearly 180 degrees whenever the cave takes the view for first person, the likely cause of the broken frames seen
 while entering a scope or first person. The new way is not yet run on a console.
 
+## The GPU memory cut (`gpumem`)
+
+The game keeps its GPU memory budget, 6236 MiB (`0x185c00000`), as a 64-bit constant at 10 places of its code
+(`games/gta6/game.c` `budget_at`: `0xc7a3e1`, `0xc7a627`, `0x148f3b7`, `0x64a230e`, `0x67a2cf2`, `0x8480de4`,
+`0x84811d7`, `0x85443a4`, `0x8b032ec`, `0x8b03968`). NG lowers it by 1 GiB, to 5212 MiB (`0x145c00000`), at all 10:
+the places and the value of ps5-mvfg's "GPU memory -1 GiB" (its addresses less its `0x400000` base). The size is fixed,
+on every console and in every mode; nothing computes it from what NG takes.
+
+- **At the launch** (`loader/inject.c`), with the game stopped: only when every place holds the game's own value,
+  then all 10 or none (a failed write puts them all back). This does not depend on the console: a base PS5 and a
+  PS5 Pro alike. Without it NG takes none of the game's memory (`blocks_want` 0). `status.txt` `budget_places=`
+  says how many places the launch lowered.
+- **As a patch** (`gpumem` in NG's table, `games/gta6/patches.c`): the same 8 bytes at the same 10 places, wanted
+  whenever the launch lowered them, and otherwise kept as ps5-mvfg's rule: on a base PS5, or on a PS5 Pro while
+  PSSR is live (`upscaler` 0 to 3). A Pro on the game's TAA (`upscaler=4`) gets no cut at a start the launch did not
+  lower. `patches.txt` says what was applied.
+
+The game's own count of its GPU memory against this budget is read, never written, for `status.txt` `gpu_budget=`
+and the black box (`loader/budget.c`, docs/ARCHITECTURE.md). The game's larger images, such as the 4K output of the
+live TAA (`live_output`), come out of the lowered budget.
+
 ## The optional patches (VI-Patch)
 
 Each one is off unless a setting or a line turns it on, read at the game's start (No Dark Edges, Gore on Dead Bodies
