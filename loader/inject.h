@@ -21,6 +21,11 @@
  * the loader does in place of each sleep there, for `ms` (loader/web.c serves the settings page). NULL = it sleeps.
  * Not asked in the stops of the game's start, nor while the core is handed over: those keep their plain sleeps */
 extern void (*ng_inject_idle)(unsigned ms);
+/* the process pid runs (1), is stopped by the system or a debugger (2; not by this loader: it does not wait while it
+ * holds a game), or is gone or on its way out (0), for loader/rest.h */
+int ng_inject_runs(pid_t pid);
+/* the system's clock moved, and the game's start time with it (loader/rest.h ng_rest_same_game): `start` from now on */
+void ng_inject_start_moved(pid_t pid, long long start);
 /* The settings page's address for the screen (common/ng_webqr.h, the setting web_qr), as the loader has it now: it
  * goes into the game with the settings while the core stays, when it changed. All zero = none */
 extern struct ng_webqr ng_webqr_block;

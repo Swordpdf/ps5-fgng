@@ -37,6 +37,7 @@
 #include "live.h"
 #include "patch.h"
 #include "preset.h"
+#include "rest.h"
 #include "restart.h"
 #include "screen.h"
 #include "send.h"
@@ -207,12 +208,84 @@ static void web_follow(const struct ng_cfg *cfg)
     ng_web_start(&web_host, NG_SW(cfg, web_port));
 }
 
+/* --- rest mode (loader/rest.h): each wait of the loader begins and ends with a look, and lasts as long as the game must be
+ * left alone. Every look at the game's memory, every write into it, the sensors and the files come between two waits --- */
+int sceKernelOpenEventFlag(int64_t *flag, const char *name);
+int sceKernelPollEventFlag(int64_t flag, uint64_t bits, uint32_t mode, uint64_t *out);
+static struct ng_launch_result lr; /* the start's game: below */
+_Static_assert(NG_REST_GAME_RUNS == 1 && NG_REST_GAME_STOPPED == 2, "ng_inject_runs' answers");
+static struct ng_rest rest;
+static struct ng_rest_in rest_last;
+static int rest_open; /* 0 = not tried, 1 = both flags are open, -1 = not to be had */
+static int rest_rc[2];
+static int64_t rest_flag[2];
+static long long rest_self, rest_game; /* start times when it began: this loader's, the game's */
+
+static void rest_read(struct ng_rest_in *in)
+{
+    static const char *const names[2] = { "SceSystemStateMgrInfo", "SceSystemStateMgrStatus" };
+    if (!rest_open) {
+        for (int i = 0; i < 2; i++)
+            rest_rc[i] = sceKernelOpenEventFlag(&rest_flag[i], names[i]);
+        rest_open = rest_rc[0] == 0 && rest_rc[1] == 0 ? 1 : -1;
+    }
+    if (rest_open < 0)
+        return;
+    uint64_t v[2] = { 0, 0 };
+    const int a = sceKernelPollEventFlag(rest_flag[0], UINT64_MAX, 2, &v[0]); /* 2 = any bit */
+    const int b = sceKernelPollEventFlag(rest_flag[1], UINT64_MAX, 2, &v[1]);
+    if (a != 0 || (b != 0 && (uint32_t)b != 0x80020010u)) /* no bit on at all is "busy" */
+        return;
+    in->read = 1, in->state = (uint32_t)(v[0] & 0xffff), in->status = b ? 0 : v[1];
+}
+
+static void rest_wait(void)
+{
+    for (;;) {
+        struct ng_rest_in in = { 0 };
+        rest_read(&in);
+        in.game = ng_inject_runs(lr.pid);
+        in.now = web_now();
+        const int said = ng_rest_step(&rest, &in);
+        rest_last = in;
+        if (said == NG_REST_BEGINS)
+            rest_self = ng_inject_proc_start(getpid()), rest_game = ng_inject_proc_start(lr.pid);
+        /* the first line without fsync: the game freezes a tenth of a second later, and the system writes its files out
+         * before it sleeps. The last one says the wake went through */
+        if (said == NG_REST_BEGINS)
+            ng_bb_nosync("rest: %s (state %u, bits %#llx, game pid %d): the game is left alone from here on",
+                         rest.by_flags ? "the console says it goes to rest" : "the game is stopped, not by NG", in.state,
+                         (unsigned long long)in.status, (int)lr.pid);
+        else if (said == NG_REST_RUNS_AGAIN)
+            ng_bb_nosync("rest: the game runs again (state %u, bits %#llx): still left alone for %d s", in.state,
+                         (unsigned long long)in.status, (rest.slept ? NG_REST_AFTER_SLEEP_MS : NG_REST_AFTER_STOP_MS) / 1000);
+        else if (said == NG_REST_OVER)
+            ng_bb("rest: over after %lld ms (%s; state %u, bits %#llx, not used from now on %#llx%s)", rest.quiet_ms,
+                  !rest.stopped_at ? "the game was never stopped" : rest.slept ? "the console slept" : "the game was only stopped",
+                  in.state, (unsigned long long)in.status, (unsigned long long)rest.ignored,
+                  rest.off ? ", nor the console's state" : "");
+        const long long start = said == NG_REST_OVER && in.game == NG_REST_GAME_RUNS ? ng_inject_proc_start(lr.pid) : -1;
+        if (start >= 0 && start != lr.pid_start) {
+            const int same = ng_rest_same_game(rest_self, ng_inject_proc_start(getpid()), rest_game, start);
+            ng_bb("rest: the system gives the game another start time than before (%lld, was %lld): %s", start, lr.pid_start,
+                  same ? "this loader's own moved with it, so it is the same game" : "taken as another game");
+            if (same)
+                lr.pid_start = start, ng_inject_start_moved(lr.pid, start);
+        }
+        if (!rest.quiet)
+            return;
+        usleep(250000);
+    }
+}
+
 /* One of the loader's waits, `ms` long: the page's clients are served meanwhile. A setting the page set is followed
  * at once where it is the page's own (web, web_port); every other one is read where the loader reads its settings
  * anyway (the game's start, the tick while the core stays) */
 static void web_idle(unsigned ms)
 {
+    rest_wait();
     ng_web_wait(ms);
+    rest_wait();
     if (ng_web_changed()) {
         struct ng_cfg cfg;
         load_settings(&cfg);
@@ -748,6 +821,15 @@ static int write_status(const char *state, int code)
             n += snprintf(text + n, sizeof text - (size_t)n, "last_game_closing=%s\n", ng_life_closing());
         if (closefix_said[0])
             n += snprintf(text + n, sizeof text - (size_t)n, "closefix_left=%s\n", closefix_said);
+        if (n > 0 && (size_t)n < sizeof text - 512) /* loader/rest.h */
+            n += snprintf(text + n, sizeof text - (size_t)n,
+                          "rest=flags %s (%#x %#x), state %u, bits %#llx, not used %#llx%s, on since before %#llx; sleeps with the game open %u, "
+                          "stops of the game %u, notices with neither %u; the last one %lld ms\n",
+                          rest_open > 0 ? "open" : rest_open ? "not to be had" : "not tried", (unsigned)rest_rc[0],
+                          (unsigned)rest_rc[1], rest_last.state, (unsigned long long)rest_last.status,
+                          (unsigned long long)rest.ignored, rest.off ? " and not the state" : "",
+                          (unsigned long long)rest.stuck, rest.rests, rest.stops,
+                          rest.falses, rest.quiet_ms);
     }
     if (n > 0 && (size_t)n < sizeof text - 320) /* the settings page (loader/web.c): neither its address nor its code */
         n += ng_web_status(text + n, sizeof text - (size_t)n);
@@ -1587,15 +1669,7 @@ static void wait_closed(int launch)
      * started again inside one look was taken for the old game, and the loader then waited here through the whole new
      * game with the old start's status. A start that found no process of its own waits for any game, as before */
     while (!stop_asked && !replaced && (lr.pid > 0 ? game_still_ours() : ng_inject_game() > 0)) {
-        if (lr.pid > 0 && ng_inject_suspended(lr.pid)) {
-            usleep(500000); /* game is suspended (e.g. Rest Mode): stay quiet without touching its memory or sockets */
-            if (unlink(NG_STOP) == 0) {
-                ng_bb("stop file seen while the game was suspended: about to end");
-                stop_asked = 1;
-            }
-            continue;
-        }
-        nap(follow ? 500 : 1000); /* the settings page's clients are served meanwhile */
+        nap(follow ? 500 : 1000); /* rest_wait() pauses here during Rest Mode; settings page served otherwise */
         int took = 0;
         follow = follow && game_still_ours(); /* another process's number now: never the start's again */
         if (follow) {

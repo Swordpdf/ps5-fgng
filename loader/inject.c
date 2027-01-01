@@ -521,8 +521,10 @@ static int hold(pid_t pid, long long start)
         return NG_INJ_GAME_GONE;
     /* Never send SIGSTOP/SIGCONT to a process already stopped by the system (e.g. sceApplicationSuspend in Rest Mode):
      * sending SIGCONT wakes a suspended BigApp while its GPU/AV/NPDRM state is torn down */
-    if (ext_stopped(pid))
+    if (ext_stopped(pid)) {
+        ng_bb_nosync("pid %d is stopped already, not by NG: left alone", (int)pid);
         return NG_INJ_WRITE;
+    }
     if (stop(pid) == 0 && !gone(pid) && (start < 0 || ng_inject_proc_start(pid) == start))
         return 0;
     resume(pid);
@@ -650,6 +652,12 @@ static long long proc_start_stop(pid_t pid, int *closing, int *is_stopped)
 static long long proc_start(pid_t pid, int *closing)
 {
     return proc_start_stop(pid, closing, NULL);
+}
+
+int ng_inject_runs(pid_t pid)
+{
+    int closing, is_stopped;
+    return proc_start_stop(pid, &closing, &is_stopped) < 0 || closing ? 0 : is_stopped ? 2 : 1;
 }
 
 long long ng_inject_proc_start(pid_t pid)
@@ -1572,6 +1580,12 @@ look:
 static pid_t live_pid;
 static long long live_pid_start;
 
+void ng_inject_start_moved(pid_t pid, long long start)
+{
+    if (pid > 0 && pid == live_pid)
+        live_pid_start = start;
+}
+
 static int live_hold(void)
 {
     return hold(live_pid, live_pid_start);
@@ -2267,11 +2281,12 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     int unreadable = 0; /* the loop ended on reads that failed with the game not listed as ended yet (below) */
     int suspended = 0;  /* 1 = the game is suspended by the system (Rest Mode / Home screen): quiet idle */
     long long resume_grace_until = 0; /* post-suspend window where mdbg_copyout may return transient short reads */
+    long long unread_since = 0; /* the core stayed and then no read went in any more: waited for (below); 0 = not */
     for (int i = 0; i < 7500; i++) { /* 150 s in all */
         if (suspended)
             sleep_ms(500); /* quiet standby sleep: no 50 Hz wakeups, no UDP addr_refresh churn */
         else if (resident)
-            idle_ms(20); /* the core stays: the loader's own time (the settings page) */
+            idle_ms(unread_since ? 1000 : 20); /* the core stays: the loader's own time (the settings page & rest_wait) */
         else
             sleep_ms(20);
         /* each pass, before any read or write: the game's process gone or on its way out, or the fence's word gone.
@@ -2310,6 +2325,10 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 snprintf(r->why, sizeof r->why, "the game ended during the probe");
                 return NG_INJ_GAME_GONE;
             }
+            if (unread_since) { /* one look a second, until a read goes in again or the game is gone */
+                i = 0;
+                continue;
+            }
             if ((resident || holding) && (ext_stopped(pid) || ng_bb_ms() < resume_grace_until)) {
                 misses = 0;
                 i = 0;
@@ -2337,6 +2356,16 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                     i = 0;
                     continue; /* suspended during the wait: enter quiet suspend state on the next pass */
                 }
+                /* a core that ran is not taken out for this: the stop request and the unhook go in the way the reads go,
+                 * so neither gets in, and the stop and resume around them reach a game the system may hold (hold()).
+                 * Before, this start also counted as one that went wrong, so the next one was left without NG */
+                if (resident) {
+                    unread_since = ng_bb_ms();
+                    i = 0;
+                    ng_bb("the game's memory cannot be read, and the game is still listed (stopped %d): left alone until it "
+                          "can be read or ends", stopped(pid));
+                    continue;
+                }
                 code = NG_INJ_CORE;
                 unreadable = 1;
                 snprintf(r->why, sizeof r->why, "the game's memory could not be read any more");
@@ -2345,6 +2374,10 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             continue;
         }
         misses = 0;
+        if (unread_since) {
+            ng_bb("the game's memory can be read again after %lld ms: NG goes on", ng_bb_ms() - unread_since);
+            unread_since = 0;
+        }
         ng_vrr_hold(&s); /* the folders an LFC payload reads (loader/vrr_hold.h); nothing here waits for them */
         /* the stub took its memory, but the game could not open or read NG's core file: once, the loader writes the core
          * there itself. Only into the range it asked for (loader/access.h ng_access_region_ok) */
@@ -2390,7 +2423,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
              * pass, three times, then the core is taken out the usual way (the stop request and the unhook below) */
             ng_bb("probe: the core is loaded; about to stop pid %d to make its memory at %#llx executable", (int)pid,
                   (unsigned long long)s.region);
-            const int held_core = hold(pid, pid_start);
+            const int held_core = hold(pid, live_pid_start);
             if (held_core == NG_INJ_GAME_GONE) {
                 bb_gone(pid, "at the stop for the core's memory");
                 snprintf(r->why, sizeof r->why, "the game ended during the probe");
@@ -2623,7 +2656,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 snprintf(r->pad_why, sizeof r->pad_why, "no room for its blob in the game's code padding");
             ng_bb("probe: the loader's waits are over; about to stop pid %d to hook the upscaler (%s) and the controller "
                   "read, and let frame generation come", (int)pid, r->upscaler_which >= 0 ? "known" : "not known");
-            const int held_free = hold(pid, pid_start);
+            const int held_free = hold(pid, live_pid_start);
             if (held_free == NG_INJ_GAME_GONE) {
                 bb_gone(pid, "at the stop for frame generation's hooks");
                 snprintf(r->why, sizeof r->why, "the game ended while frame generation waited");
@@ -2740,7 +2773,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
      * the one it started with): for the game's life */
     int live_free = 0;
     ng_bb("probe: about to stop pid %d to take the hook out (stopped clean %d)", (int)pid, r->stopped_clean);
-    if (hold(pid, pid_start) == 0) { /* any other answer: hold() resumed the game, or sent it no signal */
+    if (hold(pid, live_pid_start) == 0) { /* any other answer: hold() resumed the game, or sent it no signal */
         if (!gone(pid)) {
             /* the pause image's hook (pause_image): its site gets the game's bytes; its piece stays in FGNG's code */
             ng_gametab_image_out();
@@ -2762,7 +2795,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         sleep_ms(500);
         static const uint8_t zero[0x1000];
         ng_bb("probe: about to stop pid %d to clear NG's pieces", (int)pid);
-        if (hold(pid, pid_start) == 0) {
+        if (hold(pid, live_pid_start) == 0) {
             wr(pid, stub_at, zero, ng_stub_bin_len);
             /* the upscaler's piece and the controller's blob: only what this run put there (loader/place.h) */
             ng_place_clear(&hk.taken, pid, rd, wr, live_free & NG_LIVE_FREE_PIECE);
