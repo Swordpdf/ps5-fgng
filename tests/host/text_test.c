@@ -1109,10 +1109,73 @@ static void card_tests(const char *path)
     EXPECT(!tq_card_ok(g + 1, bytes) && tq_card(g + 1, bytes, "10.0.0.2:8111", "1", card_pic, sizeof card_pic) == 0);
 }
 
+static void ultrawide_tests(void)
+{
+    struct text_view v;
+    const uint32_t scales[3] = { TEXT_X_SCALE_21_9, TEXT_X_SCALE_5K2K, TEXT_X_SCALE_32_9 };
+    for (unsigned si = 0; si < 3; si++) {
+        const uint32_t xs = scales[si];
+        tg_frame(&d, 3840, 2160);
+        /* left-anchored counter + counter_box + bar graph */
+        view_base(&v);
+        v.x_scale = xs, v.level = 3, v.counter_box = 50;
+        EXPECT(ti_compose(&d, &v) == 1);
+        EXPECT(d.grid.head.x_scale == (xs | 3840u << 16));
+        EXPECT(d.grid.head.boxes == 1);
+        const struct text_box_words *cb = &d.grid.head.box[0];
+        const uint32_t cbx0 = cb->a & 0xffffu, cbx1 = cb->z & 0xffffu;
+        EXPECT(cbx0 < 64u && cbx1 < 1000u && cbx1 > cbx0);
+        const uint32_t gx0 = d.grid.head.graph_a & 0xffffu, gx1 = d.grid.head.graph_z & 0xffffu;
+        EXPECT(gx0 == (80u * TEXT_X_SCALE_BASE + xs / 2u) / xs &&
+               gx1 - gx0 == (TEXT_BARS * 4u * TEXT_X_SCALE_BASE + xs / 2u) / xs);
+        /* top-right banner: right-aligned rows, stays inside 3840 and narrower than 16:9 */
+        view_base(&v);
+        v.x_scale = xs, v.level = 0, v.banner = NG_BANNER_START, v.banner_alpha = 255;
+        EXPECT(ti_compose(&d, &v) == 1);
+        EXPECT(((d.grid.head.row_align[0] >> (2u * 2u)) & 3u) == TEXT_ALIGN_RIGHT);
+        EXPECT(((d.grid.head.row_align[0] >> (3u * 2u)) & 3u) == TEXT_ALIGN_RIGHT);
+        EXPECT(d.x1 <= 3840u && d.x0 > 3000u && d.x1 > d.x0);
+        /* centered intro outline logo + refusal box */
+        view_base(&v);
+        v.x_scale = xs, v.level = 0, v.intro = 1, v.intro_alpha = 255, v.refusal = NG_BANNER_NO_120HZ;
+        EXPECT(ti_compose(&d, &v) == 1);
+        const uint32_t lx0 = d.grid.head.logo_a & 0xffffu, lx1 = d.grid.head.logo_z & 0xffffu;
+        const uint32_t lw_16 = 3840u / 3u / TEXT_LOGO_W * TEXT_LOGO_W;
+        EXPECT(lx1 - lx0 == (lw_16 * TEXT_X_SCALE_BASE + xs / 2u) / xs);
+        EXPECT(lx0 + lx1 >= 3838u && lx0 + lx1 <= 3842u); /* centered on 3840 */
+        /* centered sunset intro picture */
+        v.intro_style = 1, v.refusal = 0;
+        EXPECT(ti_compose(&d, &v) == 1);
+        const uint32_t px0 = d.grid.head.pic_a & 0xffffu, px1 = d.grid.head.pic_z & 0xffffu;
+        EXPECT(px1 > px0 && px1 - px0 < 1128u && px0 + px1 >= 3836u && px0 + px1 <= 3844u);
+        /* bottom-right QR picture card: pre-squeezed QR code width < height (square once stretched!) */
+        view_base(&v);
+        v.x_scale = xs, v.level = 0, v.qr = 2, v.qr_addr = "192.168.1.20:8111", v.qr_code = "123456";
+        EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1);
+        const uint32_t qx0 = d.grid.head.pic_a & 0xffffu, qx1 = d.grid.head.pic_z & 0xffffu;
+        const uint32_t qy0 = d.grid.head.pic_a >> 16, qy1 = d.grid.head.pic_z >> 16;
+        EXPECT(qx1 - qx0 == ((qy1 - qy0) * TEXT_X_SCALE_BASE + xs / 2u) / xs);
+        EXPECT((d.grid.head.box[0].z & 0xffffu) <= 3840u && (d.grid.head.box[0].z & 0xffffu) > 3700u);
+        /* bottom-right fallback QR text card */
+        v.qr = 1;
+        EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.boxes == 1 && d.x1 <= 3840u);
+        /* pause mark: X coords scaled down by 48/xs and within frame */
+        view_base(&v);
+        v.x_scale = xs, v.level = 0, v.mark = 1;
+        EXPECT(ti_compose(&d, &v) == 1 && d.grid.head.mark_z != 0);
+        const uint32_t mx1 = d.grid.head.mark_z & 0xffffu;
+        EXPECT(mx1 < 324u && mx1 > 100u);
+        for (uint32_t i = 0; i < TEXT_PROBES; i++)
+            EXPECT((d.grid.head.probe[i] & 0x1fffu) < 3840u);
+    }
+    tg_frame(&d, 3840, 2160);
+}
+
 int main(int argc, char **argv)
 {
     grid_tests();
     compose_tests();
+    ultrawide_tests();
     hud_tests();
     qr_tests();
     banner_intro_tests();

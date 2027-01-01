@@ -623,13 +623,13 @@ def pack_strings(texts, most=512):
 
 
 def place_data(items, pieces, left=None):
-    """first fit, largest first; items: (name, bytes, align). Returns name -> offset; `left`, a list, gets the room
-    each piece has left after its last item, (from, to)"""
+    """first fit, largest alignment then largest size first; items: (name, bytes, align). Returns name -> offset;
+    `left`, a list, gets the room each piece has left after its last item, (from, to)"""
     free = [list(p) for p in pieces]
     if left is not None:
         left[:] = free
     at = {}
-    for name, size, align in sorted(items, key=lambda i: -i[1]):
+    for name, size, align in sorted(items, key=lambda i: (-i[2], -i[1])):
         for p in free:
             a = (p[0] + align - 1) // align * align
             if a + size <= p[1]:
@@ -932,25 +932,24 @@ def build(table, gamedir):
         sys.exit("internal: less than 8 bytes of the context's stacks per row")
 
     # --- read-only data ---
-    blobs, where = pack_strings([t for _, t in table])
+    blobs, where = pack_strings([t for _, t in table], most=1)
     items = [("fields", 16 * len(ng_fields) + 16, 8), ("tabdef", vi["TABDEF_BYTES"], 16),
              ("tabdef2", vi["TABDEF_BYTES"], 16), ("attr_vt", 24, 8),
              ("text_vt", 8 * vi["TEXT_VTABLE_SLOTS"], 8), ("keys", 4 * k, 8), ("objects", 16 * k, 8),
              ("page", 4, 4)] + [(f"strings{j}", len(b), 1) for j, b in enumerate(blobs)]
     items += [(f"rec{i}", vi["ROWREC_BYTES"], 8) for i in range(n)]
-    data_left = []
-    at = place_data(items, game["DATA"], data_left)
     # the second tab's attribute objects, one per row NG hides, bounds or gives a description key: {NG's table, the
     # game's object, NG's answers}; the answers {word, answer, return address or 0} end with a 0 word, each answer is 8
-    # bytes. Rows with the same answers share them. They are read only, like the rest of NG's data, and go where the
-    # free data and then the writable place have room left (with the descriptions' objects the data has too little)
+    # bytes. Rows with the same answers share them. They are read only, like the rest of NG's data, and go together
+    # with it where the free data and then the writable place have room left (packing aligned records before 1-byte
+    # string blobs avoids alignment waste at piece ends)
     gitems = [("ovr_vt", 24, 8)] if plan["objects"] else []
     for said in sorted({tuple(a) for _, _, a in plan["objects"]}, key=answers_name):
         gitems += [(answers_name(said), 24 * len(said) + 8, 8), (answers_name(said) + "_v", 8 * len(said), 8)]
     for slot, _, _ in plan["objects"]:
         gitems += [(f"gobj{slot}", 24, 8)]
-    gplaces = [tuple(p) for p in data_left + bss_left if p[0] < p[1]]
-    at.update(place_data(gitems, gplaces))
+    ro_places = list(game["DATA"]) + [tuple(p) for p in bss_left if p[0] < p[1]]
+    at = place_data(items + gitems, ro_places)
 
     # --- NG's menu block: its layout, as offsets from its start (the loader fills it once the blob has taken it) ---
     mvalues = MENU_HEAD

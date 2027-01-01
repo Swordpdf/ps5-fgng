@@ -1929,7 +1929,7 @@ NEW_STEPPERS = {
     "weather": (0x03251294, ["As shipped", "Dynamic", "Story fix", "Classic fix"]),
     "fov": (0xBA02916A, ["The game's own", "110 %", "120 %", "130 %", "140 %"]),
     "xml_patches": (0x90AE5FA7, ["None", "All in the folder", "Also PS Patch System's"]),
-    "vi_ultrawide": (0xF940DF08, ["Off", "21:9", "32:9"]),
+    "vi_ultrawide": (0xF940DF08, ["Off", "21:9", "32:9", "5K2K (64:27)"]),
     "vi_dismember": (0x6D126853, ["Off", "25 %", "50 %", "100 %"]),
 }
 # the rows that stay numbers: true amounts (Sharpening and Counter Background in percent, Frame Queue in frames), and
@@ -1983,8 +1983,8 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     expect("Other sizes show as As shipped." in byp["render"]["desc"], "the unoffered values said")
     # no two rows share a list or a key
     used = [k for r in plain for k, _ in r["options"]]
-    expect(len(set(r["list"] for r in plain if r["list"])) == 18 and len(set(used)) == len(used) == 66,
-           "one list per row, every option key once (66 options)")
+    expect(len(set(r["list"] for r in plain if r["list"])) == 18 and len(set(used)) == len(used) == 67,
+           "one list per row, every option key once (67 options)")
     # every list id the game's own row attributes name is refused (runs/listprobe.py STATIC: 59 with on/off), and the
     # five more: four of the member constructor, one whose keys a game tab's rows show as titles
     expect(len(set(game["LISTS_TAKEN"])) == len(game["LISTS_TAKEN"]) == 64 and
@@ -2164,10 +2164,10 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
                 expect(words[1] == words[5] == words[6] == 0 and words[0] != game["KIND_STEPPER"] and r["list"] == 0,
                        f"build{'' if on else ' without lists'}: {r['name']} ({where}): no list, the game's number or toggle")
         if on:
-            expect(consts["list_texts"] == 66 and consts["texts"] == len(mm["table"]) == len(mm["texts"]) + len(mm["gtexts"]),
-                   "build: the 66 option texts counted")
+            expect(consts["list_texts"] == 67 and consts["texts"] == len(mm["table"]) == len(mm["texts"]) + len(mm["gtexts"]),
+                   "build: the 67 option texts counted")
         else:
-            expect(not any(isinstance(k, int) for k, _ in mm["texts"]) and len(mm["table"]) == len(m["table"]) - 66,
+            expect(not any(isinstance(k, int) for k, _ in mm["texts"]) and len(mm["table"]) == len(m["table"]) - 67,
                    "build without lists: no option text, the rest as with them")
             expect(mm["code"] == m["code"] or len(mm["code"]) <= len(m["code"]), "build without lists: the code no larger")
 

@@ -73,6 +73,7 @@ const int COLS = 192;
 const int ROWS = 68;
 const uint PALETTE_AT = 4u;
 const uint GRAPH_AT = 20u;
+const uint ROW_ALIGN_AT = 27u; // 5 words: 2 bits per row (0 left, 1 center, 2 right)
 const uint BOXES_AT = 32u;
 const uint BARS_AT = 160u;
 const uint CELLS_AT = 256u;
@@ -82,6 +83,7 @@ const uint PROBES_AT = 228u;
 const uint PICTURE_AT = 242u;
 const uint PARTS_AT = 245u;   // the settings card's text (core/text.h struct text_part_words)
 const uint PARTS = 2u;
+const uint X_SCALE_AT = 253u; // low 16: x_scale numerator over 48 (0/48 = 1:1, 63 = 21:9, 64 = 5K2K, 96 = 32:9); high 16: layout_w
 const uint PIC_SIZE = 1u;     // the picture's words: width | height << 16
 const uint PIC_COLOURS = 4u;  //   256 colours
 const uint PIC_INDEX = 260u;  //   an index a texel, a byte each
@@ -162,14 +164,34 @@ float logo_distance(vec2 q)
     return (v - 128.0) / LOGO_STEP;
 }
 
+// map physical layout texel lp to logical cell-grid texel for ultrawide pre-squeeze (sx == 1.0: identity)
+ivec2 map_cell(ivec2 lp, float sx, float lw)
+{
+    if (sx == 1.0)
+        return lp;
+    int r = lp.y / CELL_H;
+    if (r < 0 || r >= ROWS)
+        return ivec2(-1, -1);
+    uint al = (text.w[ROW_ALIGN_AT + uint(r >> 4)] >> ((uint(r) & 15u) * 2u)) & 3u;
+    float x = float(lp.x) + 0.5;
+    float gx;
+    if (al == 2u)
+        gx = lw - (lw - x) * sx;
+    else if (al == 1u)
+        gx = lw * 0.5 + (x - lw * 0.5) * sx;
+    else
+        gx = x * sx;
+    return ivec2(int(floor(gx)), lp.y);
+}
+
 // the mark over the box a..z (layout texels) at frame texel p: its strokes' cover 0..1, and the distance in field
 // texels in d. The soft edge is a frame texel wide, at any size
 float outline(ivec2 p, int shift, ivec2 a, ivec2 z, out float d)
 {
-    float per = float(z.x - a.x) / float(LOGO_W); // layout texels a field texel
+    vec2 per = vec2(z - a) / vec2(float(LOGO_W), float(LOGO_H)); // layout texels a field texel (x, y)
     float scale = float(1 << shift);
     d = logo_distance(((vec2(p) + 0.5) * scale - vec2(a)) / per);
-    float t = per / scale; // frame texels a field texel
+    float t = min(per.x, per.y) / scale; // frame texels a field texel
     return clamp(0.5 - d * t, 0.0, 1.0);
 }
 
@@ -275,6 +297,10 @@ void main()
         return;
     int shift = int(text.w[2] & 1u);
     ivec2 lp = p << shift;
+    uint xs_word = text.w[X_SCALE_AT];
+    uint xs_num = xs_word & 0xffffu;
+    float sx = xs_num > 48u ? float(xs_num) / 48.0 : 1.0;
+    float lw = float(xs_word >> 16);
     vec4 frame = imageLoad(dst, p);
     vec3 col = frame.rgb;
     float drawn = 0.0;
@@ -311,9 +337,9 @@ void main()
         vec2 a = vec2(at(text.w[o])), z = vec2(at(text.w[o + 1u]));
         float r = float(text.w[o + 4u] & 0xffffu);
         vec2 half_size = (z - a) * 0.5;
-        vec2 d = abs(vec2(lp) + 0.5 - (a + half_size)) - (half_size - r);
+        vec2 d = abs((vec2(lp) + 0.5 - (a + half_size)) * vec2(sx, 1.0)) - (half_size * vec2(sx, 1.0) - r);
         float dist = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r; // to the rounded edge, below 0 inside
-        float inside = clamp(0.5 - dist, 0.0, 1.0);
+        float inside = clamp(0.5 - dist / sx, 0.0, 1.0);
         if (inside <= 0.0)
             continue;
         float t = (text.w[o + 4u] >> 16) != 0u ? (float(lp.x) - a.x) / max(z.x - a.x, 1.0)
@@ -389,7 +415,7 @@ void main()
                 col = mix(col, ui(c.rgb), c.a * (k == 0u ? 0.30 : 0.16));
             }
         }
-        int i = (lp.x - ga.x) / max((gz.x - ga.x) / BARS, 1) - (BARS - int(bars));
+        int i = (lp.x - ga.x) * BARS / max(gz.x - ga.x, 1) - (BARS - int(bars));
         if (i >= 0 && i < int(bars)) {
             uint word = (text.w[BARS_AT + uint(i) / 2u] >> ((uint(i) & 1u) * 16u)) & 0xffffu;
             int h = int(word & 0xfffu);
@@ -403,13 +429,15 @@ void main()
     }
 
     uint cell, shadow_cell;
-    float shadow = cover(lp - SHADOW, shadow_cell);
+    ivec2 sp = map_cell(ivec2(lp.x, lp.y - SHADOW.y), sx, lw);
+    sp.x -= SHADOW.x;
+    float shadow = cover(sp, shadow_cell);
     if (shadow > 0.0 && (shadow_cell & 128u) != 0u) {
         float a = 0.7 * shadow * pal(shadow_cell >> 8u).a;
         col = mix(col, vec3(0.0), a);
         drawn = max(drawn, a);
     }
-    float ink = cover(lp, cell);
+    float ink = cover(map_cell(lp, sx, lw), cell);
     if (ink > 0.0) {
         vec4 c = pal(cell >> 8u);
         col = mix(col, ui(c.rgb), ink * c.a);

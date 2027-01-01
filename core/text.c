@@ -472,6 +472,9 @@ static int frame_draft(uint32_t gen, int running, uint32_t k, uint64_t now)
     view.refusal = 0;
     for (uint32_t r = NG_BANNER_START + 1; r < NG_BANNER_COUNT && !view.refusal; r++)
         view.refusal = want >> r & 1 ? r : 0;
+    const int32_t fov = NG_SW(&cfg, fov);
+    const int32_t uw = (fov == 110 || fov == 120 || fov == 130 || fov == 140) ? 0 : NG_SW(&cfg, vi_ultrawide);
+    view.x_scale = uw == 1 ? TEXT_X_SCALE_21_9 : uw == 2 ? TEXT_X_SCALE_32_9 : uw == 3 ? TEXT_X_SCALE_5K2K : TEXT_X_SCALE_BASE;
     const int drawn = ti_compose(&draft, &view);
     qr_laid = draft.grid.head.pic_z != 0 || draft.grid.head.part[0].z != 0 || draft.grid.head.part[1].z != 0;
     return drawn;

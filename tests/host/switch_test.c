@@ -258,12 +258,12 @@ int main(void)
     EXPECT(ng_cfg_set(&cfg, "menu_graphics_all", 17, "1", 1) == -1 && NG_SW(&cfg, menu_graphics_all) == 0);
 #endif
     /* the 14 vi_* settings of VI-Patch's patches: off by default but No Vignette, No Dark Edges, No Motion Blur, No
-     * depth of field and No lens flare (ps5-mvfg's built-in five since his TEST 5X), each 0..1 but Ultrawide 0..2 and
+     * depth of field and No lens flare (ps5-mvfg's built-in five since his TEST 5X), each 0..1 but Ultrawide 0..3 and
      * Dismemberment 0..3; weather 3 is VI-Patch's Weather fix Classic */
     EXPECT(NG_DEF_vi_no_vignette == 1 && NG_DEF_vi_no_dark_edges == 1 && NG_DEF_vi_no_motion_blur == 1 &&
            NG_DEF_vi_no_dof == 1 && NG_DEF_vi_no_lens_flare == 1);
     EXPECT(NG_DEF_vi_no_bloom == 0 && NG_DEF_vi_ultrawide == 0 && NG_DEF_vi_dismember == 0 &&
-           ng_cfg_set(&cfg, "vi_ultrawide", 12, "2", 1) == 0 && ng_cfg_set(&cfg, "vi_ultrawide", 12, "3", 1) == -3 &&
+           ng_cfg_set(&cfg, "vi_ultrawide", 12, "3", 1) == 0 && ng_cfg_set(&cfg, "vi_ultrawide", 12, "4", 1) == -3 &&
            ng_cfg_set(&cfg, "vi_dismember", 12, "3", 1) == 0 && ng_cfg_set(&cfg, "vi_dismember", 12, "4", 1) == -3 &&
            ng_cfg_set(&cfg, "vi_no_bloom", 11, "2", 1) == -3 && ng_cfg_set(&cfg, "weather", 7, "3", 1) == 0 &&
            ng_cfg_set(&cfg, "weather", 7, "4", 1) == -3);

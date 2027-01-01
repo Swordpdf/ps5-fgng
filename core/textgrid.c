@@ -47,7 +47,25 @@ void tg_clear(struct text_draft *d)
     for (uint32_t k = 0; k < TEXT_PARTS; k++)
         d->grid.head.part[k].a = d->grid.head.part[k].z = d->grid.head.part[k].at = d->grid.head.part[k].size = 0;
     d->grid.head.mark_a = d->grid.head.mark_z = d->grid.head.mark_fa = d->grid.head.mark_fz = d->grid.head.mark_pal = 0;
+    for (uint32_t k = 0; k < 5u; k++)
+        d->grid.head.row_align[k] = 0;
+    d->grid.head.x_scale = 0;
     d->x0 = d->y0 = d->x1 = d->y1 = 0;
+}
+
+void tg_x_scale(struct text_draft *d, uint32_t scale)
+{
+    d->grid.head.x_scale = (scale == TEXT_X_SCALE_21_9 || scale == TEXT_X_SCALE_5K2K || scale == TEXT_X_SCALE_32_9)
+                               ? (scale | d->layout_w << 16)
+                               : 0u;
+}
+
+void tg_row_align(struct text_draft *d, uint32_t row, uint32_t align)
+{
+    if (row >= TEXT_ROWS)
+        return;
+    const uint32_t w = row >> 4, sh = (row & 15u) * 2u;
+    d->grid.head.row_align[w] = (d->grid.head.row_align[w] & ~(3u << sh)) | ((align & 3u) << sh);
 }
 
 void tg_palette(struct text_draft *d, uint32_t index, uint32_t rgba)
@@ -79,7 +97,35 @@ uint32_t tg_put(struct text_draft *d, uint32_t col, uint32_t row, const char *s,
     }
     if (col > from) {
         d->rows_lo = row < d->rows_lo ? row : d->rows_lo, d->rows_hi = row + 1 > d->rows_hi ? row + 1 : d->rows_hi;
-        grow(d, from * TEXT_CELL_W, row * TEXT_CELL_H, col * TEXT_CELL_W + TEXT_SHADOW, row * TEXT_CELL_H + TEXT_CELL_H + TEXT_SHADOW);
+        uint32_t px0 = from * TEXT_CELL_W, px1 = col * TEXT_CELL_W + TEXT_SHADOW;
+        const uint32_t xs = d->grid.head.x_scale & 0xffffu;
+        if (xs > TEXT_X_SCALE_BASE) {
+            const uint32_t align = (d->grid.head.row_align[row >> 4] >> ((row & 15u) * 2u)) & 3u;
+            const uint32_t lw = d->layout_w;
+            if (align == TEXT_ALIGN_RIGHT) {
+                const uint32_t r0 = px0 < lw ? lw - px0 : 0u;
+                const uint32_t r1 = px1 < lw ? lw - px1 : 0u;
+                const uint32_t off0 = (r0 * TEXT_X_SCALE_BASE + xs - 1u) / xs;
+                const uint32_t off1 = (r1 * TEXT_X_SCALE_BASE) / xs;
+                px0 = off0 < lw ? lw - off0 : 0u;
+                px1 = off1 < lw ? lw - off1 : 0u;
+            } else if (align == TEXT_ALIGN_CENTER) {
+                const int32_t hw = (int32_t)(lw / 2u);
+                const int32_t d0 = (int32_t)px0 - hw, d1 = (int32_t)px1 - hw, si = (int32_t)xs;
+                int32_t p0 = hw + (d0 >= 0 ? (d0 * (int32_t)TEXT_X_SCALE_BASE) / si
+                                           : -((-d0 * (int32_t)TEXT_X_SCALE_BASE + si - 1) / si));
+                int32_t p1 = hw + (d1 >= 0 ? (d1 * (int32_t)TEXT_X_SCALE_BASE + si - 1) / si
+                                           : -((-d1 * (int32_t)TEXT_X_SCALE_BASE) / si));
+                px0 = p0 < 0 ? 0u : (uint32_t)p0;
+                px1 = p1 < 0 ? 0u : (uint32_t)p1 > lw ? lw : (uint32_t)p1;
+            } else {
+                px0 = (px0 * TEXT_X_SCALE_BASE) / xs;
+                px1 = (px1 * TEXT_X_SCALE_BASE + xs - 1u) / xs;
+            }
+            if (px1 > lw)
+                px1 = lw;
+        }
+        grow(d, px0, row * TEXT_CELL_H, px1, row * TEXT_CELL_H + TEXT_CELL_H + TEXT_SHADOW);
     }
     return col;
 }
