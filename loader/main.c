@@ -1587,6 +1587,14 @@ static void wait_closed(int launch)
      * started again inside one look was taken for the old game, and the loader then waited here through the whole new
      * game with the old start's status. A start that found no process of its own waits for any game, as before */
     while (!stop_asked && !replaced && (lr.pid > 0 ? game_still_ours() : ng_inject_game() > 0)) {
+        if (lr.pid > 0 && ng_inject_suspended(lr.pid)) {
+            usleep(500000); /* game is suspended (e.g. Rest Mode): stay quiet without touching its memory or sockets */
+            if (unlink(NG_STOP) == 0) {
+                ng_bb("stop file seen while the game was suspended: about to end");
+                stop_asked = 1;
+            }
+            continue;
+        }
         nap(follow ? 500 : 1000); /* the settings page's clients are served meanwhile */
         int took = 0;
         follow = follow && game_still_ours(); /* another process's number now: never the start's again */

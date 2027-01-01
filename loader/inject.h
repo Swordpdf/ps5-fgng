@@ -215,6 +215,9 @@ void ng_inject_image_out(pid_t pid, long long start);
 pid_t ng_inject_game(void);
 /* 1 = this process is gone, or on its way out (a zombie, or exiting), as every access into the game asks it */
 int ng_inject_gone(pid_t pid);
+/* 1 = this process is stopped by the system or another process (e.g. sceApplicationSuspend in Rest Mode), not by a
+ * stop this loader holds */
+int ng_inject_suspended(pid_t pid);
 long long ng_inject_proc_start(pid_t pid);
 /* 1 = the kernel's record of this process is stale for this loader (NG_INJ_INTERNAL "...stale..."): no later try in
  * this game can change that, only a new loader */
