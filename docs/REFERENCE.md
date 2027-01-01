@@ -42,18 +42,24 @@ show that a part ran, not that each case of it is right. Not looked at one by on
 single game patches such as weather and lighter shadows, and the presets other than AUTO.
 
 1.0.1: the last test before it (1.0.1-lsfg4-test8-logs, 2026-12-31) sent reports by itself from 19 consoles in its first
-four hours: PS5 and PS5 Pro, firmware 9.60 to 14.42, game versions 01.002.001 and 01.003.001. What 1.0.1 has on top of
-it, the folders for an LFC payload (`loader/vrr_hold.h`) and the smaller check for ps5-mvfg's block, has not run on a
-console yet.
+four hours: PS5 and PS5 Pro, firmware 9.60 to 14.42, game versions 01.002.001 and 01.003.001. 1.0.1 itself: 490 reports
+of 170 consoles in its first hours; 121 of those consoles had a start with frame generation running, 49 had none (most
+for the first three known issues below).
+
+1.0.2-test1, the fixes for those three, has not run on a console yet.
 
 ## Known issues
 
-- **"another payload or a PS Patch System patch uses the game's spare data".** Seen on some starts of 5 of those 19
-  consoles: the place NG keeps its block in is not empty at that moment, so NG writes nothing and that start runs
-  without it. What writes there is not known yet. Close the game and start it again; two of the five ran at a
-  later start.
-- **"the register import is not where version 01.003.001 has it"** on firmware 14.42: seen on 2 consoles, NG stays out
-  of the game there. The cause is not known yet.
+- **With VI.QSSR b12 loaded, "another payload or a PS Patch System patch uses the game's spare data"** (1.0.1: 17 of 170
+  consoles). Both kept words in the same place, and both lower the game's memory budget. From 1.0.2-test1 on NG keeps
+  out of VI.QSSR's place and takes its memory off what VI.QSSR left. VI.QSSR b12 itself has to be in the game first: it
+  switches itself off when it finds the budget lowered. VI.QSSR for FGNG (princ3-ali's build of it, `v0.2.7-fgng25`)
+  goes in after FGNG and already ran beside 1.0.1. The same sentence can still come from another mod that writes where
+  NG does (Leonida Enhanced Edition): that start runs without FGNG.
+- **"this console does not let FGNG read the game's code"** (1.0.1: "the register import is not where version
+  01.003.001 has it"). Seen on 28 consoles on firmware 14.23, 14.40 and 14.42; none of them ever had a good start. The
+  system gives NG the game's data but not its code there. Other consoles on the same firmware run FGNG; what makes the
+  difference is not known. The version of the game is not the cause.
 - **UI masks that switch off while playing.** Up to 1.0.0-beta7 the masks could switch off in a fight or at random
   times and stay off for seconds or until the next game start (the HUD is then held only by the HUD rules, next
   point). Testers' reports of beta7 showed two causes: the self-check took a weak reading of the right layer (most on a
@@ -114,10 +120,11 @@ console yet.
   does not keep these values over a restart on the PS5, FGNG does (`graphics_keep`), also when Graphics (PS5 Pro)
   changes. To go back: FGNG Settings > Tools > **Forget Graphics Changes** On (also on the settings page while no game
   runs), then close the game and start it again: it starts with its own values on FGNG Graphics. On a row whose
-  Restore Default lights, Restore Default does it for that row. Not known yet: whether such a game ends at the game's
-  own apply in the menu, or at FGNG's apply of the kept rows at the next start. `blackbox.txt` now has a line with
-  the time for each (`graphics_keep: apply 1 of this start asked for ...`, `graphics: the game holds a change of its
-  own for its device reset ...`): send `report.zip` after such a crash.
+  Restore Default lights, Restore Default does it for that row. The reports of 1.0.1 showed where it ends: within 6 s
+  of the device reset FGNG asks for after it set the kept rows at a start (13 of 91 such resets, on 4 consoles; the
+  same rows went well at other starts). From 1.0.2-test1 on a start after such an end leaves the rows out and says so,
+  the next one tries again, and after two such ends in a row they stay out until a row is changed there. Why the reset
+  ends the game is not known.
 - **A game that ends by itself on a base PS5** (to the home screen, some with CE-108255-1; one tester minutes after a
   TAA Render change with TAA Live Sizes On and TAA Output On, 1.0.0-beta5; one with 1.0.0-beta1): not explained. No
   write of FGNG's failed before any of them. Two things no file recorded before are now in `blackbox.txt` and
