@@ -1216,9 +1216,12 @@ look:
         if (base && !shape_ok && blind.on && !blind.reads) /* neither way read a byte (loader/access.h) */
             STOP(NG_INJ_INTERNAL, "this console gives NG nothing of the game's memory (%u reads empty): send report.zip",
                  acc.read_short);
-        if (base && !code_seen) /* execute-only code (firmware 14.xx): says nothing about the game's version */
-            STOP(NG_INJ_OTHER_VERSION, "the game's code cannot be read here (every read was empty or all zero). Firmware 14.xx "
-                 "does this with a retail copy. Nothing of the game was changed");
+        /* The code alone is not given: every read of it short or all zero, while the game's data reads (the reports of 28
+         * consoles in the first hours of 1.0.1, firmware 14.23, 14.40 and 14.42, none of which ever had a good start;
+         * code the system keeps execute-only would read so). It says nothing about the game's version */
+        if (base && !code_seen)
+            STOP(NG_INJ_OTHER_VERSION, "this console does not let FGNG read the game's code (seen on firmware 14.23 to 14.42), "
+                 "so it stays out. Your game's version is not the cause");
         if (base && !shape_ok)
             STOP(NG_INJ_OTHER_VERSION, "the register import is not where version %s has it", game->version);
         if (foreign) {
