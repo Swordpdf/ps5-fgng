@@ -136,7 +136,7 @@ $(BUILD)/host/pause_image_test.ok: tests/host/pause_image_test.py $(PAUSE_BINS) 
 # common/ng_spare.h, the chain over NG's blocks in the game's spare data: every NG_..._OFFSET of common/ is in it (as a
 # block's start and as the end of the block before it), the test builds as it is, and it fails to build with each block
 # moved onto a neighbour, by a static assert (not by any other error)
-SPARE_BREAKS := 1 2 3 4 5 6
+SPARE_BREAKS := 1 2 3 4 5 6 7 8 9
 $(BUILD)/host/spare_test.ok: tests/host/spare_test.c $(wildcard common/*.h)
 	@mkdir -p $(@D)
 	@names=$$(grep -ho 'define NG_[A-Z0-9_]*_OFFSET' common/*.h | sed 's/define //' | sort -u); \

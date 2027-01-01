@@ -198,11 +198,19 @@ static void test_launch(void)
         unlocked += ok;
     }
     EXPECT(!ok && budget == 3 && unlocked == 1 && u64(0x1000) == game.budget_lowered && !memcmp(mem + 0x2000, nop, 8));
-    EXPECT(ng_launch_undo(&game, wr, 1, 0, unlocked, budget) == 0);
+    EXPECT(ng_launch_undo(&game, wr, 1, 0, unlocked, budget, game.budget_value) == 0);
     EXPECT(!memcmp(mem, before, sizeof mem)); /* the game as it was: no budget lowered, no frame limit lifted */
     /* a put-back that fails is counted */
     wr_fails = 1;
-    EXPECT(ng_launch_undo(&game, wr, 1, 0, 1, 3) == 1);
+    EXPECT(ng_launch_undo(&game, wr, 1, 0, 1, 3, game.budget_value) == 1);
+
+    /* another payload's share came off before NG (VI.QSSR's 76 MiB): that value goes back, not the game's own */
+    reset();
+    memcpy(mem, before, sizeof mem);
+    for (int i = 0; i < 3; i++)
+        set64(game.budget_at[i], game.budget_lowered);
+    EXPECT(ng_launch_undo(&game, wr, 1, 0, 0, 3, game.budget_value - (76ull << 20)) == 0 &&
+           u64(0x1000) == game.budget_value - (76ull << 20) && u64(0x1020) == u64(0x1000));
 
     /* a write that went in but whose read-back failed (the second unlock place, then the second budget place): the
      * place it was sent to goes back too (inject.c counts the places tried). The old count (writes that went in)
@@ -226,7 +234,7 @@ static void test_launch(void)
         }
         EXPECT(!ok && (which ? budget_tried == 2 && unlock_tried == 0 && u64(0x1010) == game.budget_lowered
                              : budget_tried == 3 && unlock_tried == 2 && !memcmp(mem + 0x2100, nop, 8)));
-        EXPECT(ng_launch_undo(&game, wr, 1, 0, unlock_tried, budget_tried) == 0);
+        EXPECT(ng_launch_undo(&game, wr, 1, 0, unlock_tried, budget_tried, game.budget_value) == 0);
         EXPECT(!memcmp(mem, before, sizeof mem));
     }
 }

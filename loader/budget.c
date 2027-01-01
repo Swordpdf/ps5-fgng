@@ -22,6 +22,24 @@ static struct {
     uint64_t most_said;     /* the most so far in the last line (or the last one left out) */
 } B;
 
+int ng_budget_share(const struct ng_game *g, pid_t pid, uint64_t base, ng_budget_rd rd, uint64_t *had, uint64_t *want)
+{
+    const int most = sizeof g->budget_at / sizeof g->budget_at[0];
+    int n = 0;
+    *had = *want = 0;
+    for (; n < most && g->budget_at[n]; n++) {
+        uint64_t v = 0;
+        if (rd(pid, base + g->budget_at[n], &v, 8) != 0 || (n && v != *had))
+            return 0;
+        *had = v;
+    }
+    if (!n || !g->budget_value || *had > g->budget_value || g->budget_value - *had > NG_BUDGET_OTHERS ||
+        (g->budget_value - *had) % NG_BUDGET_PAGE)
+        return 0;
+    *want = *had - (g->budget_value - g->budget_lowered);
+    return n;
+}
+
 void ng_budget_reset(void)
 {
     memset(&B, 0, sizeof B);

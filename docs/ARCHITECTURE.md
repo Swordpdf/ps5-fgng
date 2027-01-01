@@ -260,7 +260,7 @@ GPU:
    holds NG's own launch block. Every refusal is a system notification, rate-limited; `status-prev.txt` keeps the game
    before.
 
-### The game's spare data (4 KiB, `shared_bytes` of the game profile)
+### The game's spare data (4 KiB, `shared_bytes` of the game profile, and 512 bytes below it)
 
 | Offset | Block | Writers |
 |---|---|---|
@@ -268,16 +268,17 @@ GPU:
 | 0x740 .. 0x800 | `struct ng_webqr` (`common/ng_webqr.h`): the settings page's address, its key, its QR code's modules and whether the game's Settings menu is open, for the screen | loader; the core counts its frames |
 | 0x800 .. 0x9a8 | `struct ng_launch` (`common/ng_launch.h`): memory and display buffers from the launch, NG's menu block | launch blob, read by the core and the loader |
 | 0x9c0 .. 0x9e8 | `struct ng_pad` (`common/ng_pad.h`): the controller read's blob, for Anti-Lag | loader, blob, core |
-| 0xa00 .. 0xb90 | `struct ng_hitch` (`common/ng_hitch.h`): the hitch ring, 48 entries | core; the loader reads it |
-| 0xc00 .. 0xc80 | `struct ng_text` (`common/ng_text.h`): the text layer's block | core and loader |
-| 0xc80 .. 0xcd8 | `struct ng_live` (`common/ng_live.h`): the live render's mode and what the size blob saw | loader; size blob |
-| 0xcd8 .. 0xd00 | `struct ng_pace` (`common/ng_pace.h`): the system's functions for the pacer's thread and where the core's report is | loader; the core writes the report's address |
-| 0xd00 .. 0xdd0 | `struct ng_ui` (`common/ng_ui.h`): the game's UI layer for the UI masks | loader names it, core reads |
+| 0x9f0 .. 0xbe8 | `struct ng_hitch` (`common/ng_hitch.h`): the hitch ring, 48 entries, and the upscaler's events | core; the loader reads it |
+| 0xbf0 .. 0xe00 | VI.QSSR's state from b11 on (`NG_SPARE_GAP_LO/HI`): nothing of NG's | VI.QSSR |
+| -0x500 .. -0x480 | `struct ng_text` (`common/ng_text.h`): the text layer's block | core and loader |
+| -0x480 .. -0x428 | `struct ng_live` (`common/ng_live.h`): the live render's mode and what the size blob saw | loader; size blob |
+| -0x428 .. -0x400 | `struct ng_pace` (`common/ng_pace.h`): the system's functions for the pacer's thread and where the core's report is | loader; the core writes the report's address |
+| -0x400 .. -0x300 | `struct ng_ui` (`common/ng_ui.h`): the game's UI layer for the UI masks | loader names it, core reads |
 | 0xe00 .. 0xef8 | `struct ng_apply` (`common/ng_apply.h`): the upscaler hook's words, the LOD bias's | apply stub, core, loader |
 | 0xf00 .. 0xf90 | two game patches' own words (`NG_SPARE_PATCH_LO/HI`): nothing of NG's | the patched game |
 | 0xf90 .. 0xfd0 | `struct ng_fx_block` (`common/ng_fx.h`): the L3+R3 effect's places in the game, the core's record's address, NG's leave | loader; the core writes the record's address |
 
-`common/ng_spare.h` asserts at build time, in one chain, that each block ends before the next one (`tests/host/spare_test.c` breaks each link it knows). When the core leaves, the loader clears
+`common/ng_spare.h` asserts at build time, in one chain, that each block ends before the next one (`tests/host/spare_test.c` breaks each link it knows). The launch block keeps its place whatever moves: VI.QSSR for FGNG (princ3-ali) reads it there, and keeps its own state at -0x300 .. -0xd8. `ng_life_spare` (`loader/life.c`) checks NG's parts before the first write, not the others'. When the core leaves, the loader clears
 its blocks (all but the launch block, which stays for the game's life: a later run of the loader finds NG's launch
 there and attaches to it). The live render's block and the upscaler's piece also stay when the game's size entry
 still points into that piece (below).

@@ -50,7 +50,7 @@
 #include <stdint.h>
 
 #define NG_PACE_MAGIC  0x3145434150474e47ull /* "GNGPACE1" */
-#define NG_PACE_OFFSET 0xcd8u                /* from struct ng_shared: the 40 bytes between struct ng_live and struct ng_ui */
+#define NG_PACE_OFFSET (-0x428)              /* from struct ng_shared: the 40 bytes between struct ng_live and struct ng_ui */
 
 enum ng_pace_state {
     NG_PACE_NONE,     /* not asked for yet (no screen with VRR seen, or vrr_pace 0) */

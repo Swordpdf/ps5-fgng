@@ -89,16 +89,17 @@ static inline enum ng_slot_state ng_slot_back(ng_undo_rd rd, ng_undo_wr wr, pid_
 
 /* The launch's changes put back after one of its writes failed (all or none): the frame limit's first `unlocked`
  * places and the memory budget's first `budget` places. Those are the places a write was sent to, the failed one
- * included (it may have gone in all the same; what goes back there was checked against the game before). Returns the
- * writes that failed */
+ * included (it may have gone in all the same; what goes back there was checked against the game before). budget_had:
+ * the budget as NG found it, which another payload may have lowered before (loader/budget.h ng_budget_share). Returns
+ * the writes that failed */
 static inline int ng_launch_undo(const struct ng_game *game, ng_undo_wr wr, pid_t pid, uint64_t base, int unlocked,
-                                 int budget)
+                                 int budget, uint64_t budget_had)
 {
     int failed = 0;
     for (int i = unlocked; i-- > 0;)
         failed += wr(pid, base + game->unlock[i].at, game->unlock[i].was, game->unlock[i].bytes) != 0;
     for (int i = 0; i < budget; i++)
-        failed += wr(pid, base + game->budget_at[i], &game->budget_value, 8) != 0;
+        failed += wr(pid, base + game->budget_at[i], &budget_had, 8) != 0;
     return failed;
 }
 
