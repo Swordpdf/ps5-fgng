@@ -215,6 +215,18 @@ static struct gx {
     char bad[120];                /* the lines refused (out of range) */
 } G;
 #define GX_WHY(...) snprintf(G.why, sizeof G.why, __VA_ARGS__)
+
+/* the guard over the kept rows (gametab.h ng_gametab_guard): this start's part of it. Not in G, which a new settings
+ * manager of the same game clears: a start is judged once */
+static char gx_guard_path[256];
+static struct {
+    int judged;       /* the file was read at this start */
+    int out;          /* this start leaves the kept rows out */
+    unsigned strikes; /* ends right after NG's apply so far, in a row */
+    int open;         /* "open" is in the file */
+    unsigned looks;   /* looks left until the apply counts as lived through; 0 = not counting */
+    int told;         /* the player was told */
+} K;
 #define GX_TRIES 3 /* rounds of a failed row write and its put back at one start before NG gives up (gx_step) */
 
 /* The kept rows in the black box (ng_gametab_said). A game ended after Global Illumination Quality and Hair Quality were
@@ -369,6 +381,7 @@ void ng_gametab_reset(void)
 {
     memset(&S, 0, sizeof S);
     memset(&G, 0, sizeof G);
+    memset(&K, 0, sizeof K);
     memset(&gx_said, 0, sizeof gx_said);
 }
 
@@ -400,6 +413,7 @@ void ng_gametab_prepare(const struct ng_cfg *cfg, const char *settings_path)
     plan_clear(); /* an earlier start's plan, not taken: not this start's */
     memset(&S, 0, sizeof S);
     memset(&G, 0, sizeof G);
+    memset(&K, 0, sizeof K);
     memset(&gx_said, 0, sizeof gx_said);
     S.prepared = 1;
     S.cfg = *cfg;
@@ -566,6 +580,7 @@ static void begin(const struct ng_patch_io *io)
     memcpy(settings, S.settings, sizeof settings);
     memset(&S, 0, sizeof S);
     memset(&G, 0, sizeof G);
+    memset(&K, 0, sizeof K);
     memset(&gx_said, 0, sizeof gx_said);
     S.prepared = prepared, S.cfg = keep;
     memcpy(S.settings, settings, sizeof settings);
@@ -2989,10 +3004,12 @@ static void gx_reset(void)
     const int rc = ng_reset_request(S.io.pid, S.io.base, &S.game->live, S.io.rd, S.io.wr);
     if (rc == 1) {
         G.resets++, G.reset_due = 0;
+        K.looks = K.open ? NG_GX_LIVED : 0;
         gx_say("graphics_keep: the game's device reset asked for: it builds with the kept rows the game applies only "
                "inside it (apply %u)", G.applies);
     } else if (rc == 2) {
         G.resets_game++, G.reset_due = 0;
+        K.looks = K.open ? NG_GX_LIVED : 0;
         gx_say("graphics_keep: a device reset of the game's is asked for or runs already: it builds with the kept rows "
                "the game applies only inside it, NG asks for none (apply %u)", G.applies);
     }
@@ -3159,6 +3176,87 @@ static void gx_rows_apply(void *arg)
             G.seen[i] = want[i]; /* NG's own write: not a change of the player's */
 }
 
+void ng_gametab_guard(const char *path)
+{
+    snprintf(gx_guard_path, sizeof gx_guard_path, "%s", path ? path : "");
+}
+
+/* the file as K says it, on the disk before this returns; with nothing to keep it goes. 0 = done */
+static int gx_guard_write(void)
+{
+    if (!gx_guard_path[0])
+        return 0;
+    if (!K.open && !K.strikes)
+        return unlink(gx_guard_path) == 0 || errno == ENOENT ? 0 : -1;
+    char text[64];
+    const int n = snprintf(text, sizeof text, "open=%d\nstrikes=%u\n", K.open, K.strikes);
+    const int fd = open(gx_guard_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0)
+        return -1;
+    int rc = write(fd, text, (size_t)n) == n && fsync(fd) == 0 ? 0 : -1;
+    if (close(fd) != 0)
+        rc = -1;
+    return rc;
+}
+
+/* "open" goes out of the file: the game lived through the reset (the ends before are forgotten too), or nothing came of
+ * the apply */
+static void gx_guard_close(int lived)
+{
+    K.open = 0, K.looks = 0;
+    if (lived)
+        K.strikes = 0;
+    if (gx_guard_write() != 0)
+        S.file_failed++;
+}
+
+/* once a start, before any row is applied: how the start before ended */
+static void gx_guard_judge(void)
+{
+    if (K.judged)
+        return;
+    K.judged = 1;
+    char text[64] = "";
+    const int fd = gx_guard_path[0] ? open(gx_guard_path, O_RDONLY) : -1;
+    if (fd < 0)
+        return;
+    const ssize_t n = read(fd, text, sizeof text - 1);
+    close(fd);
+    text[n > 0 ? n : 0] = 0;
+    int was_open = 0;
+    unsigned strikes = 0;
+    if (sscanf(text, "open=%d strikes=%u", &was_open, &strikes) != 2)
+        was_open = 0, strikes = 0; /* not this file's words: as if it were not there */
+    K.strikes = strikes < 99 ? strikes : 99;
+    if (G.taken_over) { /* not a new start: the game lives, and a loader before this one set the rows */
+        K.open = was_open != 0;
+        K.looks = K.open ? NG_GX_LIVED : 0;
+        return;
+    }
+    if (was_open)
+        K.strikes++;
+    K.out = was_open || K.strikes >= NG_GX_STRIKES;
+    if (!was_open)
+        return;
+    const int kept = gx_guard_write() == 0;
+    gx_say("graphics_keep: the start before ended within moments of NG's apply of the kept rows and their device reset "
+           "(%u in a row): this start leaves the rows out, they stay in settings.txt%s", K.strikes,
+           kept ? K.strikes < NG_GX_STRIKES ? "; the next start tries again" : "; out until a row is changed there or all are forgotten"
+                : "; the guard's file could NOT be written");
+}
+
+int ng_gametab_guard_note(char *out, size_t cap)
+{
+    if (!K.out || K.told || !G.to_apply || !cap)
+        return 0;
+    K.told = 1;
+    if (K.strikes < NG_GX_STRIKES)
+        return snprintf(out, cap, "the game ended right after your FGNG Graphics changes were set. This start runs without "
+                        "them, the next one tries again");
+    return snprintf(out, cap, "the game ended %u times right after your FGNG Graphics changes were set: they stay off. Change "
+                    "a row there to try again, or use Forget Graphics Changes", K.strikes);
+}
+
 static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
 {
     const struct ng_gametab_engine *e = t->engine;
@@ -3198,6 +3296,8 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
         G.idle = 0, G.stale = 0;
         return;
     }
+    if (K.looks && !--K.looks)
+        gx_guard_close(1); /* the game ran on after NG's reset: the rows are good */
     /* a change of the game's own that waits for its device reset, seen first at this look: said for the black box. The
      * game puts the whole page into its third container and applies it inside that reset (the player applied a row of
      * that kind in the menu). NG writes nothing there. A look twice a second can miss a short wait */
@@ -3275,6 +3375,7 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
                 G.carried++, marked = 1, mark = (uint32_t)G.preset;
         }
         G.have_base = 1, G.gcalls = w[GW_CALLS];
+        gx_guard_judge();
     }
     G.state = NG_GX_ON;
     G.why[0] = 0;
@@ -3316,6 +3417,8 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
             snprintf(G.result, sizeof G.result, "applied");
         gx_say("graphics_keep: the game took apply %u: %s%s", G.applies, G.result,
                G.reset_due ? "; its device reset is asked for next" : "");
+        if (K.open && !G.reset_due)
+            gx_guard_close(0); /* the game did not take the rows its reset was for */
     }
     if (G.reset_due)
         gx_reset();
@@ -3355,6 +3458,11 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
             back_n++, gx_row(back, sizeof back, &back_shown, k, v, v);
         has[i] = !(G.base_known[i] && v == G.base[i]), want[i] = v;
     }
+    if ((kept_n || back_n) && K.strikes) { /* the player's word: the next start sets the rows again */
+        K.strikes = 0;
+        if (gx_guard_write() != 0)
+            S.file_failed++;
+    }
     /* the player's changes this look took, for the black box: the game has applied them (or holds them for its reset) */
     if (kept_n) {
         gx_more(kept, sizeof kept, kept_n, kept_shown);
@@ -3393,6 +3501,13 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
     G.wait[0] = 0;
     if (!differ)
         return;
+    if (K.out) {
+        snprintf(G.wait, sizeof G.wait, "left out at this start: the game ended right after they were set (%s)",
+                 !K.strikes                   ? "a row was changed since, the next start tries again"
+                 : K.strikes < NG_GX_STRIKES ? "once, the next start tries again"
+                                              : "each time, out until a row is changed");
+        return;
+    }
     if (G.applies && G.set_back >= 3)
         return;
     if (G.put_backs >= GX_TRIES) { /* given up: no more writes at this start (gx_put_back's rounds) */
@@ -3433,10 +3548,20 @@ static void gx_step(const struct ng_gametab *t, const struct ng_cfg *cfg)
     }
     if (G.idle < 2)
         return;
+    /* the guard's file says "open" before the game is asked for anything: with the game running, a write to the disk does
+     * not belong into the hold. Only for an apply that brings a device reset */
+    for (unsigned i = 0; i < t->keeps && !K.open; i++)
+        K.open = has[i] && !G.refused[i] && t->keep[i].deferred && gx_word(&t->keep[i], e1) != want[i];
+    if (K.open && gx_guard_write() != 0)
+        S.file_failed++;
+    K.looks = 0;
+    const unsigned applies = G.applies;
     struct gx_rows r = { t, m, want, has, e1 };
     char why[120];
     if (!gx_held || gx_held(gx_rows_apply, &r, why, sizeof why) != 0)
         gx_rows_apply(&r); /* no hold to be had (a debugger on the game, or the stop not taken): as before the hold */
+    if (K.open && G.applies == applies)
+        gx_guard_close(0); /* nothing was asked for */
 }
 
 static unsigned forget_acts; /* Forget Graphics Changes done since the loader was sent (ng_gametab_forget) */
@@ -3447,6 +3572,9 @@ int ng_gametab_forget(const char *settings)
     if (lines < 0 || mark < 0 || ng_settings_unset(settings, "gfx_", 1) != 0)
         return -1;
     forget_acts++;
+    K.strikes = 0, K.open = 0, K.looks = 0;
+    if (gx_guard_path[0])
+        unlink(gx_guard_path); /* nothing is left to set at a start */
     return lines - mark;
 }
 

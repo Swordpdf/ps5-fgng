@@ -119,6 +119,21 @@ int ng_gametab_wait_due(int (*waits)(const char *name));
 int ng_gametab_wait_texts(int (*waits)(const char *name));
 void ng_gametab_wait_refused(int (*waits)(const char *name), const char *why);
 
+/* The kept rows of FGNG Graphics and a game that ends right after NG set them. In the first 490 reports of 1.0.1 13 of
+ * 91 device resets NG asked for with kept rows were the game's last seconds, on 4 consoles; the same rows lived at other
+ * starts of two of them, so no single value is to blame, and the rows came back at every start. `path` is a small file:
+ *   - "open" goes into it before NG asks for an apply with a row the game takes only inside its device reset, and it is
+ *     removed once the game ran for NG_GX_LIVED looks after that reset;
+ *   - a start that finds "open" follows one that ended in between: it leaves the rows out (they stay in settings.txt)
+ *     and the next one tries again. After NG_GX_STRIKES such ends in a row they stay out until the player changes a row
+ *     on FGNG Graphics or forgets them all.
+ * NULL or "": no file, no guard. Kept over ng_gametab_prepare */
+#define NG_GX_LIVED   40u /* looks, two a second: the ends were all within 6 s of the reset */
+#define NG_GX_STRIKES 2u
+void ng_gametab_guard(const char *path);
+/* the sentence for the player when this start leaves the rows out, once; its length, 0 = nothing to say */
+int ng_gametab_guard_note(char *out, size_t cap);
+
 /* Forget Graphics Changes (the setting graphics_forget): every gfx_ line of the settings file `settings` left out, the
  * start's mark gfx__ps5preset with them, so the next game start has the game's own values on FGNG Graphics. A game
  * running now keeps the values it has (the game does not keep them over a restart). No game or tab needed. Returns the
