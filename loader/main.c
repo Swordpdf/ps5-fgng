@@ -485,6 +485,7 @@ static int write_status(const char *state, int code)
                       "launch_why=%s\n"
                       "launch_hooked=%d already=%d after_ms=%u at=%#llx\n"
                       "budget_places=%d\n"
+                      "budget_before=%llu MiB (the game's own %llu; less = another payload took a share before NG)\n"
                       "launch_calls=%u\n"
                       "launch_blocks=%u of %u, %llu bytes each, refusal %#x\n"
                       "frame_limit=%s\n"
@@ -512,7 +513,8 @@ static int write_status(const char *state, int code)
                       (unsigned long long)p->flip_status[3], (unsigned long long)p->flip_status[4],
                       (unsigned long long)p->flip_status[5], (unsigned long long)p->flip_status[6],
                       (unsigned long long)p->flip_status[7],
-                      launch_code, lr.why, lr.hooked, lr.already, lr.waited_ms, (unsigned long long)lr.stub_at, lr.budget_places, l->calls,
+                      launch_code, lr.why, lr.hooked, lr.already, lr.waited_ms, (unsigned long long)lr.stub_at, lr.budget_places,
+                      (unsigned long long)(lr.budget_had >> 20), lr.game ? (unsigned long long)(lr.game->budget_value >> 20) : 0ull, l->calls,
                       l->blocks, l->blocks_want, (unsigned long long)l->block_bytes, (unsigned)l->take_rc,
                       limit,
                       (int)lr.step_count,

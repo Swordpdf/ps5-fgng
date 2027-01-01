@@ -1097,6 +1097,23 @@ int ng_inject_limit_off(struct ng_launch_result *r, int off)
     return 2;
 }
 
+/* in the launch stop, before its first write: what the look before the stop found still holds. The places planned for
+ * NG's pieces are still empty, its spare data too, and the memory budget is the one NG's share was counted from */
+#define NG_RELOOKS 5
+static int as_planned(pid_t pid, uint64_t base, const struct ng_game *game, const struct ng_place_piece *pc, uint64_t budget_had,
+                      uint64_t budget_want)
+{
+    uint64_t at = 0, had = 0, want = 0;
+    uint32_t first = 0;
+    for (unsigned i = 0; i < NG_PLACE_PIECES; i++)
+        if (pc[i].at && pc[i].bytes && all_zero(pid, base + pc[i].at, pc[i].bytes) != 1)
+            return 0;
+    if (ng_life_spare(pid, base + game->shared_at, 0, rd, &at, &first) != 1)
+        return 0;
+    ng_budget_share(game, pid, base, rd, &had, &want);
+    return had == budget_had && want == budget_want;
+}
+
 int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*waiting)(void), int (*starting)(void),
                      int (*decide)(int model, int told_base), int screen, int step_back_on)
 {
@@ -1156,7 +1173,7 @@ int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*wa
     uint64_t base = 0, original = 0, slot = 0;
     struct ng_launch l;
     memset(&l, 0, sizeof l);
-    int ready = 0, shape_ok = 0, foreign = 0, hold_fails = 0;
+    int ready = 0, shape_ok = 0, foreign = 0, hold_fails = 0, relooks = 0;
     unsigned t = 0;
     ng_bb_nosync("launch: about to look for the register import in pid %d", (int)pid);
 look:
@@ -1212,7 +1229,7 @@ look:
     {
         uint64_t spare_at = shared_at;
         uint32_t first = 0;
-        int state = ng_life_zero(pid, spare_at, game->shared_bytes, rd, &first);
+        int state = ng_life_spare(pid, shared_at, 0, rd, &spare_at, &first);
         if (state == 1)
             spare_at = base + game->other_fg_at, state = ng_life_zero(pid, spare_at, game->other_fg_bytes, rd, &first);
         if (state != 1) { /* in use (the mod named, when known), or not read: this one read decides */
@@ -1253,16 +1270,14 @@ look:
     const uint32_t place = pc[0].at;
     const uint64_t stub_at = base + place;
 
-    /* the game's memory budget: every place must hold the known value, and the game must not have used it yet
-     * (it reads it after it registered its buffers) */
-    int budget_n = 0, budget_ok = game->budget_value != 0;
-    for (; budget_n < 12 && game->budget_at[budget_n]; budget_n++) {
-        uint64_t v = 0;
-        if (rd(pid, base + game->budget_at[budget_n], &v, 8) != 0 || v != game->budget_value)
-            budget_ok = 0;
-    }
-    if (!budget_n)
-        budget_ok = 0;
+    /* the game's memory budget: every place must hold the game's value or what another payload left of it
+     * (loader/budget.h ng_budget_share), and the game must not have used it yet (it reads it after it registered its
+     * buffers) */
+    uint64_t budget_want = 0;
+    const int budget_n = ng_budget_share(game, pid, base, rd, &r->budget_had, &budget_want), budget_ok = budget_n > 0;
+    if (!budget_ok && game->budget_value)
+        ng_bb_nosync("launch: the memory budget is not as NG knows it (the first place has %#llx): no memory for NG, so no "
+                     "added frames at this start", (unsigned long long)r->budget_had);
 
     l.magic = NG_LAUNCH_MAGIC;
     l.fn_register = original;
@@ -1380,19 +1395,34 @@ look:
         t += 90;
         goto look; /* the found ones stay in l */
     }
+    /* Another payload may have put its pieces into the game between the look above and this stop: VI.QSSR does so in
+     * the same moments of a start. NG's over them would break both, and a budget written from the old value would take
+     * its share back. Nothing of NG's is in yet: the look again, with what is there now */
+    if (!as_planned(pid, base, game, pc, r->budget_had, budget_want)) {
+        ng_bb_nosync("launch: another payload wrote into this game since NG looked (%d of %d): about to resume pid %d, "
+                     "nothing written", relooks + 1, NG_RELOOKS, (int)pid);
+        resume(pid);
+        if (++relooks >= NG_RELOOKS)
+            STOP(NG_INJ_BUSY, "another payload kept writing into the game while it started: nothing was written. Start the "
+                 "game again");
+        sleep_ms(10);
+        t += 10;
+        goto look;
+    }
     r->wrote = 1; /* from here on NG's pieces may be in the game (loader/life.c: the skip marker) */
     int ok = wr(pid, launch_at, &l, sizeof l) == 0 && wr(pid, stub_at, stub, ng_regstub_bin_len) == 0;
     uint64_t now = 0;
     ok = ok && rd(pid, slot, &now, 8) == 0 && now == original;
     if (ok && budget_ok)
-        ng_bb_nosync("launch: about to lower the memory budget from %llu to %llu MiB (%d places)",
-                     (unsigned long long)(game->budget_value >> 20), (unsigned long long)(game->budget_lowered >> 20), budget_n);
+        ng_bb_nosync("launch: about to lower the memory budget from %llu to %llu MiB (%d places%s)",
+                     (unsigned long long)(r->budget_had >> 20), (unsigned long long)(budget_want >> 20), budget_n,
+                     r->budget_had != game->budget_value ? "; another payload, as VI.QSSR, took a share before" : "");
     /* *_tried: the places a write was sent to. One that failed may have gone in all the same (loader/undo.h), so the
      * put-back below covers it too */
     int budget_tried = 0, unlock_tried = 0;
     for (int i = 0; ok && budget_ok && i < budget_n; i++) {
         budget_tried = i + 1;
-        ok = wr(pid, base + game->budget_at[i], &game->budget_lowered, 8) == 0;
+        ok = wr(pid, base + game->budget_at[i], &budget_want, 8) == 0;
         r->budget_places += ok;
     }
     if (ok && unlock_ok)
@@ -1419,7 +1449,7 @@ look:
         ok = slot_in != NG_SLOT_GAME;
     }
     if (!ok && (unlock_tried || budget_tried)) { /* all or none: the frame limit and the budget as the game had them */
-        const int undo_failed = ng_launch_undo(game, wr, pid, base, unlock_tried, budget_tried);
+        const int undo_failed = ng_launch_undo(game, wr, pid, base, unlock_tried, budget_tried, r->budget_had);
         ng_bb_nosync("launch: a write failed: the frame limit (%d places, %d in) and the memory budget (%d places, %d in) "
                      "put back%s", unlock_tried, unlocked, budget_tried, r->budget_places,
                      undo_failed ? ", NOT all of them" : "");
@@ -1650,7 +1680,7 @@ static void hooks_in(struct ng_inject_result *r, struct hooks *h)
         /* the piece: the upscaler's blob, then the live render's size blob (it goes in now, its entry only with the
          * setting live_taa: loader/live.c) */
         uint8_t blob[0x400];
-        const uint64_t mark = NG_APPLYSTUB_PLACEHOLDER, size_mark = NG_SIZESTUB_PLACEHOLDER, live_at = h->shared_at + NG_LIVE_OFFSET;
+        const uint64_t mark = NG_APPLYSTUB_PLACEHOLDER, size_mark = NG_SIZESTUB_PLACEHOLDER, live_at = h->shared_at + (int64_t)NG_LIVE_OFFSET;
         const unsigned size_off = ng_live_stub_offset(ng_applystub_bin_len);
         int marks = 0, size_marks = 0;
         memset(blob, 0, sizeof blob);
@@ -1710,7 +1740,7 @@ static void hooks_in(struct ng_inject_result *r, struct hooks *h)
         }
         /* the game's UI layer: the core notes where the render thread's words go on, this loader looks there */
         if (r->apply_hooked)
-            r->ui_on = ng_ui_begin(game, pid, h->shared_at + NG_UI_OFFSET, wr);
+            r->ui_on = ng_ui_begin(game, pid, h->shared_at + (int64_t)NG_UI_OFFSET, wr);
     }
     /* the controller read, for Anti-Lag: its blob only calls the core's function once the core gives one */
     if (h->pad_slot && ng_padstub_bin_len <= 0x80) {
@@ -1898,7 +1928,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     /* 4 */
     const uint64_t shared_at = base + game->shared_at;
     if (sizeof(struct ng_shared) > NG_LAUNCH_OFFSET || NG_LAUNCH_OFFSET + sizeof(struct ng_launch) > game->shared_bytes ||
-        NG_FX_OFFSET + sizeof(struct ng_fx_block) > game->shared_bytes)
+        NG_SPARE_END > game->shared_bytes)
         STOP(NG_INJ_INTERNAL, "the shared block does not fit the profile");
     uint64_t magic = 0;
     if (rd(pid, shared_at, &magic, 8) != 0)
@@ -1912,12 +1942,14 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     /* the launch found all of it zero (at this start, or at the earlier loader's): bytes in use now came after it */
     {
         int code = NG_INJ_BUSY;
-        if ((magic != NG_SHARED_MAGIC &&
-             !spare_free(pid, base, shared_at, NG_LAUNCH_OFFSET, mod, 1, r->why, sizeof r->why, &code)) ||
-            (launch_magic != NG_LAUNCH_MAGIC && !spare_free(pid, base, shared_at + NG_LAUNCH_OFFSET,
-                                                            game->shared_bytes - NG_LAUNCH_OFFSET, mod, 1, r->why,
-                                                            sizeof r->why, &code)) ||
-            !spare_free(pid, base, base + game->other_fg_at, game->other_fg_bytes, mod, 1, r->why, sizeof r->why, &code))
+        if (magic != NG_SHARED_MAGIC && !spare_free(pid, base, shared_at, NG_LAUNCH_OFFSET, mod, 1, r->why, sizeof r->why, &code))
+            return code;
+        uint64_t spare_at = shared_at;
+        uint32_t first = 0;
+        const int rest = launch_magic == NG_LAUNCH_MAGIC ? 1 : ng_life_spare(pid, shared_at, NG_LAUNCH_OFFSET, rd, &spare_at, &first);
+        if (rest != 1)
+            return spare_refused(pid, base, spare_at, rest, first, mod, 1, r->why, sizeof r->why);
+        if (!spare_free(pid, base, base + game->other_fg_at, game->other_fg_bytes, mod, 1, r->why, sizeof r->why, &code))
             return code;
     }
 
@@ -1962,7 +1994,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     /* an earlier run's live render block stays while the game's size entry points into that run's piece, which stays
      * in the padding for the game's life (loader/live.c): there may be no room for a second piece then */
     uint64_t live_magic = 0;
-    const int live_kept = rd(pid, shared_at + NG_LIVE_OFFSET, &live_magic, 8) == 0 && live_magic == NG_LIVE_MAGIC;
+    const int live_kept = rd(pid, shared_at + (int64_t)NG_LIVE_OFFSET, &live_magic, 8) == 0 && live_magic == NG_LIVE_MAGIC;
     if (!place || !apply_place) { /* what is in the way: NG's own XML writes are not "other mods" */
         char in_way[96];
         /* the padding as it is now, named (padding= is the launch's: the room found then was taken since) */
@@ -2124,13 +2156,13 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
      * stop, as the PS Patch System may, is seen here; read only (loader/screen.c ng_console_seen) */
     pro_told(r, game, pid, base);
     /* the text block (version, patch counts) first: the core reads it once its tile test passed */
-    const uint64_t text_at = shared_at + NG_TEXT_OFFSET;
+    const uint64_t text_at = shared_at + (int64_t)NG_TEXT_OFFSET;
     const int text = ng_text_fits(game->shared_bytes) && wr(pid, text_at, &ng_text_block, sizeof ng_text_block) == 0;
     /* the pacer's block: before the shared block, which arms the stub. Not written: no magic, no pacer. Its place is
      * its own (common/ng_spare.h): the live render's block, which may be an earlier run's that the game's size entry
      * still reads, is not touched by it */
     pace.magic = NG_PACE_MAGIC;
-    if (NG_PACE_OFFSET + sizeof pace > game->shared_bytes || wr(pid, shared_at + NG_PACE_OFFSET, &pace, sizeof pace) != 0)
+    if (wr(pid, shared_at + (int64_t)NG_PACE_OFFSET, &pace, sizeof pace) != 0)
         ng_bb_nosync("probe: the pacer's block was not written: flips at once on every screen");
     int ok = wr(pid, shared_at, &s, sizeof s) == 0 && wr(pid, stub_at, stub, ng_stub_bin_len) == 0;
     uint64_t now = 0;
@@ -2177,8 +2209,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 * another payload's); the rest stays as a later attach takes it */
         static const struct ng_pace no_pace;
         ng_text_clear(pid, shared_at, game->shared_bytes, wr);
-        if (NG_PACE_OFFSET + sizeof no_pace <= game->shared_bytes)
-            wr(pid, shared_at + NG_PACE_OFFSET, &no_pace, sizeof no_pace);
+        wr(pid, shared_at + (int64_t)NG_PACE_OFFSET, &no_pace, sizeof no_pace);
     }
     ng_bb_nosync("probe: about to resume pid %d (writes %s)", (int)pid,
                  ok ? "all in" : slot_kept ? "failed, the flip slot may point at the stub" : "failed, the flip slot unchanged");
@@ -2266,7 +2297,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             const uint32_t fail = s.fail;
             const uint64_t region_bytes = (head->memory_bytes + 0x1ffff) & ~0x1ffffull;
             const int range_ok = ng_access_region_ok(s.region, s.region_bytes, region_bytes, 0x20000, base,
-                                                     base + game->image_end, shared_at, shared_at + game->shared_bytes);
+                                                     base + game->image_end, shared_at + (int64_t)NG_SPARE_LOW, shared_at + game->shared_bytes);
             const long long give_t0 = ng_bb_ms();
             ng_bb("probe: the game could not %s %s (%lld): about to write the core into its memory at %#llx",
                   fail == NG_FAIL_OPEN ? "open" : "read", image_path, (long long)s.detail, (unsigned long long)s.region);
@@ -2290,7 +2321,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
              * ng_access_region_ok): a damaged block must not change the protection of a wrong part of the game's map */
             const uint64_t region_bytes = (head->memory_bytes + 0x1ffff) & ~0x1ffffull;
             if (!ng_access_region_ok(s.region, s.region_bytes, region_bytes, 0x20000, base, base + game->image_end,
-                                     shared_at, shared_at + game->shared_bytes)) {
+                                     shared_at + (int64_t)NG_SPARE_LOW, shared_at + game->shared_bytes)) {
                 ng_bb("probe: the core's memory at %#llx (%#llx bytes) is not the range the loader asked for: not made "
                       "executable", (unsigned long long)s.region, (unsigned long long)s.region_bytes);
                 code = NG_INJ_CORE;
@@ -2365,8 +2396,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             /* the game's UI layer (loader/uiscan.h): its poll twice a second, and at once when the core dropped the
              * layer or the search after a drop is still on (ng_ui_quick), so the masks are back a few frames after a
              * menu and not at the next poll or later */
-            if (r->ui_on && (resident % 25 == 0 || (resident % 2 && ng_ui_quick(pid, shared_at + NG_UI_OFFSET, ui_rd)))) {
-                ng_ui_poll(game, pid, shared_at + NG_UI_OFFSET, ui_rd, wr, NG_UI_REMEMBER_PATH, &r->ui);
+            if (r->ui_on && (resident % 25 == 0 || (resident % 2 && ng_ui_quick(pid, shared_at + (int64_t)NG_UI_OFFSET, ui_rd)))) {
+                ng_ui_poll(game, pid, shared_at + (int64_t)NG_UI_OFFSET, ui_rd, wr, NG_UI_REMEMBER_PATH, &r->ui);
                 char turn[640];
                 if (ng_ui_turn(&r->ui, turn, sizeof turn) > 0)
                     ng_bb("%s", turn); /* the masks on or off: why, for a report (loader/uiscan.h) */
@@ -2388,7 +2419,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             }
             rd(pid, shared_at + NG_HITCH_OFFSET, &r->hitch, sizeof r->hitch); /* loader/hitch.c */
             r->pace_report_read = 0;
-            if (rd(pid, shared_at + NG_PACE_OFFSET, &r->pace, sizeof r->pace) == 0) { /* core/pace.c, for status.txt */
+            if (rd(pid, shared_at + (int64_t)NG_PACE_OFFSET, &r->pace, sizeof r->pace) == 0) { /* core/pace.c, for status.txt */
                 const uint64_t at = ng_pace_report_at(&r->pace, s.region, s.region_bytes); /* in the core's memory */
                 if (at)
                     r->pace_report_read = rd(pid, at, &r->pace_report, sizeof r->pace_report) == 0;
@@ -2673,7 +2704,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             /* the upscaler's piece and the controller's blob: only what this run put there (loader/place.h) */
             ng_place_clear(&hk.taken, pid, rd, wr, live_free & NG_LIVE_FREE_PIECE);
             if (live_free & NG_LIVE_FREE_BLOCK)
-                wr(pid, shared_at + NG_LIVE_OFFSET, zero, sizeof(struct ng_live));
+                wr(pid, shared_at + (int64_t)NG_LIVE_OFFSET, zero, sizeof(struct ng_live));
             if (live_free != (NG_LIVE_FREE_PIECE | NG_LIVE_FREE_BLOCK))
                 ng_bb_nosync("probe: the game's size entry points at a blob of NG's (the live render): its piece %s, its "
                              "block stays", live_free & NG_LIVE_FREE_PIECE ? "is an earlier run's" : "stays");
@@ -2685,11 +2716,11 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 wr(pid, apply_at, zero, sizeof(struct ng_apply));
             if (hk.taken.pad_in)
                 wr(pid, pad_at, zero, sizeof(struct ng_pad));
-            wr(pid, shared_at + NG_UI_OFFSET, zero, sizeof(struct ng_ui));
+            wr(pid, shared_at + (int64_t)NG_UI_OFFSET, zero, sizeof(struct ng_ui));
             wr(pid, shared_at + NG_HITCH_OFFSET, zero, sizeof(struct ng_hitch));
             /* the pacer's block, its own 40 bytes. The stub joined its thread at a stop it answered; after one it
              * did not answer the thread ends by itself, at the shared block's magic gone below (core/pace.c over) */
-            wr(pid, shared_at + NG_PACE_OFFSET, zero, sizeof(struct ng_pace));
+            wr(pid, shared_at + (int64_t)NG_PACE_OFFSET, zero, sizeof(struct ng_pace));
             wr(pid, shared_at + NG_FX_OFFSET, zero, sizeof(struct ng_fx_block));
             wr(pid, shared_at, zero, sizeof s);
             wr(pid, shared_at + NG_WEBQR_OFFSET, zero, sizeof(struct ng_webqr)); /* written or not, as the text block */

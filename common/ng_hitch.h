@@ -5,9 +5,8 @@
  * The loader reads the block twice a second (loader/hitch.c) and writes /data/ps5-fg-ng/hitches.txt. It reads
  * `count` first; the two oldest places of the ring may be written again while it reads, so it does not use them.
  * The block lives NG_HITCH_OFFSET from struct ng_shared: after struct ng_launch (0x800 .. 0x9a8) and struct ng_pad
- * (0x9c0 .. 0x9e8), before the text
- * layer's block (0xc00), struct ng_ui (0xd00), struct ng_apply (0xe00), the game patches' words (0xf00 .. 0xf90) and
- * struct ng_fx_block (0xf90).
+ * (0x9c0 .. 0x9e8), before the gap left to VI.QSSR (0xbf0 .. 0xe00, common/ng_ui.h). It started at 0xa00 to 1.0.1 and
+ * ended 8 bytes inside that gap.
  * It starts zeroed; the core zeroes it again at its first frame.
  *
  * After the frames' ring, a smaller one of the upscaler's events (core/scene.c, the same rules: the entry first, then
@@ -30,7 +29,7 @@
 #include "ng_text.h"
 #include "ng_ui.h"
 
-#define NG_HITCH_OFFSET 0xa00u /* from struct ng_shared */
+#define NG_HITCH_OFFSET 0x9f0u /* from struct ng_shared */
 #define NG_HITCH_RING   48u    /* entries: more than half a second at 60 frames of the game a second */
 
 /* an entry's word */
@@ -82,9 +81,7 @@ struct ng_hitch {
 _Static_assert(NG_LAUNCH_OFFSET + sizeof(struct ng_launch) <= NG_HITCH_OFFSET, "struct ng_launch runs into struct ng_hitch");
 _Static_assert(NG_LAUNCH_OFFSET + sizeof(struct ng_launch) <= NG_PAD_OFFSET, "struct ng_launch runs into struct ng_pad");
 _Static_assert(NG_PAD_OFFSET + sizeof(struct ng_pad) <= NG_HITCH_OFFSET, "struct ng_pad runs into struct ng_hitch");
-_Static_assert(NG_HITCH_OFFSET + sizeof(struct ng_hitch) <= NG_TEXT_OFFSET, "struct ng_hitch runs into the text layer's block");
-_Static_assert(NG_HITCH_OFFSET + sizeof(struct ng_hitch) <= NG_UI_OFFSET, "struct ng_hitch runs into struct ng_ui");
-_Static_assert(NG_HITCH_OFFSET + sizeof(struct ng_hitch) <= NG_SPARE_PATCH_LO, "struct ng_hitch runs into the patches' words");
-_Static_assert(NG_HITCH_OFFSET + sizeof(struct ng_hitch) <= NG_APPLY_OFFSET, "struct ng_hitch runs into struct ng_apply");
+_Static_assert(NG_HITCH_OFFSET % 8 == 0, "struct ng_hitch is not at a multiple of 8");
+_Static_assert(NG_HITCH_OFFSET + sizeof(struct ng_hitch) <= NG_SPARE_GAP_LO, "struct ng_hitch runs into the gap left to VI.QSSR");
 
 #endif

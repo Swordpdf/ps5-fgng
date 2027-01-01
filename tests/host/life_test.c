@@ -718,6 +718,31 @@ static void test_marks(void)
     EXPECT(ng_life_zero(1, base + 0x800, 0x2000, game_rd, &first) == 0 && first == 0x17f0);
     EXPECT(ng_life_zero(1, base + 0x800, 0x1000, game_rd, NULL) == 1);
     EXPECT(ng_life_zero(1, base + 0x2800, 0x1000, game_rd, &first) == -1); /* past the stand-in game: a read fails */
+    /* the parts NG's blocks lie in (ng_life_spare), the 4 KiB at 0x1000 of the stand-in: a byte in any of NG's places is
+     * found with its place; VI.QSSR b12's state (+0xbf0 .. +0xe00), VI.QSSR for FGNG's (-0x300 .. -0xd8) and what lies
+     * below NG's room are others' and keep no start back */
+    {
+        static const struct { int at, seen, seen_rest; } spot[] = {
+            { 0, 0, 1 },        { 0x740, 0, 1 },     { 0x7ff, 0, 1 },   { 0x800, 0, 0 },  { 0xbef, 0, 0 },  { 0xbf0, 1, 1 },
+            { 0xd60, 1, 1 },    { 0xdff, 1, 1 },     { 0xe00, 0, 0 },   { 0xf00, 0, 0 },  { 0xfff, 0, 0 },  { -0x501, 1, 1 },
+            { -0x500, 0, 0 },   { -0x400, 0, 0 },    { -0x301, 0, 0 },  { -0x300, 1, 1 }, { -0xf0, 1, 1 },  { -1, 1, 1 },
+        };
+        const uint64_t shared = base + 0x1000;
+        for (unsigned i = 0; i < sizeof spot / sizeof spot[0]; i++) {
+            uint64_t at = 0;
+            memset(game_mem, 0, sizeof game_mem);
+            game_mem[0x1000 + spot[i].at] = 0x38;
+            first = 0;
+            EXPECT(ng_life_spare(1, shared, 0, game_rd, &at, &first) == spot[i].seen);
+            EXPECT(spot[i].seen || at + first == shared + (uint64_t)(int64_t)spot[i].at);
+            first = 0;
+            EXPECT(ng_life_spare(1, shared, NG_LAUNCH_OFFSET, game_rd, &at, &first) == spot[i].seen_rest);
+            EXPECT(spot[i].seen_rest || at + first == shared + (uint64_t)(int64_t)spot[i].at);
+        }
+        memset(game_mem, 0, sizeof game_mem);
+        uint64_t at = 0;
+        EXPECT(ng_life_spare(1, base + 0x2800, 0, game_rd, &at, &first) == -1); /* a read fails: not "in use" */
+    }
     /* the refusal texts: under 160 bytes (struct ng_inject_result why), true for the moment they are said */
     char why[400];
     static const char *const mods[] = { NULL, "ps5-mvfg (its frame generation)" };

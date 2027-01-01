@@ -65,6 +65,7 @@
 #include "../common/ng_inject.h"
 #include "../common/ng_launch.h"
 #include "../common/ng_switch.h"
+#include "../common/ng_ui.h" /* NG_SPARE_LOW */
 #include "access.h"
 #include "gametab.h"
 #include "place.h"
@@ -1169,7 +1170,8 @@ static void menu_fill(const struct ng_gametab *t)
             MB_WHY("refused: the system did not give it (answer %#x)", (unsigned)l.menu_rc);
         return;
     }
-    if (!ng_access_region_ok(l.menu_at, l.menu_bytes, S.menu_want, 0x20000, S.img_lo, S.img_hi, S.blk_lo, S.blk_hi) ||
+    if (!ng_access_region_ok(l.menu_at, l.menu_bytes, S.menu_want, 0x20000, S.img_lo, S.img_hi,
+                             S.blk_lo + (int64_t)NG_SPARE_LOW, S.blk_hi) ||
         t->menu_content > S.menu_want) {
         S.menu = NG_MB_REFUSED;
         MB_WHY("refused: the launch block names a block at %#llx of %#llx bytes, which is not one NG asked for",
