@@ -197,9 +197,22 @@ static void palette(struct text_draft *d, const struct text_view *v)
     tg_palette(d, PAL_BANNER_WARN, fade(RGBA(255, 196, 96, 255), v->banner_alpha));
 }
 
+static uint32_t uw_scale(const struct text_view *v)
+{
+    return v->x_scale == TEXT_X_SCALE_21_9 || v->x_scale == TEXT_X_SCALE_5K2K || v->x_scale == TEXT_X_SCALE_32_9
+               ? v->x_scale
+               : TEXT_X_SCALE_BASE;
+}
+
+static uint32_t uw_x(uint32_t px, uint32_t s)
+{
+    return s == TEXT_X_SCALE_BASE ? px : (px * TEXT_X_SCALE_BASE + s / 2u) / s;
+}
+
 static void graph(struct text_draft *d, const struct text_view *v, uint32_t col, uint32_t row)
 {
-    const uint32_t x0 = col * TEXT_CELL_W, y0 = row * TEXT_CELL_H + 4, x1 = x0 + TEXT_BARS * 4,
+    const uint32_t xs = uw_scale(v);
+    const uint32_t x0 = uw_x(col * TEXT_CELL_W, xs), y0 = row * TEXT_CELL_H + 4, x1 = x0 + uw_x(TEXT_BARS * 4u, xs),
                    y1 = (row + 5) * TEXT_CELL_H - 4, h = y1 - y0;
     const uint32_t slot = v->slot > 200 && v->slot < 5000 ? v->slot : 1667; /* hundredths of a ms */
     const uint32_t lines[3] = { h / 4, h / 2, h * 3 / 4 }; /* the graph is 4 display frames tall */
@@ -305,8 +318,11 @@ static void rates(struct text_draft *d, const struct text_view *v)
      * texels left and right of the cells, 8 above and 10 below, as before the counter moved under the status bars:
      * at 4K its top (248) stays a row's height under them (215) */
     if (v->counter_box) {
+        const uint32_t s = uw_scale(v);
+        const uint32_t pad_x = uw_x(16u, s),
+                       sh_x = s == TEXT_X_SCALE_BASE ? TEXT_SHADOW : (TEXT_SHADOW * TEXT_X_SCALE_BASE + s - 1u) / s;
         const uint32_t back = fade(RGBA(10, 10, 20, 255), (v->counter_box * 255u + 50u) / 100u);
-        tg_box(d, (int32_t)d->x0 - 16, (int32_t)d->y0 - 8, (int32_t)(d->x1 - TEXT_SHADOW) + 16,
+        tg_box(d, (int32_t)d->x0 - (int32_t)pad_x, (int32_t)d->y0 - 8, (int32_t)(d->x1 - sh_x) + (int32_t)pad_x,
                (int32_t)(d->y1 - TEXT_SHADOW) + 10, back, back, 14, 0, 0, 0);
     }
 }
@@ -330,6 +346,8 @@ static void banner(struct text_draft *d, const struct text_view *v)
         l_add(&b, ti_banner_text(v->banner));
     }
     const uint32_t cols = d->layout_w / TEXT_CELL_W, row = ((64u << d->grid.head.shift) / TEXT_CELL_H);
+    tg_row_align(d, row, TEXT_ALIGN_RIGHT);
+    tg_row_align(d, row + 1, TEXT_ALIGN_RIGHT);
     tg_put(d, cols - 3 - a.n, row, a.s, PAL_BANNER_TITLE, 1);
     tg_put(d, cols - 3 - b.n, row + 1, b.s, v->banner == NG_BANNER_START ? PAL_BANNER_TEXT : PAL_BANNER_WARN, 1);
 }
@@ -344,20 +362,28 @@ static void banner(struct text_draft *d, const struct text_view *v)
  * layout texel so its texels lie on a 1080p frame's; the same fade (PAL_LOGO's alpha) */
 static void intro(struct text_draft *d, const struct text_view *v)
 {
+    const uint32_t s = uw_scale(v);
     const uint32_t w = d->layout_w / 3 / TEXT_LOGO_W * TEXT_LOGO_W, h = w * TEXT_LOGO_H / TEXT_LOGO_W;
-    const uint32_t x0 = (d->layout_w - w) / 2, y0 = (d->layout_h - h) / 2;
+    const uint32_t w_out = uw_x(w, s), x0 = (d->layout_w - w_out) / 2, y0 = (d->layout_h - h) / 2;
     if (v->intro_style) {
-        const uint32_t pw = h * TEXT_PICTURE_W / TEXT_PICTURE_H, px = (d->layout_w - pw) / 2 & ~1u;
+        const uint32_t pw = uw_x(h * TEXT_PICTURE_W / TEXT_PICTURE_H, s) & ~1u, px = (d->layout_w - pw) / 2 & ~1u;
         tg_picture(d, px, y0, px + pw, y0 + h, PAL_LOGO);
     } else {
-        tg_logo(d, x0, y0, x0 + w, y0 + h, PAL_LOGO);
+        tg_logo(d, x0, y0, x0 + w_out, y0 + h, PAL_LOGO);
     }
     if (!v->refusal)
         return;
     const char *t = ti_banner_text(v->refusal);
     const uint32_t n = tg_len(t), cols = d->layout_w / TEXT_CELL_W, col = (cols - n) / 2;
     const uint32_t row = (y0 + h) / TEXT_CELL_H + 1;
-    tg_box(d, (int32_t)((col - 1) * TEXT_CELL_W), (int32_t)(row * TEXT_CELL_H) - 10, (int32_t)((col + n + 1) * TEXT_CELL_W),
+    tg_row_align(d, row, TEXT_ALIGN_CENTER);
+    int32_t bx0 = (int32_t)((col - 1) * TEXT_CELL_W), bx1 = (int32_t)((col + n + 1) * TEXT_CELL_W);
+    if (s != TEXT_X_SCALE_BASE) {
+        const int32_t hw = (int32_t)(d->layout_w / 2u);
+        bx0 = hw + (bx0 - hw) * (int32_t)TEXT_X_SCALE_BASE / (int32_t)s;
+        bx1 = hw + (bx1 - hw) * (int32_t)TEXT_X_SCALE_BASE / (int32_t)s;
+    }
+    tg_box(d, bx0, (int32_t)(row * TEXT_CELL_H) - 10, bx1,
            (int32_t)((row + 1) * TEXT_CELL_H) + 10, fade(RGBA(10, 10, 20, 150), v->intro_alpha),
            fade(RGBA(10, 10, 20, 110), v->intro_alpha), 14, 0, 0, 0);
     tg_put(d, col, row, t, PAL_INTRO_WARN, 1);
@@ -392,18 +418,22 @@ static uint32_t card_px(const struct text_draft *d, uint32_t v)
     return (uint32_t)(((uint64_t)v * d->layout_h + 2160u) / 4320u) * 2u;
 }
 
-static void qr_card(struct text_draft *d)
+static void qr_card(struct text_draft *d, uint32_t s)
 {
-    const uint32_t w = card_px(d, CARD_W), h = card_px(d, CARD_H), right = card_px(d, CARD_RIGHT), foot = card_px(d, CARD_FOOT);
+    const uint32_t w = uw_x(card_px(d, CARD_W), s) & ~1u, h = card_px(d, CARD_H);
+    const uint32_t right = uw_x(card_px(d, CARD_RIGHT), s) & ~1u, foot = card_px(d, CARD_FOOT);
     if (d->layout_w < w + right || d->layout_h < h + foot)
         return;
     const uint32_t x1 = (d->layout_w - right) & ~1u, y1 = (d->layout_h - foot) & ~1u, x0 = x1 - w, y0 = y1 - h;
     tg_box(d, (int32_t)x0, (int32_t)y0, (int32_t)x1, (int32_t)y1, CARD_BACK0, CARD_BACK1, card_px(d, CARD_RADIUS), 0, 0, 0);
-    const uint32_t tx0 = x0 + card_px(d, CARD_PAD), tx1 = x0 + card_px(d, CARD_PAD + TEXT_CARD_W);
+    const uint32_t tx0 = x0 + uw_x(card_px(d, CARD_PAD), s),
+                   tx1 = s == TEXT_X_SCALE_BASE ? x0 + card_px(d, CARD_PAD + TEXT_CARD_W) : tx0 + uw_x(card_px(d, TEXT_CARD_W), s);
     tg_part(d, 0, tx0, y0 + card_px(d, CARD_TOP), tx1, y0 + card_px(d, CARD_TOP + TEXT_CARD_TITLE_H), TEXT_CARD_AT,
             TEXT_CARD_W, TEXT_CARD_TITLE_H, PAL_QR);
-    const uint32_t side = card_px(d, CARD_QR), qx = x0 + card_px(d, (CARD_W - CARD_QR) / 2), qy = y0 + card_px(d, CARD_QR_AT);
-    tg_picture(d, qx, qy, qx + side, qy + side, PAL_QR);
+    const uint32_t side = card_px(d, CARD_QR), qr_w = uw_x(side, s);
+    const uint32_t qx = s == TEXT_X_SCALE_BASE ? x0 + card_px(d, (CARD_W - CARD_QR) / 2) : x0 + (w - qr_w) / 2u;
+    const uint32_t qy = y0 + card_px(d, CARD_QR_AT);
+    tg_picture(d, qx, qy, qx + qr_w, qy + side, PAL_QR);
     tg_part(d, 1, tx0, y0 + card_px(d, CARD_LINES_AT), tx1, y0 + card_px(d, CARD_LINES_AT + TEXT_CARD_LINES_H),
             TEXT_CARD_LINES_AT, TEXT_CARD_W, TEXT_CARD_LINES_H, PAL_QR);
 }
@@ -411,6 +441,7 @@ static void qr_card(struct text_draft *d)
 static void qr_text_card(struct text_draft *d, const struct text_view *v)
 {
     static const char title[] = "SETTINGS ON YOUR PHONE";
+    const uint32_t s = uw_scale(v);
     const uint32_t cols = d->layout_w / TEXT_CELL_W, rows = d->layout_h / TEXT_CELL_H;
     struct line a, b;
     l_start(&a);
@@ -426,8 +457,17 @@ static void qr_text_card(struct text_draft *d, const struct text_view *v)
     if (cols < wide + 4u + margin || row1 < 5u)
         return;
     const uint32_t col1 = cols - margin, col0 = col1 - wide - 4u, row0 = row1 - 5u; /* a free row above and below */
-    tg_box(d, (int32_t)(col0 * TEXT_CELL_W), (int32_t)(row0 * TEXT_CELL_H), (int32_t)(col1 * TEXT_CELL_W),
+    int32_t bx0 = (int32_t)(col0 * TEXT_CELL_W), bx1 = (int32_t)(col1 * TEXT_CELL_W);
+    if (s != TEXT_X_SCALE_BASE) {
+        const uint32_t lw = d->layout_w;
+        bx1 = (int32_t)(lw - uw_x(lw - (uint32_t)bx1, s));
+        bx0 = (int32_t)(lw - uw_x(lw - (uint32_t)bx0, s));
+    }
+    tg_box(d, bx0, (int32_t)(row0 * TEXT_CELL_H), bx1,
            (int32_t)(row1 * TEXT_CELL_H), CARD_BACK0, CARD_BACK1, 18, 0, 0, 0);
+    tg_row_align(d, row0 + 1u, TEXT_ALIGN_RIGHT);
+    tg_row_align(d, row0 + 2u, TEXT_ALIGN_RIGHT);
+    tg_row_align(d, row0 + 3u, TEXT_ALIGN_RIGHT);
     const uint32_t mid = (col0 + col1) / 2u;
     tg_put(d, mid - (sizeof title - 1u) / 2u, row0 + 1u, title, PAL_VALUE, 0);
     tg_put(d, mid - a.n / 2u, row0 + 2u, a.s, PAL_VALUE, 0);
@@ -437,37 +477,51 @@ static void qr_text_card(struct text_draft *d, const struct text_view *v)
 
 /* top left: the place of NG's mark over the game's VI. Only for a 16:9 frame up to 3840 wide (the PS5's outputs): the
  * VI's place on any other is not known */
-void ti_mark(struct text_draft *d, uint32_t shown_w, uint32_t shown_h)
+static void ti_mark_scaled(struct text_draft *d, uint32_t shown_w, uint32_t shown_h, uint32_t s)
 {
     if (!shown_h || shown_w * 9u != shown_h * 16u || shown_w > TEXT_COLS * TEXT_CELL_W)
         return;
     const uint32_t lh = d->layout_h, reach = shown_h >= 2000u ? 2u : 1u;
     uint32_t field[4], box[4], probe[TEXT_PROBES], cover = 0;
-    field[0] = (mark_field[0] * lh + 54000u) / 108000u, field[1] = (mark_field[1] * lh + 54000u) / 108000u;
+    field[0] = uw_x((mark_field[0] * lh + 54000u) / 108000u, s);
+    field[1] = (mark_field[1] * lh + 54000u) / 108000u;
     const uint32_t fw = (mark_field[2] * lh + 54000u) / 108000u;
-    field[2] = field[0] + fw, field[3] = field[1] + (fw * TEXT_LOGO_H + TEXT_LOGO_W / 2) / TEXT_LOGO_W;
-    for (uint32_t i = 0; i < 4; i++) /* outward: the VI's soft edge stays inside */
-        box[i] = (mark_cover[i] * lh + (i < 2 ? 0u : 107999u)) / 108000u;
+    field[2] = field[0] + uw_x(fw, s);
+    field[3] = field[1] + (fw * TEXT_LOGO_H + TEXT_LOGO_W / 2) / TEXT_LOGO_W;
+    for (uint32_t i = 0; i < 4; i++) { /* outward: the VI's soft edge stays inside */
+        const uint32_t p = (mark_cover[i] * lh + (i < 2 ? 0u : 107999u)) / 108000u;
+        box[i] = (i & 1u) ? p
+                          : (s == TEXT_X_SCALE_BASE ? p
+                                                    : i == 0 ? (p * TEXT_X_SCALE_BASE) / s
+                                                             : (p * TEXT_X_SCALE_BASE + s - 1u) / s);
+    }
     for (uint32_t i = 0; i < TEXT_PROBES; i++) {
-        const uint32_t x = mark_probes[i][0] * shown_h / 108000u, y = mark_probes[i][1] * shown_h / 108000u;
+        const uint32_t x = uw_x(mark_probes[i][0] * shown_h / 108000u, s), y = mark_probes[i][1] * shown_h / 108000u;
         probe[i] = x | y << 13 | (uint32_t)mark_probes[i][2] << 26 | reach << 28;
         cover += mark_probes[i][2] == TEXT_PROBE_COVER;
     }
     tg_mark(d, box, field, PAL_MARK, probe, TEXT_PROBES, cover);
 }
 
+void ti_mark(struct text_draft *d, uint32_t shown_w, uint32_t shown_h)
+{
+    ti_mark_scaled(d, shown_w, shown_h, TEXT_X_SCALE_BASE);
+}
+
 int ti_compose(struct text_draft *d, const struct text_view *v)
 {
     tg_clear(d);
+    const uint32_t s = uw_scale(v);
+    tg_x_scale(d, s);
     palette(d, v);
     const int counter = v->level && !v->menu; /* none in the game's menus, where the card may show (owner, 2026-12-10) */
     if (counter)
         rates(d, v); /* first: its box (counter_box) is the draft's box after it */
     if (v->mark)
-        ti_mark(d, v->shown_w, v->shown_h);
+        ti_mark_scaled(d, v->shown_w, v->shown_h, s);
     const int others = counter || (v->banner && v->banner_alpha) || v->intro || v->qr;
     if (v->qr == 2 && !v->intro) /* the picture's place is the intro's while the intro is up */
-        qr_card(d);
+        qr_card(d, s);
     else if (v->qr && !v->intro)
         qr_text_card(d, v);
     if (v->banner && v->banner_alpha)

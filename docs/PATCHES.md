@@ -68,7 +68,7 @@ weather=3
 | `vi_no_dark_edges` | 0, 1 | `vi-no-dark-edges` |
 | `vi_no_dof` | 0, 1 | `vi-no-depth-of-field` |
 | `vi_no_motion_blur` | 0, 1 | `vi-no-motion-blur` |
-| `vi_ultrawide` | 0, 1 = 21:9, 2 = 32:9 | `vi-ultrawide-21-9`, `vi-ultrawide-32-9` |
+| `vi_ultrawide` | 0, 1 = 21:9, 2 = 32:9, 3 = 5K2K (64:27) | `vi-ultrawide-21-9`, `vi-ultrawide-32-9`, `vi-ultrawide-5k2k` (01.003.001) |
 | `vi_720p` | 0, 1 | `vi-720p` |
 | `vi_uncensored` | 0, 1 | `vi-uncensored` |
 | `vi_gore` | 0, 1 | `vi-gore-dead-bodies` |
@@ -105,8 +105,9 @@ it on.
 | `patch_vi-no-depth-of-field=1` | No depth of field | ZiZc3 | |
 | `patch_vi-weather-fix-classic=1` | Weather fix Classic | ZiZc3 | one weather patch at a time: not with `weather=1` or `2` (NG's wins) |
 | `patch_vi-uncensored=1` | Uncensored | ZiZc3 | for Australia / New Zealand copies |
-| `patch_vi-ultrawide-21-9=1` | Ultrawide 21:9 | ZiZc3, Kemerd (VIctory) | one ultrawide at a time; not with `fov` (the field of view wins) |
-| `patch_vi-ultrawide-32-9=1` | Ultrawide 32:9 | ZiZc3, Kemerd (VIctory) | as 21:9 |
+| `patch_vi-ultrawide-21-9=1` | Ultrawide 21:9 | ZiZc3, Kemerd (VIctory) / FGNG (01.003.001) | one ultrawide at a time; not with `fov` (the field of view wins) |
+| `patch_vi-ultrawide-32-9=1` | Ultrawide 32:9 | ZiZc3, Kemerd (VIctory) / FGNG (01.003.001) | as 21:9 |
+| `patch_vi-ultrawide-5k2k=1` | Ultrawide 5K2K (64:27) | FGNG (01.003.001) | as 21:9 |
 | `patch_vi-gore-dead-bodies=1` | Gore dead bodies | ZiZc3 | |
 | `patch_vi-dismemberment-25=1` | Dismemberment 25% | ZiZc3 | one Dismemberment at a time |
 | `patch_vi-dismemberment-50=1` | Dismemberment 50% | ZiZc3 | |
