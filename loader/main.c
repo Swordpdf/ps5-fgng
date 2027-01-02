@@ -694,8 +694,8 @@ static int write_status(const char *state, int code)
         n += snprintf(text + n, sizeof text - (size_t)n,
                       "fsr3=state %u why %d asked %llu generated %u as_is %u passes %u\n", p->fsr3_state, p->fsr3_why,
                       (unsigned long long)p->fsr3_bytes, p->fsr3_generated, p->fsr3_as_is, p->fsr3_passes);
-    if (n > 0 && (size_t)n < sizeof text - 640) { /* core/pack.c (its file is the switch); its memory is motion_memory */
-        static const char *const state[] = { "not looked at", "resting: Generator is FSR3", "waiting", "on, in MOTION's place",
+    if (n > 0 && (size_t)n < sizeof text - 640) { /* core/pack.c (Generator = LOSSLESS); its memory is motion_memory */
+        static const char *const state[] = { "not looked at", "resting: MOTION or FSR3 selected", "waiting", "on, LOSSLESS",
                                              "memory refused: MOTION runs", "cannot run: MOTION runs",
                                              "clearing its memory" };
         static const char *const why[] = { "", "no " NG_DIR "/lsfg4.ngp when the game started (docs/LSFG4.md, the pack kit)",
@@ -1031,8 +1031,7 @@ static int game_held(void (*fn)(void *arg), void *arg, char *why, size_t cap)
 
 /* Twice a second while the core stays in the game: the settings file again, the status file, the rates. To end:
  * make the file NG_STOP (it is removed), or close the game. */
-/* a pack that is there and cannot run: said on the screen, once for each reason. Not the reasons that are no fault of
- * the file's: none there, and a command buffer without the room for a while (core/pack.c pack_watch) */
+/* A requested pack cannot run: say why once, except for temporary command buffer pressure (pack_watch). */
 #define PACK_NOTE_GENERATOR 100u /* pack_note_told's reasons that are not the pack's own */
 #define PACK_NOTE_MEMORY    101u
 
@@ -1040,7 +1039,7 @@ static int game_held(void (*fn)(void *arg), void *arg, char *why, size_t cap)
 enum four_state {
     FOUR_NOT,       /* the start runs another mode */
     FOUR_PACK,      /* only the pack itself can be missing */
-    FOUR_GENERATOR, /* Generator is FSR3: the pack does not run */
+    FOUR_GENERATOR, /* Only LOSSLESS can add three frames */
     FOUR_MEMORY,    /* six blocks were free, not eight */
 };
 
@@ -1051,7 +1050,7 @@ static void pack_note(const struct ng_inject_result *res, const struct ng_cfg *c
     const uint32_t blocks = lr.launch.blocks;
     const enum four_state four = run != NG_MODE_30_TO_120              ? FOUR_NOT
                                  : blocks && blocks < NG_LAUNCH_BLOCKS ? FOUR_MEMORY
-                                 : generator == 1                      ? FOUR_GENERATOR
+                                 : generator != NG_GENERATOR_LOSSLESS ? FOUR_GENERATOR
                                                                        : FOUR_PACK;
     if (!res->pace_report_read)
         return;
@@ -1066,7 +1065,7 @@ static void pack_note(const struct ng_inject_result *res, const struct ng_cfg *c
         char need[256];
         const int m = snprintf(need, sizeof need, "30 to 120 %s. 30 to 60 runs in its place.",
                                four == FOUR_MEMORY      ? "needs more memory than the game has free now"
-                               : four == FOUR_GENERATOR ? "needs LSFG 4: set Generator to MOTION, where LSFG 4 runs"
+                               : four == FOUR_GENERATOR ? "needs Generator set to LOSSLESS"
                                                         : "needs LSFG 4: put your lsfg4.ngp into /data/ps5-fg-ng");
         if (m <= 0 || m >= (int)sizeof need)
             return;
@@ -1074,14 +1073,20 @@ static void pack_note(const struct ng_inject_result *res, const struct ng_cfg *c
         ng_bb("%s", need);
         return;
     }
+    if (generator != NG_GENERATOR_LOSSLESS) {
+        pack_note_told = 0;
+        return;
+    }
     if (k->state != NG_PACK_UNFIT && k->state != NG_PACK_REFUSED)
         return;
-    if (!k->why || k->why == NG_PACK_NO_FILE || k->why == NG_PACK_CMD_ROOM || k->why == pack_note_told)
+    if (!k->why || k->why == NG_PACK_CMD_ROOM || k->why == pack_note_told)
         return;
     pack_note_told = k->why;
     char note[256];
     int n;
-    if (k->why == NG_PACK_FRAME)
+    if (k->why == NG_PACK_NO_FILE)
+        n = snprintf(note, sizeof note, "LOSSLESS needs /data/ps5-fg-ng/lsfg4.ngp before game start. %s", then);
+    else if (k->why == NG_PACK_FRAME)
         n = snprintf(note, sizeof note, "LSFG 4 is off: your pack is for %u x %u, the game shows %u x %u. Make a %u x %u pack. "
                      "%s", k->frame_w, k->frame_h, k->shown_w, k->shown_h, k->shown_w, k->shown_h, then);
     else if (k->why == NG_PACK_TOO_LARGE || k->why == NG_PACK_READ || k->why == NG_PACK_BAD)
@@ -1254,6 +1259,7 @@ static int went_in; /* ng_life_start said go: the start's end decides the skip m
 static int starting(void)
 {
     struct ng_cfg now;
+    ng_preset_pack(access(NG_DIR "/lsfg4.ngp", R_OK) == 0);
     load_settings(&now); /* auto_launch as it is at the start; the defaults without a file */
     web_follow(&now);
     ng_life_quiet(!NG_SW(&now, intro));
@@ -1378,10 +1384,11 @@ static int run_once(int *launch, pid_t *game, long long *game_start)
      * defaults since then reach them; before version 3 the line report was a request for one report, now Write Report
      * On or Off: it goes behind a #, so Write Report takes its default, On; before version 4 the loader set web_qr back
      * to 0 by itself: its line goes behind a #, so Phone Settings (QR Code) takes its default, On; before version 5
-     * Generator 2 was LSFG, which NG no longer has: a line generator=2 is written as generator=0, MOTION */
+     * Generator 2 was legacy LSFG: a line generator=2 is written as generator=0, MOTION */
     const int migrated = ng_settings_migrate(NG_SETTINGS);
     if (migrated)
         ng_bb("settings.txt of an older version: %d lines put behind a # or written anew (-1 = not written)", migrated);
+    ng_preset_pack(access(NG_DIR "/lsfg4.ngp", R_OK) == 0);
     skipped = load_settings(&boot.cfg);
     NG_LOG(1, &boot.cfg, "loader start, firmware %x, settings: %d lines skipped", boot.firmware, skipped);
     ng_life_quiet(!NG_SW(&boot.cfg, intro));

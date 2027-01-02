@@ -1,4 +1,4 @@
-/* pack_test.h - the pack generator (core/pack.c: its file, in MOTION's place) against the stand-in game and GPU.
+/* pack_test.h - the pack generator (core/pack.c: Generator = LOSSLESS) against the stand-in game and GPU.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Included by inject_test.c. The pack here is made up (two shaders of four words each, as tests/host/graph_test.c's):
@@ -229,7 +229,7 @@ struct pk_run {
     uint32_t mode;       /* 0: 30 to 60, four blocks; 1: 40 to 120, six; 4: 30 to 120, eight */
     uint32_t blocks;     /* the blocks the game had room for (0: the mode's) */
     const char *file;    /* the pack's file, or NULL: none */
-    int generator;       /* the setting Generator at the start: 0 MOTION (the pack in its place, where its file is), 1 FSR3 */
+    int generator;       /* the setting Generator at the start: 0 MOTION, 1 FSR3, 2 LOSSLESS */
     int switch_at[3];    /* frames after the game's images were named at which Generator goes to its other value */
     uint64_t free_bytes; /* the game's free direct memory (0: all) */
     uint32_t dcb_words;  /* the game's command buffer (0: 16384) */
@@ -249,9 +249,9 @@ struct pk_run {
     /* seen */
     int frames, steady, warm, none, wrong, mixes, warps, held, texts;
     int total, bad, hazards;
-    int steady_by_setting[2]; /* frames with added frames of the pack while Generator was MOTION, FSR3 */
-    int fsr3_by_setting[2];   /* frames with FSR3's resolve */
-    int warps_by_setting[2];
+    int steady_by_setting[3]; /* frames with added frames of the pack by the selected generator */
+    int fsr3_by_setting[3];   /* frames with FSR3's resolve */
+    int warps_by_setting[3];
     struct ng_pack_report rep;
     uint64_t gpu_bytes, work_at, work_bytes, released;
     uint32_t gpu_step, state, fail, starts_seen;
@@ -371,11 +371,12 @@ static void pack_session(struct session *t, const char *stub_path, const char *c
             apply->busy--;
         }
         if (switches < 3 && r->switch_at[switches] && n_at == r->switch_at[switches]) {
-            t->s->cfg.generator = !t->s->cfg.generator, t->s->cfg_set = 1;
+            t->s->cfg.generator = t->s->cfg.generator == 2 ? r->generator : 2;
+            t->s->cfg_set = 1;
             switches++;
         }
         const int holding = r->hold_at && n_at >= r->hold_at && n_at < r->hold_at + 10;
-        const int setting = t->s->cfg.generator != 0;
+        const int setting = t->s->cfg.generator;
         const uint64_t index = (uint64_t)(i & 1);
         const uint32_t newer = 1000u + (uint32_t)i, older = newer - 1;
         *(uint32_t *)(uintptr_t)(l.game_buffer[index] + PK_CELL) = newer; /* the game draws its frame */
@@ -584,12 +585,12 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
     struct pk_run r, base;
 
     /* a. no pack file: MOTION, as ever (the usual block, nothing read; every session of the tests before this one runs
-     * without the file too, with its own numbers). status says why. The numbers the sessions below are held against */
+     * without the file too, with its own numbers). The pack is never requested. The numbers the sessions below are held against */
     base = (struct pk_run){ .mode = 0, .generator = 0 };
     pack_session(t, stub_path, core_path, &base);
     EXPECT(base.total == 0 && base.warps > 600 && base.gpu_bytes == 0x200000 && base.gpu_step == 1 && base.state == NG_ST_STOPPED &&
            base.fail == 0 && base.allocs == base.releases && base.maps == base.unmaps);
-    EXPECT(base.rep.state == NG_PACK_UNFIT && base.rep.why == NG_PACK_NO_FILE && base.rep.there == 0 && base.rep.starts == 0 &&
+    EXPECT(base.rep.state == NG_PACK_NONE && base.rep.why == NG_PACK_OK && base.rep.there == 0 && base.rep.starts == 0 &&
            base.rep.retries == 0);
     if (fails || verbose)
         pk_print("no file, MOTION", &base);
@@ -603,9 +604,17 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
     if (fails || verbose)
         pk_print("no file, MOTION, again", &r);
 
+    /* Explicit MOTION never uses a present pack, even with the pack-only frame rate selected. */
+    r = (struct pk_run){ .mode = 4, .file = good, .generator = 0 };
+    pack_session(t, stub_path, core_path, &r);
+    EXPECT(r.total == 0 && r.rep.starts == 0 && r.warps == base.warps && r.mixes == base.mixes &&
+           r.state == NG_ST_STOPPED && r.fail == 0 && r.allocs == r.releases && r.maps == r.unmaps);
+    if (fails || verbose)
+        pk_print("30 to 120, MOTION with a pack", &r);
+
     /* c. the pack, 30 to 60: one added frame a frame of the game, each value as the pack's lists say; a GPU ten frames
      * behind in the middle (the frames it missed are a first frame afterwards, no more) */
-    r = (struct pk_run){ .mode = 0, .file = good, .generator = 0, .hold_at = 300 };
+    r = (struct pk_run){ .mode = 0, .file = good, .generator = 2, .hold_at = 300 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.steady > 600 && r.warm == 2 && r.warps == 0 && r.starts_seen == 1);
     EXPECT(r.gpu_bytes == 0x400000 && r.gpu_step == 16 && r.work_at >= 0x7000000000ull && r.work_bytes == 18u << 20);
@@ -624,7 +633,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
         pk_print("30 to 60", &r);
 
     /* d. the pack, 40 to 120: two added frames, at a third and two thirds */
-    r = (struct pk_run){ .mode = 1, .file = good, .generator = 0 };
+    r = (struct pk_run){ .mode = 1, .file = good, .generator = 2 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.steady > 600 && r.warm == 1 && r.warps == 0 && r.rep.passes == 5 &&
            r.rep.state == NG_PACK_ON && r.rep.generated == (uint32_t)r.steady && r.rep.first == 1 && r.rep.restarts == 0 &&
@@ -636,7 +645,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
 
     /* d2. the pack, 30 to 120: three added frames, at a quarter, the half and three quarters, into six buffers in turn. It
      * asks for more room: a fourth pass of the text layer's and a fourth of NG's flips (core/pack.c ROOM_REST_3) */
-    r = (struct pk_run){ .mode = 4, .file = good, .generator = 0 };
+    r = (struct pk_run){ .mode = 4, .file = good, .generator = 2 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.steady > 600 && r.warm == 1 && r.warps == 0 && r.rep.passes == 5 &&
            r.rep.state == NG_PACK_ON && r.rep.generated == (uint32_t)r.steady && r.rep.first == 1 && r.rep.restarts == 0 &&
@@ -645,32 +654,41 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
     if (fails || verbose)
         pk_print("30 to 120", &r);
     /* ... a game with room for the first six blocks only: the pack, in 30 to 60 */
-    r = (struct pk_run){ .mode = 4, .blocks = 6, .file = good, .generator = 0 };
+    r = (struct pk_run){ .mode = 4, .blocks = 6, .file = good, .generator = 2 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.steady > 600 && r.warm == 1 && r.warps == 0 && r.rep.state == NG_PACK_ON &&
            r.rep.need == need_one && r.state == NG_ST_STOPPED && r.fail == 0 && r.allocs == r.releases && r.maps == r.unmaps);
     if (fails || verbose)
         pk_print("30 to 120, six blocks", &r);
     /* ... no pack file: MOTION, in 30 to 60, with one added frame each time */
-    r = (struct pk_run){ .mode = 4, .generator = 0 };
+    r = (struct pk_run){ .mode = 4, .generator = 2 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.total == 0 && r.warps == base.warps && r.mixes == base.mixes && r.rep.state == NG_PACK_UNFIT &&
            r.rep.why == NG_PACK_NO_FILE && r.state == NG_ST_STOPPED && r.fail == 0 && r.allocs == r.releases && r.maps == r.unmaps);
     if (fails || verbose)
         pk_print("30 to 120, no file", &r);
 
-    /* e. the pack's file there, Generator FSR3 at the start, then MOTION (the pack), FSR3 and MOTION again while the
+    /* e. the pack's file there, Generator FSR3 at the start, then LOSSLESS, FSR3 and LOSSLESS again while the
      * game runs: the other generator's memory goes back before the pack takes its own, and the other way; each start
      * of the pack clears its memory anew; no pass of the pack while Generator is FSR3 */
     r = (struct pk_run){ .mode = 0, .file = good, .generator = 1, .switch_at = { 150, 350, 500 } };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.steady > 250 && r.steady_by_setting[1] == 0 &&
-           r.warps_by_setting[0] == 0 && r.fsr3_by_setting[0] == 0 && r.starts_seen == 2 && r.rep.starts == 2 && r.warm == 2 &&
+           r.warps_by_setting[2] == 0 && r.fsr3_by_setting[2] == 0 && r.starts_seen == 2 && r.rep.starts == 2 && r.warm == 2 &&
            r.rep.state == NG_PACK_ON && r.gpu_bytes == 0x400000 && r.state == NG_ST_STOPPED && r.fail == 0 &&
            r.allocs == r.releases && r.maps == r.unmaps);
     EXPECT(r.warps_by_setting[1] + r.fsr3_by_setting[1] > 200);
     if (fails || verbose)
         pk_print("FSR3, the pack, FSR3, the pack", &r);
+
+    /* MOTION -> LOSSLESS -> MOTION -> LOSSLESS without touching the file. */
+    r = (struct pk_run){ .file = good, .generator = 0, .switch_at = { 150, 350, 500 } };
+    pack_session(t, stub_path, core_path, &r);
+    EXPECT(r.steady_by_setting[0] == 0 && r.steady_by_setting[2] > 250 && r.warps_by_setting[0] > 200 &&
+           r.warps_by_setting[2] == 0 && r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.rep.starts == 2 &&
+           r.rep.state == NG_PACK_ON && r.state == NG_ST_STOPPED && r.fail == 0 && r.allocs == r.releases && r.maps == r.unmaps);
+    if (fails || verbose)
+        pk_print("MOTION, LOSSLESS, MOTION, LOSSLESS", &r);
 
     /* f. what cannot run is MOTION, with the reason in the report and no pass of the pack ever */
     static const struct { const char *what; int file; uint64_t free; uint32_t dcb; uint64_t refuse, outside; uint32_t state, why; } no[] = {
@@ -680,7 +698,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
         { "the larger block out of reach", 0, 0, 0, 0, 0x400000, NG_PACK_UNFIT, NG_PACK_GPU_BLOCK },
     };
     for (unsigned k = 0; k < sizeof no / sizeof no[0]; k++) {
-        r = (struct pk_run){ .mode = 0, .file = no[k].file == 1 ? damaged : no[k].file == 2 ? other : good, .generator = 0,
+        r = (struct pk_run){ .mode = 0, .file = no[k].file == 1 ? damaged : no[k].file == 2 ? other : good, .generator = 2,
                              .free_bytes = no[k].free, .dcb_words = no[k].dcb };
         fail_alloc_bytes = no[k].refuse, map_outside_bytes = no[k].outside;
         pack_session(t, stub_path, core_path, &r);
@@ -700,7 +718,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
 
     /* g. too little free memory for the pack's images beside what the game keeps: refused, nothing taken; MOTION
      * (smaller) runs */
-    r = (struct pk_run){ .mode = 0, .file = good, .generator = 0, .free_bytes = (18ull << 20) + MOTION_RESERVE_TEST - 1 };
+    r = (struct pk_run){ .mode = 0, .file = good, .generator = 2, .free_bytes = (18ull << 20) + MOTION_RESERVE_TEST - 1 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.total == 0 && r.rep.state == NG_PACK_REFUSED && r.rep.why == NG_PACK_MEM_FREE && r.rep.detail == 18 &&
            r.rep.starts == 0 && r.state == NG_ST_STOPPED && r.fail == 0 && r.allocs == r.releases && r.maps == r.unmaps);
@@ -710,7 +728,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
     /* h. the command buffer's room. On a console the first try-out asked the most a pass can take for each pass (83
      * words) and 4096 on top: 31,735 words for a 4K LSFG 4 pack whose passes are 22,005, of a buffer with 24,449 free,
      * so the pack never ran. The same in small: 4096 words free, less than 5 x 83 + 4096: the pack runs, every frame */
-    r = (struct pk_run){ .mode = 0, .file = good, .generator = 0, .dcb_words = 4096 };
+    r = (struct pk_run){ .mode = 0, .file = good, .generator = 2, .dcb_words = 4096 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.steady > 600 && r.warps == 0 && r.rep.state == NG_PACK_ON &&
            r.rep.no_room == 0 && r.rep.room == 4096 && r.rep.room_low == 4096 && r.rep.need == need_one && r.over == 0 &&
@@ -720,7 +738,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
     /* exactly the words it asks for in every other frame and one more in the others, behind 100 or 101 words of the
      * game's own, and a game whose space function takes a word more each call: it runs every frame, and nothing of
      * the frame (NG's other passes, the text, the marker) is put past the buffer's end */
-    r = (struct pk_run){ .mode = 0, .file = good, .generator = 0, .dcb_words = need_one + 101, .nop_extra = 1, .game_words = 100 };
+    r = (struct pk_run){ .mode = 0, .file = good, .generator = 2, .dcb_words = need_one + 101, .nop_extra = 1, .game_words = 100 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.steady > 600 && r.warps == 0 && r.rep.state == NG_PACK_ON &&
            r.rep.no_room == 0 && (r.rep.room == need_one || r.rep.room == need_one + 1) && r.rep.room_low == need_one &&
@@ -733,7 +751,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
      * runs. Then the same one word short of what it asks for */
     uint32_t need_many = 0;
     for (int k = 0; k < 2; k++) {
-        r = (struct pk_run){ .mode = 0, .file = many, .generator = 0, .dcb_words = k ? need_many - 1 : 3072 };
+        r = (struct pk_run){ .mode = 0, .file = many, .generator = 2, .dcb_words = k ? need_many - 1 : 3072 };
         pack_session(t, stub_path, core_path, &r);
         /* the stop is kept when the pack's memory goes back, with the words that were free in its last frame */
         EXPECT(r.total == 0 && r.rep.state == NG_PACK_UNFIT && r.rep.why == NG_PACK_CMD_ROOM && r.rep.no_room == NG_PACK_SHORT &&
@@ -756,7 +774,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
     /* j. the game's buffer as on a console: with its function for a fresh chunk (core/pack.c struct grow_cb). A
      * chunk with one or two words too few left, behind 100 or 101 words of the game's own: a fresh chunk each frame
      * the pack runs, asked once, with the buffer's context; the game's words and NG's of before still run first */
-    r = (struct pk_run){ .mode = 0, .file = good, .generator = 0, .dcb_words = need_one + 99, .game_words = 100, .grow = 1, .chunk_words = 8192 };
+    r = (struct pk_run){ .mode = 0, .file = good, .generator = 2, .dcb_words = need_one + 99, .game_words = 100, .grow = 1, .chunk_words = 8192 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.steady > 600 && r.warps == 0 && r.rep.state == NG_PACK_ON &&
            r.rep.no_room == 0 && r.rep.room_low == need_one - 2 && r.rep.grown == r.rep.generated + r.rep.first &&
@@ -767,7 +785,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
     /* the words the game keeps free at a chunk's end are not NG's: with exactly the words asked for beside them no
      * fresh chunk is asked; with one fewer, one each frame, and its kept words are not counted either */
     for (int k = 0; k < 2; k++) {
-        r = (struct pk_run){ .mode = 0, .file = good, .generator = 0, .dcb_words = need_one + 200 - (uint32_t)k, .grow = 1,
+        r = (struct pk_run){ .mode = 0, .file = good, .generator = 2, .dcb_words = need_one + 200 - (uint32_t)k, .grow = 1,
                              .cb_held = 200, .chunk_words = 8192 };
         pack_session(t, stub_path, core_path, &r);
         EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.steady > 600 && r.rep.state == NG_PACK_ON && r.rep.no_room == 0 &&
@@ -779,7 +797,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
     }
     /* a pack with many passes and a chunk with far too little left, as on a console (there: 22,005 words of passes,
      * 16,690 to 30,280 words left): it runs every frame, each in a fresh chunk, every value as its lists say */
-    r = (struct pk_run){ .mode = 0, .file = many, .repeat = PK_REPEAT_MOST, .generator = 0, .dcb_words = 3072, .game_words = 100,
+    r = (struct pk_run){ .mode = 0, .file = many, .repeat = PK_REPEAT_MOST, .generator = 2, .dcb_words = 3072, .game_words = 100,
                          .grow = 1 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.steady > 600 && r.warps == 0 && r.rep.state == NG_PACK_ON &&
@@ -791,14 +809,14 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
         pk_print("many passes, a fresh chunk each frame", &r);
     /* a buffer whose function has another argument than the buffer's own context is not the game's render thread's:
      * its function is never called, and what follows its four pointers is not read as kept words */
-    r = (struct pk_run){ .mode = 0, .file = many, .generator = 0, .dcb_words = 3072, .grow = 1, .grow_arg_off = 8, .cb_held = 5000 };
+    r = (struct pk_run){ .mode = 0, .file = many, .generator = 2, .dcb_words = 3072, .grow = 1, .grow_arg_off = 8, .cb_held = 5000 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.total == 0 && r.rep.state == NG_PACK_UNFIT && r.rep.why == NG_PACK_CMD_ROOM && r.rep.no_room == NG_PACK_SHORT &&
            r.rep.room == 3072 && r.rep.grown == 0 && r.grow_calls == 0 && r.warps > 500 && r.fail == 0 && r.allocs == r.releases);
     if (fails || verbose)
         pk_print("a fresh-chunk function with another argument", &r);
     /* ... and a buffer with no function is never asked, whatever stands in its argument's place */
-    r = (struct pk_run){ .mode = 0, .file = many, .generator = 0, .dcb_words = 3072, .grow = 2 };
+    r = (struct pk_run){ .mode = 0, .file = many, .generator = 2, .dcb_words = 3072, .grow = 2 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.total == 0 && r.rep.state == NG_PACK_UNFIT && r.rep.why == NG_PACK_CMD_ROOM && r.rep.no_room == NG_PACK_SHORT &&
            r.rep.room == 3072 && r.rep.grown == 0 && r.grow_calls == 0 && r.warps > 500 && r.over == 0 && r.fail == 0 &&
@@ -806,7 +824,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
     if (fails || verbose)
         pk_print("no fresh-chunk function", &r);
     /* a fresh chunk that is too small itself: asked once, not again; MOTION runs */
-    r = (struct pk_run){ .mode = 0, .file = many, .generator = 0, .dcb_words = 3072, .grow = 1, .chunk_words = 4096 };
+    r = (struct pk_run){ .mode = 0, .file = many, .generator = 2, .dcb_words = 3072, .grow = 1, .chunk_words = 4096 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.total == 0 && r.rep.state == NG_PACK_UNFIT && r.rep.why == NG_PACK_CMD_ROOM && r.rep.no_room == NG_PACK_SHORT &&
            r.rep.grown == 1 && r.rep.chunk == 4096 && r.grow_calls == 1 && r.grow_bad == 0 && r.warps > 500 && r.over == 0 &&
@@ -816,7 +834,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
 
     /* k. a pack stopped for the buffer's room comes back by itself (core/pack.c pack_watch). The pack: its frame list
      * three times over, so that a buffer one word short for it still holds MOTION's own frame */
-    r = (struct pk_run){ .mode = 0, .file = three, .repeat = 3, .generator = 0 };
+    r = (struct pk_run){ .mode = 0, .file = three, .repeat = 3, .generator = 2 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.steady > 600 && r.rep.passes == 13 && r.rep.state == NG_PACK_ON &&
            r.rep.need == r.rep.words + PK_CALLS(13) + PK_ROOM_REST && r.rep.need > base.used_most + 100 && r.fail == 0);
@@ -825,7 +843,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
         pk_print("the frame list three times over", &r);
     /* ten frames one word short: eight without the pack, MOTION in its place; 240 frames with room in a row later the
      * pack starts anew (MOTION's memory back first, the pack's taken and cleared again) and runs to the end */
-    r = (struct pk_run){ .mode = 0, .file = three, .repeat = 3, .generator = 0, .dip_at = { 20, 0 }, .dip_frames = 10,
+    r = (struct pk_run){ .mode = 0, .file = three, .repeat = 3, .generator = 2, .dip_at = { 20, 0 }, .dip_frames = 10,
                          .dip_words = need_three - 1 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.rep.no_room == NG_PACK_SHORT && r.rep.retries == 1 &&
@@ -834,7 +852,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
     if (fails || verbose)
         pk_print("stopped for room, back after 240 frames with room", &r);
     /* stopped a second time soon after it came back: 480 frames with room are asked for now, more than the session has */
-    r = (struct pk_run){ .mode = 0, .file = three, .repeat = 3, .generator = 0, .dip_at = { 20, 300 }, .dip_frames = 10,
+    r = (struct pk_run){ .mode = 0, .file = three, .repeat = 3, .generator = 2, .dip_at = { 20, 300 }, .dip_frames = 10,
                          .dip_words = need_three - 1 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.rep.no_room == 2 * NG_PACK_SHORT && r.rep.retries == 1 &&
@@ -843,7 +861,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
     if (fails || verbose)
         pk_print("stopped again soon after: twice the frames asked", &r);
     /* ... but after it ran 480 frames the count starts over: stopped at frame 800 of a longer session, back 240 later */
-    r = (struct pk_run){ .mode = 0, .file = three, .repeat = 3, .generator = 0, .dip_at = { 20, 800 }, .dip_frames = 10,
+    r = (struct pk_run){ .mode = 0, .file = three, .repeat = 3, .generator = 2, .dip_at = { 20, 800 }, .dip_frames = 10,
                          .dip_words = need_three - 1, .run_frames = 1250 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.rep.no_room == 2 * NG_PACK_SHORT && r.rep.retries == 2 &&
@@ -852,7 +870,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
         pk_print("stopped again after a long run: back after 240 again", &r);
     /* a frame without room ends the run that starts the count over: 450 frames, a stop, 50 more and a stop again
      * are not 480 in a row, so 480 frames with room are asked for, more than this session has */
-    r = (struct pk_run){ .mode = 0, .file = three, .repeat = 3, .generator = 0, .dip_at = { 450, 750 }, .dip_frames = 10,
+    r = (struct pk_run){ .mode = 0, .file = three, .repeat = 3, .generator = 2, .dip_at = { 450, 750 }, .dip_frames = 10,
                          .dip_words = need_three - 1, .run_frames = 1150 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.rep.no_room == 2 * NG_PACK_SHORT && r.rep.retries == 1 &&
@@ -860,7 +878,7 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
     if (fails || verbose)
         pk_print("two short runs are not one long run", &r);
     /* one frame short every 100 after it stopped: never 240 frames with room in a row, MOTION stays */
-    r = (struct pk_run){ .mode = 0, .file = three, .repeat = 3, .generator = 0, .dip_at = { 20, 0 }, .dip_frames = 10,
+    r = (struct pk_run){ .mode = 0, .file = three, .repeat = 3, .generator = 2, .dip_at = { 20, 0 }, .dip_frames = 10,
                          .dip_words = need_three - 1, .dip_every = 100 };
     pack_session(t, stub_path, core_path, &r);
     EXPECT(r.rep.no_room == NG_PACK_SHORT && r.rep.retries == 0 && r.rep.starts == 1 && r.rep.state == NG_PACK_UNFIT &&

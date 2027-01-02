@@ -24,7 +24,7 @@
 
 | Feature | What you get |
 |---|---|
-| ⚡ **Two generators, switched live** | **MOTION** uses the game's own motion vectors and depth; **FSR3** is AMD FidelityFX FSR 3.1 frame interpolation. A second build runs **Lossless Scaling's LSFG 4.0**. |
+| ⚡ **Three generators on this branch** | Switch between **MOTION**, **FSR3** and **LOSSLESS** in FGNG Settings or Phone Settings. LOSSLESS needs a personal LSFG 4.0 pack at game start. The released 1.0.1 files below predate this selector. |
 | ✦ **A clean HUD** | The HUD and menus come from the real frame, through masks of the game's own UI layer. Prompts and markers move with the world. |
 | ≋ **Even frames, VRR too** | Every frame goes to the screen at an even step, on 120 Hz, 60 Hz and VRR screens. |
 | ☰ **Settings where you play** | A tab in the game's Settings menu, the game's hidden Graphics page, and a web page for your phone. |
@@ -67,10 +67,11 @@ send FGNG.
 
 ## Lossless Scaling (LSFG 4.0)
 
-`ps5-fg-ng-1.0.1-lsfg4.elf` makes the added frames with Lossless Scaling's frame generation, in MOTION's place.
+Build this branch to switch generators without moving the pack. Select **LOSSLESS** to use LSFG 4.0 or **MOTION**
+to use the game's motion vectors. The released `ps5-fg-ng-1.0.1-lsfg4.elf` still uses LSFG 4.0 in MOTION's place.
 FGNG ships none of it: you make a file, the pack, on a Windows PC with WSL from your own copy of Lossless Scaling, with
 the kit or the [pack builder page](https://swordpdf.github.io/ps5-fgng/builder/), and put it on the console as `/data/ps5-fg-ng/lsfg4.ngp`. The steps:
-[docs/LSFG4.md](https://github.com/Swordpdf/ps5-fgng/blob/lsfg4/docs/LSFG4.md).
+[docs/LSFG4.md](docs/LSFG4.md).
 
 - For a 4K output only. It costs the game frames: 34 to 38 FPS on a PS5 Pro at PSSR 35 %, so 102 to 114 shown.
 - No UI masks and no scene cut handling, as on a PC. No Lossless upscaling: the game's own upscaler stays.

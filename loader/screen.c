@@ -783,7 +783,7 @@ int ng_screen_added(char *out, size_t cap, const struct ng_screen_run *s, int *h
                    output_case(buf, sizeof buf, s, why, ng_display_120hz(v->measured, v->tsc_hz)));
     else if (s->mode == NG_MODE_30_TO_120 && run == NG_MODE_30_TO_120 && v->mode_live && v->mode_live != NG_MODE_30_TO_120 + 1)
         added_part(&a, NG_ADDED_PACK, "30 to 120 set, 30 to 60 runs now: its three added frames need the LSFG 4 pack running "
-                   "(lsfg4=), Generator MOTION, eight blocks (launch_blocks=) and a display frame under 10 ms (%.2f ms)",
+                   "(lsfg4=), Generator LOSSLESS, eight blocks (launch_blocks=) and a display frame under 10 ms (%.2f ms)",
                    ms_of(v, v->vblank));
     if (v->mode_live == 2 && !two) {
         if (v->flip_check == 1)

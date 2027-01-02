@@ -11,9 +11,8 @@
  * after a start, or after a frame of the game the pack did not see, runs the frame's list alone: there is nothing to
  * add a frame from yet, and core/show.c shows its mix (pack_ready 2).
  *
- * The file is the switch: there as the game starts, the pack makes the added frames wherever the setting Generator
- * is MOTION, in MOTION's place; with Generator = FSR3 it rests and FSR3 runs, so the game's own Generator row goes
- * between the two while the game runs. No file: nothing of this file does anything.
+ * Only LOSSLESS asks for the pack. Keep it available for a live switch even if the game starts on
+ * MOTION or FSR3. An absent or unusable pack falls back to MOTION.
  *
  * Memory, two pieces (gpu/ng_graph.h):
  *   NG's GPU block, 0x200000 .. 0x3fffff: the file as it was read, then the graph's fixed part (fence, block, code,
@@ -373,8 +372,8 @@ void pack_drop(void)
         say(NG_PACK_OFF, 0, 0);
 }
 
-/* Generator is FSR3 (now): the pack rests unless it still holds memory (core/show.c gives that back first). A
- * refusal is kept only while Generator stays MOTION: set to MOTION again, the pack tries again at once */
+/* Generator is MOTION or FSR3: the pack rests unless it still holds memory (core/show.c gives that back first). A
+ * refusal is kept only while Generator stays LOSSLESS: set to LOSSLESS again, the pack tries again at once */
 void pack_unchosen(void)
 {
     if (!work && state > NG_PACK_OFF) {
@@ -427,7 +426,7 @@ static uint64_t room_of(const struct cb_head *cb, int *grows)
     return room > c->held ? room - c->held : 0;
 }
 
-/* core/show.c, each frame of the game while Generator is MOTION, before a generator is picked. A pack that was stopped
+/* core/show.c, each frame of the game while Generator is LOSSLESS, before a generator is picked. A pack that was stopped
  * because the command buffer had no room, whose memory went back and in whose place MOTION runs: once the buffer had
  * the room in fit_need frames in a row it is asked for again, and core/show.c gen_pick takes MOTION's memory back
  * and starts it as at a change of the setting */
@@ -452,7 +451,7 @@ int pack_ready(const uint32_t *buffers, uint32_t count, uint32_t index, int idle
     (void)idle;
     struct ng_pack_report *const r = rep();
     plan_count = 0;
-    if (state == NG_PACK_NONE || state == NG_PACK_OFF) /* core/show.c asks only while Generator is MOTION */
+    if (state == NG_PACK_NONE || state == NG_PACK_OFF) /* core/show.c asks only while Generator is LOSSLESS */
         say(NG_PACK_WAIT, 0, 0);
     if ((state != NG_PACK_WAIT && state != NG_PACK_ON && state != NG_PACK_ZERO) || !overlay_shader)
         return 0; /* overlay_shader: set when the tile test passed */

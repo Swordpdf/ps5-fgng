@@ -309,6 +309,12 @@ static void server_tests(void)
     EXPECT(ask(req, 4000, &body, &n) == 200 && strstr(body, "\"color\":[2,0]"));
     get("settings.txt", file, sizeof file);
     EXPECT(!strcmp(file, "preset=0\nsharpen=40\ncolor=2\n"));
+    snprintf(req, sizeof req, "POST /api/set?k=%s&name=generator&value=2 HTTP/1.1\r\n\r\n", key);
+    EXPECT(ask(req, 4000, &body, &n) == 200 && strstr(body, "\"generator\":[2,0]"));
+    get("settings.txt", file, sizeof file);
+    EXPECT(strstr(file, "\ngenerator=2\n"));
+    snprintf(req, sizeof req, "POST /api/set?k=%s&name=generator&value=3 HTTP/1.1\r\n\r\n", key);
+    EXPECT(ask(req, 4000, &body, &n) == 400 && strstr(body, "range"));
     snprintf(req, sizeof req, "POST /api/set?k=%s&name=sharpen&value=101 HTTP/1.1\r\n\r\n", key);
     EXPECT(ask(req, 4000, &body, &n) == 400 && strstr(body, "range"));
     snprintf(req, sizeof req, "POST /api/set?k=%s&name=nosuch&value=1 HTTP/1.1\r\n\r\n", key);
@@ -319,7 +325,7 @@ static void server_tests(void)
     EXPECT(ask(req, 4000, &body, &n) == 405); /* a link somebody opens changes nothing */
     EXPECT(ask(POST("/api/state"), 4000, &body, &n) == 405);
     get("settings.txt", file, sizeof file);
-    EXPECT(!strcmp(file, "preset=0\nsharpen=40\ncolor=2\n"));
+    EXPECT(!strcmp(file, "preset=0\nsharpen=40\ncolor=2\ngenerator=2\n"));
 
     /* the files: with the code; status.txt in pieces (longer than the server's buffer); no report yet, then each one */
     EXPECT(ask(GET("/status.txt"), 4000, &body, &n) == 403);

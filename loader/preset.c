@@ -31,7 +31,7 @@
  * the same form once (ng_settings_migrate). Version 3: the setting report changed its meaning (a request for one
  * report then, set back to 0; Write Report On or Off now): its line in an older file goes behind a # once. Version 4:
  * the same for web_qr, which the loader set back to 0 by itself before (Phone Settings (QR Code) stays as set now).
- * Version 5: generator 2 was LSFG, which NG no longer has (it ran MOTION wherever its file was missing): an active
+ * Version 5: generator 2 was legacy LSFG (it ran MOTION wherever its file was missing): an active
  * line generator=2 in an older file is written as generator=0 once, so MOTION stays the player's choice.
  */
 #include <errno.h>
@@ -74,6 +74,7 @@ static const char *const names[NG_PRESET_COUNT] = { "none", "AUTO", "QUALITY", "
 
 #define UNSET ((int32_t)0x80808080) /* no setting's value: every minimum is 0 or more */
 
+static int pack_present;
 static int output_hdr; /* the core's last answer: the game's frames are 10-bit (struct ng_shared hdr_on) */
 
 static struct {
@@ -101,10 +102,17 @@ void ng_preset_output_hdr(int on)
     output_hdr = on != 0;
 }
 
+void ng_preset_pack(int present)
+{
+    pack_present = present;
+}
+
 /* a row's value for a preset: the table's, the HUD ALWAYS with HDR output */
 static int16_t value_of(unsigned i, int preset, int model, int hdr)
 {
     const int16_t value = (model == NG_MODEL_PRO ? rows[i].pro : rows[i].base)[preset - 1];
+    if (pack_present && rows[i].offset == offsetof(struct ng_cfg, generator) && value == NG_GENERATOR_MOTION)
+        return NG_GENERATOR_LOSSLESS;
     return hdr && value >= 0 && rows[i].offset == offsetof(struct ng_cfg, hud) ? 1 : value;
 }
 
@@ -442,6 +450,8 @@ int ng_settings_own(int which)
     return own_known ? own[which] : -1;
 }
 
+static int file_version(const char *text, unsigned n);
+
 int ng_settings_load(const char *path, struct ng_cfg *cfg, int model)
 {
     static char text[8192];
@@ -472,6 +482,12 @@ int ng_settings_load(const char *path, struct ng_cfg *cfg, int model)
         ng_own_read(text, (unsigned)n, own), own_known = 1;
         struct ng_cfg g;
         given(&g, text, (unsigned)n);
+        /* A read-only or oversized pre-v5 file can survive migration. Keep its legacy fallback. */
+        if (g.generator == NG_GENERATOR_LOSSLESS) {
+            const int version = file_version(text, (unsigned)n);
+            if (version > 0 && version < 5)
+                cfg->generator = g.generator = NG_GENERATOR_MOTION;
+        }
         const int chosen = seen.have && cfg->preset != seen.preset && cfg->preset > NG_PRESET_NONE &&
                            cfg->preset < NG_PRESET_COUNT;
         if (chosen && pass == 0) {
@@ -647,12 +663,12 @@ int ng_settings_migrate(const char *path)
                     w += (size_t)snprintf(sf.news + w, sizeof sf.news - w, "%s", item);
                 break;
             }
-        /* Generator before version 5: 2 was LSFG, which NG no longer has. Where its file was missing (every player's
+        /* Generator before version 5: 2 was legacy LSFG. Where its file was missing (every player's
          * console) 2 ran MOTION, exactly as 0. The line is written as generator=0 (the rest of it as it was), so MOTION
          * stays the player's own choice: a preset does not take the row over. Generator is a preset's row, so `sw` is
          * NULL here: the line is known by its name */
         unsigned v0 = 0, v1 = 0;
-        const int gen = version < 5 && len == sizeof "generator" - 1 && !memcmp(at_name, "generator", len) &&
+        const int gen = version > 0 && version < 5 && len == sizeof "generator" - 1 && !memcmp(at_name, "generator", len) &&
                         value_is(text + i, text + e, 2, &v0, &v1);
         if (hide)
             out[o++] = '#';
@@ -718,14 +734,13 @@ int ng_settings_file_status(char *out, size_t cap)
                          sf.news[0] ? ", new since beta1:" : "", sf.news);
         if (n > 0 && (size_t)n < cap)
             n += snprintf(out + n, cap - (size_t)n, "%d line%s of generator=2 written as generator=0 (before version 5 "
-                          "Generator 2 was LSFG, which NG no longer has), so Generator is MOTION\n", sf.gen,
+                          "Generator 2 was legacy LSFG), so Generator is MOTION\n", sf.gen,
                           sf.gen == 1 ? "" : "s");
         break;
     default:
         if (sf.from)
             n = snprintf(out, cap, "settings_file=version %d, and it could NOT be brought to version %d: %s. Its lines "
-                         "stay as written, so %s%sa line generator=2 is not read (the preset or the default decides the "
-                         "Generator)\n", sf.from, NG_SETTINGS_VERSION,
+                         "stay as written, so %s%sa line generator=2 means MOTION\n", sf.from, NG_SETTINGS_VERSION,
                          sf.state == SF_CUT ? "the file is 8 KiB or more" : "it could not be written",
                          sf.from < 3 ? "a line report=0 left by Write Report before version 3 keeps Write Report Off, " : "",
                          sf.from < 4 ? "a line web_qr=0 left by the loader before version 4 keeps Phone Settings Off, and "

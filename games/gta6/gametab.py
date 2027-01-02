@@ -216,13 +216,14 @@ BORROWED_LISTS = {
 # the range 0..2, 0..3 and 0..4, and on 0xFE143EC0 (3 options) with 0..1 (pool row +0x6C min, +0x70 max: NG's own rows
 # read there as written, Frame Queue 1..4); and the list class has no function that gives its size (lists-design.md
 # 1.5): the Stepper counts the row's range. A row of the menu block takes a list as an image row does: its record holds
-# the list id, its option texts are in the image's key list. The first eight passed the console's screen check of
-# 2026-12-09 ("MOTION 1 / 2", "Cinema 4 / 4"); the other ten wait for it (a row whose check fails leaves this map: it
-# shows its number again, the names in its description). No check of a list runs on the console at play time: the
+# the list id, its option texts are in the image's key list. The 2026-12-09 console check covered the original
+# two-way selector. The three-way selector needs a fresh console check. At play time the
 # rows go in only into the game version whose code NG read (every write's byte check; another version gets no tab at
 # all), and the lists of that version are the ones the probe read.
+# Johnny Eugênio (@johnnybarroso)'s LSFG4 integration uses the three-entry HUD list for Generator.
+# HUD Rules keeps all three values on a numeric row with their labels in the description.
 BORROW_ROWS = {
-    "generator": 0x2DB6307E, "mode": 0xB3D8D3F0, "color": 0x689E28E5, "hud": 0x12CE3FA6, "ui_masks": 0x483C77F4,
+    "generator": 0x12CE3FA6, "mode": 0xB3D8D3F0, "color": 0x689E28E5, "ui_masks": 0x483C77F4,
     "scenes": 0x6C49ECA4, "hdr": 0x84CBF115, "fps_counter": 0x946B57E2,
     "preset": 0x8B460A0E, "upscaler": 0x6959B361, "graphics": 0x9596CB17, "render": 0x3726CCCF,
     "shadows": 0x047A381F, "weather": 0x03251294, "fov": 0xBA02916A, "xml_patches": 0x90AE5FA7,

@@ -15,8 +15,8 @@ frames: it is about less memory, a smaller file, both consoles (PS5 and PS5 Pro)
 One payload file (`ps5-fg-ng.elf`) is sent to the console before the game starts. It stays resident: each start of
 the game gets NG, until the stop file is made. At the game's launch it takes NG's memory and scan-out buffers, applies
 the game patches the settings ask for and adds FGNG's tab to the game's own Settings menu. Once the game draws, it
-puts the core into the game. The core shows one or two added frames for each frame of the game, made by one of two
-generators (MOTION, FSR3).
+puts the core into the game. The core shows up to three added frames for each frame of the game, made by one of three
+generators (MOTION, FSR3, LOSSLESS).
 
 ## What is tested on a console
 
@@ -164,8 +164,8 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
 
 ## Features
 
-- **Two generators**, one at a time, switched while the game runs (`generator`, also a row in the pause menu):
-  - **MOTION** (default): the added frame from the game's own motion vectors and depth, ps5-mvfg's method
+- **Three generators**, one at a time, switched while the game runs (`generator`, also a row in the pause menu):
+  - **MOTION** (default without a pack): the added frame from the game's own motion vectors and depth, ps5-mvfg's method
     (`core/motion.c`, `shaders/motion/`): the newer frame scattered to the added frame's time, holes filled from a
     pyramid, each game frame used only where it really shows the point, the game's UI kept, the Character guard.
     NG adds its own fast-pan fixes on top (`pan_fix`), among them the one-texel ring around a near thing in a fast
@@ -178,8 +178,8 @@ person and scopes were right on a PS5 Pro (1.0.0-beta5).
     world (a prompt over a door, a marker over a car) moves in the added frames too, as with MOTION (ps5-mvfg's
     UI motion for FSR3, `shaders/fsr3/uimotion.comp`; not yet run on a console): UI Masks "On, UI magenta" shows
     moved UI in cyan.
-
-  An LSFG-only build of FGNG is planned as a separate build.
+  - **LOSSLESS** uses a personal [LSFG 4 pack](LSFG4.md). AUTO, QUALITY and BALANCED prefer it when
+    the file is readable at startup. MOTION runs if the pack cannot start.
 - **Frame rates** (`mode`): 30 to 60, 40 to 120 (two added frames), 60 to 120, 30 to 120 (`mode=4`, three added
   frames, with the LSFG 4 pack only: docs/LSFG4.md). The 120 modes need a 120 Hz screen; NG asks for 120 Hz output
   and lifts the game's frame limit itself (not in 30 to 120: the game keeps its own 30 FPS lock). Picked while the game runs on a screen
@@ -430,12 +430,12 @@ later run of the loader takes the block's rows over only when they are as this b
 settable in the release build only until the console has proven each of their bits. Rows for ps5-mvfg overlay settings
 NG does not have yet (the Pro sharpener, scaling filter, HUD saver, frame-pacing overlay, image-quality options) wait
 for those features. A row that names its choices is a number with the names in its description. The build can instead
-give such a row the game's own Stepper, which shows the names ("MOTION 1 / 2"): it borrows an option list of the game's
+give such a row the game's own Stepper, which shows the names ("MOTION 1 / 3"): it borrows an option list of the game's
 that no screen shows, and NG's text hook answers that list's texts with FGNG's names (`games/gta6/gametab.py`
-`BORROWED_LISTS`, filled from the console probe `listprobe.py`; `BORROW_ROWS` gives 18 rows a list, Preset, Generator,
-Upscaler and Field of View among them; `status.txt` `game_menu_lists=` says which rows have one). Four rows stay
-numbers: Sharpening and Counter Background (0 to 100) and Queue (1 to 4) are amounts, and TAA Render names its values in
-its description (no free list of the game's has 3 options). An on/off row is the game's own toggle with its Off and On names.
+`BORROWED_LISTS`, filled from the console probe `listprobe.py`; `BORROW_ROWS` gives 17 rows a list, Preset, Generator,
+Upscaler and Field of View among them; `status.txt` `game_menu_lists=` says which rows have one). Five rows stay
+numbers: Sharpening and Counter Background (0 to 100) and Queue (1 to 4) are amounts, and TAA Render and HUD Rules name their values in
+their descriptions (no free list of the game's has 3 options). An on/off row is the game's own toggle with its Off and On names.
 A change in a row takes effect about a second after you step it; no button is needed. A row that takes effect only at
 the next game start has the mark " *" after its title and its description ends with "Takes effect at the next game
 start."; once you change it while the game runs, its description says "Changed: waits for the next game start.", one
@@ -503,7 +503,7 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 
 | File | What |
 |---|---|
-| `settings.txt` | the settings, `name=value` per line (`docs/SWITCHES.md`). Written at the first run with each line at its default behind a `#` (so a later default reaches it) and a version line; a file of 1.0.0-beta1 (every line active) is brought to that form once, a file of version 2 or before has its `report` line (a request for one report then) put behind a `#` once, one of version 3 or before its `web_qr` line (set back to 0 by the loader then), and one of version 4 or before its line `generator=2` (LSFG, which NG no longer has) written as `generator=0`, MOTION (`settings_file=` in `status.txt`); edited by you and by the pause-menu rows. Read twice a second while a game runs; after a start where frame generation did not start (or ended while the game runs), the pause-menu rows stay in step with it until the game closes, and a row changed there applies at the next start |
+| `settings.txt` | the settings, `name=value` per line (`docs/SWITCHES.md`). Written at the first run with each line at its default behind a `#` (so a later default reaches it) and a version line; a file of 1.0.0-beta1 (every line active) is brought to that form once, a file of version 2 or before has its `report` line (a request for one report then) put behind a `#` once, one of version 3 or before its `web_qr` line (set back to 0 by the loader then), and one of version 4 or before its line `generator=2` (legacy LSFG in versioned files) written as `generator=0`, MOTION (`settings_file=` in `status.txt`); edited by you and by the pause-menu rows. Read twice a second while a game runs; after a start where frame generation did not start (or ended while the game runs), the pause-menu rows stay in step with it until the game closes, and a row changed there applies at the next start |
 | `status.txt` | what NG found and does, written every 2 s: versions, game, state, memory, generators, HDR, the game's UI layer and MOTION's HUD rules (`ui_masks=`, `hud_check=`, `hud_frames=`: which HUD rules the added frames ran by, and how often the exact masks dropped out), patches, the pause-menu tab, sensors, `preset=`, `settings_file=`, `hitches=`, `heat=`, `report=`, each XML entry (`xml_<id>=` with its state, its name and its file), the reads and writes into the game (`game_writes=`, `game_access=`), the loader (`loader=`, `loader_start=`, `next_start=`, `debugger=`, `notifications=`) |
 | `status-prev.txt` | `status.txt` of the game before (a status of no game, or of a start left alone, is not kept) |
 | `patches.txt` | each game patch and XML entry: applied, already in place, or refused and why |
@@ -531,7 +531,7 @@ the game gives the core's memory back, and the loader waits for the next start.
 | Folder | What |
 |---|---|
 | `loader/` | The one file a user sends. Its own process, resident and one at a time: finds console, firmware and game, takes NG's memory and display buffers at the launch, applies the game patches, adds FGNG's tab to the game's Settings menu and keeps it in step with `settings.txt`, puts the core into the game, writes the status file, the hitch log and the report bundle, applies presets |
-| `core/` | Runs inside the game: the flip hook, the probe and copy tests, pacing, the stage that shows added frames, the two generators (`motion.c`, `fsr3.c`), HDR, UI masks, scene changes, sharpening and colour, the text layer, the hitch recorder |
+| `core/` | Runs inside the game: the flip hook, the probe and copy tests, pacing, the stage that shows added frames, the three generators (`motion.c`, `fsr3.c`, `pack.c`), HDR, UI masks, scene changes, sharpening and colour, the text layer, the hitch recorder |
 | `gpu/` | The GPU layer: command words, tables, dispatch. No Vulkan, no shader compiler on the console |
 | `shaders/` | Compute shaders (`motion`, `fsr3`, `post`, `text`, `probe`). Compiled to PS5 GPU code on the PC, at build time, by `tools/ngsc` |
 | `games/<name>/` | Everything that belongs to one game: how to recognise it, where its frames and motion are, its patches (`patches_gen.c`; VI-Patch's optional ones in `patches_vipatch.c`), its menu rows (`gametab*.py`, `gametab_gen.c`) |
