@@ -79,7 +79,7 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/spare_test.ok $(BUILD)/host/lag_test.ok $(BUILD)/host/antilag_test.ok \
       $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok \
       $(BUILD)/host/fsr3_uimo_test.ok $(BUILD)/host/fsr3_shadow_test.ok $(BUILD)/host/sensors_test.ok \
-      $(BUILD)/host/post_test.ok $(BUILD)/host/send_test.ok
+      $(BUILD)/host/post_test.ok $(BUILD)/host/send_test.ok $(BUILD)/host/rest_test.ok
 
 # the reports' outbox and sending thread (loader/send.c) with a made-up network. Its files go into $(BUILD)/host/send
 $(BUILD)/host/send_test.ok: tests/host/send_test.c loader/send.c loader/send.h loader/report.h
@@ -433,6 +433,13 @@ $(BUILD)/$(1)/host/extras_test.ok: tests/host/extras_test.c $(EXTRAS_C) $(wildca
 	@touch $$@
 endef
 $(foreach f,$(FLAVOURS),$(eval $(call EXTRAS_TEST,$(f))))
+
+# rest mode with the game open (loader/rest.h): when the loader leaves the game alone, and when it goes on
+$(BUILD)/host/rest_test.ok: tests/host/rest_test.c loader/rest.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/rest_test.c
+	$(@:.ok=)
+	@touch $@
 
 # the resident loader's life (loader/life.c): one loader, the starts left alone, the skip, the notifications, against a
 # stand-in system. The test writes its files into $(BUILD)/<flavour>/host/life and replaces them on each run
