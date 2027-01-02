@@ -3844,6 +3844,145 @@ static void keep_put_back(struct ng_cfg *cfg)
     said_lines();
 }
 
+static char guard_file[700];
+
+/* The guard over the kept rows (loader/gametab.c gx_guard_*, reports of 1.0.1: the game's last seconds were NG's device
+ * reset for them, at every start): the file says "open" before the game is asked for anything and goes once the game ran
+ * on; a start after an end in between leaves the rows out and says so, the next tries again, two such ends in a row keep
+ * them out until the player changes a row or forgets them */
+static const char *guard_text(void)
+{
+    static char t[96];
+    FILE *f = fopen(guard_file, "r");
+    const size_t n = f ? fread(t, 1, sizeof t - 1, f) : 0;
+    if (f)
+        fclose(f);
+    t[n] = 0;
+    return f ? t : "none";
+}
+static void guard_ticks(struct ng_cfg *cfg, unsigned n)
+{
+    while (n--)
+        ng_gametab_tick(cfg);
+}
+/* to the device reset of a start that applies the row */
+static void guard_to_reset(struct ng_cfg *cfg)
+{
+    guard_ticks(cfg, 2);
+    EXPECT(*mgr(E->apply) == 1);
+    game_update();
+    guard_ticks(cfg, 1);
+    EXPECT(mem[G->live.reset_pending] == 1);
+}
+
+static void guard_tests(void)
+{
+    static const char shadow[] = "gfx__ps5preset=0\ngfx_directionalshadowquality=2\n";
+    struct ng_cfg cfg;
+    char note[200];
+    static char status[8192];
+    ng_cfg_defaults(&cfg);
+    snprintf(guard_file, sizeof guard_file, "%s.guard", settings);
+    unlink(guard_file);
+    ng_gametab_guard(guard_file);
+
+    /* a start the game lives through: open before the apply is asked for, gone NG_GX_LIVED looks after the reset */
+    keep_start(&cfg, shadow);
+    guard_ticks(&cfg, 1);
+    EXPECT(!strcmp(guard_text(), "none"));
+    guard_ticks(&cfg, 1);
+    EXPECT(*mgr(E->apply) == 1 && !strcmp(guard_text(), "open=1\nstrikes=0\n"));
+    guard_ticks(&cfg, 200); /* the game does not answer the request: not counted as lived through */
+    EXPECT(!strcmp(guard_text(), "open=1\nstrikes=0\n"));
+    game_update();
+    guard_ticks(&cfg, 1);
+    EXPECT(mem[G->live.reset_pending] == 1);
+    guard_ticks(&cfg, NG_GX_LIVED - 1);
+    EXPECT(!strcmp(guard_text(), "open=1\nstrikes=0\n"));
+    guard_ticks(&cfg, 1);
+    EXPECT(!strcmp(guard_text(), "none") && ng_gametab_guard_note(note, sizeof note) == 0);
+
+    /* the game ends right after the reset: the next start leaves the rows out, writes nothing, says so once */
+    keep_start(&cfg, shadow);
+    guard_to_reset(&cfg);
+    guard_ticks(&cfg, 10);
+    keep_start(&cfg, shadow);
+    (void)said_lines();
+    m_keep();
+    guard_ticks(&cfg, 60);
+    EXPECT(m_same() && mem[G->live.reset_pending] == 0 && !strcmp(guard_text(), "open=0\nstrikes=1\n"));
+    EXPECT(said_lines() == 1 && strstr(said, "this start leaves the rows out, they stay in settings.txt; the next start tries again\n"));
+    EXPECT(ng_gametab_guard_note(note, sizeof note) > 0 && strlen(note) < 200 && strstr(note, "the next one tries again") &&
+           ng_gametab_guard_note(note, sizeof note) == 0);
+    EXPECT(file_has(settings, "gfx_directionalshadowquality=2"));
+    ng_gametab_status(status, sizeof status);
+    EXPECT(strstr(status, "left out at this start: the game ended right after they were set (once, the next start tries again)"));
+
+    /* the start after tries again. It ends the same way: out from then on, also at later starts */
+    keep_start(&cfg, shadow);
+    guard_to_reset(&cfg);
+    EXPECT(!strcmp(guard_text(), "open=1\nstrikes=1\n"));
+    for (int k = 0; k < 3; k++) {
+        keep_start(&cfg, shadow);
+        m_keep();
+        guard_ticks(&cfg, 60);
+        EXPECT(m_same() && !strcmp(guard_text(), "open=0\nstrikes=2\n"));
+        EXPECT(ng_gametab_guard_note(note, sizeof note) > 0 && strlen(note) < 200 && strstr(note, "ended 2 times") &&
+               strstr(note, "Forget Graphics Changes"));
+    }
+    /* the player changes a row on the page: still out at this start, set again at the next, and lived through */
+    pool(80, 5, 0x90, 0x1ffff);
+    set_root(E->c1, "pomquality", 2);
+    set_root(E->c2, "pomquality", 2);
+    guard_ticks(&cfg, 3);
+    EXPECT(file_has(settings, "gfx_pomquality=2") && !strcmp(guard_text(), "none"));
+    pool(80, 0, 0x90, 0x1ffff);
+    guard_ticks(&cfg, 6);
+    EXPECT(*mgr(E->apply) == 0 && mem[G->live.reset_pending] == 0);
+    keep_start(&cfg, shadow);
+    guard_to_reset(&cfg);
+    guard_ticks(&cfg, NG_GX_LIVED);
+    EXPECT(!strcmp(guard_text(), "none"));
+
+    /* one end, then a start that lives: the count is gone, a later end is the first again */
+    put_file(guard_file, "open=0\nstrikes=1\n");
+    keep_start(&cfg, shadow);
+    guard_to_reset(&cfg);
+    guard_ticks(&cfg, NG_GX_LIVED);
+    EXPECT(!strcmp(guard_text(), "none"));
+
+    /* rows the game takes at once bring no reset: no file. A row the game does not take: closed, the count as it was */
+    keep_start(&cfg, "gfx__ps5preset=0\ngfx_pomquality=0\n");
+    guard_ticks(&cfg, 2);
+    EXPECT(*mgr(E->apply) == 1 && !strcmp(guard_text(), "none"));
+    put_file(guard_file, "open=0\nstrikes=1\n");
+    keep_start(&cfg, shadow);
+    guard_ticks(&cfg, 2);
+    EXPECT(!strcmp(guard_text(), "open=1\nstrikes=1\n"));
+    game_update();
+    set_root(E->c1, "directionalshadowquality", 0);
+    set_root(E->c2, "directionalshadowquality", 0);
+    guard_ticks(&cfg, 2);
+    EXPECT(!strcmp(guard_text(), "open=0\nstrikes=1\n"));
+
+    /* Forget Graphics Changes takes the file too; a file with other words is as none */
+    put_file(guard_file, "open=0\nstrikes=7\n");
+    EXPECT(ng_gametab_forget(settings) == 1 && !strcmp(guard_text(), "none"));
+    put_file(guard_file, "hello");
+    keep_start(&cfg, shadow);
+    guard_to_reset(&cfg);
+    guard_ticks(&cfg, NG_GX_LIVED);
+    EXPECT(!strcmp(guard_text(), "none"));
+
+    /* no kept row to set: nothing is said to the player */
+    put_file(guard_file, "open=1\nstrikes=3\n");
+    keep_start(&cfg, "gfx__ps5preset=0\n");
+    guard_ticks(&cfg, 10);
+    EXPECT(ng_gametab_guard_note(note, sizeof note) == 0);
+    unlink(guard_file);
+    ng_gametab_guard(NULL);
+}
+
 static void keep_graphics(void)
 {
     struct ng_cfg cfg;
@@ -4850,6 +4989,7 @@ int main(int argc, char **argv)
     taa_rows();
     restore_rows();
     keep_graphics();
+    guard_tests(); /* after it: it counts the times all rows were forgotten */
     other_padding();
     display_route();
     graphics_route();

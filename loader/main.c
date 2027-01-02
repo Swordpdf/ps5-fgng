@@ -54,11 +54,12 @@ uint64_t sceKernelGetTscFrequency(void);
 #define NG_STATUS   NG_DIR "/status.txt"
 #define NG_CORE_IMG NG_DIR "/core.img"
 #define NG_STOP     NG_DIR "/stop"
+#define NG_GX_GUARD NG_DIR "/state/graphics.txt" /* FGNG Graphics' kept rows and a game that ended right after them (loader/gametab.h) */
 #define NG_SCREEN   NG_DIR "/state/screen.txt" /* what the screen offered at the last start (loader/screen.c) */
 #define NG_SCREEN_MEASURE_WAIT_MS 120000 /* the longest a notification waits for the display measure once the waits after
                                           * the launch are over (screen_wait_end) */
 #define NG_MVFG_DIR "/data/ps5-fg" /* ps5-mvfg's folder: its lock files are read (loader/life.c), nothing else */
-#define NG_VERSION  "1.0.1"
+#define NG_VERSION  "1.0.2-test1"
 #define NG_LAUNCH_WAIT_S 600u
 
 #ifdef NG_DEBUG_BUILD
@@ -558,6 +559,7 @@ static int write_status(const char *state, int code)
                       "launch_why=%s\n"
                       "launch_hooked=%d already=%d after_ms=%u at=%#llx\n"
                       "budget_places=%d\n"
+                      "budget_before=%llu MiB (the game's own %llu; less = another payload took a share before NG)\n"
                       "launch_calls=%u\n"
                       "launch_blocks=%u of %u, %llu bytes each, refusal %#x\n"
                       "frame_limit=%s\n"
@@ -585,7 +587,8 @@ static int write_status(const char *state, int code)
                       (unsigned long long)p->flip_status[3], (unsigned long long)p->flip_status[4],
                       (unsigned long long)p->flip_status[5], (unsigned long long)p->flip_status[6],
                       (unsigned long long)p->flip_status[7],
-                      launch_code, lr.why, lr.hooked, lr.already, lr.waited_ms, (unsigned long long)lr.stub_at, lr.budget_places, l->calls,
+                      launch_code, lr.why, lr.hooked, lr.already, lr.waited_ms, (unsigned long long)lr.stub_at, lr.budget_places,
+                      (unsigned long long)(lr.budget_had >> 20), lr.game ? (unsigned long long)(lr.game->budget_value >> 20) : 0ull, l->calls,
                       l->blocks, l->blocks_want, (unsigned long long)l->block_bytes, (unsigned)l->take_rc,
                       limit,
                       (int)lr.step_count,
@@ -1097,6 +1100,9 @@ static int tick(struct ng_inject_result *res, struct ng_cfg *cfg)
     ng_gametab_tick(cfg); /* FGNG's rows in the game's menu, both ways */
     for (char said[440]; ng_gametab_said(said, sizeof said) > 0;)
         ng_bb("%s", said); /* FGNG Graphics' kept rows: what NG applied, what the game did (loader/gametab.h) */
+    char left_out[200]; /* the kept rows left out at this start: the game ended right after them before */
+    if (ng_gametab_guard_note(left_out, sizeof left_out) > 0)
+        ng_note(NG_NOTE_ALWAYS, "%s.", left_out);
     forget_step(cfg);     /* after the rows: Forget Graphics Changes turned On in the menu acts in this tick */
     web_tick(cfg);        /* the settings page: the setting web, and its address for the screen (web_qr) */
     if (res->captures != captures) { /* the picture is taken: the setting goes back to 0, in the file too */
@@ -1763,6 +1769,7 @@ int main(void)
     ng_extras_build(NG_VERSION ", " NG_FLAVOUR " build"); /* report.txt's build line */
     ng_inject_set_name(NG_PROC_NAME); /* listed (and endable) in a payload manager; how a newer loader finds this one */
     ng_life_init(NG_DIR, NG_SETTINGS, NG_MVFG_DIR, &life_os, getpid(), NG_VERSION);
+    ng_gametab_guard(NG_GX_GUARD); /* its folder is there now */
     {
         struct ng_cfg cfg;
         load_settings(&cfg);

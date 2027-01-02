@@ -24,10 +24,11 @@ void ng_text_sensors(const struct ng_sensors *s);
 /* a write into the game's memory (loader/inject.c's wr): 0 = done */
 typedef int (*ng_text_wr)(pid_t pid, uint64_t at, const void *buf, size_t n);
 
-/* the block has its place in the game's spare data of `shared_bytes` (the profile's) */
+/* the block has its place: a profile with the whole 4 KiB of spare data (`shared_bytes`) has the room below it too
+ * (common/ng_spare.h) */
 static inline int ng_text_fits(uint32_t shared_bytes)
 {
-    return NG_TEXT_OFFSET + sizeof(struct ng_text) <= shared_bytes;
+    return shared_bytes >= 0x1000u;
 }
 
 /* the block's place cleared: on every way out once the game was written to, whether or not the block went in (the
@@ -37,7 +38,7 @@ static inline int ng_text_clear(pid_t pid, uint64_t shared_at, uint32_t shared_b
     static const uint8_t zero[sizeof(struct ng_text)];
     if (!ng_text_fits(shared_bytes))
         return 0;
-    return wr(pid, shared_at + NG_TEXT_OFFSET, zero, sizeof zero);
+    return wr(pid, shared_at + (int64_t)NG_TEXT_OFFSET, zero, sizeof zero);
 }
 
 /* the status file's lines about the text layer, from the core's counters (a copy of the block); what snprintf returns.

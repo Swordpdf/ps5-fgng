@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../../common/ng_ui.h" /* NG_SPARE_LOW */
 #include "../../common/ng_switch.h"
 #include "../../loader/patch.h"
 #include "../../loader/place.h"
@@ -546,7 +547,8 @@ static void optional_patches(void)
             const struct ng_game *g = &ng_game_gta6;
 #define MEETS(at_, n_) ((at_) < l->at + l->bytes && l->at < (at_) + (n_))
             EXPECT(!MEETS(g->flip_stub, 0x10) && !MEETS(g->flip_slot, 8) && !MEETS(g->register_stub, 0x10) &&
-                   !MEETS(g->register_slot, 8) && !MEETS(g->shared_at, g->shared_bytes) && !MEETS(g->other_fg_at, g->other_fg_bytes));
+                   !MEETS(g->register_slot, 8) && !MEETS(g->shared_at, g->shared_bytes) && !MEETS(g->other_fg_at, g->other_fg_bytes) &&
+                   !MEETS(g->shared_at + NG_SPARE_LOW, NG_SPARE_LOW_END - NG_SPARE_LOW));
             for (int k = 0; k < 12 && g->budget_at[k]; k++)
                 EXPECT(!MEETS(g->budget_at[k], 8));
             for (int k = 0; k < 4 && g->unlock[k].at; k++)

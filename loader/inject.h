@@ -92,6 +92,8 @@ struct ng_launch_result {
     int wrote;                  /* 1 = the game was stopped for NG's launch writes: some of them may be in it */
     uint64_t stub_at;
     int budget_places;          /* places where the game's memory budget was lowered (0 = none: no memory taken) */
+    uint64_t budget_had;        /* that budget as NG found it: below the game's own when another payload took a share
+                                 * before (loader/budget.h ng_budget_share); 0 = not read */
     unsigned waited_ms;         /* from the game's process being there to the hook being in */
     int unlock;                 /* the game's frame limit: 0 = not asked, 1 = lifted, -1 = its places are not as expected,
                                  * 2 = its frame step alone lifted while the game runs (ng_inject_limit_live) */

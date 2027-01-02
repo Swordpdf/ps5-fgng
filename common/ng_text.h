@@ -1,9 +1,8 @@
 /* ng_text.h - what the loader and the core share for the text on screen: the stats, the banner, the intro.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * The block lives in the game's spare data with struct ng_shared, NG_TEXT_OFFSET further on: after struct ng_launch
- * (0x800 .. 0x988) and before struct ng_ui of the UI masks (0xd00), so also clear of struct ng_apply (0xe00) and of the
- * two game patches' words at 0xf00 .. 0xf90 (common/ng_ui.h).
+ * The block lives in the game's spare data, NG_TEXT_OFFSET from struct ng_shared: the first of the four blocks below it
+ * (common/ng_spare.h).
  * The loader writes it before the flip hook is set, the stats again each second, and clears its place at the end and
  * when the hook could not be set, whether or not it went in. The core writes its C fields only into a block the loader
  * wrote (the magic): else the game's spare data there stays zero for a later attach.
@@ -22,7 +21,7 @@
 #include "ng_ui.h"
 
 #define NG_TEXT_MAGIC  0x31545854474e5350ull /* "PSNGTXT1" */
-#define NG_TEXT_OFFSET 0xc00u               /* from struct ng_shared */
+#define NG_TEXT_OFFSET (-0x500)              /* from struct ng_shared: below it */
 #define NG_TEXT_HOLD_S 12u                  /* the loader keeps a stopped stage's core at most this long for its banner */
 
 /* what the banner says (core/textinfo.c has the words). Each is shown once a session */
@@ -96,10 +95,7 @@ struct ng_text {
                                        *    bursts */
 };
 
-_Static_assert(NG_LAUNCH_OFFSET + sizeof(struct ng_launch) <= NG_TEXT_OFFSET, "struct ng_launch runs into struct ng_text");
-_Static_assert(NG_TEXT_OFFSET + sizeof(struct ng_text) <= NG_UI_OFFSET, "struct ng_text runs into struct ng_ui");
-_Static_assert(NG_TEXT_OFFSET + sizeof(struct ng_text) <= NG_APPLY_OFFSET, "struct ng_text runs into struct ng_apply");
-_Static_assert(NG_TEXT_OFFSET + sizeof(struct ng_text) <= NG_SPARE_PATCH_LO || NG_TEXT_OFFSET >= NG_SPARE_PATCH_HI,
-               "struct ng_text runs into the game patches' words");
+_Static_assert(NG_TEXT_OFFSET >= NG_SPARE_LOW, "struct ng_text starts below NG's room");
+_Static_assert(NG_TEXT_OFFSET + (int)sizeof(struct ng_text) <= NG_UI_OFFSET, "struct ng_text runs into struct ng_ui");
 
 #endif

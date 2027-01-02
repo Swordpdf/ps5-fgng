@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../common/ng_ui.h" /* NG_SPARE_LOW */
 #include "../common/ng_switch.h"
 #include "patch.h"
 #include "place.h"
@@ -1160,7 +1161,8 @@ static const char *keep_hit(const struct ng_game *g, uint32_t off, uint32_t n, u
     for (int i = 0; i < 4 && g->unlock[i].at; i++)
         if (overlaps(off, n, g->unlock[i].at, g->unlock[i].bytes))
             return "the frame limit NG lifts";
-    if (overlaps(off, n, g->shared_at, g->shared_bytes) || overlaps(off, n, g->other_fg_at, g->other_fg_bytes))
+    if (overlaps(off, n, g->shared_at, g->shared_bytes) || overlaps(off, n, g->other_fg_at, g->other_fg_bytes) ||
+        (g->shared_at && overlaps(off, n, g->shared_at + NG_SPARE_LOW, NG_SPARE_LOW_END - NG_SPARE_LOW)))
         return "NG's shared data";
     return NULL;
 }

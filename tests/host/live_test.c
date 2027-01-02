@@ -244,6 +244,7 @@ static void fresh_game(uint32_t scale)
 {
     memset(mem + 0x0b3d0000, 0, 0x4000);
     memset(mem + g->shared_at, 0, g->shared_bytes);
+    memset(mem + g->shared_at + NG_SPARE_LOW, 0, NG_SPARE_LOW_END - NG_SPARE_LOW);
     for (unsigned i = 0; i < sizeof g->live.proof / sizeof g->live.proof[0] && g->live.proof[i].bytes; i++)
         memcpy(mem + g->live.proof[i].at, g->live.proof[i].was, g->live.proof[i].bytes);
     U64(g->upscaler_active) = A(OBJ);
