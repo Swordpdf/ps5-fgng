@@ -22,7 +22,7 @@
 #include "ng_ui.h"
 
 #define NG_LIVE_MAGIC  0x314556494c474e5aull /* "ZNGLIVE1" */
-#define NG_LIVE_OFFSET 0xc80u                /* from struct ng_shared: after struct ng_text, before struct ng_ui */
+#define NG_LIVE_OFFSET (-0x480)              /* from struct ng_shared: after struct ng_text, before struct ng_pace */
 
 /* the scales as the game stores them (floats): its own 2/3 (2560 x 1440 of the 3840-wide display), 1.0 (4K), and
  * ps5-mvfg's two lower renders, 1/2 (1920 x 1080) and 1/3 (1280 x 720) */
@@ -50,8 +50,8 @@ struct ng_live {
     volatile uint32_t pad;
 };
 
-_Static_assert(NG_TEXT_OFFSET + sizeof(struct ng_text) <= NG_LIVE_OFFSET, "struct ng_text runs into struct ng_live");
-_Static_assert(NG_LIVE_OFFSET + sizeof(struct ng_live) <= NG_UI_OFFSET, "struct ng_live runs into struct ng_ui");
+_Static_assert(NG_TEXT_OFFSET + (int)sizeof(struct ng_text) <= NG_LIVE_OFFSET, "struct ng_text runs into struct ng_live");
+_Static_assert(NG_LIVE_OFFSET + (int)sizeof(struct ng_live) <= NG_UI_OFFSET, "struct ng_live runs into struct ng_ui");
 
 /* the blob: the loader patches the address of struct ng_live over this value */
 #define NG_SIZESTUB_PLACEHOLDER 0x5a5a474e5a49535aull

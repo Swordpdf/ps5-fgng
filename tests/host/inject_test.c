@@ -1163,7 +1163,8 @@ static void start(struct session *t, const char *stub_path, const char *core_pat
     uint8_t *stub = read_file(stub_path, &stub_n), *core = read_file(core_path, &core_n);
     const struct ng_core_head *head = (const void *)core;
 
-    t->s = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    /* the game's spare data and, below it, the room of the blocks with a negative place (common/ng_spare.h) */
+    t->s = (void *)((uint8_t *)mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) + 4096);
     struct ng_shared *s = t->s;
     s->magic = NG_SHARED_MAGIC;
     s->abi = NG_ABI_VERSION;

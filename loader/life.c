@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../common/ng_spare.h"
 #include "../common/ng_switch.h"
 #include "blackbox.h"
 #include "inject.h"
@@ -292,6 +293,23 @@ int ng_life_zero(pid_t pid, uint64_t at, uint32_t bytes, int (*rd)(pid_t pid, ui
                     *first = done + i;
                 return 0;
             }
+    }
+    return 1;
+}
+
+int ng_life_spare(pid_t pid, uint64_t shared_at, uint32_t from, int (*rd)(pid_t pid, uint64_t at, void *buf, size_t n),
+                  uint64_t *at, uint32_t *first)
+{
+    const struct { int64_t at; uint32_t bytes; } part[] = {
+        { from, from < NG_SPARE_GAP_LO ? NG_SPARE_GAP_LO - from : 0 },
+        { NG_SPARE_GAP_HI, NG_SPARE_END - NG_SPARE_GAP_HI },
+        { NG_SPARE_LOW, NG_SPARE_LOW_END - NG_SPARE_LOW },
+    };
+    for (unsigned i = 0; i < sizeof part / sizeof part[0]; i++) {
+        *at = shared_at + (uint64_t)part[i].at;
+        const int state = ng_life_zero(pid, *at, part[i].bytes, rd, first);
+        if (state != 1)
+            return state;
     }
     return 1;
 }

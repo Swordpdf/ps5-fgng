@@ -83,6 +83,64 @@ static int until_line(pid_t pid)
     return 0;
 }
 
+/* the share NG takes at launch (ng_budget_share): off the game's own budget, or off what VI.QSSR left of it; anything
+ * else, or places that do not agree (another payload in the middle of its writes), and NG takes nothing */
+static uint64_t places[12];
+static int share_fail = -1;
+static int share_rd(pid_t pid, uint64_t at, void *buf, size_t n)
+{
+    (void)pid;
+    for (int i = 0; i < 12 && g->budget_at[i]; i++)
+        if (at == BASE + g->budget_at[i] && n == 8 && i != share_fail) {
+            memcpy(buf, &places[i], 8);
+            return 0;
+        }
+    return -1;
+}
+
+static void share_test(void)
+{
+    extern const struct ng_game ng_game_gta6_1003;
+    static const struct ng_game *const both[] = { &ng_game_gta6, &ng_game_gta6_1003 };
+    for (int v = 0; v < 2; v++) {
+        g = both[v];
+        static const struct { uint64_t had, want; } row[] = {
+            { MIB(6236), MIB(5724) },       /* the game's own: NG's 512 MiB */
+            { MIB(6160), MIB(5648) },       /* VI.QSSR at 1440p before NG: as both stood in the reports */
+            { MIB(6072), MIB(5560) },       /* VI.QSSR at 4K before NG */
+            { MIB(5980), MIB(5468) },       /* the most another payload may have taken: 256 MiB */
+            { MIB(5978), 0 },               /* more */
+            { MIB(5212), 0 },               /* an XML patch's 1 GiB less */
+            { MIB(5724), 0 },               /* NG's own share is off already: never twice */
+            { MIB(6238), 0 },               /* above the game's own */
+            { MIB(6160) + 0x10000, 0 },     /* not whole 2 MiB */
+            { 0, 0 },
+        };
+        for (unsigned i = 0; i < sizeof row / sizeof row[0]; i++) {
+            for (int k = 0; k < 12; k++)
+                places[k] = row[i].had;
+            uint64_t had = 1, want = 1;
+            const int n = ng_budget_share(g, 5, BASE, share_rd, &had, &want);
+            EXPECT(had == row[i].had && want == row[i].want && n == (row[i].want ? 10 : 0));
+        }
+        for (int k = 0; k < 10; k++) { /* one place not written yet, or not read */
+            uint64_t had = 1, want = 1;
+            for (int j = 0; j < 12; j++)
+                places[j] = MIB(6160);
+            places[k] = MIB(6236);
+            EXPECT(ng_budget_share(g, 5, BASE, share_rd, &had, &want) == 0 && want == 0);
+            places[k] = MIB(6160), share_fail = k;
+            EXPECT(ng_budget_share(g, 5, BASE, share_rd, &had, &want) == 0 && want == 0);
+            share_fail = -1;
+        }
+    }
+    g = &ng_game_gta6;
+    struct ng_game none = *g; /* a game whose budget NG does not know */
+    none.budget_at[0] = 0;
+    uint64_t had = 1, want = 1;
+    EXPECT(ng_budget_share(&none, 5, BASE, share_rd, &had, &want) == 0 && had == 0 && want == 0);
+}
+
 int main(void)
 {
     /* the profile: the four places and the proofs of the check's code that uses them */
@@ -104,6 +162,8 @@ int main(void)
     }
     /* the budget the check compares with is one of the places NG lowers at launch */
     EXPECT(g->budget_at[0] && g->budget_lowered == 0x165c00000ull);
+
+    share_test();
 
     /* before any look: no status line */
     EXPECT(ng_budget_status(st, sizeof st) == 0);

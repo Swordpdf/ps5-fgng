@@ -688,19 +688,20 @@ static void text_unwritten_session(struct session *t, const char *stub, const ch
  * status line fits its room in the status file */
 static void text_loader_tests(void)
 {
-    static uint8_t spare[0x1000];
-    memset(spare, 0xaa, sizeof spare);
+    static uint8_t room[0x2000];
+    uint8_t *const spare = room + 0x1000; /* the block lies below it (common/ng_spare.h) */
+    memset(room, 0xaa, sizeof room);
     EXPECT(ng_text_clear(getpid(), (uint64_t)(uintptr_t)spare, 0x1000, self_wr) == 0);
     int left = 0, other = 0;
-    for (size_t i = 0; i < sizeof spare; i++) {
-        const int in = i >= NG_TEXT_OFFSET && i < NG_TEXT_OFFSET + sizeof(struct ng_text);
+    for (int i = -0x1000; i < 0x1000; i++) {
+        const int in = i >= NG_TEXT_OFFSET && i < NG_TEXT_OFFSET + (int)sizeof(struct ng_text);
         left += in && spare[i];
         other += !in && spare[i] != 0xaa;
     }
     EXPECT(left == 0 && other == 0);
-    memset(spare, 0xaa, sizeof spare);
-    EXPECT(!ng_text_fits(NG_TEXT_OFFSET + sizeof(struct ng_text) - 1) && ng_text_fits(0x1000));
-    ng_text_clear(getpid(), (uint64_t)(uintptr_t)spare, NG_TEXT_OFFSET + sizeof(struct ng_text) - 1, self_wr);
+    memset(room, 0xaa, sizeof room);
+    EXPECT(!ng_text_fits(0xfff) && ng_text_fits(0x1000));
+    ng_text_clear(getpid(), (uint64_t)(uintptr_t)spare, 0xfff, self_wr);
     EXPECT(spare[NG_TEXT_OFFSET] == 0xaa); /* no room in the profile: not touched */
     /* the status lines' longest: every counter at 10 digits, each reason the intro can end by, each way it was up */
     struct ng_text most;

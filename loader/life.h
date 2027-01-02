@@ -146,6 +146,12 @@ int ng_life_mvfg_running(void);
  * failed (not "in use": nothing is known of it) */
 int ng_life_zero(pid_t pid, uint64_t at, uint32_t bytes, int (*rd)(pid_t pid, uint64_t at, void *buf, size_t n),
                  uint32_t *first);
+/* The parts of the game's spare data NG's blocks lie in (common/ng_spare.h), the game's struct ng_shared at `shared_at`:
+ * the 4 KiB from it on without the gap left to VI.QSSR, then NG's room below it. `from` leaves out what lies before it
+ * in the 4 KiB (NG_LAUNCH_OFFSET: struct ng_shared and the settings page's block). As ng_life_zero; for 0 and -1 *at is
+ * the part's start and *first the offset from it */
+int ng_life_spare(pid_t pid, uint64_t shared_at, uint32_t from, int (*rd)(pid_t pid, uint64_t at, void *buf, size_t n),
+                  uint64_t *at, uint32_t *first);
 /* the refusal when the game's spare data is not free (under 160 bytes, struct ng_inject_result why): `state` -1 or 0
  * from ng_life_zero, `addr` the image offset of the first byte in use, `mod` a mod ng_life_mark named (NULL = none),
  * `after_launch` 1 at the probe (NG's launch found that data zero: bytes there now came after it) */

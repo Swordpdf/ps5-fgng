@@ -13,7 +13,7 @@
  * reads the tables (loader/uiscan.c): a read of memory that is not there fails in the loader instead of crashing the
  * game. It checks that the image itself is readable before it hands its words over.
  *
- * The block sits in the game's spare data after struct ng_apply. One writer per field:
+ * The block sits below the game's spare data, after struct ng_pace (common/ng_spare.h). One writer per field:
  *   L  the loader    R  the core, on the game's render thread    C  the core, at the flip
  */
 #ifndef NG_UI_H
@@ -24,9 +24,19 @@
 #include "ng_apply.h"
 
 #define NG_UI_MAGIC  0x31594c4955474e47ull /* "GNGUILY1" */
-/* from struct ng_shared. Not 0xf00: game patches keep their own words in the game's spare data there (the story weather
- * fix at +0xf00 and +0xf02, games/gta6/patches_gen.c; VI-Patch's field of view its percents at +0xf80 and +0xf88) */
-#define NG_UI_OFFSET 0xd00u
+/* Places from struct ng_shared that other payloads keep their own words in, so nothing of NG's may lie there
+ * (common/ng_spare.h has the whole map):
+ *   +0xbf0 .. +0xe00   VI.QSSR (Clippy95) from b11 on, on both versions of the game: its state and its report
+ *   +0xf00 .. +0xf90   game patches (the story weather fix at +0xf00 and +0xf02, games/gta6/patches_gen.c; VI-Patch's
+ *                      field of view its percents at +0xf80 and +0xf88)
+ *   -0x300 .. -0xd8    VI.QSSR for FGNG (princ3-ali's build of it), which also reads NG's launch block: that one must
+ *                      stay at NG_LAUNCH_OFFSET
+ * The four blocks that lay in the first of them (to 1.0.1) are below struct ng_shared now: NG_SPARE_LOW. */
+#define NG_UI_OFFSET (-0x400)
+#define NG_SPARE_GAP_LO 0xbf0 /* VI.QSSR's */
+#define NG_SPARE_GAP_HI 0xe00
+#define NG_SPARE_LOW     (-0x500) /* NG's own room below struct ng_shared ... */
+#define NG_SPARE_LOW_END (-0x300) /* ... and its end */
 #define NG_SPARE_PATCH_LO 0xf00u /* +0xf00 .. +0xf90: the patches' words, nothing of NG's */
 #define NG_SPARE_PATCH_HI 0xf90u
 #define NG_UI_STARTS 4u
@@ -105,8 +115,8 @@ static inline uint32_t ng_ui_points(uint32_t last_points, int which)
 }
 
 _Static_assert(sizeof(struct ng_ui) <= 0x100, "struct ng_ui must fit the spare data");
-/* struct ng_text (0xc00) ends before NG_UI_OFFSET: common/ng_text.h asserts it (it includes this file) */
-_Static_assert(NG_UI_OFFSET + sizeof(struct ng_ui) <= NG_APPLY_OFFSET, "struct ng_ui runs into struct ng_apply");
+/* struct ng_text ends before NG_UI_OFFSET: common/ng_text.h asserts it (it includes this file) */
+_Static_assert(NG_UI_OFFSET + (int)sizeof(struct ng_ui) <= NG_SPARE_LOW_END, "struct ng_ui runs out of NG's room below struct ng_shared");
 _Static_assert(NG_APPLY_OFFSET + sizeof(struct ng_apply) <= NG_SPARE_PATCH_LO, "struct ng_apply runs into the patches' words");
 
 #endif

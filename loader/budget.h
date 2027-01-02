@@ -36,6 +36,19 @@
 /* a read of the game's memory: 0 = read */
 typedef int (*ng_budget_rd)(pid_t pid, uint64_t at, void *buf, size_t n);
 
+/* --- the share NG takes of it at launch (loader/inject.c) ---
+ * Another payload may have taken a share before NG: VI.QSSR lowers the same places by 76 MiB (output 1440p) or 164 MiB
+ * (4K) for its own memory. To 1.0.1 NG knew the game's own value only, found another one and took no memory at all: NG
+ * was in the game and made no frame. Now NG's share comes off what it finds, as VI.QSSR for FGNG does the other way
+ * round (both in one game: reports of 5 consoles, 5648 and 5560 MiB left to the game).
+ *
+ * Every place of the profile must hold one and the same value: the game's own, or one below it by at most
+ * NG_BUDGET_OTHERS in whole NG_BUDGET_PAGEs. Returns how many places there are and in *want what NG writes into each,
+ * or 0: not as known, nothing may be written (NG takes no memory). *had is the first place's value (0 = not read) */
+#define NG_BUDGET_OTHERS (256ull << 20)
+#define NG_BUDGET_PAGE   (2ull << 20)
+int ng_budget_share(const struct ng_game *g, pid_t pid, uint64_t base, ng_budget_rd rd, uint64_t *had, uint64_t *want);
+
 /* a new game (loader/main.c run_once, at each game's start): nothing of the last one is kept, its proofs are read
  * again */
 void ng_budget_reset(void);
