@@ -530,6 +530,14 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
 Outside it NG reads only the PS Patch System's `/data/user/patches/xml_prospero/PPSA38500.xml` (`xml_patches=2`)
 and ps5-mvfg's lock files `/data/ps5-fg/state/auto.pid` and `armed.pid` (is ps5-mvfg running?).
 
+Rest mode with the game open: FGNG's loader leaves the game alone from the console's notice until 15 s after the game runs
+again (`loader/rest.h` says why; the ways are LPZ-Framegen's, by Lilpez and melon0918, FruitBasket's, by hadobedo and
+bemfavivaEC807E52, and DisBeJosh's #321). A setting changed in those 15 s is taken after them. `status.txt` `rest=`, and
+the `rest:` lines of `blackbox.txt`. A game whose memory cannot be read while it is still listed is waited for, one the
+system has stopped gets no signal, process start times are normalized against `KERN_BOOTTIME` (with a loader-vs-game
+shift fallback), and the core's pacing/grid waits guard against S3 TSC jumps. Seen to work on PS5 Pro (13.60 and 14.23,
+GTA VI 01.003.001) and base PS5 (13.60).
+
 While it runs: `enabled=0` in `settings.txt` (or the row) pauses and `enabled=1` resumes within a second; closing
 the game gives the core's memory back, and the loader waits for the next start.
 

@@ -321,7 +321,7 @@ static void rules(const struct ng_patch_set *set, const struct ng_patch_env *env
         /* the ultrawide patches make the projection at another shape (21:9 or 32:9 for the game's 16:9), which shows
          * more at the sides already, and VI-Patch's own field of view did nothing at any shape but 16:9: one of them at
          * a time, as when both hooked the same place */
-        static const char *const wide[] = { "vi-ultrawide-21-9", "vi-ultrawide-32-9" };
+        static const char *const wide[] = { "vi-ultrawide-21-9", "vi-ultrawide-32-9", "vi-ultrawide-5k2k" };
         for (unsigned k = 0; k < sizeof wide / sizeof wide[0]; k++) {
             const int i = find(set, wide[k]);
             if (i >= 0 && p->want[i])
@@ -355,6 +355,26 @@ static const struct ng_patch_switch switches[] = {
     SW(vi_no_motion_blur, 1, "vi-no-motion-blur"),
     SW(vi_ultrawide, 1, "vi-ultrawide-21-9"),
     SW(vi_ultrawide, 2, "vi-ultrawide-32-9"),
+    SW(vi_720p, 1, "vi-720p"),
+    SW(vi_uncensored, 1, "vi-uncensored"),
+    SW(vi_gore, 1, "vi-gore-dead-bodies"),
+    SW(vi_dismember, 1, "vi-dismemberment-25"),
+    SW(vi_dismember, 2, "vi-dismemberment-50"),
+    SW(vi_dismember, 3, "vi-dismemberment-100"),
+    SW(vi_explosion_dismember, 1, "vi-explosion-dismemberment"),
+    SW(vi_no_criminal_profile, 1, "vi-no-criminal-profile"),
+};
+static const struct ng_patch_switch switches_1003[] = {
+    SW(vi_no_bloom, 1, "vi-no-bloom"),
+    SW(vi_no_lens_flare, 1, "vi-no-lens-flare"),
+    SW(vi_no_camera_shake, 1, "vi-no-camera-shake"),
+    SW(vi_no_vignette, 1, "vi-no-vignette"),
+    SW(vi_no_dark_edges, 1, "vi-no-dark-edges"),
+    SW(vi_no_dof, 1, "vi-no-depth-of-field"),
+    SW(vi_no_motion_blur, 1, "vi-no-motion-blur"),
+    SW(vi_ultrawide, 1, "vi-ultrawide-21-9"),
+    SW(vi_ultrawide, 2, "vi-ultrawide-32-9"),
+    SW(vi_ultrawide, 3, "vi-ultrawide-5k2k"),
     SW(vi_720p, 1, "vi-720p"),
     SW(vi_uncensored, 1, "vi-uncensored"),
     SW(vi_gore, 1, "vi-gore-dead-bodies"),
@@ -591,8 +611,8 @@ const struct ng_patch_set ng_patch_set_gta6_1003 = {
     .opt_count = NG_GTA6_1003_VIPATCH_COUNT,
     .need = ng_gta6_1003_vipatch_need,
     .need_count = NG_GTA6_1003_VIPATCH_NEED_COUNT,
-    .sw = switches,
-    .sw_count = sizeof switches / sizeof switches[0],
+    .sw = switches_1003,
+    .sw_count = sizeof switches_1003 / sizeof switches_1003[0],
     .xml_base = 0x400000,
     .xml_elf = "eboot.bin",
     .xml_version_must = 1,

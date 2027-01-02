@@ -99,12 +99,22 @@ struct text_box_words {
 struct text_part_words {
     uint32_t a, z, at, size;
 };
+/* row horizontal anchor for ultrawide pre-squeeze (struct text_head row_align) */
+enum { TEXT_ALIGN_LEFT = 0, TEXT_ALIGN_CENTER = 1, TEXT_ALIGN_RIGHT = 2 };
+
+/* horizontal squeeze denominator for struct text_head x_scale and struct text_view x_scale:
+ * 48 (or 0) = 16:9 (1:1), 63 = 21:9 (21/16), 64 = 5K2K 64:27 (4/3), 96 = 32:9 (2:1) */
+#define TEXT_X_SCALE_BASE 48u
+#define TEXT_X_SCALE_21_9 63u
+#define TEXT_X_SCALE_5K2K 64u
+#define TEXT_X_SCALE_32_9 96u
+
 struct text_head {
     uint32_t origin, size, shift, boxes; /* frame texels; shift 1: a frame texel is two layout texels */
     uint32_t palette[16];
     uint32_t graph_a, graph_z, graph_n, graph_pal; /* layout texels; bars in use; palette indexes, 4 bits each */
     uint32_t graph_line[3];
-    uint32_t unused[5];
+    uint32_t row_align[5]; /* 2 bits per row (0..67): TEXT_ALIGN_* for ultrawide pre-squeeze */
     struct text_box_words box[TEXT_BOXES];
     uint16_t bar[TEXT_BARS]; /* height | kind << 12 */
     uint32_t logo_a, logo_z;  /* the intro's logo: layout texels, x1 y1 outside; logo_z 0 = none */
@@ -119,13 +129,15 @@ struct text_head {
      * outside; pic_z 0 = none. pic_pal: the palette index whose alpha fades it */
     uint32_t pic_a, pic_z, pic_pal;
     struct text_part_words part[TEXT_PARTS];
-    uint32_t unused2[33 - 5 - TEXT_PROBES - 3 - 4 * TEXT_PARTS];
+    uint32_t x_scale; /* low 16: horizontal squeeze numerator over 48 (0/48 = 16:9, 63 = 21:9, 64 = 5K2K, 96 = 32:9); high 16: layout_w */
+    uint32_t unused2[33 - 5 - TEXT_PROBES - 3 - 4 * TEXT_PARTS - 1];
 };
 _Static_assert(sizeof(struct text_head) == 1024, "the cells start at word 256 (shaders/text/text.comp)");
-_Static_assert(__builtin_offsetof(struct text_head, logo_a) == 220 * 4 && __builtin_offsetof(struct text_head, mark_a) == 223 * 4 &&
+_Static_assert(__builtin_offsetof(struct text_head, row_align) == 27 * 4 &&
+                   __builtin_offsetof(struct text_head, logo_a) == 220 * 4 && __builtin_offsetof(struct text_head, mark_a) == 223 * 4 &&
                    __builtin_offsetof(struct text_head, probe) == 228 * 4 && __builtin_offsetof(struct text_head, pic_a) == 242 * 4 &&
-                   __builtin_offsetof(struct text_head, part) == 245 * 4,
-               "the words shaders/text/text.comp reads: LOGO_AT, MARK_AT, PROBES_AT, PICTURE_AT, PARTS_AT");
+                   __builtin_offsetof(struct text_head, part) == 245 * 4 && __builtin_offsetof(struct text_head, x_scale) == 253 * 4,
+               "the words shaders/text/text.comp reads: ROW_ALIGN_AT, LOGO_AT, MARK_AT, PROBES_AT, PICTURE_AT, PARTS_AT, X_SCALE_AT");
 struct text_grid {
     struct text_head head;
     uint16_t cells[TEXT_COLS * TEXT_ROWS]; /* code | shadow 0x80 | palette << 8 */
@@ -146,6 +158,8 @@ struct text_draft {
 /* the frame's size: 0 = too small for text. Then tg_clear */
 int tg_frame(struct text_draft *d, uint32_t shown_w, uint32_t shown_h);
 void tg_clear(struct text_draft *d);
+void tg_x_scale(struct text_draft *d, uint32_t scale);
+void tg_row_align(struct text_draft *d, uint32_t row, uint32_t align);
 void tg_palette(struct text_draft *d, uint32_t index, uint32_t rgba);
 /* a string from cell (col, row) in palette colour `colour`, with a shadow or not; returns the cell after it.
  * Lower case is drawn as capitals */
@@ -244,6 +258,7 @@ struct text_view {
     const char *qr_code;      /* the page's key, 6 digits; with qr */
     uint32_t menu;            /* 1 = the game is in a menu (core/text.c in_menu, the card's own decision: its
                                * Settings menu, or no world drawn): no counter there, whatever level says */
+    uint32_t x_scale;         /* ultrawide horizontal pre-squeeze numerator over 48: 0/48 = 16:9, 63 = 21:9, 64 = 5K2K, 96 = 32:9 */
 };
 /* the draft for this frame; 0 = nothing to draw */
 int ti_compose(struct text_draft *d, const struct text_view *v);

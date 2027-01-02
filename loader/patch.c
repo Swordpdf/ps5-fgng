@@ -208,7 +208,7 @@ static int hits_blocked(const struct entry *u, uint32_t off, uint32_t bytes, voi
 /* names of entries for a screen wider than 16:9: on a 16:9 one the picture is squeezed */
 static int wide_name(const char *name)
 {
-    static const char *const words[] = { "ultrawide", "ultra wide", "ultra-wide", "21:9", "32:9", "21x9", "32x9" };
+    static const char *const words[] = { "ultrawide", "ultra wide", "ultra-wide", "21:9", "32:9", "64:27", "5k2k", "21x9", "32x9" };
     const unsigned n = sizeof words / sizeof words[0];
     unsigned i = 0;
     while (i < n && !strcasestr(name, words[i]))

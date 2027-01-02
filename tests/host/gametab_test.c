@@ -345,7 +345,7 @@ static const struct {
     { "weather", 0x03251294, 4, 1, { 0x76464362, 0xf4f62efa, 0xb201e8e5, 0xb5e3d8b2 }, { "As shipped", "Dynamic", "Story fix", "Classic fix" } },
     { "fov", 0xba02916a, 5, 1, { 0xf452850b, 0x1f20daa7, 0x50eebe42, 0xc3c9a40a, 0x928bc18f }, { "The game's own", "110 %", "120 %", "130 %", "140 %" } },
     { "xml_patches", 0x90ae5fa7, 3, 1, { 0xe1c78eb3, 0x14691d22, 0x7e7ab41a }, { "None", "All in the folder", "Also PS Patch System's" } },
-    { "vi_ultrawide", 0xf940df08, 3, 1, { 0x3e6cc7fc, 0x2ff6d43d, 0x83263d6d }, { "Off", "21:9", "32:9" } },
+    { "vi_ultrawide", 0xf940df08, 4, 1, { 0x3e6cc7fc, 0x2ff6d43d, 0x83263d6d, 0x44ee83c8 }, { "Off", "21:9", "32:9", "5K2K" } },
     { "vi_dismember", 0x6d126853, 4, 1, { 0x3ee7fd18, 0x2c1d9043, 0xe15bd158, 0x3d5dfbcb }, { "Off", "25 %", "50 %", "100 %" } },
 };
 #define STEPPERS (sizeof steppers / sizeof steppers[0])
@@ -650,7 +650,7 @@ static void happy_path(void)
             added += steppers[k].added;
             in_block += r->space;
         }
-        EXPECT(listed == STEPPERS && STEPPERS == 18 && added == 10 && in_block == 6 && options == 67);
+        EXPECT(listed == STEPPERS && STEPPERS == 18 && added == 10 && in_block == 6 && options == 68);
         EXPECT(!row("sharpen")->list && !row("queue")->list && row("queue")->min == 1 && row("queue")->max == 4);
     }
     /* the second tab's row titles (games/gta6/graphics_titles.py): the game's PS5 text data has none for them */

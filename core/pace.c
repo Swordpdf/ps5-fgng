@@ -76,7 +76,10 @@ static int linked(void)
 
 static uint32_t us(uint64_t t)
 {
-    const uint64_t v = g->tsc_hz ? t * 1000000u / g->tsc_hz : 0;
+    const uint64_t hz = g->tsc_hz;
+    if (!hz)
+        return 0;
+    const uint64_t v = t / hz * 1000000u + (t % hz) * 1000000u / hz;
     return v > 0xffffffffu ? 0xffffffffu : (uint32_t)v;
 }
 
@@ -127,7 +130,7 @@ static uint64_t pace_step(uint64_t now)
         if (!wait_from)
             wait_from = now;
         if ((int32_t)(marker() - j->mark) < 0) {
-            if (now - wait_from > g->tsc_hz / 4) { /* a quarter of a second: the frame never ended on the GPU */
+            if (now < wait_from || now - wait_from > g->tsc_hz / 4) { /* a quarter of a second, or TSC reset */
                 let_go(p, j);
                 last_t0 = 0;
             }
@@ -137,6 +140,8 @@ static uint64_t pace_step(uint64_t now)
          * screen where the flip status has it (a flip that went up in the last 2 ms, by the processor's clock): the
          * marker is seen up to a poll late, and a sleep of the system's can be longer than asked */
         marked = 1, t0 = now;
+        if (last_t0 && now < last_t0)
+            last_t0 = 0; /* TSC jumped backwards (e.g. S3 resume) */
         uint64_t st[16];
         int fresh = 0; /* the flip status shows a flip that went up in the last 2 ms: this frame's first */
         for (uint32_t i = 0; i < 16; i++)
@@ -172,6 +177,11 @@ static uint64_t pace_step(uint64_t now)
         job_done();
         return (now + poll) & ~1ull;
     }
+    if (now < t0 || now - t0 > g->tsc_hz) { /* stale across suspend / S3 TSC reset: drop this job cleanly */
+        let_go(p, j);
+        last_t0 = 0;
+        return now & ~1ull;
+    }
     const uint64_t gap = ng_pace_gap(ng_pace_held(interval, j->slot * j->flips), j->flips, j->slot);
     const uint64_t due = t0 + gap * (at_flip + 1);
     /* the next frame of the game is done on the GPU already: its flips come now, and this one's rest is not shown (no
@@ -183,7 +193,7 @@ static uint64_t pace_step(uint64_t now)
             return now & ~1ull;
         }
     }
-    if (gap && (now | 1) < (due | 1)) /* the low bit is the answer's mark: a time is its other bits */
+    if (gap && (now | 1) < (due | 1) && due - now <= g->tsc_hz) /* the low bit is the answer's mark: a time is its other bits */
         return due | 1;
     const int32_t rc = submit((int32_t)j->handle, (int32_t)j->index[at_flip], (int32_t)j->mode, (int64_t)j->arg);
     if (rc == QUEUE_FULL && tries < 8) { /* a millisecond later, eight times; then it counts as refused */
@@ -223,8 +233,9 @@ static void *thread(void *arg)
         /* his wait, with half his spin (this thread shares the game's cores): a sleep while more than 0.7 ms is left,
          * to 0.5 ms before the time, then the processor's pause. A sleep is 2 ms at most, so the stop is seen within
          * that; a time that is not a flip's is slept to, not spun to. status.txt late_max_ms= is what it gave */
-        for (uint64_t t = ticks(); t < (next & ~1ull) && !over(); t = ticks()) {
-            const uint64_t left = us((next & ~1ull) - t);
+        const uint64_t target = next & ~1ull;
+        for (uint64_t t = ticks(); t < target && target - t <= g->tsc_hz && !over(); t = ticks()) {
+            const uint64_t left = us(target - t);
             if (left > 700)
                 nap(left - 500 > 2000 ? 2000 : (uint32_t)left - 500);
             else if (!(next & 1)) {

@@ -751,6 +751,8 @@ static void grid_measure(uint64_t now)
         return;
     }
     const uint64_t count = g->flip_status[0], at = g->flip_status[2], unit = grid_vblank ? grid_vblank : g->vblank_ticks;
+    if (fit_next && now < fit_next && fit_next - now > g->tsc_hz * 30u)
+        fit_next = 0; /* TSC jumped backwards (e.g. S3 resume) */
     if (g->flip_status_rc != 0 || count == fit_count || now < fit_next)
         return;
     fit_count = count;
@@ -875,17 +877,24 @@ static uint64_t grid_period(uint32_t flips)
     return period;
 }
 
-/* the wait until `due` (his wait: a sleep while more than 1.5 ms is left, less 1 ms, then the processor's pause) */
+/* the wait until `due` (his wait: a sleep while more than 1.5 ms is left, less 1 ms, then the processor's pause).
+ * Bounded to 1 s and overflow-safe so an S3 TSC reset can never stall the render thread */
 static void grid_wait(uint64_t now, uint64_t due)
 {
-    for (uint64_t t = now; t < due; t = ticks()) {
-        const uint64_t left_us = (due - t) * 1000000u / g->tsc_hz;
+    const uint64_t hz = g->tsc_hz;
+    if (!hz || due <= now || due - now > hz)
+        return;
+    for (uint64_t t = now; t < due && due - t <= hz; t = ticks()) {
+        const uint64_t d = due - t;
+        const uint64_t left_us = d / hz * 1000000u + (d % hz) * 1000000u / hz;
         if (left_us > 1500 && g->fn_usleep)
             ((usleep_fn)g->fn_usleep)((uint32_t)(left_us - 1000));
         else
             __asm__ volatile("pause");
     }
-    g->grid_wait_ticks += ticks() - now;
+    const uint64_t end = ticks();
+    if (end > now && end - now <= hz * 2u)
+        g->grid_wait_ticks += end - now;
 }
 
 /* the frame of the game waits for its place on the grid. A grid that starts (the stage's first frame, or the first
@@ -896,6 +905,8 @@ static void grid_wait(uint64_t now, uint64_t due)
 static int grid_hold(uint64_t handle, uint64_t period)
 {
     const uint64_t now = ticks();
+    if (grid_last && now < grid_last && grid_last - now > period)
+        grid_last = 0; /* TSC jumped backwards (e.g. S3 resume): start a fresh grid */
     if (!grid_last) {
         const uint32_t waiting = flip_status(handle);
         grid_last = now;
@@ -908,6 +919,11 @@ static int grid_hold(uint64_t handle, uint64_t period)
     }
     const uint64_t due = grid_last + period;
     if (now < due) {
+        if (due - now > period * 2) {
+            grid_last = now;
+            g->grid_anchors++;
+            return 0;
+        }
         grid_wait(now, due);
         g->grid_waits++;
         grid_last = due;
@@ -1010,8 +1026,14 @@ static uint64_t spare_wait(uint64_t now, uint64_t slot)
 static uint32_t spare_drain(uint64_t handle, uint32_t waiting, int placed)
 {
     const uint64_t now = ticks(), slot = (uint64_t)show_hold * grid_vblank;
+    if (drain_last > now)
+        drain_last = 0; /* TSC jumped backwards (e.g. S3 resume) */
+    if (spare_since > now)
+        spare_run = 0, spare_since = 0;
     if (spare_level) { /* the last drain is watched */
-        if (now >= spare_until) {
+        if (spare_until > now && g->tsc_hz && spare_until - now > (uint64_t)SPARE_WATCH_S * g->tsc_hz * 2) {
+            spare_level = 0;
+        } else if (now >= spare_until) {
             spare_level = 0, spare_gap = spare_gap > 1 ? spare_gap / 2 : 1;
         } else if (waiting >= spare_level) {
             spare_level = 0, spare_gap = spare_gap < SPARE_GAP_MOST ? spare_gap * 2 : SPARE_GAP_MOST;
@@ -1448,6 +1470,8 @@ static uint64_t out_next;
 void output_look(uint64_t handle, int first)
 {
     const uint64_t now = ticks();
+    if (out_next && now < out_next && out_next - now > g->tsc_hz * 30u)
+        out_next = 0; /* TSC jumped backwards (e.g. S3 resume) */
     if (!g->fn_resolution_status || !g->tsc_hz || (!first && now < out_next))
         return;
     out_next = now + g->tsc_hz * 20u;
@@ -1633,7 +1657,7 @@ static void show_flip(uint64_t a, uint64_t handle, uint64_t index, uint64_t d, u
      * what NG's waits add to a frame, which a game that is slow on its own does not */
     if (NG_SW(&cfg, slow_test_us) && g->tsc_hz && handle == launch->handle && g->copy == NG_COPY_SHOWING && release_last) {
         const uint64_t due = release_last + (uint64_t)NG_SW(&cfg, slow_test_us) * g->tsc_hz / 1000000u, t = ticks();
-        if (t < due)
+        if (t < due && due - t <= g->tsc_hz)
             grid_wait(t, due);
     }
     const uint64_t entry_t = ticks(); /* the flip's entry, for Anti-Lag */

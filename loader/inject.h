@@ -21,6 +21,11 @@
  * the loader does in place of each sleep there, for `ms` (loader/web.c serves the settings page). NULL = it sleeps.
  * Not asked in the stops of the game's start, nor while the core is handed over: those keep their plain sleeps */
 extern void (*ng_inject_idle)(unsigned ms);
+/* the process pid runs (1), is stopped by the system or a debugger (2; not by this loader: it does not wait while it
+ * holds a game), or is gone or on its way out (0), for loader/rest.h */
+int ng_inject_runs(pid_t pid);
+/* the system's clock moved, and the game's start time with it (loader/rest.h ng_rest_same_game): `start` from now on */
+void ng_inject_start_moved(pid_t pid, long long start);
 /* The settings page's address for the screen (common/ng_webqr.h, the setting web_qr), as the loader has it now: it
  * goes into the game with the settings while the core stays, when it changed. All zero = none */
 extern struct ng_webqr ng_webqr_block;
@@ -217,6 +222,9 @@ void ng_inject_image_out(pid_t pid, long long start);
 pid_t ng_inject_game(void);
 /* 1 = this process is gone, or on its way out (a zombie, or exiting), as every access into the game asks it */
 int ng_inject_gone(pid_t pid);
+/* 1 = this process is stopped by the system or another process (e.g. sceApplicationSuspend in Rest Mode), not by a
+ * stop this loader holds */
+int ng_inject_suspended(pid_t pid);
 long long ng_inject_proc_start(pid_t pid);
 /* 1 = the kernel's record of this process is stale for this loader (NG_INJ_INTERNAL "...stale..."): no later try in
  * this game can change that, only a new loader */

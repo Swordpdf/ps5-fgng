@@ -2163,7 +2163,7 @@ static void titles_and_wide(void)
      * launch writes too are the same ones; an entry that names no version is not used on it */
     const struct ng_game *g3 = &ng_game_gta6_1003;
     set = ng_patch_set_gta6_1003;
-    EXPECT(set.count == ng_patch_set_gta6.count && set.opt_count == ng_patch_set_gta6.opt_count);
+    EXPECT(set.count == ng_patch_set_gta6.count && set.opt_count == ng_patch_set_gta6.opt_count + 1);
     for (unsigned i = 0; i < set.count; i++) {
         EXPECT(!strcmp(set.patch[i].id, ng_patch_set_gta6.patch[i].id) && set.patch[i].stock_known && set.patch[i].credit);
         for (unsigned j = 0; j < set.patch[i].lines; j++)
@@ -2188,6 +2188,295 @@ static void titles_and_wide(void)
     EXPECT(xml_state("its version", &w) == 3 && mem[0x100010] == 0x22);
     EXPECT(xml_state("version before", &w) == 0 && strstr(w, "01.002.001") && mem[0x100020] == 0);
     unlink(a);
+    set = ng_patch_set_gta6;
+}
+
+#if defined(__x86_64__)
+/* --- 01.003.001 ultrawide 21:9, 32:9 and 5K2K (64:27) code cave execution test: maps every touched page at its
+ * exact offset from UW_BASE, marks all code pages PROT_EXEC (execute-only / XOM), and verifies all 5 cave routines
+ * (Perspective, Camera, GetWidth, GetSize, SetViewport) --- */
+#define UW_BASE       0x200000000ull
+#define UW_CAVE       0x08ecbd00u
+#define UW_PERSP      0x0173a35cu
+#define UW_CAM        0x0097c05cu
+#define UW_GETW       0x017444d0u
+#define UW_HWVP_CALL  0x017442aau
+#define UW_HWVP_RET   0x017442b0u
+#define UW_GETSZ      0x003dc020u
+#define UW_SETVP      0x0227ff80u
+#define UW_ASPECT_VAR 0x0e6d8238u
+#define UW_UI_W       0x0cc69a00u
+#define UW_UI_H       0x0cc69a04u
+
+struct sf_viewport {
+    int32_t buf_w, buf_h, left, top, w, h;
+    int32_t sc_left, sc_top, sc_w, sc_h;
+    uint32_t flags;
+    float scale, aspect;
+};
+
+static uint8_t *uw_page(uint32_t off)
+{
+    void *const at = (void *)(uintptr_t)((UW_BASE + off) & ~0xfffull);
+    void *p = mmap(at, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    return p == at ? (uint8_t *)p : NULL;
+}
+
+static uint32_t f2u(float f)
+{
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return u;
+}
+
+static struct sf_viewport setvp_got;
+static uint64_t setvp_got_rdi;
+static int setvp_calls;
+
+static void setvp_sink(uint64_t rdi, const struct sf_viewport *vp)
+{
+    setvp_got_rdi = rdi;
+    setvp_got = *vp;
+    setvp_calls++;
+}
+
+static float run_persp(float aspect)
+{
+    static uint8_t vp_obj[0x800];
+    memset(vp_obj, 0, sizeof vp_obj);
+    uint32_t in_bits = f2u(aspect);
+    uint64_t entry = UW_BASE + UW_PERSP;
+    __asm__ volatile(
+        "mov %[obj], %%rbx\n\t"
+        "vmovd %[bits], %%xmm1\n\t"
+        "call *%[fn]\n\t"
+        :
+        : [obj] "r"(vp_obj), [bits] "r"(in_bits), [fn] "r"(entry)
+        : "rax", "rbx", "xmm1", "cc", "memory");
+    float out;
+    memcpy(&out, vp_obj + 0x6dc, 4);
+    return out;
+}
+
+static float run_cam(void)
+{
+    uint32_t out_bits = 0;
+    uint64_t entry = UW_BASE + UW_CAM;
+    __asm__ volatile(
+        "call *%[fn]\n\t"
+        "vmovd %%xmm1, %[bits]\n\t"
+        : [bits] "=r"(out_bits)
+        : [fn] "r"(entry)
+        : "rax", "xmm1", "cc", "memory");
+    float out;
+    memcpy(&out, &out_bits, 4);
+    return out;
+}
+
+static void ultrawide_01_003_001_exec(const struct ng_patch_def *def, float want_aspect, uint32_t num48, float want_pa)
+{
+    __builtin_cpu_init();
+    if (!__builtin_cpu_supports("avx"))
+        return;
+    uint8_t *p_cave = uw_page(UW_CAVE), *p_persp = uw_page(UW_PERSP), *p_cam = uw_page(UW_CAM),
+            *p_getw = uw_page(UW_GETW), *p_getsz = uw_page(UW_GETSZ), *p_setvp = uw_page(UW_SETVP),
+            *p_asp = uw_page(UW_ASPECT_VAR), *p_ui = uw_page(UW_UI_W);
+    /* note: UW_GETW (0x17444d0) and UW_HWVP_CALL (0x17442aa) are on the SAME 4 KiB page 0x1744000 */
+    EXPECT(p_cave && p_persp && p_cam && p_getw && p_getsz && p_setvp && p_asp && p_ui);
+    if (!p_cave || !p_persp || !p_cam || !p_getw || !p_getsz || !p_setvp || !p_asp || !p_ui)
+        return;
+
+    memcpy(p_cave + (UW_CAVE & 0xfffu), def->line[0].now, def->line[0].bytes);
+    memcpy(p_persp + (UW_PERSP & 0xfffu), def->line[1].now, def->line[1].bytes);
+    p_persp[(UW_PERSP + 8) & 0xfffu] = 0xc3;
+    memcpy(p_cam + (UW_CAM & 0xfffu), def->line[2].now, def->line[2].bytes);
+    p_cam[(UW_CAM + 8) & 0xfffu] = 0xc3;
+    memcpy(p_getw + (UW_GETW & 0xfffu), def->line[3].now, def->line[3].bytes);
+    p_getw[0x2aa] = 0x90;
+    p_getw[0x2ab] = 0xe8;
+    const int32_t rel_getw = (int32_t)(UW_GETW - UW_HWVP_RET);
+    memcpy(p_getw + 0x2ac, &rel_getw, 4);
+    p_getw[0x2b0] = 0xc3;
+    memcpy(p_getsz + (UW_GETSZ & 0xfffu), def->line[4].now, def->line[4].bytes);
+    memcpy(p_setvp + (UW_SETVP & 0xfffu), def->line[9].now, def->line[9].bytes);
+    uint8_t *sret = p_setvp + ((UW_SETVP + 9) & 0xfffu);
+    sret[0] = 0x48, sret[1] = 0xb8;
+    const uint64_t sink = (uint64_t)(uintptr_t)setvp_sink;
+    memcpy(sret + 2, &sink, 8);
+    sret[10] = 0xff, sret[11] = 0xe0;
+
+    EXPECT(mprotect(p_cave, 4096, PROT_EXEC) == 0);
+    EXPECT(mprotect(p_persp, 4096, PROT_EXEC) == 0);
+    EXPECT(mprotect(p_cam, 4096, PROT_EXEC) == 0);
+    EXPECT(mprotect(p_getw, 4096, PROT_EXEC) == 0);
+    EXPECT(mprotect(p_getsz, 4096, PROT_EXEC) == 0);
+    EXPECT(mprotect(p_setvp, 4096, PROT_EXEC) == 0);
+
+    EXPECT(f2u(run_persp(16.0f / 9.0f)) == f2u(want_aspect));
+    EXPECT(f2u(run_persp(1.0f)) == f2u(1.0f));
+    EXPECT(f2u(run_persp(4.0f / 3.0f)) == f2u(4.0f / 3.0f));
+
+    const uint32_t a169 = f2u(16.0f / 9.0f), a10 = f2u(1.0f);
+    memcpy(p_asp + (UW_ASPECT_VAR & 0xfffu), &a169, 4);
+    EXPECT(f2u(run_cam()) == f2u(want_aspect));
+    memcpy(p_asp + (UW_ASPECT_VAR & 0xfffu), &a10, 4);
+    EXPECT(f2u(run_cam()) == a10);
+
+    typedef uint32_t (*getw_fn)(void *);
+    typedef void (*getsz_fn)(void *, int32_t *, int32_t *);
+    const getw_fn fn_getw = (getw_fn)(uintptr_t)(UW_BASE + UW_GETW);
+    const getw_fn fn_hwvp = (getw_fn)(uintptr_t)(UW_BASE + UW_HWVP_CALL);
+    const getsz_fn fn_getsz = (getsz_fn)(uintptr_t)(UW_BASE + UW_GETSZ);
+    const int32_t res[3][2] = { { 3840, 2160 }, { 2560, 1440 }, { 1920, 1080 } };
+    for (int i = 0; i < 3; i++) {
+        memcpy(p_ui + (UW_UI_W & 0xfffu), &res[i][0], 4);
+        memcpy(p_ui + (UW_UI_H & 0xfffu), &res[i][1], 4);
+        const int32_t log_w = (res[i][0] * (int32_t)num48) / 48;
+        EXPECT(fn_getw(NULL) == (uint32_t)log_w);
+        EXPECT(fn_hwvp(NULL) == (uint32_t)res[i][0]);
+        int32_t gw = 0, gh = 0;
+        fn_getsz(NULL, &gw, &gh);
+        EXPECT(gw == log_w && gh == res[i][1]);
+    }
+
+    memcpy(p_ui + (UW_UI_W & 0xfffu), &res[0][0], 4);
+    memcpy(p_ui + (UW_UI_H & 0xfffu), &res[0][1], 4);
+    const int32_t log4k = (3840 * (int32_t)num48) / 48;
+    typedef void (*setvp_fn)(uint64_t, const struct sf_viewport *);
+    const setvp_fn fn_setvp = (setvp_fn)(uintptr_t)(UW_BASE + UW_SETVP);
+
+    const struct sf_viewport vp_full = { log4k, 2160, 0, 0, log4k, 2160, 0, 0, 0, 0, 0, 1.0f, 1.0f };
+    struct sf_viewport vp_copy = vp_full;
+    setvp_calls = 0;
+    fn_setvp(0x12345678ull, &vp_copy);
+    EXPECT(setvp_calls == 1 && setvp_got_rdi == 0x12345678ull);
+    EXPECT(!memcmp(&vp_copy, &vp_full, sizeof vp_full));
+    EXPECT(setvp_got.buf_w == 3840 && setvp_got.buf_h == 2160 && setvp_got.left == 0 && setvp_got.w == 3840 &&
+           setvp_got.h == 2160 && f2u(setvp_got.aspect) == f2u(want_pa));
+
+    const int32_t sub_l = log4k - 520, sub_w = 400;
+    const struct sf_viewport vp_sub = { log4k, 2160, sub_l, 100, sub_w, 200, sub_l - 20, 80, sub_w + 40, 240, 7, 1.0f, 1.0f };
+    vp_copy = vp_sub;
+    fn_setvp(0xabcdef01ull, &vp_copy);
+    EXPECT(!memcmp(&vp_copy, &vp_sub, sizeof vp_sub));
+    EXPECT(setvp_got.buf_w == 3840 && setvp_got.buf_h == 2160 && setvp_got.top == 100 && setvp_got.h == 200 &&
+           setvp_got.flags == 7 && f2u(setvp_got.aspect) == f2u(want_pa));
+    if (num48 == 63)
+        EXPECT(setvp_got.left == 3444 && setvp_got.w == 305 && setvp_got.sc_left == 3429 && setvp_got.sc_w == 335);
+    else if (num48 == 64)
+        EXPECT(setvp_got.left == 3450 && setvp_got.w == 300 && setvp_got.sc_left == 3435 && setvp_got.sc_w == 330);
+    else
+        EXPECT(setvp_got.left == 3580 && setvp_got.w == 200 && setvp_got.sc_left == 3570 && setvp_got.sc_w == 220);
+
+    struct sf_viewport vp_re = setvp_got;
+    fn_setvp(0x11112222ull, &vp_re);
+    EXPECT(!memcmp(&setvp_got, &vp_re, sizeof vp_re));
+
+    const struct sf_viewport vp_phys = { 3840, 2160, 0, 0, 3840, 2160, 0, 0, 0, 0, 0, 1.0f, 1.0f };
+    fn_setvp(0x33334444ull, &vp_phys);
+    EXPECT(setvp_got.buf_w == 3840 && setvp_got.left == 0 && setvp_got.w == 3840 && f2u(setvp_got.aspect) == f2u(want_pa));
+
+    const struct sf_viewport vp_dash = { 512, 512, 0, 0, 512, 512, 0, 0, 0, 0, 0, 1.0f, 1.0f };
+    fn_setvp(0x55556666ull, &vp_dash);
+    EXPECT(!memcmp(&setvp_got, &vp_dash, sizeof vp_dash));
+
+    munmap(p_cave, 4096), munmap(p_persp, 4096), munmap(p_cam, 4096), munmap(p_getw, 4096);
+    munmap(p_getsz, 4096), munmap(p_setvp, 4096), munmap(p_asp, 4096), munmap(p_ui, 4096);
+}
+#endif
+
+static void ultrawide_01_003_001(void)
+{
+    const struct ng_game *g = &ng_game_gta6_1003;
+    set = ng_patch_set_gta6_1003;
+    const struct ng_patch_set *s = &set;
+    EXPECT(s->opt_count == 21 && s->sw_count == 18);
+    const int i21 = ng_patch_find(s, "vi-ultrawide-21-9");
+    const int i32 = ng_patch_find(s, "vi-ultrawide-32-9");
+    const int i5k = ng_patch_find(s, "vi-ultrawide-5k2k");
+    EXPECT(i21 >= (int)s->count && i32 >= (int)s->count && i5k >= (int)s->count);
+    const struct ng_patch_def *d21 = &s->opt[i21 - (int)s->count];
+    const struct ng_patch_def *d32 = &s->opt[i32 - (int)s->count];
+    const struct ng_patch_def *d5k = &s->opt[i5k - (int)s->count];
+    EXPECT(d21->group == 7 && d32->group == 7 && d5k->group == 7 &&
+           d21->lines == 10 && d32->lines == 10 && d5k->lines == 10);
+
+    const struct ng_patch_def *uwd[3] = { d21, d32, d5k };
+    for (unsigned k = 0; k < 3; k++) {
+        const struct ng_patch_def *d = uwd[k];
+        for (unsigned j = 0; j < d->lines; j++) {
+            const struct ng_patch_line *l = &d->line[j];
+            EXPECT(l->at + l->bytes <= g->image_end && memcmp(l->was, l->now, l->bytes) != 0);
+            for (unsigned p = 0; p < s->count; p++)
+                for (unsigned q = 0; q < s->patch[p].lines; q++) {
+                    const struct ng_patch_line *o = &s->patch[p].line[q];
+                    EXPECT(!(l->at < o->at + o->bytes && o->at < l->at + l->bytes));
+                }
+            for (unsigned p = 0; p < s->opt_count; p++) {
+                if (s->opt[p].group == 7)
+                    continue;
+                for (unsigned q = 0; q < s->opt[p].lines; q++) {
+                    const struct ng_patch_line *o = &s->opt[p].line[q];
+                    EXPECT(!(l->at < o->at + o->bytes && o->at < l->at + l->bytes));
+                }
+            }
+            for (unsigned p = 0; p < s->keep_count; p++)
+                EXPECT(!(l->at < s->keep[p].at + s->keep[p].bytes && s->keep[p].at < l->at + l->bytes));
+            for (unsigned p = 0; p < s->blocked_count; p++)
+                EXPECT(!(l->at <= s->blocked[p] && s->blocked[p] < l->at + l->bytes));
+            for (unsigned p = 0; p < s->print_count; p++)
+                EXPECT(!(l->at < s->print[p].at + s->print[p].bytes && s->print[p].at < l->at + l->bytes));
+        }
+    }
+
+    stock();
+    struct ng_cfg cfg;
+    ng_cfg_defaults(&cfg);
+    cfg.vi_ultrawide = 1;
+    ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
+    ng_patch_launch(g, &io, PRO, 0, g->pad_lo, 1164);
+    EXPECT(ng_patch_result(i21, NULL) == 1 && ng_patch_result(i32, NULL) == 0 && ng_patch_result(i5k, NULL) == 0);
+    for (unsigned q = 0; q < d21->lines; q++)
+        EXPECT(!memcmp(mem + d21->line[q].at, d21->line[q].now, d21->line[q].bytes));
+    char said[256] = "";
+    cfg.fov = 120;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 0 && strstr(said, "not while vi-ultrawide-21-9 is in") != NULL);
+
+    stock();
+    ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
+    ng_patch_launch(g, &io, PRO, 0, g->pad_lo, 1164);
+    EXPECT(ng_patch_result(ng_patch_find(s, "fov-120"), NULL) == 1 && ng_patch_result(i21, NULL) == 3);
+
+    stock();
+    ng_cfg_defaults(&cfg);
+    cfg.vi_ultrawide = 2;
+    ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
+    ng_patch_launch(g, &io, PRO, 0, g->pad_lo, 1164);
+    EXPECT(ng_patch_result(i32, NULL) == 1 && ng_patch_result(i21, NULL) == 0 && ng_patch_result(i5k, NULL) == 0);
+    for (unsigned q = 0; q < d32->lines; q++)
+        EXPECT(!memcmp(mem + d32->line[q].at, d32->line[q].now, d32->line[q].bytes));
+
+    stock();
+    ng_cfg_defaults(&cfg);
+    cfg.vi_ultrawide = 3;
+    ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
+    ng_patch_launch(g, &io, PRO, 0, g->pad_lo, 1164);
+    EXPECT(ng_patch_result(i5k, NULL) == 1 && ng_patch_result(i21, NULL) == 0 && ng_patch_result(i32, NULL) == 0);
+    for (unsigned q = 0; q < d5k->lines; q++)
+        EXPECT(!memcmp(mem + d5k->line[q].at, d5k->line[q].now, d5k->line[q].bytes));
+    said[0] = 0;
+    cfg.fov = 130;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 0 && strstr(said, "not while vi-ultrawide-5k2k is in") != NULL);
+    stock();
+    ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
+    ng_patch_launch(g, &io, PRO, 0, g->pad_lo, 1164);
+    EXPECT(ng_patch_result(ng_patch_find(s, "fov-130"), NULL) == 1 && ng_patch_result(i5k, NULL) == 3);
+
+#if defined(__x86_64__)
+    ultrawide_01_003_001_exec(d21, 21.0f / 9.0f, 63u, 21.0f / 16.0f);
+    ultrawide_01_003_001_exec(d32, 32.0f / 9.0f, 96u, 32.0f / 16.0f);
+    ultrawide_01_003_001_exec(d5k, 64.0f / 27.0f, 64u, 4.0f / 3.0f);
+#endif
     set = ng_patch_set_gta6;
 }
 
@@ -2576,6 +2865,7 @@ int main(int argc, char **argv)
     xml_twice();
     xml_names();
     titles_and_wide();
+    ultrawide_01_003_001();
     ng_patch_reset();
     free(mem);
     printf("%s patch_test (%d pairs of patches that write the same bytes: one of each pair in)\n", fails ? "FAILED" : "ok", pairs_checked);
