@@ -129,12 +129,12 @@ void tables_refresh(void)
 
 /* 30 to 120 (mode 4): three added frames for each of the game's, each flip one display frame on a 120 Hz output. Only the
  * pack makes three (MOTION and FSR3 have places for two), and they need six scan-out buffers of NG's. 0 = this start
- * does not run it: another mode, Generator FSR3, too few buffers, a display frame too long for it, no pack here, or the
+ * does not run it: another mode, a generator other than LOSSLESS, too few buffers, a display frame too long for it, no pack here, or the
  * system refused its flip rate (four_refused); 1 = its pack has not started yet: 30 to 60 until then; 2 = it runs */
 static int four_refused;
 int four_state(void)
 {
-    if (mode_run() != 4 || four_refused || NG_SW(&cfg, generator) == 1 || !launch ||
+    if (mode_run() != 4 || four_refused || NG_SW(&cfg, generator) != NG_GENERATOR_LOSSLESS || !launch ||
         ng_launch_shown_count(launch->display_want, launch->blocks) < NG_LAUNCH_SHOWN)
         return 0;
     if (g->vblank_ticks && !ng_display_adds_two(g->vblank_ticks, g->tsc_hz))
@@ -458,10 +458,8 @@ static int gen_holds(uint32_t gen)
  * and asks the game for a fresh chunk where it has too little: core/pack.c).
  * In this order:
  *   wanted   the setting `generator` (live: show() copies the settings each frame). FSR3 runs with 10-bit frames too
- *            (core/fsr3.c). When FSR3 cannot run here: MOTION. In MOTION's place, while MOTION is the setting: the
- *            pack (core/pack.c) when its file was there at the start and it can run. There is no setting for it (struct
- *            ng_shared has no room for one): the file is the switch, and Generator = FSR3 is FSR3 as ever, so the
- *            game's own Generator row goes between the two while the game runs. Without the file nothing here changes
+ *            (core/fsr3.c). LOSSLESS alone requests the graph pack, as in @johnnybarroso's integration.
+ *            MOTION is also the fallback if the selected generator cannot run.
  *   memory   one generator holds work memory at a time (struct ng_shared motion_*: the stub gives it back at the stop).
  *            When another is wanted, or what the holder holds does not fit this frame (two added frames asked, a pack
  *            at another shown size), the
@@ -474,15 +472,15 @@ static uint32_t gen_pick(const uint32_t *blocks, uint32_t added, uint32_t index,
 {
     const int idle = sent == finished;
     const int32_t setting = NG_SW(&cfg, generator);
-    if (setting != 1)
+    if (setting != NG_GENERATOR_FSR3)
         fsr3_unchosen();
-    const int pack_on = setting != 1;
+    const int pack_on = setting == NG_GENERATOR_LOSSLESS;
     if (!pack_on)
         pack_unchosen();
     else
         pack_watch(cb);
     /* FSR3 runs with 10-bit buffers (ps5-mvfg's hardware path, core/fsr3.c) */
-    const uint32_t chosen = setting == 1 && !fsr3_fallback() ? GEN_FSR3 : GEN_MOTION;
+    const uint32_t chosen = setting == NG_GENERATOR_FSR3 && !fsr3_fallback() ? GEN_FSR3 : GEN_MOTION;
     const uint32_t want = pack_on && !pack_fallback() ? GEN_PACK : chosen;
     *made = 0;
     uint32_t holder = GEN_MIX;

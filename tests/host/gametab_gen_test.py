@@ -1908,13 +1908,11 @@ def refused(f):
 
 
 # The rows that show the game's Stepper with FGNG's names as shipped (games/gta6/gametab.py BORROW_ROWS): the list
-# each borrows and its option names (switches.def). The first eight passed the console's screen check of 2026-12-09;
-# the other ten are new and wait for it
+# each borrows and its option names (switches.def). The 2026-12-09 console check predates the three-way selector.
 SHIPPED_STEPPERS = {
-    "generator": (0x2DB6307E, ["MOTION", "FSR3"]),
+    "generator": (0x12CE3FA6, ["MOTION", "FSR3", "LOSSLESS"]),
     "mode": (0xB3D8D3F0, ["30 to 60", "40 to 120", "60 to 120", "Unlocked", "30 to 120"]),
     "color": (0x689E28E5, ["Off", "Subtle", "Vivid", "Cinema"]),
-    "hud": (0x12CE3FA6, ["By the game's UI mark", "Always", "None"]),
     "ui_masks": (0x483C77F4, ["Off", "On", "On, UI magenta"]),
     "scenes": (0x6C49ECA4, ["REAL", "BLEND", "MIXED"]),
     "hdr": (0x84CBF115, ["Found by itself", "Always 10-bit", "Always 8-bit"]),
@@ -1933,8 +1931,8 @@ NEW_STEPPERS = {
     "vi_dismember": (0x6D126853, ["Off", "25 %", "50 %", "100 %"]),
 }
 # the rows that stay numbers: true amounts (Sharpening and Counter Background in percent, Frame Queue in frames), and
-# TAA Render, whose three names no free list of the game's holds (its description names them)
-NUMBER_ROWS = {"sharpen": (0, 100), "counter_box": (0, 100), "queue": (1, 4), "live_render": (0, 2)}
+# TAA Render and HUD Rules, whose descriptions list the three options
+NUMBER_ROWS = {"hud": (0, 2), "sharpen": (0, 100), "counter_box": (0, 100), "queue": (1, 4), "live_render": (0, 2)}
 
 
 def check_borrowed(tool, toolpath, table, gamedir, game, vi):
@@ -1948,11 +1946,11 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     steppers = dict(SHIPPED_STEPPERS, **NEW_STEPPERS)
     # as shipped: every row of the tab is a toggle, a true number or a Stepper with FGNG's names; no named row shows a
     # number. Each Stepper on the list BORROW_ROWS gives it, its range the switch's options from 0
-    expect(game["BORROW_ROWS"] == {n: lid for n, (lid, _) in steppers.items()}, "BORROW_ROWS: the eighteen named rows")
+    expect(game["BORROW_ROWS"] == {n: lid for n, (lid, _) in steppers.items()}, "BORROW_ROWS: the seventeen named rows")
     expect(len(plain) == 48 and {r["name"] for r in plain if r["kind"] == "stepper"} == set(steppers) and
            {r["name"] for r in plain if r["kind"] == "slider"} == set(NUMBER_ROWS) and
            all(r["kind"] == "toggle" for r in plain if r["name"] not in steppers and r["name"] not in NUMBER_ROWS),
-           "the 48 rows: 18 Steppers with names, 4 numbers, the rest toggles")
+           "the 48 rows: 17 Steppers with names, 5 numbers, the rest toggles")
     for name, (lo, hi) in NUMBER_ROWS.items():
         expect((byp[name]["min"], byp[name]["max"], byp[name]["list"]) == (lo, hi, 0), f"{name}: a number {lo} to {hi}")
     for name, (lid, names) in steppers.items():
@@ -1983,8 +1981,8 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
     expect("Other sizes show as As shipped." in byp["render"]["desc"], "the unoffered values said")
     # no two rows share a list or a key
     used = [k for r in plain for k, _ in r["options"]]
-    expect(len(set(r["list"] for r in plain if r["list"])) == 18 and len(set(used)) == len(used) == 67,
-           "one list per row, every option key once (67 options)")
+    expect(len(set(r["list"] for r in plain if r["list"])) == 17 and len(set(used)) == len(used) == 65,
+           "one list per row, every option key once (65 options)")
     # every list id the game's own row attributes name is refused (runs/listprobe.py STATIC: 59 with on/off), and the
     # five more: four of the member constructor, one whose keys a game tab's rows show as titles
     expect(len(set(game["LISTS_TAKEN"])) == len(game["LISTS_TAKEN"]) == 64 and
@@ -2164,10 +2162,10 @@ def check_borrowed(tool, toolpath, table, gamedir, game, vi):
                 expect(words[1] == words[5] == words[6] == 0 and words[0] != game["KIND_STEPPER"] and r["list"] == 0,
                        f"build{'' if on else ' without lists'}: {r['name']} ({where}): no list, the game's number or toggle")
         if on:
-            expect(consts["list_texts"] == 67 and consts["texts"] == len(mm["table"]) == len(mm["texts"]) + len(mm["gtexts"]),
-                   "build: the 67 option texts counted")
+            expect(consts["list_texts"] == 65 and consts["texts"] == len(mm["table"]) == len(mm["texts"]) + len(mm["gtexts"]),
+                   "build: the 65 option texts counted")
         else:
-            expect(not any(isinstance(k, int) for k, _ in mm["texts"]) and len(mm["table"]) == len(m["table"]) - 67,
+            expect(not any(isinstance(k, int) for k, _ in mm["texts"]) and len(mm["table"]) == len(m["table"]) - 65,
                    "build without lists: no option text, the rest as with them")
             expect(mm["code"] == m["code"] or len(mm["code"]) <= len(m["code"]), "build without lists: the code no larger")
 

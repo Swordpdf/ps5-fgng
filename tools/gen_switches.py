@@ -84,7 +84,7 @@ def docs(rows):
            "`report` was a request for one report (set back to 0 after it): the loader puts it behind a `#` once, so",
            "Write Report takes its default, On. In a file of version 3 or before, the line `web_qr` was set back to 0 by",
            "the loader itself: it goes behind a `#` once, so Phone Settings (QR Code) takes its default, On. In a file of",
-           "version 4 or before, `generator=2` was LSFG, which NG no longer has: the loader writes the line as",
+           "version 4 or before, `generator=2` was legacy LSFG: the loader writes the line as",
            "`generator=0` once, so Generator is MOTION (status.txt `settings_file=`). The column",
            "\"Pause menu\" names the setting's row in the game's own Settings menu (pause menu > Settings > FGNG Settings,",
            "as section > row); a row changed there writes the same file, and an edit of the file shows in the row. A",

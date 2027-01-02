@@ -87,7 +87,7 @@ struct ng_pace {
  * core's memory: the game's spare data has no room for it. All C */
 enum ng_pack_state {
     NG_PACK_NONE,    /* not looked at */
-    NG_PACK_OFF,     /* Generator is FSR3: the pack rests */
+    NG_PACK_OFF,     /* MOTION or FSR3 selected: the pack rests */
     NG_PACK_WAIT,    /* asked for, not started yet */
     NG_PACK_ON,      /* its passes run */
     NG_PACK_REFUSED, /* its work memory was refused (why 9, 10, 11): MOTION runs */

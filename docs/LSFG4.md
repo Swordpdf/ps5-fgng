@@ -1,10 +1,33 @@
 # LSFG 4 (a graph pack)
 
-This build line (`ps5-fg-ng-1.0.0-lsfg4.elf`, branch `lsfg4`) can make its added frames with Lossless Scaling's
-frame generation, LSFG 4.0, in MOTION's place. Everything else is FGNG 1.0.0 as it is.
+Build the `lsfg4` branch and open **FGNG Settings → Generator** in the game or in Phone Settings.
+You can switch live while leaving the pack in place. The released 1.0.1 LSFG4 build predates this selector.
+
+| Generator | settings.txt | What runs |
+| --- | --- | --- |
+| MOTION | `generator=0` | FGNG's motion-vector path, even with a pack installed |
+| FSR3 | `generator=1` | AMD FidelityFX FSR 3.1 |
+| LOSSLESS | `generator=2` | LSFG 4.0 with your own compatible pack, otherwise MOTION |
+
+AUTO, QUALITY and BALANCED prefer LOSSLESS if the pack is readable at launch. PERFORMANCE keeps FSR3.
+An explicit choice overrides these defaults. If you used an explicit `generator=0` to run LSFG 4 in 1.0.1,
+choose LOSSLESS once. Files marked version 1 to 4 keep the existing migration of legacy value 2 to MOTION.
+Current files and unversioned manual settings keep 2 as LOSSLESS.
+
+The selector uses the game's three-entry list previously assigned to HUD Rules. In the game, HUD Rules
+shows 0, 1 or 2 and describes each choice. Phone Settings still shows the names.
+
+### Credits
+
+The three-way selector and HUD list assignment adapt the
+[community integration by Johnny Eugênio (@johnnybarroso)](https://github.com/johnnybarroso/ps5-fgng-gta6-ppsa01547/releases/tag/v1.0.0-lsfg4).
+The original FGNG engine and LSFG 4 backend are by Swordpdf and bsk193. The 01.003.001 menu update uses
+the profile work of jamesst20 ([#279](https://github.com/Swordpdf/ps5-fgng/pull/279) and
+[#281](https://github.com/Swordpdf/ps5-fgng/pull/281)) as carried in Johnny's integration.
+The measurements below concern the upstream backend. This selector still needs console testing.
 
 FGNG carries nothing of Lossless Scaling. You make a file, the **pack**, on a PC from your own copy of Lossless
-Scaling (Steam), and put it on the console. Without that file this build does what FGNG 1.0.0 does.
+Scaling (Steam), and put it on the console. Without that file LOSSLESS falls back to MOTION.
 
 State: the pack's result is, byte for byte, the PC reference's at 3840 x 2160. It has run on base PS5 and PS5 Pro
 consoles: a PS5 Pro ran it for 77 minutes in one game start with no stop (below).
@@ -49,12 +72,10 @@ Steps:
    or copy it to Windows first (`cp ~/fgng-lsfg4-kit/lsfg4.ngp "/mnt/c/Users/<your Windows user>/Desktop/"`) and
    use your FTP program.
 
-4. Close the game if it runs, send `ps5-fg-ng-1.0.0-lsfg4.elf` as you send any payload, start the game. The file
-   must be there before the game starts: it is looked for once, when FGNG starts in the game.
+4. Close the game, load the ELF built from this branch, then start the game. The pack must be present at startup.
 
-5. In the game: Settings > FGNG Settings > Generator = MOTION. With the pack in place LSFG 4 makes the added frames
-   wherever MOTION would. Generator = FSR3 is FSR3 as always, so the Generator row switches between the two while
-   the game runs.
+5. Choose **Settings → FGNG Settings → Generator → LOSSLESS**. Check `lsfg4=state 3` in `status.txt`
+   after gameplay begins. Switch back to MOTION or FSR3 at any time.
 
 Flow scale (Lossless Scaling's own: lower is cheaper and less exact), one pack at a time:
 
@@ -70,8 +91,7 @@ Without WSL: one step needs Windows (its shader disassembler). On the Windows PC
 
 Then copy the kit's folder with its new folder `work` to the Linux PC and run `bash make-pack.sh` there.
 
-Back to normal: Generator = FSR3 while playing, or delete `/data/ps5-fg-ng/lsfg4.ngp` and start the game again. If
-the game does not start with the pack in place, delete the file by FTP before you start the game.
+If the game cannot start with the pack in place, move the file out of the folder before starting the game again.
 
 Do not share `Lossless.dll`, the pack or the kit's folder `work`: they are parts of Lossless Scaling.
 
@@ -85,12 +105,12 @@ description of the pass graph, and check sums) and `licenses/`.
 
 `/data/ps5-fg-ng/status.txt` has one line for it:
 
-    lsfg4=state 3 (on, in MOTION's place) why 0 (-) detail 0 file_at_start 1 pack 3840x2160 file 434172 ...
+    lsfg4=state 3 (on, LOSSLESS) why 0 (-) detail 0 file_at_start 1 pack 3840x2160 file 434172 ...
 
 | state | meaning |
 | --- | --- |
-| 0 | not looked at yet (it is looked at once the game is in the world with Generator = MOTION) |
-| 1 | resting: Generator is FSR3 |
+| 0 | no pack requested yet |
+| 1 | resting while MOTION or FSR3 is selected |
 | 2 | waiting to start |
 | 3 | on: its passes run |
 | 4 | its memory was refused: MOTION runs |
@@ -129,7 +149,7 @@ Where the pack cannot run, MOTION runs as without the file, from the same frame 
 Frame Rates has a row more in this build: 30 to 120 (`mode=4`), three added frames to each frame of the game, all of
 them by the pack. It is picked for the next game start. What it needs, or that start runs as 30 to 60:
 
-- the pack in place, and Generator not FSR3 (30 to 60 also runs in the first seconds, until the pack has started);
+- the pack in place and Generator set to LOSSLESS (30 to 60 also runs in the first seconds, until the pack has started);
 - a 120 Hz screen;
 - game memory for two more frames of NG's at the start: eight in place of six.
 

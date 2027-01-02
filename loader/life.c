@@ -427,7 +427,7 @@ void ng_life_shown(unsigned long long show_flips, unsigned long long game_flips,
     L.healthy_now = 1;
     if (L.good_said++)
         return;
-    static const char *const gen[] = { "MOTION", "FSR3" };
+    static const char *const gen[] = { "MOTION", "FSR3", "LOSSLESS selected" };
     static const char *const mode[] = { "30 to 60", "40 to 120", "60 to 120", "?", "30 to 120" };
     const int g = NG_SW(cfg, generator), m = NG_SW(cfg, mode);
     const char *const sp = also && also[0] ? " " : "", *const more = also ? also : "";
@@ -436,7 +436,7 @@ void ng_life_shown(unsigned long long show_flips, unsigned long long game_flips,
     else if (m == 3) /* Unlocked: no added frames (core/show.c unlocked_flip) */
         ng_note(NG_NOTE_INFO, "the game's frame rate is unlocked (no added frames).%s%s", sp, more);
     else
-        ng_note(NG_NOTE_INFO, "frame generation is on (%s, %s FPS).%s%s", g >= 0 && g < 2 ? gen[g] : "?",
+        ng_note(NG_NOTE_INFO, "frame generation is on (%s, %s FPS).%s%s", (unsigned)g < sizeof gen / sizeof gen[0] ? gen[g] : "?",
                 m >= 0 && m < 5 ? mode[m] : "?", sp, more);
 }
 

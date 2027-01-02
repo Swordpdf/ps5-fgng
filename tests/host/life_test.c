@@ -407,6 +407,7 @@ static void test_starts(void)
     } gens[] = {
         { 0, "XML Patches: 1 of 2 applied.", "frame generation is on (MOTION, 30 to 60 FPS). XML Patches: 1 of 2 applied." },
         { 1, NULL, "frame generation is on (FSR3, 30 to 60 FPS)." },
+        { 2, NULL, "frame generation is on (LOSSLESS selected, 30 to 60 FPS)." },
         { 0, "", "frame generation is on (MOTION, 30 to 60 FPS)." },
     };
     for (unsigned i = 0; i < sizeof gens / sizeof gens[0]; i++) {

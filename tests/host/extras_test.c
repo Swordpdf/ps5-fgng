@@ -625,6 +625,24 @@ static void test_migrate(void)
            !strcmp(out, "# NG settings file version 6: newer\nvi_no_vignette=0\nreport=0\nweb_qr=0\ngenerator=2\n"));
     EXPECT(ng_settings_file_status(line, sizeof line) > 0 && strstr(line, "settings_file=version 6, of a later NG"));
 
+    /* The community build's explicit choice survives. A pack changes only the presets' MOTION default. */
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.generator == 2);
+    ng_preset_pack(1);
+    ng_preset_defaults(&cfg, 1, NG_MODEL_PRO);
+    EXPECT(cfg.generator == 2);
+    ng_preset_defaults(&cfg, 4, NG_MODEL_PRO);
+    EXPECT(cfg.generator == 1);
+    put_file("settings.txt", NG_SETTINGS_MARK_LINE "preset=1\ngenerator=0\n");
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.generator == 0);
+    put_file("settings.txt", NG_SETTINGS_MARK_LINE "preset=1\n#generator=0\n");
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.generator == 2);
+    ng_preset_pack(0);
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.generator == 0);
+
+    put_file("settings.txt", "generator=2\n");
+    EXPECT(ng_settings_migrate(path("settings.txt")) >= 0);
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.generator == 2);
+
     /* beta1's first-run file, the player's changes in it: the menu changed fov, No Bloom, No Dark Edges and the Frame
      * Rates row (a preset's setting: beta1 wrote it behind a #, so its active line is the player's, kept even at the
      * default) */
@@ -742,7 +760,7 @@ static void test_migrate(void)
         EXPECT(ng_settings_file_status(line, sizeof line) > 0 &&
                strstr(line, "settings_file=version 2, and it could NOT be brought to version 5: the file is 8 KiB or more") &&
                strstr(line, "keeps Write Report Off, a line web_qr=0") &&
-               strstr(line, "keeps Phone Settings Off, and a line generator=2 is not read"));
+               strstr(line, "keeps Phone Settings Off, and a line generator=2 means MOTION"));
     }
 
     /* a file of version 3: the loader set web_qr back to 0 by itself (at each game start and with no address to show;
@@ -782,15 +800,12 @@ static void test_migrate(void)
                !strstr(line, "Write Report"));
     }
 
-    /* a file of version 4: Generator 2 was LSFG, which NG no longer has; where its file was missing it ran MOTION. Read
-     * as it is, such a line is out of range now (refused: the preset would decide, FSR3 with PERFORMANCE). Each active
-     * line generator=2 is written as generator=0 once, the rest of the line as it was (blanks, a sign, a comment), so
-     * MOTION stays the player's choice over any preset; a line behind #, another value and a damaged line stay as
-     * written, and so does web_qr=0, the player's since version 4 */
+    /* Before v5, 2 meant legacy LSFG. Keep its MOTION fallback even when migration cannot write the file.
+     * Migrate only valid, active lines and keep comments, blanks and the player's web_qr choice. */
     static const char v4[] = "# NG settings file version 4. A line behind # follows NG's default, also a later one. Keep this line.\n";
     snprintf(text, sizeof text, "%s#generator=2\ngenerator=2\n  generator = +2  # mine\nweb_qr=0\ngenerator=1x\n", v4);
     put_file("settings.txt", text);
-    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 3);
+    EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 1 && cfg.generator == 0);
     EXPECT(ng_settings_migrate(path("settings.txt")) == 2);
     EXPECT(file_text("settings.txt", out, sizeof out) > 0 &&
            !strcmp(out, NG_SETTINGS_MARK_LINE "#generator=2\ngenerator=0\n  generator = 0  # mine\nweb_qr=0\n"
@@ -806,7 +821,7 @@ static void test_migrate(void)
     EXPECT(ng_settings_migrate(path("settings.txt")) == 0 && file_text("settings.txt", out, sizeof out) == gen_len &&
            !strcmp(out, text));
     EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) >= 0 && cfg.generator == 1);
-    /* ... and one of version 4 that cannot be written: the status says the line is not read */
+    /* ... and one of version 4 that cannot be written: the loader still reads the line as MOTION */
     {
         static char big[9000];
         int k = snprintf(big, sizeof big, "%sgenerator=2\n", v4);
@@ -814,9 +829,10 @@ static void test_migrate(void)
             k += snprintf(big + k, sizeof big - (size_t)k, "# a long comment line of the player's own, to make the file big\n");
         put_file("settings.txt", big);
         EXPECT(ng_settings_migrate(path("settings.txt")) == -1 && file_text("settings.txt", out, sizeof out) == k);
+        EXPECT(ng_settings_load(path("settings.txt"), &cfg, NG_MODEL_PRO) == 0 && cfg.generator == 0);
         EXPECT(ng_settings_file_status(line, sizeof line) > 0 &&
                strstr(line, "settings_file=version 4, and it could NOT be brought to version 5") &&
-               strstr(line, "so a line generator=2 is not read") && !strstr(line, "web_qr") && !strstr(line, "Write Report"));
+               strstr(line, "so a line generator=2 means MOTION") && !strstr(line, "web_qr") && !strstr(line, "Write Report"));
     }
     /* a file damaged into many old version lines: each would become the new, longer one, 126 of them more than the
      * loader has room for (the file itself is below 8 KiB). Left as written, and said; 125 still fit */

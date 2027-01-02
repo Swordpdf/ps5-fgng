@@ -328,11 +328,10 @@ static const struct {
     uint32_t key[5];
     const char *opt[5];
 } steppers[] = {
-    { "generator", 0x2db6307e, 2, 0, { 0x57d214fa, 0x85ed33f1 }, { "MOTION", "FSR3" } },
+    { "generator", 0x12ce3fa6, 3, 0, { 0x5b9b9e2d, 0xfd9b955d, 0x4522f370 }, { "MOTION", "FSR3", "LOSSLESS" } },
     { "mode", 0xb3d8d3f0, 5, 0, { 0x21e7915e, 0x579cfcc8, 0x456b5865, 0x772e3bde, 0x8c65664c },
       { "30 to 60", "40 to 120", "60 to 120", "Unlocked", "30 to 120" } },
     { "color", 0x689e28e5, 4, 0, { 0x359d404f, 0x0e9fa605, 0xf6324477, 0xae440ed2 }, { "Off", "Subtle", "Vivid", "Cinema" } },
-    { "hud", 0x12ce3fa6, 3, 0, { 0x5b9b9e2d, 0xfd9b955d, 0x4522f370 }, { "By the game's UI mark", "Always", "None" } },
     { "ui_masks", 0x483c77f4, 3, 0, { 0x64c5ae15, 0xf99540c8, 0xe50dd3d4 }, { "Off", "On", "On, UI magenta" } },
     { "scenes", 0x6c49eca4, 3, 0, { 0x5837d4e5, 0x0b86b9ba, 0x7b5d5314 }, { "REAL", "BLEND", "MIXED" } },
     { "hdr", 0x84cbf115, 3, 0, { 0x980ef3b7, 0x7c99412f, 0x54a50bdc }, { "Found by itself", "Always 10-bit", "Always 8-bit" } },
@@ -650,7 +649,7 @@ static void happy_path(void)
             added += steppers[k].added;
             in_block += r->space;
         }
-        EXPECT(listed == STEPPERS && STEPPERS == 18 && added == 10 && in_block == 6 && options == 67);
+        EXPECT(listed == STEPPERS && STEPPERS == 17 && added == 10 && in_block == 6 && options == 65);
         EXPECT(!row("sharpen")->list && !row("queue")->list && row("queue")->min == 1 && row("queue")->max == 4);
     }
     /* the second tab's row titles (games/gta6/graphics_titles.py): the game's PS5 text data has none for them */
@@ -762,12 +761,15 @@ static void happy_path(void)
     EXPECT(ng_gametab_tick(&cfg) == 0 && word("render") == 0 && word("generator") == 0 && cfg.render == 32);
     EXPECT(ng_gametab_tick(&cfg) == 0 && cfg.render == 32 && !file_has(settings, "render=0"));
     {
-        const uint64_t t0 = text_object(0xca4db2f6), g0 = text_object(0x57d214fa); /* option 0 of each list */
+        const uint64_t t0 = text_object(0xca4db2f6), g0 = text_object(0x5b9b9e2d); /* option 0 of each list */
         EXPECT(row("render")->values && row("render")->values[0] == 0 && row("generator")->values &&
                row("generator")->values[0] == 0);
         EXPECT(t0 && !strcmp((const char *)mem + (q(t0 + 8) - GAME_BASE), "As shipped"));
         EXPECT(g0 && !strcmp((const char *)mem + (q(g0 + 8) - GAME_BASE), "MOTION"));
     }
+    cfg.generator = 2;
+    EXPECT(ng_gametab_tick(&cfg) == 0 && word("generator") == 2 && row("generator")->values[2] == 2);
+    EXPECT(!row("hud")->list && row("hud")->min == 0 && row("hud")->max == 2);
     cfg.render = 0, cfg.generator = 1;
     EXPECT(ng_gametab_tick(&cfg) == 0 && word("render") == 0 && word("generator") == 1);
 
@@ -793,8 +795,8 @@ static void happy_path(void)
     EXPECT(options ? strstr(status, "game_menu_lists=") && !strstr(status, "game_menu_lists=none")
                    : strstr(status, "game_menu_lists=none: named rows show a number") != NULL);
     /* the block is live: every Stepper row is on, by name and list id (the console's screen check reads this line) */
-    EXPECT(strstr(status, "game_menu_lists=18 rows show the game's Stepper with FGNG's names: preset 0x8b460a0e, mode 0xb3d8d3f0, "
-                          "generator 0x2db6307e, ") && strstr(status, ", render 0x3726cccf, fps_counter 0x946b57e2, shadows 0x47a381f, ") && strstr(status, ", vi_dismember 0x6d126853\n") &&
+    EXPECT(strstr(status, "game_menu_lists=17 rows show the game's Stepper with FGNG's names: preset 0x8b460a0e, mode 0xb3d8d3f0, "
+                          "generator 0x12ce3fa6, ") && strstr(status, ", render 0x3726cccf, fps_counter 0x946b57e2, shadows 0x47a381f, ") && strstr(status, ", vi_dismember 0x6d126853\n") &&
            !strstr(status, "more in NG's menu block, not on"));
 
     /* the loader sent again while the game runs: it takes the rows over where they are, writes nothing new; the
@@ -1350,7 +1352,7 @@ static void menu_block(void)
     EXPECT(strstr(status, "game_menu_block=refused: the block at 0x900000000 could not be written at +0 (or did not read "
                           "back): MENU stays 0; 0 of its 30 rows on: FGNG Settings shows its first 18 rows"));
     /* the image's Stepper rows stay on; the block's are not on the page, and the line says so */
-    EXPECT(strstr(status, "game_menu_lists=12 rows show the game's Stepper with FGNG's names: ") &&
+    EXPECT(strstr(status, "game_menu_lists=11 rows show the game's Stepper with FGNG's names: ") &&
            strstr(status, "render 0x3726cccf, fps_counter 0x946b57e2; 6 more in NG's menu block, not on (game_menu_block= says why)\n") &&
            !strstr(status, "shadows 0x"));
     no_pool();
@@ -4830,6 +4832,25 @@ static void wait_texts(void)
 
 int main(int argc, char **argv)
 {
+    /* The recovered 01.003.001 table must agree with the generated table on these two live controls. */
+    for (unsigned i = 0; i < ng_gametab_count; i++) {
+        const struct ng_gametab *tab = ng_gametabs[i];
+        unsigned checked = 0;
+        for (unsigned j = 0; j < tab->rows; j++) {
+            const struct ng_gametab_row *r = tab->row + j;
+            if (!strcmp(r->name, "generator")) {
+                EXPECT(r->offset == offsetof(struct ng_cfg, generator) && !r->restart && r->min == 0 && r->max == 2);
+                EXPECT(r->list && r->values && r->values[0] == NG_GENERATOR_MOTION &&
+                       r->values[1] == NG_GENERATOR_FSR3 && r->values[2] == NG_GENERATOR_LOSSLESS);
+                checked |= 1;
+            } else if (!strcmp(r->name, "hud")) {
+                EXPECT(r->offset == offsetof(struct ng_cfg, hud) && !r->restart && r->min == 0 && r->max == 2);
+                EXPECT(!r->list && !r->values);
+                checked |= 2;
+            }
+        }
+        EXPECT(checked == 3);
+    }
     snprintf(dir, sizeof dir, "%s", argc > 1 ? argv[1] : "/tmp/ng_gametab_test");
     mkdir(dir, 0777);
     snprintf(settings, sizeof settings, "%s/settings.txt", dir);

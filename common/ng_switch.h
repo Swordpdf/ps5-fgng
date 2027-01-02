@@ -11,6 +11,9 @@
 
 enum ng_switch_class { NG_USER, NG_TUNE, NG_DEBUG };
 
+/* User-facing ids, distinct from the running generator (GEN_* includes the mix). */
+enum ng_generator_setting { NG_GENERATOR_MOTION = 0, NG_GENERATOR_FSR3 = 1, NG_GENERATOR_LOSSLESS = 2 };
+
 /* every switch has a field in every build, so the struct layout is the same for loader, core and generators */
 struct ng_cfg {
 #define NG_SWITCH(name, cls, def, min, max, shader, text) int32_t name;
